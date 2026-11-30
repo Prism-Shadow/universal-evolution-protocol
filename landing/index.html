@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#141414" media="(prefers-color-scheme: dark)" />
+    <meta
+      name="description"
+      content="Verifiable self-improvement across agent harnesses: capture traces, surface data gaps honestly, and write back skills only after benchmark proof clears the gate."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="RSI API" />
+    <meta property="og:title" content="RSI API: Recursive Self-Improvement API" />
+    <meta
+      property="og:description"
+      content="Verifiable self-improvement across agent harnesses: capture traces, surface data gaps honestly, and write back skills only after benchmark proof clears the gate."
+    />
+    <meta property="og:image" content="%BASE_URL%og-rsi-api.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="RSI API: Recursive Self-Improvement API" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="%BASE_URL%og-rsi-api.png" />
+    <title>RSI API: Recursive Self-Improvement API</title>
+    <script>
+      try {
+        var m =
+          localStorage.getItem("penguin-site.theme") ||
+          localStorage.getItem("penguin-landing.theme") ||
+          localStorage.getItem("penguin-docs.theme");
+        if (m === "dark" || (m !== "light" && matchMedia("(prefers-color-scheme: dark)").matches))
+          document.documentElement.classList.add("dark");
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

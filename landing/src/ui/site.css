@@ -1,0 +1,146 @@
+@import "./layers.css";
+@import "./cursors.css";
+@import "./site-content.css";
+@import "./site-prose.css";
+
+.site-ui {
+  --site-canvas: #fff;
+  --site-surface: #fff;
+  --site-hover: #f9fafb;
+  --site-pill: #f3f4f6;
+  --site-line: #e5e7eb;
+  --site-ink: #111827;
+  --site-muted: #4b5563;
+  --site-active-line: transparent;
+  --site-accent: #1a73e8;
+  --site-dur-fast: 150ms;
+  --site-dur-layout: 200ms;
+  color: var(--site-ink);
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+:root.dark .site-ui {
+  --site-canvas: #141414;
+  --site-surface: #1c1c1c;
+  --site-hover: #1c1c1c;
+  --site-pill: #2a2a2a;
+  --site-line: #2a2a2a;
+  --site-ink: #f0f0f0;
+  --site-muted: #ababab;
+  --site-active-line: #575757;
+  --site-accent: #8ab4f8;
+}
+
+@layer components {
+  .site-ui-header {
+    position: sticky;
+    top: 0;
+    z-index: var(--layer-window-overlay);
+    border-bottom: 1px solid var(--site-line);
+    background: color-mix(in srgb, var(--site-canvas) 88%, transparent);
+    backdrop-filter: blur(8px);
+  }
+  .site-ui-nav-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: var(--site-muted);
+    font-size: 13px;
+    white-space: nowrap;
+    transition:
+      color var(--site-dur-fast) ease-out,
+      background-color var(--site-dur-fast) ease-out;
+  }
+  .site-ui-nav-link:hover {
+    background: var(--site-pill);
+    color: var(--site-ink);
+  }
+  .site-ui-icon-button,
+  .site-ui-language-trigger,
+  .site-ui-github-link {
+    display: inline-flex;
+    height: 36px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--site-muted);
+    transition:
+      color var(--site-dur-fast) ease-out,
+      background-color var(--site-dur-fast) ease-out,
+      border-color var(--site-dur-fast) ease-out;
+  }
+  .site-ui-icon-button {
+    width: 36px;
+  }
+  .site-ui-language-trigger {
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+  .site-ui-github-link {
+    min-width: 36px;
+    padding-inline: 10px;
+    border-color: var(--site-line);
+    background: var(--site-surface);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .site-ui-icon-button:hover,
+  .site-ui-language-trigger:hover,
+  .site-ui-github-link:hover {
+    border-color: var(--site-line);
+    background: var(--site-hover);
+    color: var(--site-ink);
+  }
+  .site-ui-language-panel {
+    width: 144px;
+    border: 1px solid var(--site-line);
+    border-radius: 8px;
+    background: var(--site-surface);
+    box-shadow:
+      0 10px 15px -3px rgb(0 0 0 / 0.1),
+      0 4px 6px -4px rgb(0 0 0 / 0.1);
+  }
+  .site-ui-language-option {
+    color: var(--site-ink);
+    background: transparent;
+    font-size: 13px;
+  }
+  .site-ui-language-option:hover,
+  .site-ui-language-option[aria-checked="true"] {
+    background: var(--site-pill);
+  }
+  .site-ui-language-check {
+    color: var(--site-accent);
+  }
+}
+
+/* Shiki dual-theme support for standalone SiteCodeBlock containers outside .site-prose */
+.site-code pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 0.875rem 1rem;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  background-color: transparent !important;
+}
+html.dark .site-code .shiki,
+html.dark .site-code .shiki span {
+  color: var(--shiki-dark) !important;
+  font-style: var(--shiki-dark-font-style) !important;
+  font-weight: var(--shiki-dark-font-weight) !important;
+  text-decoration: var(--shiki-dark-text-decoration) !important;
+}
