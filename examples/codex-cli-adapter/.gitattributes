@@ -1,0 +1,2 @@
+# Skill files are hashed byte-for-byte; keep fixture checkouts LF on every platform.
+**/SKILL.md text eol=lf

@@ -43,24 +43,31 @@ export function responsesProvider(config, readAuth, env = process.env, { strict 
   if (provider?.env_key !== undefined) headers.set("authorization", "Bearer " + variable(provider.env_key));
   else if (provider?.experimental_bearer_token) headers.set("authorization", "Bearer " + provider.experimental_bearer_token);
   else if (!provider || provider.requires_openai_auth) {
-    const auth = readAuth();
-    if (typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY.trim()) {
-      headers.set("authorization", "Bearer " + auth.OPENAI_API_KEY);
+    // Codex honors OPENAI_API_KEY without touching auth.json; keep the
+    // env-only path working so a credential file is not mandatory.
+    const envKey = typeof env.OPENAI_API_KEY === "string" ? env.OPENAI_API_KEY.trim() : "";
+    if (envKey) {
+      headers.set("authorization", "Bearer " + envKey);
     } else {
-      const token = auth?.tokens?.access_token;
-      if (typeof token !== "string" || !token.trim()) fail("需要项目 auth.json 中的 API Key 或有效 Codex 文件登录。");
-      // An opaque token can only be verified by its issuer. For JWT access
-      // tokens preflight their declared expiry without treating it as authentication.
-      const parts = token.split(".");
-      if (strict && parts.length === 3) {
-        let claims;
-        try { claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")); }
-        catch { fail("项目登录令牌格式无效，请更新项目文件登录。"); }
-        if (typeof claims?.exp === "number" && claims.exp * 1000 <= Date.now()) fail("项目登录已过期，请更新项目文件登录。");
+      const auth = readAuth();
+      if (typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY.trim()) {
+        headers.set("authorization", "Bearer " + auth.OPENAI_API_KEY);
+      } else {
+        const token = auth?.tokens?.access_token;
+        if (typeof token !== "string" || !token.trim()) fail("需要项目 auth.json 中的 API Key 或有效 Codex 文件登录。");
+        // An opaque token can only be verified by its issuer. For JWT access
+        // tokens preflight their declared expiry without treating it as authentication.
+        const parts = token.split(".");
+        if (strict && parts.length === 3) {
+          let claims;
+          try { claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")); }
+          catch { fail("项目登录令牌格式无效，请更新项目文件登录。"); }
+          if (typeof claims?.exp === "number" && claims.exp * 1000 <= Date.now()) fail("项目登录已过期，请更新项目文件登录。");
+        }
+        base ??= "https://chatgpt.com/backend-api/codex";
+        headers.set("authorization", "Bearer " + token);
+        if (auth.tokens.account_id) headers.set("chatgpt-account-id", auth.tokens.account_id);
       }
-      base ??= "https://chatgpt.com/backend-api/codex";
-      headers.set("authorization", "Bearer " + token);
-      if (auth.tokens.account_id) headers.set("chatgpt-account-id", auth.tokens.account_id);
     }
   }
   const endpoint = modelEndpoint(base ?? "https://api.openai.com/v1", "responses");

@@ -13,11 +13,13 @@ The implementation is a workbench-facing prototype. Its `v1` prefix predates com
 | `GET /info` | Codex version, available isolation, applied execution configuration revision and flat capability flags | Use the standard source identity and capability objects, retaining runner diagnostics as extensions |
 | `POST /hooks`, `GET /hooks/status`, `DELETE /hooks/:id` | Manage a local Stop collector and report its state | Reuse PRFC Hook trust states and keep the source hook lifecycle specific to the supported Codex version |
 | `POST /eval/run`, `GET /eval/jobs/:job_id` | Synchronous single case or asynchronous batch. Returns artifacts, session and Skill hash. Keyed jobs can be queried across restarts | Keep per-case dispatch and result identity. Define optional async polling and an artifact receipt shared by callers and adapters |
-| `POST /traces/pull` | Cursor or `session_ids` lookup with an `items` response and optional raw events | Standard single-session `SessionSnapshot`, with raw or bulk retrieval as negotiated extensions. Reuse M1 revision and digest handling for ingestion |
+| `POST /traces/pull` | Cursor or `session_ids` lookup with an `items` response, optional raw events, a static five-domain `visibility` envelope and explicit `gaps`. `skill_usage`/`subagents` are `unknown`; `skills_loaded` is the runner-declared set, not verified load/invoke evidence | Standard single-session `SessionSnapshot` with revision arbitration and content/metadata digests. Reuse M1 revision and digest handling for ingestion |
 | `POST /skills/pull`, `POST /skills/push`, `POST /skills/rollback` | One active `SKILL.md`, content/base hashes, caller gate evidence, backup and rollback | Reuse the shared `SkillBundle`, JCS hashes, request receipt and full PRFC Proof validation. The example's local evidence is insufficient for the PRFC gate |
 | `POST /traces/list`, `POST /traces/push` | Historical observation is local and read through pull; this process acts as a source, without a platform receiver | Use the platform as the receiver and map source discovery/ingestion to PRFC |
 
 The prototype uses one operator token scoped to its local experiment. The M1 control/ingest permission model and complete Proof verification should be shared with the production implementation before external integration.
+
+The normalized (AMSP) `traces.pull` response returns a static five-domain `visibility` envelope: `messages`, `tool_calls` and `raw_log` are `available`; `skill_usage` and `subagents` are `unknown` with explicit `gaps`. Revision arbitration and content/metadata digests remain M2 work. Normalized message, reasoning and tool-output text is capped at 24,000 characters per field, Skill inputs are retained up to 132 KiB, and the unmodified native JSONL is retained and exposed as `raw_ref` when requested.
 
 ## Verify locally
 

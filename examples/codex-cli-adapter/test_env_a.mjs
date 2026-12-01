@@ -7,6 +7,10 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { sha256 } from "./runtime.mjs";
+import { responsesProvider } from "./responses-provider.mjs";
+
+const envProvider = responsesProvider({}, () => { throw new Error("file auth must not be read"); }, { OPENAI_API_KEY: "sk-contract" });
+assert.equal(envProvider.headers.get("authorization"), "Bearer sk-contract");
 
 const pool = net.createServer().listen(0, "127.0.0.1");
 await once(pool, "listening");
@@ -33,7 +37,10 @@ async function request(route, { body, method = body === undefined ? "GET" : "POS
 
 try {
   await Promise.race([once(server.stdout, "data"), once(server, "exit").then(() => { throw new Error("Adapter exited"); })]);
-  await request("/info", { expected: 401, token: false });
+  const unauthorized = await request("/info", { expected: 401, token: false });
+  assert.equal(unauthorized.error.phase, "discovery");
+  assert.equal(unauthorized.error.code, "unauthorized");
+  assert.equal(unauthorized.error.retryable, false);
   const info = await request("/harness/info");
   assert.equal(info.harness_type, "codex-cli-adapter");
   assert.equal(info.protocol_version, "v1");
@@ -42,6 +49,10 @@ try {
   assert.equal((await request("/hooks/status")).status, "active");
   await request("/hooks/rsi-stop", { method: "DELETE" });
   assert.equal((await request("/hooks/status")).status, "not_installed");
+  const missingHook = await request("/hooks/missing", { method: "DELETE", expected: 404 });
+  assert.equal(missingHook.error.phase, "hook");
+  assert.equal(missingHook.error.code, "hook_not_found");
+  assert.equal(missingHook.error.retryable, false);
   await request("/hooks", { body: { scope: "global", events: ["session_end"], delivery: { mode: "native_log" } } });
 
   const list = await request("/skills");
@@ -80,13 +91,19 @@ try {
   assert.deepEqual(await request(`/eval/jobs/${started.job_id}`), job);
   assert.equal((await request("/eval/run", { body: keyed, expected: 202 })).job_id, started.job_id);
   assert.deepEqual(await request(`/eval/jobs/${started.job_id}`), job);
-  await request("/eval/run", { body: { ...keyed, cases: [{ ...cases[0], prompt: "different task" }] }, expected: 409 });
+  const idConflict = await request("/eval/run", { body: { ...keyed, cases: [{ ...cases[0], prompt: "different task" }] }, expected: 409 });
+  assert.equal(idConflict.error.phase, "eval");
+  assert.equal(idConflict.error.code, "request_id_conflict");
+  assert.equal(idConflict.error.retryable, false);
   const trace = await request("/traces/pull", { body: { session_ids: [result.session_id], include_raw_ref: true } });
   assert.equal(trace.items[0].external_session_id, result.session_id);
   assert.equal(trace.items[0].schema_version, "amsp/v1.0");
   assert.equal(trace.items[0].task_context.case_id, cases[0].case_id);
   assert(!("active_skills" in trace.items[0]), "selected Skill is not proof of activation");
   assert.deepEqual(trace.items[0].records[0].payload.skills_loaded, [{skill_id: id, version_hash: baseSkill.version_hash}]);
+  assert.deepEqual(trace.items[0].visibility, { messages: "available", tool_calls: "available", skill_usage: "unknown",
+    subagents: "unknown", raw_log: "available" });
+  assert.deepEqual(trace.items[0].gaps, [{ domain: "skill_usage", reason: "unreported" }, { domain: "subagents", reason: "unreported" }]);
   assert(trace.items[0].records.some(row => row.kind === "model_msg" && row.payload.text === cases[0].prompt));
   assert(!("raw_events" in trace.items[0]));
   const native = await request("/traces/pull", {body: {session_ids: [result.session_id], format: "codex_jsonl"}});
@@ -108,19 +125,27 @@ try {
       files: [{rel_path: "SKILL.md", encoding: "utf8", content: ephemeral}]}]}});
   assert.equal(trial.skill_hash, sha256(ephemeral));
   assert.equal(trial.trace.records[0].payload.skills_loaded[0].skill_id, "one-off");
+  const crlf = "---\r\nname: crlf-skill\r\n---\r\nReview again.";
+  const crlfTrial = await request("/eval/run", {body: {...cases[0], case_id: "crlf-candidate",
+    candidate_skills: [{name: "crlf-skill", scope: "global", content_sha256: sha256(crlf),
+      files: [{rel_path: "SKILL.md", encoding: "utf8", content: crlf}]}]}});
+  assert.equal(crlfTrial.skill_hash, sha256(crlf));
   await request("/skills/one-off", {expected: 404});
-  assert.match(trace.items[0].raw_ref, /sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-/);
+  assert.match(trace.items[0].raw_ref, /sessions[\\/]\d{4}[\\/]\d{2}[\\/]\d{2}[\\/]rollout-/);
   assert.equal((await request("/traces/pull", { body: { session_ids: [] } })).items.length, 0);
 
   const content = baseSkill.files[0].content.replace("0.1.0", "0.2.0") + "\nVerify the final result.\n";
   const runtime = { provider: "contract", model_id: "contract-model", thinking_level: "none" };
   const gate_evidence = { benchmark_id: "contract-test", baseline_version: "v0", candidate_version: "v1",
-    eval_environment: "platform_mirror", baseline_metrics: { score: 0.4 }, candidate_metrics: { score: 0.7 },
-    delta: { score: 0.3 }, pareto_improved: true, regressions_count: 0,
+    eval_environment: "platform_mirror", baseline_metrics: { score: 62.5 }, candidate_metrics: { score: 81 },
+    delta: { score: 18.5 }, pareto_improved: true, regressions_count: 0,
     gate_decision: "approved", baseline_sha256: baseSkill.version_hash, candidate_sha256: sha256(content),
     model_comparison: { status: "matched", missing_sessions: 0, baseline_models: [runtime], candidate_models: [runtime] } };
   const deployment = { expected_parent_hash: baseSkill.version_hash, content, gate_evidence, deployment_id: "contract-deployment" };
-  await request(`/skills/${id}/deploy`, { body: { ...deployment, gate_evidence: { ...gate_evidence, regressions_count: 1 } }, expected: 422 });
+  const rejected = await request(`/skills/${id}/deploy`, { body: { ...deployment, gate_evidence: { ...gate_evidence, regressions_count: 1 } }, expected: 422 });
+  assert.equal(rejected.error.phase, "push");
+  assert.equal(rejected.error.code, "verification_gate_failed");
+  assert.equal(rejected.error.retryable, false);
   await request(`/skills/${id}/deploy`, { body: { ...deployment, expected_parent_hash: "wrong" }, expected: 409 });
   for (const model_comparison of [undefined, { ...gate_evidence.model_comparison, missing_sessions: 1 },
     { ...gate_evidence.model_comparison, candidate_models: [{ ...runtime, thinking_level: "high" }] }]) {
@@ -132,6 +157,8 @@ try {
   await request("/skills/push", { body: { ...push, verification: { ...gate_evidence, candidate_sha256: sha256("different") } }, expected: 422 });
   const unsupported = await request("/skills/push", { body: { ...push, rollout_stage: "canary" }, expected: 501 });
   assert.equal(unsupported.error.code, "unsupported_capability");
+  assert.equal(unsupported.error.phase, "push");
+  assert.equal(unsupported.error.retryable, false);
   const preview = await request("/skills/push", { body: { ...push, dry_run: true } });
   assert.deepEqual(preview.applied, []);
   assert.equal((await request(`/skills/${id}`)).version_hash, baseSkill.version_hash);

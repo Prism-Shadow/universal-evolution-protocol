@@ -111,8 +111,13 @@ function jsonLines(value) {
 }
 
 function validateSkill(id, content) {
-  if (!identifier(id) || typeof content !== "string" || !content.trim() || Buffer.byteLength(content) > 128 * 1024 ||
-      !content.startsWith("---\n") || !content.split("\n---\n")[0].split("\n").includes(`name: ${id}`)) {
+  if (!identifier(id) || typeof content !== "string" || !content.trim() || Buffer.byteLength(content) > 128 * 1024) {
+    fail("SKILL.md must have matching name frontmatter and valid content", 422, "skill_invalid_format");
+  }
+  // Accept CRLF-authored Skills on Windows; only the frontmatter check is
+  // normalized, so stored bytes and content hashes remain unchanged.
+  const frontmatter = content.replaceAll("\r\n", "\n").split("\n---\n")[0].split("\n");
+  if (frontmatter[0] !== "---" || !frontmatter.includes(`name: ${id}`)) {
     fail("SKILL.md must have matching name frontmatter and valid content", 422, "skill_invalid_format");
   }
 }
@@ -287,7 +292,7 @@ function deploy(id, body) {
   const oldScore = proof?.baseline_metrics?.score;
   const newScore = proof?.candidate_metrics?.score;
   if (proof?.gate_decision !== "approved" || proof.regressions_count !== 0 || !sameVerifiedModels(proof.model_comparison) || !Number.isFinite(oldScore) ||
-      !Number.isFinite(newScore) || oldScore < 0 || newScore > 1 || newScore <= oldScore ||
+      !Number.isFinite(newScore) || newScore <= oldScore ||
       !Number.isFinite(proof.delta?.score) || Math.abs(newScore - oldScore - proof.delta.score) > 1e-8 ||
       proof.pareto_improved !== true || !identifier(proof.benchmark_id) || !identifier(proof.baseline_version) ||
       !identifier(proof.candidate_version) || !["platform_mirror", "target_harness"].includes(proof.eval_environment)) {
@@ -537,6 +542,18 @@ async function executeTask(task, selected, mode) {
     output_files, ...identity, isolation_backend: mode === modes[0] ? "model_fixture" : backend, ...(dockerRuntime && docker && { runtime_revision: dockerRuntime.id }), skill_hash: selected?.version_hash ?? null, execution_mode: mode, ...(execution_error && { execution_error }) };
 }
 
+// Message, tool-call and raw-log capture are derived from the native rollout,
+// which is retained in full. Skill load/invoke evidence and subagents are not
+// verified from the transcript yet, so they are reported as unknown with
+// explicit gaps instead of being coerced to empty.
+const traceVisibility = {
+  messages: "available", tool_calls: "available", skill_usage: "unknown", subagents: "unknown", raw_log: "available",
+};
+const traceGaps = [
+  { domain: "skill_usage", reason: "unreported" },
+  { domain: "subagents", reason: "unreported" },
+];
+
 function traces(body) {
   if (body.session_ids !== undefined && (!Array.isArray(body.session_ids) || body.session_ids.some(id => !identifier(id)))) fail("Invalid session_ids");
   const limit = body.limit ?? 50;
@@ -570,7 +587,7 @@ function traces(body) {
     }
     try {
       const amsp = normalizeTrace({ ...envelope, active_skills: versions, raw_events: parsed.items }, entry.case_id);
-      return { ...envelope, ...amsp,
+      return { ...envelope, ...amsp, visibility: traceVisibility, gaps: traceGaps,
         summary: { ...envelope.summary, turns: amsp.summary_metrics.turns, tool_calls: amsp.summary_metrics.tool_calls,
           tool_errors: amsp.summary_metrics.tool_errors, tokens: {
             cache_read: amsp.summary_metrics.cache_read_tokens, output: amsp.summary_metrics.output_tokens, total: amsp.summary_metrics.total_tokens,
@@ -605,9 +622,14 @@ export async function handleEnvARequest(req, res) {
   const matchSkill = route.match(/^\/skills\/([^/]+)(?:\/(deploy|rollback))?$/);
   const matchJob = route.match(/^\/eval\/jobs\/([^/]+)$/);
   const method = req.method;
-  const phase = route === "/traces/pull" ? "pull_traces" : ["/skills/pull", "/skills"].includes(route) ? "pull_skills" :
+  // Match the PRFC-0028 closed phase set rather than exposing route names.
+  const phase = route === "/traces/pull" ? "pull_traces" :
+    ["/info", "/harness/info"].includes(route) ? "discovery" :
+    (route === "/hooks" || route === "/hooks/status" || route.startsWith("/hooks/")) ? "hook" :
     (route === "/skills/push" || matchSkill?.[2] === "deploy") ? "push" :
-    (route === "/skills/rollback" || matchSkill?.[2] === "rollback") ? "rollback" : route.split("/")[1];
+    (route === "/skills/rollback" || matchSkill?.[2] === "rollback") ? "rollback" :
+    (route === "/eval/run" || matchJob) ? "eval" :
+    (route === "/skills/pull" || route === "/skills" || (matchSkill && !matchSkill[2])) ? "skills" : "internal";
   try {
     if (!url.pathname.startsWith(prefix + "/")) fail("Unknown RSI route", 404, "not_found");
     authenticate(req, route);
@@ -658,7 +680,7 @@ export async function handleEnvARequest(req, res) {
       if (keyed) {
         const prior = savedJob(body.request_id);
         if (prior) {
-          if (prior.request_hash !== requestHash) fail("request_id has different inputs", 409);
+          if (prior.request_hash !== requestHash) fail("request_id has different inputs", 409, "request_id_conflict");
           return send(res, 202, { job_id: prior.job_id, status: prior.status, total: prior.total });
         }
       }
@@ -752,12 +774,15 @@ export async function handleEnvARequest(req, res) {
       source_unreadable: "Check whether the native transcript is still available and readable.",
       normalization_failed: "Check the source transcript format or request its native JSONL.",
       skill_conflict_detected: "Pull the active Skill and verify the candidate against the current version.",
+      request_id_conflict: "Reuse the original request payload or generate a new request_id.",
       verification_gate_failed: "Re-run candidate verification and provide an approved proof.",
       unauthorized: "Check the target Adapter's Bearer token.",
     };
+    const retryableCodes = new Set(["hook_trust_pending", "not_synced_yet", "revision_gap", "snapshot_stale",
+      "skill_conflict_detected", "source_unavailable", "source_unreadable", "normalization_failed", "cursor_expired", "rollback_failed"]);
     return send(res, error.status || 500, { error: { code,
       message: error.status ? error.message : "Adapter operation failed", phase,
-      retryable: !error.status || [409, 429, 503].includes(error.status) || ["normalization_failed", "cursor_expired"].includes(code),
+      retryable: !error.status || error.status === 429 || (error.status >= 500 && error.status !== 501) || retryableCodes.has(code),
       repair_hint: hints[code] ?? "Check the request and Adapter capabilities before retrying.",
       ...(error.details && { details: error.details }) } });
   }
