@@ -1,0 +1,14 @@
+{
+  "name": "@penguinharness/rsi-env-a-codex-adapter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated Codex CLI task runner and RSI v1 Adapter",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test_env_a.mjs"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1"
+  }
+}
