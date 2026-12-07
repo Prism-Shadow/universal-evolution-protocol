@@ -61,7 +61,7 @@ export const zh = {
     copyPrompt: "复制 Adapter 提示词",
     copied: "已复制",
     agentPrompt: (specUrl: string) =>
-      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /api/rsi/v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 实现 GET /info、POST /traces/list、POST /traces/pull、POST /skills/pull、POST /skills/push（可选 POST /skills/rollback、POST /hooks、GET /hooks/status、DELETE /hooks/:hook_id、POST /eval/run），并将增量快照推送到 RSI 接收端 POST /traces/push。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权），默认绑定 127.0.0.1:7364。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
+      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 在 L2 Adapter（127.0.0.1:7374）实现 GET /v1/info、POST /v1/traces/list、POST /v1/traces/pull、POST /v1/skills/pull、POST /v1/skills/push（可选 POST /v1/skills/rollback、POST /v1/hooks、GET /v1/hooks/status、DELETE /v1/hooks/:hook_id、POST /v1/eval/run），并将增量快照推送到 L3 RSI Server（127.0.0.1:7373）POST /v1/traces/push。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。L3 接收端绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
 
     player: {
       label: "协议闭环回放",
@@ -72,7 +72,7 @@ export const zh = {
       },
       pause: "暂停",
       play: "播放",
-      wireLabel: "协议通信 (/api/rsi/v1)",
+      wireLabel: "协议通信 (/v1)",
       stateLabel: "实时状态与门禁判定",
       sourceLabel: "来源能力",
       accessLevels: {
@@ -127,7 +127,7 @@ export const zh = {
     architecture: {
       title: "三层解耦架构与 6 步闭环",
       subtitle:
-        "外部 Harness 保持零阻塞运行，由薄 Adapter 翻译为统一的 /api/rsi/v1 契约，平台在物理隔离的 rsi_* 表空间与隔离 Runner 内完成基准冻结、离线优化与 VerificationProof 签发。切换接入层级查看各步可用性与轨迹数据完整度。",
+        "外部 Harness 保持零阻塞运行，由薄 Adapter 翻译为统一的 /v1 契约，平台在物理隔离的 rsi_* 表空间与隔离 Runner 内完成基准冻结、离线优化与 VerificationProof 签发。切换接入层级查看各步可用性与轨迹数据完整度。",
       perspectiveLabel: "接入层级视角",
       accessLevels: {
         white_box: "白盒 white_box",
@@ -142,7 +142,7 @@ export const zh = {
         },
         adapter: {
           title: "L2 薄 Adapter 边界",
-          subtitle: "暴露 /api/rsi/v1 契约",
+          subtitle: "暴露 /v1 契约",
           note: "持久化本地队列、分配单调 revision、执行 8 步 Proof 校验",
         },
         platform: {
@@ -344,7 +344,7 @@ export const zh = {
           summary:
             "探测外部 Harness 身份、稳定 source_id、连接方向、接入层级、能力位与五域默认可见性。",
           fields: {
-            protocol_version: '协议版本，固定为 "v1"，须与路径 /api/rsi/v1 一致。',
+            protocol_version: '协议版本，固定为 "v1"，须与路径 /v1 一致。',
             source_id: "Adapter 实例稳定标识（机器 + home + profile），跨重启不变，严禁使用 cwd。",
             harness_type: "闭合来源枚举：codex、claude_code、opencode、penguin 或 custom。",
             harness_version: "外部 Harness 自身版本号（与 Adapter 版本分离）。",
@@ -357,51 +357,68 @@ export const zh = {
         "hooks.install": {
           summary: "按 hook_id 备份原配置后增量挂载运行中观察型 Hook，支持 dry_run 预览。",
           fields: {
-            "request.hook_id": "可选固定 Hook 标识，用于幂等重装与精准卸载。",
-            "request.agent_id": "目标 Agent 标识。",
-            "request.events": "订阅生命周期事件列表（如 session_start、post_tool_use、stop）。",
-            "request.delivery":
-              "投递模式：native_log 或 local_buffer（source_replay=false 时禁用前者）。",
+            "request.hook_id": "Hook 唯一标识，用于幂等重装与精准卸载。",
+            "request.event": "订阅的原生事件：Stop 或 SessionEnd。",
+            "request.delivery": "投递模式；当前实现仅支持 local_buffer。",
             "request.dry_run": "为 true 时仅校验并返回预期改动，不实际写入配置文件。",
-            "response.status": "RSI 协议层运行态：not_installed、pending_trust、active 或 broken。",
-            "response.config_backup_paths": "修改前自动生成的原配置文件备份路径列表。",
-            "response.delivery_limits": "本地缓冲队列容量与保留上限（建议 2 GB / 14 天）。",
+            "response.changed": "本次调用是否实际改变了宿主机配置。",
+            "response.dry_run": "该响应是否为 dry_run 预览。",
+            "response.hook.hook_id": "被安装 Hook 的标识。",
+            "response.hook.status":
+              "RSI 协议层运行态：not_installed、pending_trust、active 或 broken。",
+            "response.hook.trust_status":
+              "Adapter 如实上报的原生信任态：managed、trusted、untrusted、modified 或 unknown。",
+            "response.hook.delivery":
+              "Adapter 侧队列进度（source_revision、pending_count、buffer_bytes）。",
+            "response.changes": "被修改的配置字段摘要列表。",
           },
         },
         "hooks.status": {
           summary: "返回 Hook 协议运行态、外部原生信任态、hash 比对与本地缓冲积压状态。",
           fields: {
-            hook_id: "Hook 唯一标识；省略查询参数时返回 hooks 数组。",
-            status: "协议层运行态；来源未信任或 hash 变更时自动进入 pending_trust。",
-            trust_status:
+            "hooks[].hook_id": "Hook 唯一标识。",
+            "hooks[].status": "协议层运行态；来源未信任或 hash 变更时自动进入 pending_trust。",
+            "hooks[].trust_status":
               "Adapter 如实上报的原生信任态：managed、trusted、untrusted、modified 或 unknown。",
-            current_hash: "当前磁盘上 Hook 定义的内容摘要。",
-            trusted_hash: "用户或托管策略最近一次确认信任的摘要。",
-            is_managed: "是否由系统或企业策略托管免人工确认。",
-            delivery: "Adapter 侧队列进度（source_revision、pending_count、buffer_bytes）。",
-            action_required: "当需要用户操作时给出明确动作标识（如 trust_hook）。",
+            "hooks[].current_hash": "当前磁盘上 Hook 定义的内容摘要。",
+            "hooks[].trusted_hash": "用户或托管策略最近一次确认信任的摘要。",
+            "hooks[].is_managed": "是否由系统或企业策略托管免人工确认。",
+            "hooks[].delivery":
+              "Adapter 侧队列进度（source_revision、pending_count、buffer_bytes）。",
+            "hooks[].action_required": "当需要用户操作时给出明确动作标识（如 trust_hook）。",
           },
         },
         "hooks.uninstall": {
-          summary: "按 hook_id 精准摘除 Hook 并恢复备份配置，默认保留未送达的本地缓冲。",
+          summary:
+            "hook_id 由 DELETE 路径参数给出，请求体仅含 purge_buffer；摘除 Hook 并恢复备份配置，默认保留未送达的本地缓冲。",
           fields: {
-            "request.hook_id": "路径参数中待卸载的 Hook 标识。",
             "request.purge_buffer": "是否清空未送达缓冲；默认 false，设为 true 需显式确认。",
-            "response.uninstalled": "是否已成功摘除目标 Hook。",
-            "response.restored_paths": "已从备份恢复的宿主机配置文件路径。",
+            "response.hook_id": "被摘除 Hook 的标识，与路径参数一致。",
+            "response.removed": "是否已成功摘除目标 Hook。",
+            "response.purged_count": "随本次卸载清除的未送达缓冲条数。",
           },
         },
         "traces.list": {
           summary:
-            "按来源活跃时间倒序与页码翻页发现外部会话摘要，默认包含子会话，不设公开 cursor。",
+            "按来源活跃时间倒序与页码翻页发现外部会话摘要，可按 workspace 过滤，不设公开 cursor。",
           fields: {
-            "request.from": "起始更新时间筛选（UTC ISO 8601）。",
-            "request.to": "截止更新时间筛选（UTC ISO 8601）。",
             "request.page": "页码，从 1 开始。",
             "request.page_size": "每页条目数（1..200，默认 50）。",
-            "request.include_subagents": "是否包含子会话，默认 true。",
-            "response.items":
+            "request.workspace": "按工作区路径过滤会话。",
+            "response.sessions":
               "按 (source_updated_at DESC, source_id ASC, session_id ASC) 排序的摘要列表。",
+            "response.sessions[].session_id": "来源原生 opaque 会话 ID。",
+            "response.sessions[].source_id": "Adapter 跨重启稳定标识。",
+            "response.sessions[].harness_type": "来源 Harness 枚举。",
+            "response.sessions[].status":
+              "会话运行态：running、idle、completed、interrupted 或 unknown。",
+            "response.sessions[].started_at": "来源侧记录的会话开始时间（UTC ISO 8601）。",
+            "response.sessions[].source_updated_at": "来源侧最后更新时间（UTC ISO 8601）。",
+            "response.sessions[].workspace": "会话工作区路径，仅在来源上报时出现。",
+            "response.sessions[].parent_session_id": "父会话 ID；无分叉或子会话时为 null 或省略。",
+            "response.page": "当前页码。",
+            "response.page_size": "当前页条目数。",
+            "response.has_more": "是否还有下一页。",
           },
         },
         "traces.pull": {
@@ -420,14 +437,17 @@ export const zh = {
           fields: {
             "request.mode":
               "推送模式：严格前缀追加用 delta，turn 变化、压缩或可见性升降级必发 snapshot。",
-            "request.base_revision":
-              "delta 模式下必填，须等于接收端当前 stored_revision，否则 409 revision_gap。",
+            "request.source_id": "来源 Adapter 的稳定 source_id，须与凭证绑定来源一致。",
             "request.strict": "为 true 时收到旧版返回 409 snapshot_stale 而非 stale_ignored。",
-            "request.snapshot": "完整 SessionSnapshot 或 delta 模式下的 SnapshotHeader。",
-            "request.delivery": "可选的 Adapter 缓冲队列状态汇报。",
+            "request.snapshot": "snapshot 模式下的完整 SessionSnapshot。",
+            "request.base_revision": "delta 模式下必填，须等于接收端当前 stored_revision。",
+            "request.header": "delta 模式下的 SnapshotHeader（身份、revision 与可见性）。",
+            "request.append_records": "delta 模式下追加的 AmspRecord 列表。",
+            "request.connection": "可选的连接能力摘要（ConnectionSummary）。",
             "response.accepted": "仲裁结果：stored、duplicate 或 stale_ignored。",
             "response.stored_revision": "接收端当前持久化保存的最高 revision。",
-            "response.content_sha256": "本次确认入库或最新已存的记录内容摘要。",
+            "response.sync":
+              "接收端返回的交付同步态（synced、pending 或 stale 及 stored_revision）。",
           },
         },
         "skills.pull": {
@@ -443,6 +463,7 @@ export const zh = {
           summary:
             "v1 每次限推 1 个包、强制集合级 merge 与 backup_before_write=true；先校验 Proof 与基线再原子替换。",
           fields: {
+            "request.agent_id": "可选目标 Agent 标识。",
             "request.mode": '固定为 "merge"：只增改本次提交的 Skill，不动宿主机其他目录。',
             "request.skills": "长度固定为 1 的 SkillBundle 数组，单目录内部整包原子替换。",
             "request.base_hashes":
@@ -452,10 +473,21 @@ export const zh = {
             "request.verification": "平台签发的 VerificationProof，Adapter 执行 8 步确定性校验。",
             "request.rollout_stage": "本次上线观测阶段标签（如 canary）。",
             "request.backup_before_write": "v1 强制为 true，写入前须 staging 备份原目录。",
+            "request.dry_run": "为 true 时仅预演 diff，不写入磁盘或消费 request_id。",
             "response.backup_id": "生成的备份 ID，供 skills.rollback 原子恢复。",
             "response.applied": "本次成功原子写入的 Skill 名称列表。",
+            "response.skipped": "因无需变更或策略跳过而未写入的 Skill 名称列表。",
+            "response.conflicts":
+              "与当前磁盘状态冲突的 Skill 列表（name、base_hash、current_hash）。",
+            "response.diffs": "每个 Skill 的文件级变更明细列表。",
+            "response.diffs[].name": "变更明细对应的 Skill 名称。",
+            "response.diffs[].added": "新增的相对文件路径列表。",
+            "response.diffs[].modified": "修改的相对文件路径列表。",
+            "response.diffs[].removed": "删除的相对文件路径列表。",
+            "response.bundle_hashes": "写入后各 Skill 名称到整包摘要的映射。",
             "response.trust_state":
               "外部来源对新 Skill 的生效态：active、pending_trust 或 rejected。",
+            "response.already_applied": "同 request_id 重放命中既有回执时为 true。",
           },
         },
         "skills.rollback": {
@@ -466,7 +498,10 @@ export const zh = {
             "request.names": "可选指定恢复的 Skill 子集。",
             "request.expected_current_hashes": "当前线上目录预期摘要，防止覆盖他人并发修改。",
             "response.restored": "已原子恢复的 Skill 名称列表。",
-            "response.restored_at": "回滚完成时间戳。",
+            "response.removed": "因备份中不存在而被移除的 Skill 名称列表。",
+            "response.current_hashes": "回滚后各 Skill 名称到当前整包摘要的映射。",
+            "response.trust_state":
+              "回滚后外部来源对 Skill 的生效态：active、pending_trust 或 rejected。",
             "response.already_restored": "当前已等于目标备份时幂等返回 true。",
           },
         },
@@ -476,12 +511,20 @@ export const zh = {
           fields: {
             "request.case_id": "Benchmark 用例标识。",
             "request.prompt": "本次用例输入提示词。",
-            "request.candidate_skills": "本轮注入隔离 Runner 的候选 Skill 名称。",
+            "request.candidate_skills": "本轮注入隔离 Runner 的完整候选 SkillBundle 数组。",
             "request.timeout_s": "单用例超时秒数。",
+            "request.async": "为 true 时立即返回 202 与 job_id，后台执行并可通过 eval.jobs 查询。",
             "response.status": "执行状态：completed、failed 或 timeout。",
             "response.session_id": "生成的隔离会话 ID，平台据此调用 traces.pull。",
             "response.duration_ms": "用例运行耗时（毫秒）。",
             "response.cost_usd": "可选估算费用（美元）。",
+            "response.artifacts": "评测工作区留下的文件清单及摘要。",
+            "response.artifacts[].rel_path": "产物相对路径。",
+            "response.artifacts[].bytes": "产物字节数。",
+            "response.artifacts[].sha256": "产物内容摘要。",
+            "response.candidate_hashes": "已应用的候选 Skill 名称到整包摘要的映射。",
+            "response.job_id": "异步受理（202）时返回的任务标识。",
+            "response.state": "异步受理时的初始状态 queued。",
           },
         },
         SessionSnapshot: {
@@ -491,6 +534,13 @@ export const zh = {
             session_id: "来源原生 opaque 会话 ID。",
             source_id: "Adapter 跨重启稳定标识。",
             harness_type: "来源 Harness 枚举。",
+            harness_version: "外部 Harness 自身版本号（与 Adapter 版本分离）。",
+            workspace: "会话工作区路径，仅在来源上报时出现。",
+            forked_from_id: "分叉来源会话 ID。无分叉时为 null 或省略。",
+            started_at_source: "来源侧记录的会话开始时间（UTC ISO 8601）。",
+            child_sessions: "子会话引用列表。unknown 或 unavailable 时省略本字段并记 Gap。",
+            "child_sessions[].source_id": "子会话所在 Adapter 的 source_id。跨来源时填写。",
+            "child_sessions[].relation": "与父会话的关系，例如 subagent。",
             normalization: "native（Penguin 原生）或 normalized（外部转换，未知省略并记 gap）。",
             status: "会话运行态：running、idle、completed、interrupted 或 unknown（不设 failed）。",
             revision: "Adapter 持久化单调版本号（>= 1）。",
@@ -536,6 +586,15 @@ export const zh = {
             evaluator: "执行 Runner 类型、版本与隔离策略。",
             baseline: "基线 v0 评测侧摘要、指标、runs_per_case（>= 2）与五域覆盖度。",
             candidate: "候选 v1 评测侧摘要、指标、runs_per_case（须与基线对称）与五域覆盖度。",
+            "baseline.bundle_sha256": "基线 Skill 整包摘要；Skill 尚不存在时为 null。",
+            "candidate.bundle_sha256": "候选 Skill 整包摘要。",
+            "baseline.metrics.tokens":
+              "基线评测的 input 与 output token 计数，计入 evaluation_id 指纹。",
+            "candidate.metrics.tokens":
+              "候选评测的 input 与 output token 计数，计入 evaluation_id 指纹。",
+            "baseline.data_coverage.sessions":
+              "基线覆盖的 Benchmark 会话数。自动放行要求各域 available 等于 sessions。",
+            "candidate.data_coverage.sessions": "候选覆盖的 Benchmark 会话数，须与基线对称。",
             delta: "候选相对基线的各维度指标差值。",
             pareto_improved: "所有可比维度不退化且至少一维严格更好时为 true。",
             regressions: "逐题回归列表；自动放行时必须为空数组 []。",
@@ -543,6 +602,10 @@ export const zh = {
             gate_decision: "放行结论：approved（自动）或 override_by_user（人工确认）。",
             override: "人工放行审批记录（审批人、时间、原因与已确认回归），自动放行时为 null。",
             candidate_hashes: "候选 Skill 名称到摘要映射，须与 skills[] 一一对应。",
+            signature: "可选的 L3 Ed25519 签名块；提供了受信公钥时 Adapter 必须验签。",
+            "signature.key_id": "签名所用 L3 公钥的稳定标识。",
+            "signature.value":
+              '对 "rsi-proof-sig-v1\\0" || proof_sha256 的 base64url Ed25519 签名。',
           },
         },
         RsiError: {
@@ -552,7 +615,7 @@ export const zh = {
             "error.code": "闭合 snake_case 错误码。",
             "error.message": "脱敏后的人类可读错误说明。",
             "error.phase":
-              "发生错误的阶段标识（如 hook、pull_traces、push_traces、push、rollback）。",
+              "错误阶段：discovery、pull_traces、push_traces、hook、skills、push、rollback、eval 或 internal。",
             "error.retryable": "是否允许原样或补拉后重试。",
             "error.repair_hint": "给用户或修复 Agent 的确定性恢复指引（不含私有评分规则）。",
             "error.details": "脱敏上下文（如预期与实际 hash），严禁包含 Benchmark 私有细则。",
@@ -584,7 +647,7 @@ export const zh = {
           coverage_and_symmetry: {
             title: "覆盖与对称",
             detail:
-              "自动放行须 excluded_sessions=0、messages/tool_calls 全 available 且 runs_per_case>=2 对称",
+              "自动放行须 excluded_sessions=0、messages/tool_calls 的 available 等于 sessions，且 runs_per_case>=2 对称",
           },
           target_matched: {
             title: "目标匹配",
@@ -659,7 +722,7 @@ export const zh = {
       step1: {
         title: "选择连接拓扑并声明能力",
         subtitle:
-          "默认本地绑定 127.0.0.1:7364，使用 Bearer Token + JSON 通信；跨机部署必须走 TLS 反向代理或 SSH 隧道，禁止裸露公网。",
+          "L3 RSI Server 绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374，使用 Bearer Token + JSON 通信；跨机部署必须走 TLS 反向代理或 SSH 隧道，禁止裸露公网。",
         modesLabel: "连接方向",
         bindLabel: "默认地址",
         securityNote: "按 ingest token（写 trace）与 control token（读数据与写 Skill）分权隔离。",
@@ -677,7 +740,7 @@ export const zh = {
         },
       },
       step2: {
-        title: "验证 /api/rsi/v1 最小契约",
+        title: "验证 /v1 最小契约",
         label: "选择验证方式",
         curl: "HTTP curl",
         typescript: "TypeScript 骨架",

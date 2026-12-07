@@ -57,7 +57,7 @@ export const en: Strings = {
     copyPrompt: "Copy adapter prompt",
     copied: "Copied",
     agentPrompt: (specUrl: string) =>
-      `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /api/rsi/v1 for the target agent harness.\n\nRequirements:\n1. Implement GET /info, POST /traces/list, POST /traces/pull, POST /skills/pull, POST /skills/push (plus optional POST /skills/rollback, POST /hooks, GET /hooks/status, DELETE /hooks/:hook_id, POST /eval/run), and push incremental SessionSnapshot payloads to POST /traces/push.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes), binding 127.0.0.1:7364 by default.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. Restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
+      `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /v1 for the target agent harness.\n\nRequirements:\n1. On the L2 adapter (127.0.0.1:7374) implement GET /v1/info, POST /v1/traces/list, POST /v1/traces/pull, POST /v1/skills/pull, POST /v1/skills/push (plus optional POST /v1/skills/rollback, POST /v1/hooks, GET /v1/hooks/status, DELETE /v1/hooks/:hook_id, POST /v1/eval/run), and push incremental SessionSnapshot payloads to the L3 RSI server POST /v1/traces/push at 127.0.0.1:7373.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes). The L3 server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. Restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
 
     player: {
       label: "Protocol loop replay",
@@ -68,7 +68,7 @@ export const en: Strings = {
       },
       pause: "Pause",
       play: "Play",
-      wireLabel: "Wire (/api/rsi/v1)",
+      wireLabel: "Wire (/v1)",
       stateLabel: "Live state & gate outcome",
       sourceLabel: "Source capability",
       accessLevels: {
@@ -123,7 +123,7 @@ export const en: Strings = {
     architecture: {
       title: "Three-layer architecture and 6-step loop",
       subtitle:
-        "External harnesses run without blocking while a thin adapter translates to /api/rsi/v1. The RSI platform stores snapshots in isolated rsi_* tables, pins frozen benchmarks, iterates v1 offline, and signs a VerificationProof before any writeback.",
+        "External harnesses run without blocking while a thin adapter translates to /v1. The RSI platform stores snapshots in isolated rsi_* tables, pins frozen benchmarks, iterates v1 offline, and signs a VerificationProof before any writeback.",
       perspectiveLabel: "Access-level perspective",
       accessLevels: {
         white_box: "White box (white_box)",
@@ -138,7 +138,7 @@ export const en: Strings = {
         },
         adapter: {
           title: "L2 Thin Adapter Boundary",
-          subtitle: "Exposes /api/rsi/v1 contract",
+          subtitle: "Exposes /v1 contract",
           note: "Persists local buffer, assigns monotonic revision, runs 8-step Proof checks",
         },
         platform: {
@@ -344,7 +344,7 @@ export const en: Strings = {
           summary:
             "Report external harness identity, stable source_id, connection modes, access level, capabilities, and default visibility.",
           fields: {
-            protocol_version: 'Protocol version, fixed to "v1" matching /api/rsi/v1.',
+            protocol_version: 'Protocol version, fixed to "v1" matching /v1.',
             source_id:
               "Restart-stable adapter instance identifier (host + home + profile), never cwd.",
             harness_type: "Closed harness enum: codex, claude_code, opencode, penguin, or custom.",
@@ -363,60 +363,77 @@ export const en: Strings = {
             "Back up existing host config and incrementally install an observation hook by hook_id, with optional dry_run.",
           fields: {
             "request.hook_id":
-              "Optional stable hook identifier for idempotent install and uninstall.",
-            "request.agent_id": "Target agent identifier.",
-            "request.events":
-              "Lifecycle hook events to observe (for example session_start, post_tool_use, stop).",
-            "request.delivery":
-              "Delivery mode: native_log or local_buffer (native_log disabled when source_replay=false).",
+              "Stable hook identifier used for idempotent install and precise uninstall.",
+            "request.event": "Native event to observe: Stop or SessionEnd.",
+            "request.delivery": "Delivery mode; the current implementation supports local_buffer.",
             "request.dry_run":
               "When true, validate and preview config changes without writing files.",
-            "response.status":
+            "response.changed": "Whether this call actually changed the host configuration.",
+            "response.dry_run": "Whether this response is a dry_run preview.",
+            "response.hook.hook_id": "Identifier of the installed hook.",
+            "response.hook.status":
               "RSI protocol hook state: not_installed, pending_trust, active, or broken.",
-            "response.config_backup_paths":
-              "Backup file paths created before modifying host hook configs.",
-            "response.delivery_limits":
-              "Local buffer size and retention bounds (recommended 2 GB / 14 days).",
+            "response.hook.trust_status":
+              "Native trust state reported by the adapter: managed, trusted, untrusted, modified, or unknown.",
+            "response.hook.delivery":
+              "Adapter buffer progress (source_revision, pending_count, buffer_bytes).",
+            "response.changes": "Redacted list of configuration changes.",
           },
         },
         "hooks.status": {
           summary:
             "Return hook protocol state, external native trust state, definition hashes, and local delivery buffer progress.",
           fields: {
-            hook_id: "Hook identifier; omit the query parameter to receive a hooks array.",
-            status:
+            "hooks[].hook_id": "Hook identifier.",
+            "hooks[].status":
               "Protocol runtime state; enters pending_trust whenever native trust is untrusted or modified.",
-            trust_status:
+            "hooks[].trust_status":
               "Native trust state reported by the adapter: managed, trusted, untrusted, modified, or unknown.",
-            current_hash: "SHA-256 hash of the hook definition currently on disk.",
-            trusted_hash: "Last definition hash approved by the user or host policy.",
-            is_managed:
+            "hooks[].current_hash": "SHA-256 hash of the hook definition currently on disk.",
+            "hooks[].trusted_hash": "Last definition hash approved by the user or host policy.",
+            "hooks[].is_managed":
               "Whether host/enterprise management exempts the hook from manual trust prompts.",
-            delivery: "Adapter buffer progress (source_revision, pending_count, buffer_bytes).",
-            action_required:
+            "hooks[].delivery":
+              "Adapter buffer progress (source_revision, pending_count, buffer_bytes).",
+            "hooks[].action_required":
               "Explicit user action hint when intervention is needed (for example trust_hook).",
           },
         },
         "hooks.uninstall": {
           summary:
-            "Remove the specified hook_id and restore backed-up config files while preserving buffered events by default.",
+            "Remove the hook named by the DELETE route parameter and restore backed-up config files, with only purge_buffer in the request body and buffered events preserved by default.",
           fields: {
-            "request.hook_id": "Target hook identifier in the route path.",
             "request.purge_buffer": "Whether to discard unsent buffered events; defaults to false.",
-            "response.uninstalled": "Whether the hook definition was removed.",
-            "response.restored_paths": "Host config paths restored from backup.",
+            "response.hook_id": "Identifier of the removed hook, matching the route parameter.",
+            "response.removed": "Whether the hook definition was removed.",
+            "response.purged_count": "Number of unsent buffered notifications purged.",
           },
         },
         "traces.list": {
           summary:
-            "Discover external session summaries ordered by source_updated_at DESC with page-based pagination and no public cursor.",
+            "Discover external session summaries ordered by source_updated_at DESC with page-based pagination, optional workspace filtering, and no public cursor.",
           fields: {
-            "request.from": "Lower-bound update timestamp filter (UTC ISO 8601).",
-            "request.to": "Upper-bound update timestamp filter (UTC ISO 8601).",
             "request.page": "1-based page number.",
             "request.page_size": "Items per page (1..200, default 50).",
-            "request.include_subagents": "Whether to include child sessions, defaulting to true.",
-            "response.items": "Ordered list of TraceListItem summaries.",
+            "request.workspace": "Filter sessions by workspace path.",
+            "response.sessions": "Ordered list of TraceListItem summaries.",
+            "response.sessions[].session_id":
+              "Opaque session identifier from the external harness.",
+            "response.sessions[].source_id": "Restart-stable adapter identifier.",
+            "response.sessions[].harness_type": "External harness type enum.",
+            "response.sessions[].status":
+              "Session state: running, idle, completed, interrupted, or unknown.",
+            "response.sessions[].started_at":
+              "Session start time recorded by the source (UTC ISO 8601).",
+            "response.sessions[].source_updated_at":
+              "Last update time recorded by the source (UTC ISO 8601).",
+            "response.sessions[].workspace":
+              "Session workspace path, present only when the source reports it.",
+            "response.sessions[].parent_session_id":
+              "Parent session ID; null or omitted when there is no fork or subagent lineage.",
+            "response.page": "Current page number.",
+            "response.page_size": "Item count on the current page.",
+            "response.has_more": "Whether more pages are available.",
           },
         },
         "traces.pull": {
@@ -435,15 +452,20 @@ export const en: Strings = {
           fields: {
             "request.mode":
               "Use delta for strict prefix appends; use snapshot whenever turns change, compact, or visibility shifts.",
-            "request.base_revision":
-              "Required for delta mode; must equal stored_revision or returns 409 revision_gap.",
+            "request.source_id":
+              "Stable source_id of the sending adapter, bound to the credential.",
             "request.strict":
               "When true, older revisions return 409 snapshot_stale instead of stale_ignored.",
-            "request.snapshot": "Full SessionSnapshot or SnapshotHeader when pushing a delta.",
-            "request.delivery": "Optional adapter delivery buffer telemetry.",
+            "request.snapshot": "Full SessionSnapshot in snapshot mode.",
+            "request.base_revision":
+              "Required in delta mode; must equal the receiver's current stored_revision.",
+            "request.header": "SnapshotHeader in delta mode (identity, revision, and visibility).",
+            "request.append_records": "AmspRecord[] appended in delta mode.",
+            "request.connection": "Optional ConnectionSummary of the sending adapter.",
             "response.accepted": "Arbitration outcome: stored, duplicate, or stale_ignored.",
             "response.stored_revision": "Highest revision currently persisted on the receiver.",
-            "response.content_sha256": "Confirmed content hash on the stored revision.",
+            "response.sync":
+              "Receiver-reported delivery sync state (synced, pending, or stale with stored_revision).",
           },
         },
         "skills.pull": {
@@ -461,6 +483,7 @@ export const en: Strings = {
           summary:
             'Restricted to 1 bundle per request, mode="merge", and backup_before_write=true; enforces 8-step Proof and base_hashes lock before atomic rename.',
           fields: {
+            "request.agent_id": "Optional target agent identifier.",
             "request.mode":
               'Fixed to "merge": adds or updates only the submitted skill without pruning other host skills.',
             "request.skills":
@@ -474,11 +497,25 @@ export const en: Strings = {
             "request.rollout_stage": "Rollout observation stage tag (for example canary).",
             "request.backup_before_write":
               "Must be true in v1; backs up the existing directory to staging before rename.",
+            "request.dry_run":
+              "When true, preview the diff without writing or consuming the request_id.",
             "response.backup_id":
               "Backup identifier passed to skills.rollback if recovery is needed.",
             "response.applied": "List of skill names written atomically.",
+            "response.skipped":
+              "Skill names skipped because no write was needed or policy excluded them.",
+            "response.conflicts":
+              "Skills that conflict with current disk state (name, base_hash, current_hash).",
+            "response.diffs": "Per-skill file-level change details.",
+            "response.diffs[].name": "Skill name the diff belongs to.",
+            "response.diffs[].added": "Relative paths added.",
+            "response.diffs[].modified": "Relative paths modified.",
+            "response.diffs[].removed": "Relative paths removed.",
+            "response.bundle_hashes": "Post-write map of skill names to bundle digests.",
             "response.trust_state":
               "Host effective state for the updated skill: active, pending_trust, or rejected.",
+            "response.already_applied":
+              "True when an idempotent request_id replay returns the prior receipt.",
           },
         },
         "skills.rollback": {
@@ -490,7 +527,11 @@ export const en: Strings = {
             "request.expected_current_hashes":
               "Expected current directory hashes on disk before restoring.",
             "response.restored": "Skill names restored atomically.",
-            "response.restored_at": "UTC ISO 8601 timestamp of rollback completion.",
+            "response.removed": "Skill names removed because the backup does not contain them.",
+            "response.current_hashes":
+              "Post-rollback map of skill names to current bundle digests.",
+            "response.trust_state":
+              "Host effective state after rollback: active, pending_trust, or rejected.",
             "response.already_restored":
               "Idempotently returns true when disk contents already match the backup.",
           },
@@ -501,12 +542,22 @@ export const en: Strings = {
           fields: {
             "request.case_id": "Benchmark case identifier.",
             "request.prompt": "Prompt input for the case.",
-            "request.candidate_skills": "Candidate skill names mounted for this isolated run.",
+            "request.candidate_skills":
+              "Candidate SkillBundle objects mounted for this isolated run.",
             "request.timeout_s": "Per-case timeout in seconds.",
+            "request.async":
+              "When true, return 202 with a job_id immediately and poll eval.jobs for the result.",
             "response.status": "Execution outcome: completed, failed, or timeout.",
             "response.session_id": "Generated session ID fetched later via traces.pull.",
             "response.duration_ms": "Elapsed case duration in milliseconds.",
             "response.cost_usd": "Optional estimated execution cost in USD.",
+            "response.artifacts": "Files left in the evaluation workspace with their digests.",
+            "response.artifacts[].rel_path": "Artifact relative path.",
+            "response.artifacts[].bytes": "Artifact size in bytes.",
+            "response.artifacts[].sha256": "Artifact content digest.",
+            "response.candidate_hashes": "Applied candidate skill names mapped to bundle digests.",
+            "response.job_id": "Job identifier returned by an asynchronous 202 response.",
+            "response.state": "Initial state queued for an asynchronous job.",
           },
         },
         SessionSnapshot: {
@@ -516,6 +567,15 @@ export const en: Strings = {
             session_id: "Opaque session identifier from the external harness.",
             source_id: "Restart-stable adapter identifier.",
             harness_type: "External harness type enum.",
+            harness_version: "Harness version, separate from the adapter version.",
+            workspace: "Session workspace path, present only when the source reports it.",
+            forked_from_id:
+              "Session this one was forked from. Null or omitted when there is no fork.",
+            started_at_source: "Session start time recorded by the source (UTC ISO 8601).",
+            child_sessions:
+              "Child session references. Omit the field and record a Gap when the domain is unknown or unavailable.",
+            "child_sessions[].source_id": "source_id of the adapter that owns the child session.",
+            "child_sessions[].relation": "Relation to the parent session, for example subagent.",
             normalization:
               "native for Penguin sessions or normalized for external harnesses (omit unknown fields with a gap).",
             status:
@@ -571,6 +631,17 @@ export const en: Strings = {
               "Baseline v0 evaluation fingerprint, metrics, symmetric runs_per_case (>= 2), and coverage.",
             candidate:
               "Candidate v1 evaluation fingerprint, metrics, symmetric runs_per_case, and coverage.",
+            "baseline.bundle_sha256":
+              "Baseline skill bundle digest; null when the skill does not exist yet.",
+            "candidate.bundle_sha256": "Candidate skill bundle digest.",
+            "baseline.metrics.tokens":
+              "Baseline input and output token counts. They are part of the evaluation_id fingerprint.",
+            "candidate.metrics.tokens":
+              "Candidate input and output token counts. They are part of the evaluation_id fingerprint.",
+            "baseline.data_coverage.sessions":
+              "Benchmark sessions the baseline covered. Auto-approval requires each domain's available count to equal sessions.",
+            "candidate.data_coverage.sessions":
+              "Benchmark sessions the candidate covered. The count must match the baseline.",
             delta: "Metric differences between candidate and baseline.",
             pareto_improved:
               "True only when no comparable metric regresses and at least one strictly improves.",
@@ -580,6 +651,11 @@ export const en: Strings = {
             override:
               "Manual approval metadata when overridden, or null when approved automatically.",
             candidate_hashes: "Map of skill name to bundle hash matching the skills[] request.",
+            signature:
+              "Optional L3 Ed25519 signature block; adapters must verify it when trusted keys are configured.",
+            "signature.key_id": "Stable identifier of the L3 public key used to sign.",
+            "signature.value":
+              'Base64url Ed25519 signature over "rsi-proof-sig-v1\\0" || proof_sha256.',
           },
         },
         RsiError: {
@@ -588,7 +664,8 @@ export const en: Strings = {
           fields: {
             "error.code": "Closed snake_case error code.",
             "error.message": "Redacted human-readable error message.",
-            "error.phase": "Protocol phase where the error occurred.",
+            "error.phase":
+              "Error phase: discovery, pull_traces, push_traces, hook, skills, push, rollback, eval, or internal.",
             "error.retryable": "Whether retrying or backfilling can succeed.",
             "error.repair_hint":
               "Deterministic recovery hint without leaking private benchmark rubrics.",
@@ -621,7 +698,7 @@ export const en: Strings = {
           coverage_and_symmetry: {
             title: "Coverage & symmetry",
             detail:
-              "Require excluded_sessions == 0, full messages/tool_calls, and symmetric runs_per_case >= 2",
+              "Require excluded_sessions == 0, messages and tool_calls available counts equal to sessions, and symmetric runs_per_case >= 2",
           },
           target_matched: {
             title: "Target matched",
@@ -703,7 +780,7 @@ export const en: Strings = {
       step1: {
         title: "Choose deployment topology and declare capabilities",
         subtitle:
-          "Bind 127.0.0.1:7364 by default with Bearer Token + JSON. Cross-host links must use a TLS reverse proxy or SSH tunnel.",
+          "The L3 RSI server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374, using Bearer Token + JSON. Cross-host links must use a TLS reverse proxy or SSH tunnel.",
         modesLabel: "Connection modes",
         bindLabel: "Default bind",
         securityNote:
@@ -722,7 +799,7 @@ export const en: Strings = {
         },
       },
       step2: {
-        title: "Verify the minimal /api/rsi/v1 contract",
+        title: "Verify the minimal /v1 contract",
         label: "Choose example",
         curl: "HTTP curl",
         typescript: "TypeScript skeleton",
