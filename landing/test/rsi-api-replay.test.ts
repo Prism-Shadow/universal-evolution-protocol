@@ -88,7 +88,7 @@ describe("foldRsiScenario", () => {
     expect(s5.receipt).toMatchObject({
       skillName: "review-helper",
       v0Hash: "dc13b8f4",
-      v1Hash: "9bc35cd5",
+      v1Hash: "47699a76",
       backupId: "bk_20261127_01",
       trustState: "active",
       stagingAtomicApplied: true,
@@ -178,7 +178,7 @@ describe("rsiStepDelays and rsiStepLine", () => {
     expect(lines[0]).toMatchObject({
       family: "error",
       methodLabel: "POST",
-      route: "/skills/push",
+      route: "/v1/skills/push",
       statusLabel: "409",
       isError: true,
       summary: "skill_conflict_detected",
@@ -186,7 +186,7 @@ describe("rsiStepDelays and rsiStepLine", () => {
     expect(lines[3]).toMatchObject({
       family: "skills",
       methodLabel: "POST",
-      route: "/skills/rollback",
+      route: "/v1/skills/rollback",
       statusLabel: "200",
       isError: false,
     });

@@ -1,5 +1,5 @@
 /**
- * Core protocol types for RSI API v1 (`/api/rsi/v1`): capability discovery, Hook lifecycle,
+ * Core protocol types for RSI API v1 (`/v1`): capability discovery, Hook lifecycle,
  * versioned `SessionSnapshot` sync with 5-domain/4-state visibility and explicit gaps,
  * atomic `SkillBundle` transfer, 8-step `VerificationProof`, and closed `RsiError` envelopes.
  *
@@ -55,18 +55,7 @@ export type NormalizationKind = "native" | "normalized" | "unknown";
 
 export type SessionStatus = "running" | "idle" | "completed" | "interrupted" | "unknown";
 
-export type HookEventName =
-  | "session_start"
-  | "user_prompt"
-  | "pre_tool_use"
-  | "post_tool_use"
-  | "stop"
-  | "interrupt"
-  | "pre_compact"
-  | "post_compact"
-  | "session_end"
-  | "subagent_start"
-  | "subagent_end";
+export type HookEventName = "Stop" | "SessionEnd";
 
 export type HookDeliveryMode = "native_log" | "local_buffer";
 
@@ -111,7 +100,15 @@ export type RecoveryActionId =
   | "manual_merge";
 
 export type RsiErrorPhase =
-  "common" | "hook" | "pull_traces" | "push_traces" | "push" | "skills" | "rollback";
+  | "discovery"
+  | "pull_traces"
+  | "push_traces"
+  | "hook"
+  | "skills"
+  | "push"
+  | "rollback"
+  | "eval"
+  | "internal";
 
 export type RsiErrorCode =
   | "invalid_request"
@@ -145,7 +142,14 @@ export type RsiErrorCode =
   | "rollback_failed";
 
 export type GapReason =
-  "unsupported" | "policy" | "denied" | "not_captured" | "truncated" | "heuristic_only" | "unknown";
+  | "unsupported"
+  | "policy"
+  | "denied"
+  | "not_captured"
+  | "truncated"
+  | "heuristic_only"
+  | "unreported"
+  | "source_error";
 
 export interface GapDetail {
   returned?: number;
@@ -191,6 +195,8 @@ export interface SkillEvidenceEntry {
 
 export interface ChildRef {
   session_id: string;
+  source_id?: string;
+  relation: string;
   readable: boolean;
   reason?: string;
 }
@@ -259,10 +265,14 @@ export interface SessionSnapshot {
   session_id: string;
   source_id: string;
   harness_type: HarnessType;
+  harness_version?: string;
   normalization?: NormalizationKind;
+  workspace?: string;
   parent_session_id?: string | null;
+  forked_from_id?: string | null;
   child_sessions?: readonly ChildRef[];
   started_at: string;
+  started_at_source: string;
   updated_at: string;
   ended_at?: string;
   status: SessionStatus;
@@ -316,6 +326,8 @@ export interface ProofEvaluator {
 }
 
 export interface ProofDataCoverage {
+  /** Benchmark sessions the evaluation covered. Full coverage requires `available === sessions`. */
+  sessions: number;
   excluded_sessions: number;
   domains: Record<DomainName, Record<VisibilityState, number>>;
 }
@@ -324,6 +336,8 @@ export interface ProofMetrics {
   score: number;
   cost_usd?: number | null;
   duration_ms?: number | null;
+  /** Part of the `evaluation_id` fingerprint. */
+  tokens: { input: number; output: number };
 }
 
 export interface ProofSide {
@@ -331,7 +345,8 @@ export interface ProofSide {
   time: string;
   agent_state_version: string;
   benchmark_content_sha256: string;
-  bundle_sha256: string;
+  /** `null` when the evaluated agent state has no such Skill yet (a new Skill's baseline). */
+  bundle_sha256: string | null;
   metrics: ProofMetrics;
   runs_per_case: number;
   data_coverage: ProofDataCoverage;
@@ -349,6 +364,13 @@ export interface ProofOverride {
   approved_at: string;
   reason: string;
   acknowledged_regressions: readonly string[];
+}
+
+export interface ProofSignature {
+  alg: "ed25519";
+  key_id: string;
+  /** Base64url (unpadded) 64-byte raw Ed25519 signature over `"rsi-proof-sig-v1\0" || proof_sha256`. */
+  value: string;
 }
 
 export interface VerificationProof {
@@ -375,6 +397,7 @@ export interface VerificationProof {
   gate_decision: GateDecision;
   override: ProofOverride | null;
   candidate_hashes: Record<string, string>;
+  signature?: ProofSignature;
 }
 
 export interface RsiErrorEnvelope {
