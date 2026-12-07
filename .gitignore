@@ -155,3 +155,9 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Generated PenguinHarness plugin tables & local workbench host dirs
+plugins/*/ifaces.json
+plugins/*/.build/
+plugins/*/.harness/
+

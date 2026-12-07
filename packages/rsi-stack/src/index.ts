@@ -1,0 +1,24 @@
+export {
+  collectOfficialBenchmarkFiles,
+  importBenchmarkDir,
+  type BenchmarkImportEffects,
+  type BenchmarkImportOptions,
+  type BenchmarkImportResult,
+} from "./benchmark-import.js";
+export { registerRsiStackCommands, type RsiStackIo } from "./cli.js";
+export {
+  realEffects,
+  resolveRsiBinary,
+  rsiDown,
+  rsiStatus,
+  rsiUp,
+  writeOwnerOnlyAtomic,
+  type DriverPreference,
+  type LocalRsiHandoff,
+  type ResolvedDriver,
+  type RsiDownResult,
+  type RsiStackEffects,
+  type RsiStatusResult,
+  type RsiUpOptions,
+  type RsiUpResult,
+} from "./stack.js";

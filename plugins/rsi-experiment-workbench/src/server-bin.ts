@@ -1,0 +1,1 @@
+import "@prismshadow/rsi-server/bin";

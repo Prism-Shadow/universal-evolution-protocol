@@ -1,0 +1,205 @@
+# RSI stack CLI reference
+
+English reference for bringing up the local L3 `rsi-server` + L2 `rsi-adapter` pair, checking status, tearing down, and importing public benchmarks. A short 中文速查 section is at the end.
+
+Two entry points share the same flags and behavior:
+
+| Context | Command prefix | Package |
+| --- | --- | --- |
+| **PenguinHarness** (App Center plugin installed) | `penguin rsi …` | `@penguinharness/rsi-experiment-workbench` |
+| **Standalone UEP** (no Penguin server required) | `uep-rsi …` | `@prismshadow/rsi-stack` |
+
+Install the PenguinHarness plugin from the App Center or link `plugins/rsi-experiment-workbench` during development. For standalone use, build the monorepo and invoke the binary:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+npx uep-rsi --help
+```
+
+Default loopback URLs: L3 `http://127.0.0.1:7373`, L2 `http://127.0.0.1:7374`. Data dirs default to `~/.penguin/rsi-server` and `~/.penguin/rsi-adapter/<source_id>`.
+
+---
+
+## Commands
+
+### `up`
+
+Start or attach to the local RSI stack (idempotent). Brings up L3, registers the L2 source, mints scoped tokens, writes the workbench **handoff** JSON, and starts L2 when needed.
+
+```bash
+penguin rsi up
+uep-rsi up
+```
+
+Human output includes L3/L2 URLs, `source_id`, `project_id`, resolved `driver`, `handoff_file`, optional Codex hook status, and optional `active_skills` count from the console API.
+
+Exit codes: `0` success, `1` stack did not come up, `2` invalid flags.
+
+### `status`
+
+Report whether L3/L2 answer `/healthz`, whether the handoff file is present and valid, and optional session/skill counts.
+
+```bash
+penguin rsi status
+uep-rsi status
+```
+
+### `down`
+
+Stop local L2 and L3 processes tracked via lock files under the configured data directories.
+
+```bash
+penguin rsi down
+uep-rsi down
+```
+
+Exit codes: `0` stopped cleanly, `1` stop incomplete, `2` invalid flags.
+
+### `benchmark import <dir>`
+
+Import an **official** benchmark directory (for example `benchmarks/public/demo-codex-skill`) into the L3 console store. Requires a running L3 and a **console** token (from the handoff file or flags).
+
+```bash
+penguin rsi benchmark import benchmarks/public/demo-codex-skill
+uep-rsi benchmark import benchmarks/public/demo-codex-skill
+```
+
+Benchmark-specific flags:
+
+| Flag | Description |
+| --- | --- |
+| `--l3-url <url>` | L3 base URL (default from handoff or `http://127.0.0.1:7373`) |
+| `--console-token <token>` | Console API bearer token |
+| `--handoff-file <path>` | Read `l3_url` and `console_token` from workbench handoff JSON |
+
+---
+
+## Shared flags (`up`, `status`, `down`)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--driver <kind>` | `auto` | L2 harness driver: `auto`, `codex`, or `penguin` |
+| `--project <id>` | `default_project` | RSI project id registered on L3 |
+| `--agent <id>` | _(unset)_ | Bound agent id (optional opaque label) |
+| `--source-id <id>` | `<driver>-local` | Stable L2 source id |
+| `--l3-port <port>` | `7373` | L3 listen port |
+| `--l2-port <port>` | `7374` | L2 listen port |
+| `--l3-data-dir <dir>` | `~/.penguin/rsi-server` or `RSI_SERVER_HOME` | L3 data directory (`rsi.db`, `blobs/`, `admin-token`) |
+| `--l2-state-dir <dir>` | `~/.penguin/rsi-adapter/<source_id>` | L2 state directory (`state.db`, credentials) |
+| `--codex-home <dir>` | _(driver default)_ | Codex CLI home when driver is `codex` |
+| `--handoff-file <path>` | `<l3-data-dir>/workbench-handoff.json` or `PENGUIN_RSI_HANDOFF_FILE` | Workbench handoff JSON path |
+| `--json` | off | Print machine-readable JSON on stdout |
+
+### `up` only
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--install-hooks` | on when driver is `codex` | Install Codex Stop hooks after L2 starts |
+| `--no-install-hooks` | — | Skip Codex hook installation |
+
+---
+
+## Driver selection (`--driver`)
+
+| Value | Behavior |
+| --- | --- |
+| `penguin` | L2 uses the Penguin disk reader (`web.db` + JSONL + Skill dirs under `~/.penguin/data` or `PENGUIN_HOME`). |
+| `codex` | L2 uses the Codex CLI driver (`codex` on `PATH`, `~/.codex` or `--codex-home`). |
+| `auto` | Probes `codex --version` (3s timeout). If the probe succeeds, selects `codex`; otherwise selects `penguin`. |
+
+With `auto`, a machine without Codex CLI still gets a full Penguin-backed stack. Force `penguin` on mixed environments when you do not want Codex hooks or the Codex adapter profile.
+
+When the resolved driver is `codex`, `up` defaults to installing observation hooks unless you pass `--no-install-hooks`.
+
+---
+
+## Secret files and ACLs
+
+Token and handoff files are written **owner-only**:
+
+- **POSIX**: mode `0600`; group/other bits must be clear.
+- **Windows**: `icacls` strips inheritance and grants full control only to the current user (removes `Everyone`, Users, Authenticated Users, and broad admin SIDs).
+
+Applies to L3 `admin-token`, encrypted credential material under the L3 data dir, L2 ingest/control token files, workbench handoff JSON, and plugin-side `l3-config.json` when saved from the experiment workbench. The stack fails closed if an existing secret file is world- or group-readable.
+
+Override L3 admin token for automation with `RSI_ADMIN_TOKEN` (still prefer owner-only files for interactive use).
+
+---
+
+## Workbench handoff
+
+After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. The RSI Experiment Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
+
+In PenguinHarness you can also open the workbench and choose **Start local RSI** (same orchestration as `penguin rsi up`).
+
+---
+
+## Examples
+
+**PenguinHarness, Codex driver, default ports**
+
+```bash
+penguin rsi up --driver codex --project my_project --agent my_agent
+```
+
+**Standalone, auto driver, JSON for scripts**
+
+```bash
+pnpm build
+npx uep-rsi up --json
+```
+
+**Import the public demo benchmark after `up`**
+
+```bash
+uep-rsi benchmark import benchmarks/public/demo-codex-skill
+# or explicitly:
+uep-rsi benchmark import benchmarks/public/demo-codex-skill \
+  --handoff-file ~/.penguin/rsi-server/workbench-handoff.json
+```
+
+**Custom data dirs (CI or multiple profiles)**
+
+```bash
+uep-rsi up \
+  --l3-data-dir /tmp/rsi-l3 \
+  --l2-state-dir /tmp/rsi-l2/codex-local \
+  --source-id ci-codex
+```
+
+Validate benchmark packages in git without a running server:
+
+```bash
+pnpm bench:check
+```
+
+---
+
+## Environment variables (common)
+
+| Variable | Used for |
+| --- | --- |
+| `RSI_SERVER_HOME` | Default L3 data directory |
+| `RSI_ADMIN_TOKEN` | L3 admin bearer (else read `admin-token` file) |
+| `PENGUIN_HOME` | Penguin data root for the `penguin` driver |
+| `PENGUIN_RSI_HANDOFF_FILE` | Override handoff JSON path |
+| `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN` | Workbench manual L3 connection |
+| `PENGUIN_RSI_SERVER_BIN` / `PENGUIN_RSI_ADAPTER_BIN` | Override `penguin-rsi-server` / `penguin-rsi-adapter` binaries |
+
+---
+
+## 中文速查
+
+| 操作 | PenguinHarness | 独立 UEP |
+| --- | --- | --- |
+| 启动栈 | `penguin rsi up` | `uep-rsi up`（需先 `pnpm build`） |
+| 状态 | `penguin rsi status` | `uep-rsi status` |
+| 停止 | `penguin rsi down` | `uep-rsi down` |
+| 导入基准 | `penguin rsi benchmark import <目录>` | `uep-rsi benchmark import <目录>` |
+
+- **`--driver auto`**：执行 `codex --version`，成功用 `codex`，否则回退 **`penguin`**。
+- **默认端口**：L3 `7373`，L2 `7374`；数据目录 `~/.penguin/rsi-server` 与 `~/.penguin/rsi-adapter/<source_id>`。
+- **密钥文件**：POSIX `0600`；Windows 用 `icacls` 仅当前用户可读写。
+- **公开示例基准**：`benchmarks/public/demo-codex-skill`；仓库内校验 `pnpm bench:check`。
+- 完整说明见上文；协议与拓扑见 [独立进程设计](rsi-api-standalone-design.md)。

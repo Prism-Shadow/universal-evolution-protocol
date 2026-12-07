@@ -1,0 +1,30 @@
+{
+  "name": "universal-evolution-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Universal Evolution Protocol (RSI API v1): protocol core, standalone L3/L2 runtime, CLI orchestrator, PenguinHarness plugin, and public benchmarks.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Prism-Shadow/universal-evolution-protocol.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "pack:check": "node scripts/pack-check.mjs",
+    "bench:check": "node scripts/check-benchmarks.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsup": "^8.3.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

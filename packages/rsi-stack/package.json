@@ -1,0 +1,50 @@
+{
+  "name": "@prismshadow/rsi-stack",
+  "version": "0.2.20",
+  "type": "module",
+  "description": "Local RSI stack orchestration (L3 rsi-server + L2 rsi-adapter), workbench handoff, benchmark directory import, and uep-rsi CLI.",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Prism-Shadow/universal-evolution-protocol.git",
+    "directory": "packages/rsi-stack"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "uep-rsi": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./bin": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@prismshadow/rsi-adapter": "workspace:^",
+    "@prismshadow/rsi-server": "workspace:^",
+    "commander": "^13.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsup": "^8.3.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

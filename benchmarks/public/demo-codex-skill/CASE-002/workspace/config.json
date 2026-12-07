@@ -1,0 +1,4 @@
+{
+  "adapter_id": "demo-adapter",
+  "poll_interval_ms": "500"
+}

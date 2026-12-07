@@ -2,12 +2,13 @@
 
 [中文版](README.zh.md)
 
-**RSI API** (*Recursive Self-Improvement API*, `/api/rsi/v1`) is a cross-harness protocol for verifiable self-improvement of coding agents. It connects external agent harnesses (Codex CLI, Claude Code, OpenCode, and custom HTTP adapters) to an offline optimization and evaluation platform so Skills are only written back after objective benchmark proof clears a deterministic gate.
+**RSI API** (*Recursive Self-Improvement API*, wire prefix `/v1` on standalone L2/L3 processes; legacy showcase text may still say `/api/rsi/v1`) is a cross-harness protocol for verifiable self-improvement of coding agents. It connects external agent harnesses (Codex CLI, Claude Code, OpenCode, and custom HTTP adapters) to an offline optimization and evaluation platform so Skills are only written back after objective benchmark proof clears a deterministic gate.
 
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
 - **Interactive Protocol Showcase**: [https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/) *(source in [`landing/`](landing/))*
 - **Related Ecosystem**: [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
 - **Implementation example**: [standalone Codex CLI Adapter](examples/codex-cli-adapter/) with a runnable contract check and PRFC alignment notes.
+- **CLI reference**: [`docs/rsi/cli.md`](docs/rsi/cli.md)
 
 ---
 
@@ -16,8 +17,8 @@
 Letting an AI agent edit its own `SKILL.md` is easy; proving the edit actually improved performance without regressing other workflows is hard. RSI API formalizes a three-layer, six-step closed loop:
 
 1. **L1 External Harness** — runs normally with non-blocking observation hooks (`stdout` empty, `exit 0`).
-2. **L2 Thin Adapter** — exposes `/api/rsi/v1` alongside the harness, normalizes native logs/RPC streams into versioned `SessionSnapshot` payloads, persists a local outbound buffer, assigns monotonic `revision` numbers, and enforces an 8-step deterministic `VerificationProof` check before writing Skills.
-3. **L3 RSI Platform** — stores snapshots in physically isolated `rsi_*` tables, freezes and pins Benchmarks, iterates candidate Skill bundle `v1` against baseline `v0` in isolation, and issues cryptographic `VerificationProof` records.
+2. **L2 Thin Adapter** — exposes `/v1` alongside the harness, normalizes native logs/RPC streams into versioned `SessionSnapshot` payloads, persists a local outbound buffer, assigns monotonic `revision` numbers, and enforces an 8-step deterministic `VerificationProof` check before writing Skills.
+3. **L3 RSI Platform** — stores snapshots in physically isolated SQLite tables, freezes and pins Benchmarks, iterates candidate Skill bundle `v1` against baseline `v0` in isolation, and issues cryptographic `VerificationProof` records.
 
 ### Five Architectural Invariants
 
@@ -31,42 +32,132 @@ Letting an AI agent edit its own `SKILL.md` is easy; proving the edit actually i
 
 ```text
 .
+├── packages/
+│   ├── rsi-protocol/           # @prismshadow/rsi-protocol — shared types, JCS hashing, Proof verification
+│   ├── rsi-eval-cell/          # @prismshadow/rsi-eval-cell — Docker codex exec isolation helpers
+│   ├── rsi-server/             # @prismshadow/rsi-server — L3 platform (default :7373)
+│   ├── rsi-adapter/            # @prismshadow/rsi-adapter — L2 multi-driver adapter (default :7374)
+│   └── rsi-stack/              # @prismshadow/rsi-stack — local orchestration + uep-rsi CLI
+├── plugins/
+│   └── rsi-experiment-workbench/ # @penguinharness/rsi-experiment-workbench — Penguin plugin + penguin rsi
+├── benchmarks/
+│   ├── public/                 # Official open benchmarks (e.g. demo-codex-skill)
+│   └── catalog.json
+├── docker/
+│   └── rsi-codex-cell/         # Pinned Codex eval image for eval.run
 ├── docs/
-│   ├── PRFC-0028-rsi-api.md        # RSI API v1 specification (English)
-│   └── PRFC-0028-rsi-api.zh.md     # RSI API v1 specification (Chinese)
-├── landing/                        # Standalone interactive protocol showcase (React 19 + Vite + Tailwind CSS 4)
-│   ├── public/og-rsi-api.png       # Open Graph share card (1200x630)
-│   ├── src/                        # Protocol types, replay engine, architecture diagram, contract browser
-│   └── test/                       # Vitest suites for demo fixtures and replay state machine
+│   ├── PRFC-0028-rsi-api*.md
+│   └── rsi/                    # Architecture + CLI docs
+├── examples/
+│   └── codex-cli-adapter/      # Zero-dependency M2 reference adapter
+├── landing/                    # Interactive protocol showcase (GitHub Pages)
 └── .github/workflows/
-    └── deploy-pages.yml            # CI (typecheck, test, build) and GitHub Pages deployment
+    ├── ci.yml                  # Monorepo build / test / bench / pack checks
+    ├── deploy-pages.yml        # Landing CI and Pages deploy
+    ├── examples-ci.yml         # examples/codex-cli-adapter contract test
+    └── release-plugin.yml      # Plugin tarball GitHub Release + manifest
 ```
 
-## Landing Page Development
+## Quick Start
 
-Prerequisites: Node.js `>= 22` (tested on `24`) and `pnpm` `9.x`.
+**Requirements**: Node.js `>= 24` (tested on 24), [pnpm](https://pnpm.io) `9.15.0`.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+### 1. PenguinHarness (recommended for the experiment workbench)
+
+Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing). Then either:
+
+- Run `penguin rsi up` (same flags as `uep-rsi`; see [`docs/rsi/cli.md`](docs/rsi/cli.md)), or
+- Open the RSI Experiment Workbench and click **Start local RSI**.
+
+The plugin bundles L3/L2 orchestration, HTTP stack controls, Settings status, and scoped console tokens for the four-stage experiment UI.
+
+### 2. Standalone (no Penguin server)
+
+```bash
+pnpm build
+npx uep-rsi up
+npx uep-rsi status
+```
+
+Use `uep-rsi benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin disk reader when Codex is absent.
+
+## Workspace packages
+
+| Package | npm name | Role |
+| --- | --- | --- |
+| `packages/rsi-protocol` | `@prismshadow/rsi-protocol` | Protocol types, RFC 8785 JCS, domain-separated hashes, 8-step Proof verifier |
+| `packages/rsi-eval-cell` | `@prismshadow/rsi-eval-cell` | Shared Docker `codex exec` eval cell helpers |
+| `packages/rsi-server` | `@prismshadow/rsi-server` | L3 `rsi-server` (`penguin-rsi-server`), `/v1/traces/push`, `/admin/v1/*`, `/console/v1/*` |
+| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 adapter (`penguin-rsi-adapter`), Penguin + Codex drivers, Skill writeback engine |
+| `packages/rsi-stack` | `@prismshadow/rsi-stack` | `uep-rsi` CLI: `up` / `status` / `down` / `benchmark import` |
+| `plugins/rsi-experiment-workbench` | `@penguinharness/rsi-experiment-workbench` | PenguinHarness plugin: `penguin rsi`, workbench UI, agent skill |
+
+## Public benchmarks
+
+Official packages live under `benchmarks/public/<benchmark_id>/`. This repository ships open rubrics only; private holdout sets stay on disk outside git.
+
+```bash
+pnpm bench:check    # validate manifests, CASE trees, catalog.json hashes
+```
+
+Import after starting the stack:
+
+```bash
+uep-rsi benchmark import benchmarks/public/demo-codex-skill
+```
+
+See [`benchmarks/README.md`](benchmarks/README.md) for layout, `catalog.json`, and CI rules.
+
+## Docker eval cell
+
+Isolated Codex evaluations use the image defined in [`docker/rsi-codex-cell/`](docker/rsi-codex-cell/). Build from the repo root:
+
+```bash
+sh docker/rsi-codex-cell/build.sh
+```
+
+The adapter advertises `eval.run` only when Docker and this image are available (`RSI_EVAL_IMAGE` / `--eval-image`).
+
+## Development commands
+
+From the repository root:
+
+```bash
+pnpm build
+pnpm typecheck
+pnpm test
+pnpm pack:check
+pnpm bench:check
+```
+
+## Landing page development
+
+Prerequisites match the monorepo (Node 24, pnpm 9.x).
 
 ```bash
 cd landing
 pnpm install
-pnpm dev        # Start local dev server on http://localhost:7366
-```
-
-Run checks and production build:
-
-```bash
-cd landing
+pnpm dev        # http://localhost:7366
 pnpm typecheck
 pnpm test
 pnpm build
 ```
 
+GitHub Pages deploy runs via [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml).
+
 ## Roadmap
 
-- **M0 — Specification & Showcase (current)**: Freeze PRFC-0028 v1 wire contract, canonical JCS SHA-256 formulas, and interactive protocol showcase.
-- **M1 — Core Protocol SDK & Conformance Suite**: TypeScript schema, canonical JCS hashing, 8-step `VerificationProof` verifier, golden test vectors, and receiver merge/pin engine.
-- **M2 — Reference Adapters**: Thin `/api/rsi/v1` adapter SDK and first-round Codex CLI (`0.172.0`) end-to-end validation.
-- **M3 — Workbench & Multi-Harness Expansion**: Claude Code, OpenCode, and custom HTTP adapters plus workbench integration.
+- **M0 — Specification and showcase (shipped)**: PRFC-0028 v1, JCS hash vectors, and the interactive landing page.
+- **M1 — Standalone L3/L2 runtime (shipped)**: `@prismshadow/rsi-protocol`, `rsi-server`, `rsi-adapter` with the Penguin driver, conformance tests, and merge/pin engine.
+- **M2 — Codex driver and eval cell (shipped)**: Codex L2 driver, Docker eval cell, hooks, and queue paths; see [`examples/codex-cli-adapter/`](examples/codex-cli-adapter/) for the historical standalone reference.
+- **M3 — Experiment workbench plugin (current)**: `@penguinharness/rsi-experiment-workbench`, scoped console tokens, four-stage experiments, and `penguin rsi` / `uep-rsi` orchestration; additional harnesses (Claude Code, OpenCode) follow the same L2 driver pattern.
+
+Architecture notes: [`docs/rsi/rsi-api-standalone-design.md`](docs/rsi/rsi-api-standalone-design.md).
 
 ## License
 

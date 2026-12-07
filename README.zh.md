@@ -2,12 +2,13 @@
 
 [English](README.md)
 
-**RSI API**（*Recursive Self-Improvement API*，路由前缀 `/api/rsi/v1`）是一套面向编码 Agent 的跨 Harness 可验证自进化协议，用于将外部 Agent Harness（Codex CLI、Claude Code、OpenCode 及自定义 HTTP Adapter）接入离线评测与自进化平台，确保候选 Skill 仅在隔离基准上经客观证明优于基线并通过确定性闸门后，才允许备份并原子写回。
+**RSI API**（*Recursive Self-Improvement API*，独立 L2/L3 进程路由前缀 `/v1`；展示页文案中可能仍出现历史前缀 `/api/rsi/v1`）是一套面向编码 Agent 的跨 Harness 可验证自进化协议，用于将外部 Agent Harness（Codex CLI、Claude Code、OpenCode 及自定义 HTTP Adapter）接入离线评测与自进化平台，确保候选 Skill 仅在隔离基准上经客观证明优于基线并通过确定性闸门后，才允许备份并原子写回。
 
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
 - **交互式协议展示页**：[https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/)（源码位于 [`landing/`](landing/)）
 - **相关生态**：[PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
-- **实现参考**：[独立 Codex CLI Adapter](examples/codex-cli-adapter/)包含可运行的契约检查和与 PRFC 的接口差异。
+- **实现参考**：[独立 Codex CLI Adapter](examples/codex-cli-adapter/)包含可运行的契约检查和与 PRFC 的接口差异说明。
+- **CLI 参考**：[docs/rsi/cli.md](docs/rsi/cli.md)
 
 ---
 
@@ -16,8 +17,8 @@
 让模型直接修改自己的 `SKILL.md` 并不难，难的是**证明改完之后确实更好、且没有在其他场景引入回归**。RSI API 将这一过程固化为「三层架构、六步闭环」：
 
 1. **L1 外部 Harness**：照常运行，观察型 Hook 保持空 `stdout`、`exit 0`，主流程零阻塞。
-2. **L2 薄 Adapter 边界**：部署在来源机器上，暴露 `/api/rsi/v1` 契约，将原生日志或 RPC 流归一化为版本化 `SessionSnapshot`，维护断网本地持久队列、单调分配 `revision`，并在写回 Skill 前执行 8 步确定性 `VerificationProof` 校验。
-3. **L3 RSI 内部平台**：在物理隔离的 `rsi_*` 表空间沉淀快照、冻结并 pin Benchmark、在隔离环境中基于基线 `v0` 离线迭代候选包 `v1`，并签发密码学摘要保护的 `VerificationProof`。
+2. **L2 薄 Adapter 边界**：在来源机上暴露 `/v1` 契约，将原生日志或 RPC 流归一化为版本化 `SessionSnapshot`，维护断网本地持久队列、单调分配 `revision`，并在写回 Skill 前执行 8 步确定性 `VerificationProof` 校验。
+3. **L3 RSI 内部平台**：在物理隔离的 SQLite 表空间沉淀快照、冻结并 pin Benchmark、在隔离环境中基于基线 `v0` 离线迭代候选包 `v1`，并签发密码学摘要保护的 `VerificationProof`。
 
 ### 五条架构不变量
 
@@ -31,42 +32,132 @@
 
 ```text
 .
+├── packages/
+│   ├── rsi-protocol/           # @prismshadow/rsi-protocol — 类型、JCS 哈希、Proof 校验
+│   ├── rsi-eval-cell/          # @prismshadow/rsi-eval-cell — Docker codex exec 隔离评测
+│   ├── rsi-server/             # @prismshadow/rsi-server — L3 平台（默认 :7373）
+│   ├── rsi-adapter/            # @prismshadow/rsi-adapter — L2 多驱动 Adapter（默认 :7374）
+│   └── rsi-stack/              # @prismshadow/rsi-stack — 本地编排 + uep-rsi CLI
+├── plugins/
+│   └── rsi-experiment-workbench/ # @penguinharness/rsi-experiment-workbench — 插件与 penguin rsi
+├── benchmarks/
+│   ├── public/                 # 公开基准（如 demo-codex-skill）
+│   └── catalog.json
+├── docker/
+│   └── rsi-codex-cell/         # eval.run 使用的 Codex 评测镜像
 ├── docs/
-│   ├── PRFC-0028-rsi-api.zh.md     # RSI API v1 协议规范（中文）
-│   └── PRFC-0028-rsi-api.md        # RSI API v1 协议规范（英文）
-├── landing/                        # 独立可运行的交互式协议展示页（React 19 + Vite + Tailwind CSS 4）
-│   ├── public/og-rsi-api.png       # 分享卡片图（1200×630）
-│   ├── src/                        # 协议类型、回放引擎、三层动态架构图、交互式契约浏览器
-│   └── test/                       # 演示数据与状态机回放 Vitest 测试集
+│   ├── PRFC-0028-rsi-api*.md
+│   └── rsi/                    # 架构与 CLI 文档
+├── examples/
+│   └── codex-cli-adapter/      # 零依赖 M2 参考实现
+├── landing/                    # 交互式协议展示页（GitHub Pages）
 └── .github/workflows/
-    └── deploy-pages.yml            # 落地页 CI（typecheck / test / build）与 GitHub Pages 自动部署
+    ├── ci.yml
+    ├── deploy-pages.yml
+    ├── examples-ci.yml
+    └── release-plugin.yml
+```
+
+## 快速开始
+
+**环境**：Node.js `>= 24`（已在 24 验证）、[pnpm](https://pnpm.io) `9.15.0`。
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+### 1. PenguinHarness（实验工作台推荐）
+
+在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。然后：
+
+- 执行 `penguin rsi up`（标志与 `uep-rsi` 相同，见 [docs/rsi/cli.md](docs/rsi/cli.md)），或
+- 打开 RSI Experiment Workbench，点击 **Start local RSI**（启动本地 RSI）。
+
+插件内置 L3/L2 编排、HTTP 控制、Settings 状态与作用域 `console` 令牌，供四阶段实验 UI 使用。
+
+### 2. 独立运行（无需 Penguin 主服务）
+
+```bash
+pnpm build
+npx uep-rsi up
+npx uep-rsi status
+```
+
+栈就绪后可执行 `uep-rsi benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 磁盘读取驱动。
+
+## 工作区包
+
+| 路径 | npm 包名 | 职责 |
+| --- | --- | --- |
+| `packages/rsi-protocol` | `@prismshadow/rsi-protocol` | 协议类型、RFC 8785 JCS、域分离哈希、8 步 Proof 验证 |
+| `packages/rsi-eval-cell` | `@prismshadow/rsi-eval-cell` | Docker `codex exec` 评测 cell 共享逻辑 |
+| `packages/rsi-server` | `@prismshadow/rsi-server` | L3 `rsi-server`，`/v1/traces/push`、`/admin/v1/*`、`/console/v1/*` |
+| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 Adapter，Penguin + Codex 驱动，Skill 写回引擎 |
+| `packages/rsi-stack` | `@prismshadow/rsi-stack` | `uep-rsi` CLI：`up` / `status` / `down` / `benchmark import` |
+| `plugins/rsi-experiment-workbench` | `@penguinharness/rsi-experiment-workbench` | PenguinHarness 插件、`penguin rsi`、工作台 UI |
+
+## 公开基准
+
+官方目录位于 `benchmarks/public/<benchmark_id>/`。本仓库仅收录开放 rubric；私有 holdout 勿提交进 git。
+
+```bash
+pnpm bench:check
+```
+
+栈启动后导入示例：
+
+```bash
+uep-rsi benchmark import benchmarks/public/demo-codex-skill
+```
+
+详见 [benchmarks/README.md](benchmarks/README.md)。
+
+## Docker 评测 cell
+
+隔离 Codex 评测使用 [`docker/rsi-codex-cell/`](docker/rsi-codex-cell/) 中的镜像。在仓库根目录构建：
+
+```bash
+sh docker/rsi-codex-cell/build.sh
+```
+
+仅当 Docker 与该镜像可用时，Adapter 才对外声明 `eval.run`（`RSI_EVAL_IMAGE` / `--eval-image`）。
+
+## 开发命令
+
+在仓库根目录：
+
+```bash
+pnpm build
+pnpm typecheck
+pnpm test
+pnpm pack:check
+pnpm bench:check
 ```
 
 ## 落地页本地开发
 
-环境要求：Node.js `>= 22`（已在 `24` 验证）与 `pnpm` `9.x`。
+环境要求与 monorepo 相同（Node 24、pnpm 9.x）。
 
 ```bash
 cd landing
 pnpm install
-pnpm dev        # 启动本地开发服务器（http://localhost:7366）
-```
-
-运行类型检查、单元测试与生产构建：
-
-```bash
-cd landing
+pnpm dev        # http://localhost:7366
 pnpm typecheck
 pnpm test
 pnpm build
 ```
 
+GitHub Pages 由 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml) 部署。
+
 ## 路线图
 
-- **M0 · 规范定稿与展示页（当前）**：冻结 PRFC-0028 v1 协议契约、RFC 8785 JCS 规范化哈希公式与交互式展示页。
-- **M1 · 协议核心库与一致性测试套件**：落地 TypeScript 契约校验、JCS 哈希计算、8 步 `VerificationProof` 校验器、标准测试向量与接收端合并/pin 引擎。
-- **M2 · 参考 Adapter 实现**：提供通用 `/api/rsi/v1` 薄 Adapter SDK 并完成首轮 Codex CLI（`0.172.0`）端到端闭环验证。
-- **M3 · 多 Harness 扩展与工作台集成**：扩展 Claude Code、OpenCode 与自定义 HTTP Adapter，对接工作台界面。
+- **M0 · 规范定稿与展示页（已完成）**：PRFC-0028 v1、JCS 测试向量与交互式 landing。
+- **M1 · 独立 L3/L2 运行时（已完成）**：`rsi-protocol`、`rsi-server`、`rsi-adapter`（Penguin 驱动）及一致性测试。
+- **M2 · Codex 驱动与评测 cell（已完成）**：Codex L2 驱动、Docker cell、Hook 与队列路径；历史独立参考见 [examples/codex-cli-adapter/](examples/codex-cli-adapter/)。
+- **M3 · 实验工作台插件（当前）**：`@penguinharness/rsi-experiment-workbench`、作用域 console 令牌、四阶段实验与 `penguin rsi` / `uep-rsi` 编排；Claude Code、OpenCode 等将复用同一 L2 驱动扩展模式。
+
+架构说明：[docs/rsi/rsi-api-standalone-design.md](docs/rsi/rsi-api-standalone-design.md)。
 
 ## 开源协议
 

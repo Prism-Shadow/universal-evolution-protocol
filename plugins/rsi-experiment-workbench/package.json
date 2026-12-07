@@ -1,0 +1,65 @@
+{
+  "name": "@penguinharness/rsi-experiment-workbench",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Self-contained RSI Experiment Workbench plugin for PenguinHarness: bundles the local L3 RSI Server and L2 RSI Adapter, exposes `penguin rsi` commands, HTTP stack controls, Settings status, an Agent Skill, and the four-stage experiment workbench.",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Prism-Shadow",
+    "url": "https://github.com/Prism-Shadow"
+  },
+  "keywords": [
+    "penguin-plugin",
+    "penguinharness",
+    "workbench",
+    "skills",
+    "rsi",
+    "rsi-api"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Prism-Shadow/universal-evolution-protocol.git",
+    "directory": "plugins/rsi-experiment-workbench"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "icon.svg",
+    "ifaces.json",
+    "skills",
+    "workbenches",
+    "LICENSE",
+    "README.md",
+    "README.zh.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "penguin-gen-ifaces --project tsconfig.json --out ifaces.json && tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@prismshadow/penguin-core": "^0.2.21",
+    "@prismshadow/penguin-server": "^0.2.21",
+    "@prismshadow/rsi-adapter": "workspace:^",
+    "@prismshadow/rsi-server": "workspace:^",
+    "@prismshadow/rsi-stack": "workspace:^",
+    "@types/node": "^24.0.0",
+    "commander": "^13.0.0",
+    "hono": "^4.13.13",
+    "tsup": "^8.3.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

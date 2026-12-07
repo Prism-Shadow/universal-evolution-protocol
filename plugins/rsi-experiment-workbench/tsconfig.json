@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "." },
+  "include": ["src"],
+  "exclude": ["src/server-bin.ts", "src/adapter-bin.ts"]
+}

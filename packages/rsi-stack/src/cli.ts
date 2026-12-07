@@ -1,0 +1,288 @@
+import type { Command } from "commander";
+import {
+  importBenchmarkDir,
+  type BenchmarkImportOptions,
+} from "./benchmark-import.js";
+import {
+  realEffects,
+  rsiDown,
+  rsiStatus,
+  rsiUp,
+  type DriverPreference,
+  type RsiDownResult,
+  type RsiStackEffects,
+  type RsiStatusResult,
+  type RsiUpOptions,
+  type RsiUpResult,
+} from "./stack.js";
+
+export interface RsiStackIo {
+  stdout?: { write: (chunk: string) => boolean };
+  stderr?: { write: (chunk: string) => boolean };
+  exit?: (code: number) => void;
+  serverBin?: string;
+  adapterBin?: string;
+  effects?: RsiStackEffects;
+}
+
+function out(io: RsiStackIo | undefined): { write: (chunk: string) => boolean } {
+  return io?.stdout ?? process.stdout;
+}
+
+function err(io: RsiStackIo | undefined): { write: (chunk: string) => boolean } {
+  return io?.stderr ?? process.stderr;
+}
+
+function setExit(io: RsiStackIo | undefined, code: number): void {
+  if (io?.exit) {
+    io.exit(code);
+  } else {
+    process.exitCode = code;
+  }
+}
+
+function effects(io: RsiStackIo | undefined): RsiStackEffects {
+  return io?.effects ?? realEffects;
+}
+
+function parseDriver(
+  raw: string | undefined,
+  io: RsiStackIo | undefined,
+): DriverPreference | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === "auto" || raw === "codex" || raw === "penguin") return raw;
+  err(io).write(`invalid --driver ${raw}; use auto, codex, or penguin\n`);
+  return undefined;
+}
+
+function parsePort(
+  raw: string | undefined,
+  flag: string,
+  io: RsiStackIo | undefined,
+): number | undefined {
+  if (raw === undefined) return undefined;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    err(io).write(`invalid ${flag} ${raw}\n`);
+    return undefined;
+  }
+  return port;
+}
+
+function stackOptionsFromFlags(
+  flags: {
+    driver?: string;
+    project?: string;
+    agent?: string;
+    sourceId?: string;
+    l3Port?: string;
+    l2Port?: string;
+    l3DataDir?: string;
+    l2StateDir?: string;
+    codexHome?: string;
+    installHooks?: boolean;
+    handoffFile?: string;
+  },
+  io: RsiStackIo | undefined,
+): RsiUpOptions | null {
+  const driver = parseDriver(flags.driver, io);
+  if (flags.driver !== undefined && driver === undefined) return null;
+  const l3Port = flags.l3Port !== undefined ? parsePort(flags.l3Port, "--l3-port", io) : undefined;
+  if (flags.l3Port !== undefined && l3Port === undefined) return null;
+  const l2Port = flags.l2Port !== undefined ? parsePort(flags.l2Port, "--l2-port", io) : undefined;
+  if (flags.l2Port !== undefined && l2Port === undefined) return null;
+  return {
+    ...(driver !== undefined ? { driver } : {}),
+    ...(flags.project !== undefined ? { projectId: flags.project } : {}),
+    ...(flags.agent !== undefined ? { agentId: flags.agent } : {}),
+    ...(flags.sourceId !== undefined ? { sourceId: flags.sourceId } : {}),
+    ...(l3Port !== undefined ? { l3Port } : {}),
+    ...(l2Port !== undefined ? { l2Port } : {}),
+    ...(flags.l3DataDir !== undefined ? { l3DataDir: flags.l3DataDir } : {}),
+    ...(flags.l2StateDir !== undefined ? { l2StateDir: flags.l2StateDir } : {}),
+    ...(flags.codexHome !== undefined ? { codexHome: flags.codexHome } : {}),
+    ...(flags.installHooks !== undefined ? { installHooks: flags.installHooks } : {}),
+    ...(flags.handoffFile !== undefined ? { handoffFile: flags.handoffFile } : {}),
+    ...(io?.serverBin !== undefined ? { serverBin: io.serverBin } : {}),
+    ...(io?.adapterBin !== undefined ? { adapterBin: io.adapterBin } : {}),
+  };
+}
+
+function printUpHuman(result: RsiUpResult, io: RsiStackIo | undefined): void {
+  if (!result.ok) {
+    err(io).write(`RSI stack did not come up: ${result.detail ?? "unknown error"}\n`);
+    return;
+  }
+  out(io).write(`L3 ${result.l3_url} (${result.l3.status})\n`);
+  out(io).write(`L2 ${result.l2_url} (${result.l2.status})\n`);
+  out(io).write(
+    `source ${result.source_id} · project ${result.project_id} · driver ${result.driver}\n`,
+  );
+  out(io).write(`handoff ${result.handoff_file}\n`);
+  if (result.hooks) {
+    out(io).write(`hooks ${result.hooks.status}`);
+    if (result.hooks.detail) out(io).write(` (${result.hooks.detail})`);
+    out(io).write("\n");
+  }
+  if (result.active_skills !== undefined) {
+    out(io).write(`active skills ${result.active_skills}\n`);
+  }
+}
+
+function printStatusHuman(result: RsiStatusResult, io: RsiStackIo | undefined): void {
+  out(io).write(
+    `L3 ${result.l3.healthy ? "up" : "down"}${result.l3.pid !== null ? ` pid ${result.l3.pid}` : ""}\n`,
+  );
+  out(io).write(
+    `L2 ${result.l2.healthy ? "up" : "down"}${result.l2.pid !== null ? ` pid ${result.l2.pid}` : ""}\n`,
+  );
+  out(io).write(
+    `handoff ${result.handoff.present ? (result.handoff.valid ? "valid" : "invalid") : "missing"}\n`,
+  );
+  if (result.active_skills !== undefined) {
+    out(io).write(`active skills ${result.active_skills}\n`);
+  }
+  if (result.session_count !== undefined) {
+    out(io).write(`sessions ${result.session_count}\n`);
+  }
+}
+
+function printDownHuman(result: RsiDownResult, io: RsiStackIo | undefined): void {
+  if (result.ok) {
+    out(io).write("RSI stack stopped\n");
+    return;
+  }
+  err(io).write(`RSI stack stop incomplete: ${result.detail ?? "unknown error"}\n`);
+}
+
+const sharedStackOpts = (cmd: Command): Command =>
+  cmd
+    .option("--driver <kind>", "Adapter driver (auto, codex, or penguin)", "auto")
+    .option("--project <id>", "RSI project id", "default_project")
+    .option("--agent <id>", "Bound agent id")
+    .option("--source-id <id>", "Stable source id (default <driver>-local)")
+    .option("--l3-port <port>", "L3 rsi-server port", "7373")
+    .option("--l2-port <port>", "L2 rsi-adapter port", "7374")
+    .option("--l3-data-dir <dir>", "L3 rsi-server data directory")
+    .option("--l2-state-dir <dir>", "L2 rsi-adapter state directory")
+    .option("--codex-home <dir>", "Codex CLI home directory")
+    .option("--handoff-file <path>", "Workbench handoff JSON path");
+
+type StackFlagAction = (flags: Record<string, unknown>, io: RsiStackIo | undefined) => Promise<void>;
+
+function attachStackSubcommand(
+  program: Command,
+  name: string,
+  description: string,
+  extraOpts: ((cmd: Command) => Command) | undefined,
+  run: StackFlagAction,
+  io: RsiStackIo | undefined,
+): void {
+  let cmd = sharedStackOpts(program.command(name).description(description).option("--json", "Print JSON", false));
+  if (extraOpts) cmd = extraOpts(cmd);
+  cmd.action(async (flags: Record<string, unknown>) => {
+    await run(flags, io);
+  });
+}
+
+export function registerRsiStackCommands(program: Command, io?: RsiStackIo): void {
+  attachStackSubcommand(
+    program,
+    "up",
+    "Start or attach to the local RSI stack (idempotent)",
+    (cmd) =>
+      cmd
+        .option("--install-hooks", "Install Codex hooks when driver resolves to codex")
+        .option("--no-install-hooks", "Skip Codex hook installation"),
+    async (flags, ioRef) => {
+      const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
+      if (opts === null) {
+        setExit(ioRef, 2);
+        return;
+      }
+      const result = await rsiUp(opts, effects(ioRef));
+      if (flags.json) {
+        out(ioRef).write(`${JSON.stringify(result)}\n`);
+      } else {
+        printUpHuman(result, ioRef);
+      }
+      if (!result.ok) setExit(ioRef, 1);
+    },
+    io,
+  );
+
+  attachStackSubcommand(
+    program,
+    "status",
+    "Report local RSI stack status",
+    undefined,
+    async (flags, ioRef) => {
+      const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
+      if (opts === null) {
+        setExit(ioRef, 2);
+        return;
+      }
+      const result = await rsiStatus(opts, effects(ioRef));
+      if (flags.json) {
+        out(ioRef).write(`${JSON.stringify(result)}\n`);
+      } else {
+        printStatusHuman(result, ioRef);
+      }
+    },
+    io,
+  );
+
+  attachStackSubcommand(
+    program,
+    "down",
+    "Stop local RSI adapter and server",
+    undefined,
+    async (flags, ioRef) => {
+      const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
+      if (opts === null) {
+        setExit(ioRef, 2);
+        return;
+      }
+      const result = await rsiDown(opts, effects(ioRef));
+      if (flags.json) {
+        out(ioRef).write(`${JSON.stringify(result)}\n`);
+      } else {
+        printDownHuman(result, ioRef);
+      }
+      if (!result.ok) setExit(ioRef, 1);
+    },
+    io,
+  );
+
+  const benchmark = program.command("benchmark").description("Benchmark package utilities");
+  benchmark
+    .command("import <dir>")
+    .description("Import an official benchmark directory into the L3 console store")
+    .option("--json", "Print JSON", false)
+    .option("--l3-url <url>", "L3 rsi-server base URL")
+    .option("--console-token <token>", "Console API token")
+    .option("--handoff-file <path>", "Workbench handoff JSON (for l3_url and console_token)")
+    .action(async (dir: string, flags: Record<string, unknown>) => {
+      const importOpts: BenchmarkImportOptions = {
+        ...(typeof flags.l3Url === "string" ? { l3_url: flags.l3Url } : {}),
+        ...(typeof flags.consoleToken === "string" ? { console_token: flags.consoleToken } : {}),
+        ...(typeof flags.handoffFile === "string" ? { handoffFile: flags.handoffFile } : {}),
+      };
+      const fx = effects(io);
+      const result = await importBenchmarkDir(dir, importOpts, {
+        fetch: fx.fetch,
+        readTextFile: fx.readTextFile,
+        env: fx.env,
+      });
+      if (flags.json) {
+        out(io).write(`${JSON.stringify(result)}\n`);
+      } else if (result.ok) {
+        out(io).write(
+          `imported ${result.benchmark_id} (${result.case_count ?? "?"} cases) sha ${result.content_sha256}\n`,
+        );
+      } else {
+        err(io).write(`benchmark import failed: ${result.detail ?? "unknown error"}\n`);
+      }
+      if (!result.ok) setExit(io, 1);
+    });
+}

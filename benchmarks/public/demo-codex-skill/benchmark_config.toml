@@ -1,0 +1,15 @@
+id = "demo-codex-skill"
+title = "Codex Skill Evolution Demo"
+title_zh = "Codex 技能进化演示基准"
+description = "Synthetic coding-agent benchmark with four small skill-authoring and repair tasks for RSI experiments."
+description_zh = "包含四个小型技能编写与修复任务的合成编码智能体基准，用于 RSI 实验。"
+version = "1.0.0"
+status = "published"
+runs = 2
+
+[author]
+name = "Universal Evolution Protocol Contributors"
+homepage = "https://github.com/Prism-Shadow/universal-evolution-protocol"
+
+[origin]
+kind = "builtin"

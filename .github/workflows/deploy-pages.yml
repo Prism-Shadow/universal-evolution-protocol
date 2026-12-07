@@ -40,7 +40,7 @@ jobs:
           cache-dependency-path: landing/pnpm-lock.yaml
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-workspace
 
       - name: Typecheck
         run: pnpm typecheck

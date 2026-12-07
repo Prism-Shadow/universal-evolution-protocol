@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { builtinModules } from "node:module";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pluginDir = path.join(repoRoot, "plugins", "rsi-experiment-workbench");
+
+function fail(message) {
+  console.error(`pack-check: ${message}`);
+  process.exitCode = 1;
+  throw new Error(message);
+}
+
+function readJson(filePath) {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch (err) {
+    fail(`${filePath}: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+function checkPackageJson() {
+  const pkg = readJson(path.join(pluginDir, "package.json"));
+  const deps = pkg.dependencies ?? {};
+  if (Object.keys(deps).length > 0) {
+    fail("package.json must have zero runtime dependencies");
+  }
+  if (typeof pkg.main !== "string" || !pkg.main.startsWith("./")) {
+    fail("package.json main must be a relative path");
+  }
+  if (typeof pkg.exports !== "object" || pkg.exports === null) {
+    fail("package.json exports must be an object");
+  }
+  const dotExport = pkg.exports["."];
+  if (dotExport === undefined || typeof dotExport.import !== "string") {
+    fail('package.json exports["."].import is required');
+  }
+}
+
+const IFACE_KEYS = [
+  "PluginLibraryModule.cards",
+  "PluginLibraryModule.skills",
+  "PluginLibraryModule.workbenches",
+  "PluginConfigProvider.groups",
+  "PluginCliCommandsProvider.commands",
+  "HttpModule.routes",
+  "PluginConfigPage.status",
+];
+
+const VALID_CONFIG_PROP_TYPES = new Set([
+  "boolean",
+  "enum",
+  "list",
+  "number",
+  "secret",
+  "string",
+  "table",
+]);
+
+function checkIfaceJson() {
+  const doc = readJson(path.join(pluginDir, "ifaces.json"));
+  const modules = doc.modules ?? {};
+  const found = new Set();
+  for (const mod of Object.values(modules)) {
+    const contributes = mod.contributes ?? {};
+    for (const key of IFACE_KEYS) {
+      if (Array.isArray(contributes[key]) && contributes[key].length > 0) {
+        found.add(key);
+      }
+    }
+    const groups = contributes["PluginConfigProvider.groups"];
+    if (Array.isArray(groups)) {
+      for (const group of groups) {
+        for (const [propName, prop] of Object.entries(group.properties ?? {})) {
+          if (!VALID_CONFIG_PROP_TYPES.has(prop?.type)) {
+            fail(
+              `ifaces.json group '${group.id}' property '${propName}' has invalid type '${prop?.type}'`,
+            );
+          }
+          if (prop.type === "enum" && (!Array.isArray(prop.options) || prop.options.length === 0)) {
+            fail(`ifaces.json group '${group.id}' enum '${propName}' must define non-empty options`);
+          }
+        }
+      }
+    }
+  }
+  for (const key of IFACE_KEYS) {
+    if (!found.has(key)) fail(`ifaces.json missing contribution ${key}`);
+  }
+}
+
+function checkSkillVersion() {
+  const skillPath = path.join(pluginDir, "skills", "rsi-workbench", "SKILL.md");
+  const text = readFileSync(skillPath, "utf8");
+  const match = text.match(/^version:\s*(\S+)/m);
+  if (!match) fail("SKILL.md missing version frontmatter");
+  if (!/^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(match[1])) {
+    fail(`SKILL.md version must match YYYY.MM.DD.N, got ${match[1]}`);
+  }
+}
+
+const BARE_IMPORT = /^\s*import\s+(?:[\s\w*{},]+from\s+)?["']([^"']+)["']/gm;
+const NODE_BUILTINS = new Set(
+  builtinModules.flatMap((name) => [name, `node:${name}`, `node:${name}/promises`]),
+);
+
+function checkBundledDist() {
+  for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin"]) {
+    const filePath = path.join(pluginDir, "dist", `${name}.js`);
+    let text;
+    try {
+      text = readFileSync(filePath, "utf8");
+    } catch {
+      fail(`missing dist/${name}.js (run plugin build first)`);
+    }
+    for (const match of text.matchAll(BARE_IMPORT)) {
+      const spec = match[1];
+      if (spec.startsWith("node:")) continue;
+      if (spec.startsWith("./") || spec.startsWith("../")) continue;
+      if (NODE_BUILTINS.has(spec)) continue;
+      const base = spec.split("/")[0];
+      if (NODE_BUILTINS.has(base)) continue;
+      fail(`dist/${name}.js contains external import ${spec}`);
+    }
+  }
+}
+
+function isUtf8(filePath) {
+  const buf = readFileSync(filePath);
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function walkWorkbench(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkWorkbench(full);
+      continue;
+    }
+    if (entry.name.endsWith(".d.ts")) {
+      fail(`workbench ships TypeScript declaration ${full}`);
+    }
+    if (!isUtf8(full)) fail(`workbench file is not UTF-8: ${full}`);
+  }
+}
+
+function checkWorkbenchTree() {
+  walkWorkbench(path.join(pluginDir, "workbenches", "rsi-experiment"));
+}
+
+function listTarPaths(tarball) {
+  const result = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" });
+  if (result.status !== 0) {
+    fail(`tar -tzf failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout.split(/\r?\n/).filter(Boolean);
+}
+
+function sha512File(filePath) {
+  const hash = createHash("sha512");
+  hash.update(readFileSync(filePath));
+  return hash.digest("hex");
+}
+
+function npmPack(dest) {
+  const result = spawnSync("npm", ["pack", "--pack-destination", dest], {
+    cwd: pluginDir,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+  });
+  if (result.status !== 0) {
+    fail(`npm pack failed: ${result.stderr || result.stdout}`);
+  }
+  const lines = (result.stdout || "").trim().split(/\r?\n/).filter(Boolean);
+  const name = lines.at(-1)?.trim();
+  if (!name) fail("npm pack produced no tarball name");
+  return path.join(dest, name);
+}
+
+function checkTarball(tarballPath) {
+  const paths = listTarPaths(tarballPath);
+  const forbiddenPrefixes = ["package/benchmarks/", "package/src/", "package/test/"];
+  for (const p of paths) {
+    for (const bad of forbiddenPrefixes) {
+      if (p.startsWith(bad) || p === bad.slice(0, -1)) {
+        fail(`${path.basename(tarballPath)} must not contain ${bad}`);
+      }
+    }
+  }
+  const required = [
+    "package/ifaces.json",
+    "package/dist/index.js",
+    "package/dist/rsi-server-bin.js",
+    "package/dist/rsi-adapter-bin.js",
+    "package/skills/rsi-workbench/SKILL.md",
+  ];
+  for (const req of required) {
+    if (!paths.includes(req)) fail(`${path.basename(tarballPath)} missing ${req}`);
+  }
+}
+
+function checkDeterministicPack() {
+  const tmp1 = mkdtempSync(path.join(tmpdir(), "rsi-pack-a-"));
+  const tmp2 = mkdtempSync(path.join(tmpdir(), "rsi-pack-b-"));
+  try {
+    const t1 = npmPack(tmp1);
+    const t2 = npmPack(tmp2);
+    checkTarball(t1);
+    checkTarball(t2);
+    const h1 = sha512File(t1);
+    const h2 = sha512File(t2);
+    if (h1 !== h2) {
+      fail(`tarball sha512 mismatch:\n  ${h1}\n  ${h2}`);
+    }
+    console.log(`pack-check: tarball sha512 ${h1}`);
+    for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin"]) {
+      const p = path.join(pluginDir, "dist", `${name}.js`);
+      console.log(`pack-check: dist/${name}.js ${statSync(p).size} bytes`);
+    }
+  } finally {
+    rmSync(tmp1, { recursive: true, force: true });
+    rmSync(tmp2, { recursive: true, force: true });
+  }
+}
+
+function main() {
+  checkPackageJson();
+  checkIfaceJson();
+  checkSkillVersion();
+  checkBundledDist();
+  checkWorkbenchTree();
+  checkDeterministicPack();
+  if (process.exitCode) {
+    process.exit(process.exitCode);
+  }
+  console.log("pack-check: ok");
+}
+
+main();

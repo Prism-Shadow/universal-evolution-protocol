@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "benchmarks": [
+    {
+      "id": "demo-codex-skill",
+      "license": "Apache-2.0",
+      "case_count": 4,
+      "content_sha256": "3693b64933325a8eaf2f26a18ffffeda3cc518a4683e2e211504d6ef03d201b2"
+    }
+  ]
+}

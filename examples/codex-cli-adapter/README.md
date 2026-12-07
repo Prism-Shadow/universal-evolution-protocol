@@ -1,5 +1,7 @@
 # Codex CLI Adapter reference
 
+> **Production path:** The full `/v1` L2 adapter and PenguinHarness experiment workbench now live in [`packages/rsi-adapter`](../../packages/rsi-adapter) and [`plugins/rsi-experiment-workbench`](../../plugins/rsi-experiment-workbench). This directory remains a **zero-dependency standalone reference** for PRFC-0028 M2 contract study and local Docker experiments—no Penguin or UEP packages required.
+
 This is the standalone Codex task runner used by the [rsi-agent experiment workbench](https://github.com/lzh368/vps5-work/tree/50b57a148ae918b5c3c6df900a390d43030d98fe/rsi-agent). It is a review reference for PRFC-0028 M2. Benchmark selection, private grading, Skill diagnosis and promotion policy belong to the caller.
 
 ## What it does
