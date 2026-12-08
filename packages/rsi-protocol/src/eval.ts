@@ -4,6 +4,7 @@
  * `case_id` never becomes a path, workspace files obey the Skill-bundle path rules, and candidate
  * Skills go through the real bundle validation (digest included) with duplicate names refused.
  */
+import { TARGET_OPERATION_TYPES } from "./constants.js";
 import { RsiError } from "./errors.js";
 import {
   relPathProblem,
@@ -11,7 +12,15 @@ import {
   validateAndDecodeSkillBundle,
   WINDOWS_RESERVED,
 } from "./skill-bundle.js";
-import type { EvalRunRequest, SkillBundle, SkillBundleFile } from "./types.js";
+import type {
+  BindingVersion,
+  CandidateBinding,
+  EvalRunRequest,
+  EvalSubject,
+  SkillBundle,
+  SkillBundleFile,
+  TargetOperationType,
+} from "./types.js";
 
 export const EVAL_LIMITS = {
   /** The prompt is passed on stdin, not spliced into a shell command. */
@@ -25,6 +34,8 @@ export const EVAL_LIMITS = {
 } as const;
 
 const CASE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SHA256_OR_ABSENT = /^(?:[0-9a-f]{64}|absent)$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function invalid(reason: string, details: Record<string, unknown> = {}): RsiError {
@@ -110,16 +121,91 @@ function validateCandidateSkills(value: unknown): SkillBundle[] {
   return skills;
 }
 
+function validateBindingVersion(value: unknown, label: string): BindingVersion {
+  if (!isRecord(value)) throw invalid(`${label} must be an object.`);
+  const { binding_id, digest, generation } = value;
+  if (typeof binding_id !== "string" || binding_id.trim() === "") {
+    throw invalid(`${label}.binding_id must be a non-empty string.`);
+  }
+  if (typeof digest !== "string" || !SHA256_OR_ABSENT.test(digest)) {
+    throw invalid(`${label}.digest must be a 64-character lowercase hex sha256 or "absent".`);
+  }
+  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) {
+    throw invalid(`${label}.generation must be a non-negative integer.`);
+  }
+  return { binding_id, digest, generation };
+}
+
+function validateEvalSubject(value: unknown): EvalSubject | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw invalid("subject must be an object.");
+  if (value.type === "baseline") {
+    if (typeof value.target_id !== "string" || value.target_id.trim() === "") {
+      throw invalid("subject.target_id must be a non-empty string.");
+    }
+    return {
+      type: "baseline",
+      target_id: value.target_id,
+      base: validateBindingVersion(value.base, "subject.base"),
+    };
+  }
+  if (value.type === "candidate") {
+    if (!isRecord(value.candidate)) throw invalid("subject.candidate must be an object.");
+    const c = value.candidate;
+    if (typeof c.target_id !== "string" || c.target_id.trim() === "") {
+      throw invalid("subject.candidate.target_id must be a non-empty string.");
+    }
+    if (typeof c.binding_id !== "string" || c.binding_id.trim() === "") {
+      throw invalid("subject.candidate.binding_id must be a non-empty string.");
+    }
+    const base = validateBindingVersion(c.base, "subject.candidate.base");
+    if (base.binding_id !== c.binding_id) {
+      throw invalid("subject.candidate.base.binding_id must match subject.candidate.binding_id.");
+    }
+    if (!isRecord(c.change)) throw invalid("subject.candidate.change must be an object.");
+    const op = c.change.operation;
+    if (
+      typeof op !== "string" ||
+      !(TARGET_OPERATION_TYPES as readonly string[]).includes(op)
+    ) {
+      throw invalid("subject.candidate.change.operation is invalid.");
+    }
+    if (c.change.value === undefined) {
+      throw invalid("subject.candidate.change.value is required.");
+    }
+    if (typeof c.candidate_digest !== "string" || !/^[0-9a-f]{64}$/.test(c.candidate_digest)) {
+      throw invalid("subject.candidate.candidate_digest must be a 64-character hex sha256.");
+    }
+    const candidate: CandidateBinding = {
+      target_id: c.target_id,
+      binding_id: c.binding_id,
+      base,
+      change: {
+        operation: op as TargetOperationType,
+        value: c.change.value,
+      },
+      candidate_digest: c.candidate_digest,
+    };
+    return { type: "candidate", candidate };
+  }
+  throw invalid('subject.type must be "baseline" or "candidate".');
+}
+
 /** A normalized request: `timeout_s` and `async` are always present. */
 export function validateEvalRunRequest(body: unknown): EvalRunRequest & {
   timeout_s: number;
   async: boolean;
 } {
   if (!isRecord(body)) throw invalid("The eval.run body must be a JSON object.");
-  const { case_id, prompt, timeout_s, async } = body;
+  const { case_id, prompt, timeout_s, async, run_id } = body;
   if (typeof case_id !== "string" || !CASE_ID.test(case_id)) {
     throw invalid(
       "case_id must be 1-128 characters of letters, digits, dot, dash or underscore, starting with a letter or digit.",
+    );
+  }
+  if (run_id !== undefined && (typeof run_id !== "string" || !RUN_ID.test(run_id))) {
+    throw invalid(
+      "run_id must be 1-128 characters of letters, digits, dot, colon, dash or underscore, starting with a letter or digit.",
     );
   }
   if (typeof prompt !== "string" || prompt.trim() === "") {
@@ -140,6 +226,7 @@ export function validateEvalRunRequest(body: unknown): EvalRunRequest & {
   if (async !== undefined && typeof async !== "boolean") {
     throw invalid("async must be a boolean.");
   }
+  const subject = validateEvalSubject(body.subject);
   return {
     case_id,
     prompt,
@@ -147,5 +234,7 @@ export function validateEvalRunRequest(body: unknown): EvalRunRequest & {
     async: async ?? false,
     workspace_files: validateWorkspaceFiles(body.workspace_files),
     candidate_skills: validateCandidateSkills(body.candidate_skills),
+    ...(run_id !== undefined ? { run_id } : {}),
+    ...(subject !== undefined ? { subject } : {}),
   };
 }

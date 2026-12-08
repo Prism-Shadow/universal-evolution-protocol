@@ -110,7 +110,10 @@ export type RsiErrorCode =
   | "skill_conflict_detected"
   | "request_id_conflict"
   | "target_write_denied"
-  | "rollback_failed";
+  | "rollback_failed"
+  | "target_not_found"
+  | "ref_expired"
+  | "binding_conflict";
 
 /** The one error body of the protocol. `details` and `repair_hint` never carry scoring rubrics. */
 export interface RsiErrorEnvelope {
@@ -152,6 +155,9 @@ export interface HarnessInfo {
   access_level: AccessLevel;
   capabilities: HarnessCapabilities;
   default_visibility: VisibilityMap;
+  extensions?: {
+    targets?: TargetsExtensionInfo;
+  };
 }
 
 /** What an outbound-only (`["push"]`) source sends with its first push in place of `harness.info`. */
@@ -256,6 +262,10 @@ export interface EvalWorkspaceDiff {
   output_files: EvalWorkspaceFileOutput[];
 }
 
+export type EvalSubject =
+  | { type: "baseline"; target_id: string; base: BindingVersion }
+  | { type: "candidate"; candidate: CandidateBinding };
+
 export interface EvalRunRequest {
   case_id: string;
   prompt: string;
@@ -265,6 +275,10 @@ export interface EvalRunRequest {
   timeout_s?: number;
   /** true returns `{ job_id, state: "queued" }` instead of waiting. */
   async?: boolean;
+  /** Optional idempotency key for deduplicating synchronous and asynchronous eval runs. */
+  run_id?: string;
+  /** Optional `targets/1` evaluation subject binding (baseline check or candidate synthesis). */
+  subject?: EvalSubject;
 }
 
 export interface EvalRunResult {
@@ -278,11 +292,16 @@ export interface EvalRunResult {
   /** The applied candidate Skill name → its bundle digest. */
   candidate_hashes: Record<string, string>;
   workspace_diff?: EvalWorkspaceDiff;
+  run_id?: string;
+  actual_binding?: BindingVersion;
+  target_evidence?: TargetEvidenceEntry[];
+  target_evidence_sha256?: string;
 }
 
 export interface EvalJobAccepted {
   job_id: string;
-  state: "queued";
+  state: "queued" | "running";
+  run_id?: string;
 }
 
 export interface EvalJob {
@@ -371,6 +390,7 @@ export interface SnapshotHeader {
   summary?: Record<string, unknown>;
   active_skills?: string[];
   skill_evidence?: SkillEvidenceEntry[];
+  target_evidence?: TargetEvidenceEntry[];
   visibility: VisibilityMap;
   gaps?: VisibilityGap[];
   sync?: SyncState;
@@ -631,4 +651,210 @@ export interface VerificationProof {
   candidate_hashes: Record<string, string>;
   proof_sha256: string;
   signature?: ProofSignature;
+}
+
+// ---------------------------------------------------------------------------
+// Targets v1 extension (targets/1)
+// ---------------------------------------------------------------------------
+
+export type TargetKind = "skill" | "prompt" | "loop" | "context_memory" | "tool_policy";
+
+export type TargetOperationType = "replace_text" | "set_parameter" | "bind_artifact";
+
+export type TargetEvidenceCoverage = "configured" | "bound" | "triggered" | "acted";
+
+export type TargetAssetFormat = "skill-bundle/1" | "prompt-template/1" | "loop-config/1";
+
+export interface TargetsExtensionLimits {
+  max_inline_asset_bytes: number;
+  max_list_page_size: number;
+  max_operations_per_target: number;
+}
+
+export interface TargetsExtensionInfo {
+  version: "1";
+  kinds: TargetKind[];
+  proof_formats: ("target-proof/1")[];
+  eval_bindings: {
+    baseline: boolean;
+    candidate: boolean;
+  };
+  limits: TargetsExtensionLimits;
+  scopes: string[];
+  default_scope: string;
+}
+
+export interface BindingVersion {
+  binding_id: string;
+  digest: string;
+  generation: number;
+}
+
+export interface TargetOperationSpec {
+  type: TargetOperationType;
+  schema: Record<string, unknown>;
+}
+
+export interface TargetCapabilities {
+  observe: boolean;
+  experiment: boolean;
+  publish: boolean;
+  rollback: boolean;
+}
+
+export interface TargetDescriptor {
+  target_id: string;
+  kind: TargetKind;
+  scope: string;
+  binding_id: string;
+  locator: string;
+  contract_version: "1";
+  operations: TargetOperationSpec[];
+  capabilities: TargetCapabilities;
+  current_version: BindingVersion;
+}
+
+export interface AssetSectionSlice {
+  rel_path?: string;
+  start_byte: number;
+  end_byte: number;
+  section_sha256: string;
+}
+
+export interface TargetAsset {
+  kind: TargetKind;
+  format: TargetAssetFormat;
+  digest: string;
+  body: unknown;
+  sections?: Record<string, AssetSectionSlice>;
+}
+
+export interface TargetChange {
+  operation: TargetOperationType;
+  value: unknown;
+}
+
+export interface CandidateBinding {
+  target_id: string;
+  binding_id: string;
+  base: BindingVersion;
+  change: TargetChange;
+  candidate_digest: string;
+}
+
+export interface TargetEvidenceEntry {
+  run_id: string;
+  target_id: string;
+  binding_id: string;
+  expected_digest?: string;
+  actual_digest: string;
+  coverage: TargetEvidenceCoverage;
+  call_id?: string;
+  record_index?: number;
+}
+
+export interface TargetProofPayload {
+  issuer: string;
+  source_id: string;
+  agent_id: string;
+  target_id: string;
+  binding_id: string;
+  contract_version: "1";
+  scope: string;
+  base: BindingVersion;
+  candidate_digest: string;
+  benchmark_digest: string;
+  environment_digest: string;
+  gate_digest: string;
+  baseline_run_ids: string[];
+  candidate_run_ids: string[];
+  verdict: "pass";
+  expires_at: string;
+}
+
+export interface ProofRef {
+  format: "target-proof/1";
+  ref: string;
+  digest: string;
+  proof: TargetProofPayload;
+  signature: ProofSignature;
+}
+
+export interface PublishGrant {
+  grant_id: string;
+  action: "push" | "rollback";
+  source_id: string;
+  agent_id: string;
+  scope: string;
+  binding_id: string;
+  expected_current: BindingVersion;
+  target_digest: string;
+  expires_at: string;
+  signature: ProofSignature;
+}
+
+export interface WriteReceipt {
+  request_id: string;
+  binding_id: string;
+  previous_version: BindingVersion;
+  applied_version: BindingVersion;
+  restore_ref: string;
+  usage_evidence: TargetEvidenceEntry[];
+}
+
+export interface TargetsListRequest {
+  agent_id?: string;
+  kind?: TargetKind;
+  scope?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface TargetsListResponse {
+  targets: TargetDescriptor[];
+  next_cursor?: string;
+  has_more: boolean;
+}
+
+export interface TargetsPullRequest {
+  agent_id?: string;
+  target_id: string;
+  scope?: string;
+}
+
+export interface TargetsPullResponse {
+  pulled_at: string;
+  target: TargetDescriptor;
+  binding_version: BindingVersion;
+  target_value: unknown;
+  asset: TargetAsset;
+}
+
+export interface TargetsPushRequest {
+  request_id: string;
+  agent_id?: string;
+  scope?: string;
+  candidate: CandidateBinding;
+  verification: ProofRef;
+  grant_ref?: PublishGrant;
+  dry_run?: boolean;
+}
+
+export interface TargetsPushResponse extends WriteReceipt {
+  already_applied?: boolean;
+}
+
+export interface TargetsRollbackRequest {
+  request_id: string;
+  agent_id?: string;
+  scope?: string;
+  binding_id: string;
+  expected_current: BindingVersion;
+  restore_ref: string;
+  reason: string;
+  grant_ref?: PublishGrant;
+}
+
+export interface TargetsRollbackResponse extends WriteReceipt {
+  already_restored?: boolean;
 }

@@ -59,7 +59,7 @@ export type TargetEvidenceCoverage = "configured" | "bound" | "triggered" | "act
 
 export interface TargetsExtensionLimits {
 	max_inline_asset_bytes: number;
-	max_List_page_size: number;
+	max_list_page_size: number;
 	max_operations_per_target: number;
 }
 
@@ -253,11 +253,13 @@ CREATE TABLE IF NOT EXISTS target_write_receipts (
   scope                 TEXT NOT NULL,
   request_id            TEXT NOT NULL,
   action                TEXT NOT NULL CHECK (action IN ('push', 'rollback')),
+  status                TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('pending', 'completed', 'aborted')),
   payload_sha256        TEXT NOT NULL,
   binding_id            TEXT NOT NULL,
   previous_version_json TEXT NOT NULL,
   applied_version_json  TEXT NOT NULL,
   restore_ref           TEXT NOT NULL,
+  intent_json           TEXT,
   usage_evidence_json   TEXT NOT NULL DEFAULT '[]',
   created_at            TEXT NOT NULL,
   updated_at            TEXT NOT NULL,

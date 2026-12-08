@@ -5,20 +5,32 @@
  * for the same input.
  */
 import { DOMAIN_STATES, HARNESS_TYPES } from "./constants.js";
-import { computeEvaluationId, computeProofSha256 } from "./hash.js";
+import {
+  computeEvaluationId,
+  computeProofSha256,
+  computePublishGrantSha256,
+  computeTargetProofSha256,
+} from "./hash.js";
 import {
   PROOF_KEY_ID_PATTERN,
   PROOF_SIGNATURE_VALUE_PATTERN,
+  signProofDigest,
   verifyProofSignature,
   type ProofPublicKeyInput,
+  type SignProofOptions,
 } from "./signature.js";
 import { DOMAIN_NAMES } from "./visibility.js";
 import type {
+  BindingVersion,
   ProofDataCoverage,
   ProofEvaluation,
   ProofMetrics,
+  ProofRef,
   ProofSignature,
   ProofTarget,
+  PublishGrant,
+  RsiErrorCode,
+  TargetProofPayload,
   VerificationProof,
 } from "./types.js";
 
@@ -437,4 +449,366 @@ function readCoverage(value: unknown, path: string): ProofDataCoverage {
     excluded_sessions: count(c.excluded_sessions, `${path}.excluded_sessions`),
     domains: read as ProofDataCoverage["domains"],
   };
+}
+
+// ---------------------------------------------------------------------------
+// targets/1: ProofRef (`target-proof/1`) & PublishGrant signing and verification
+// ---------------------------------------------------------------------------
+
+export interface TargetProofVerificationContext {
+  source_id: string;
+  agent_id: string;
+  target_id: string;
+  binding_id: string;
+  scope: string;
+  base: BindingVersion;
+  candidate_digest: string;
+  trusted_keys?: Readonly<Record<string, ProofPublicKeyInput>>;
+  require_signature?: boolean;
+  now?: Date;
+}
+
+export type TargetProofVerdict =
+  | { ok: true; proof_ref: ProofRef }
+  | {
+      ok: false;
+      code: RsiErrorCode;
+      reason: "proof_invalid" | "proof_expired";
+      detail_reason: string;
+      details: Record<string, string>;
+    };
+
+export interface PublishGrantVerificationContext {
+  action: "push" | "rollback";
+  source_id: string;
+  agent_id: string;
+  scope: string;
+  binding_id: string;
+  expected_current: BindingVersion;
+  target_digest: string;
+  trusted_keys?: Readonly<Record<string, ProofPublicKeyInput>>;
+  require_signature?: boolean;
+  now?: Date;
+}
+
+export type PublishGrantVerdict =
+  | { ok: true; grant: PublishGrant }
+  | {
+      ok: false;
+      code: RsiErrorCode;
+      reason: "proof_invalid" | "grant_expired";
+      detail_reason: string;
+      details: Record<string, string>;
+    };
+
+/** Sign a `TargetProofPayload` and wrap it in a self-contained `ProofRef` (`target-proof/1`). */
+export function signTargetProof(
+  payload: TargetProofPayload,
+  options: SignProofOptions & { ref?: string },
+): ProofRef {
+  const digest = computeTargetProofSha256(payload);
+  const signature = signProofDigest(digest, options);
+  const ref = options.ref ?? `prf_${digest.slice(0, 16)}`;
+  return {
+    format: "target-proof/1",
+    ref,
+    digest,
+    proof: payload,
+    signature,
+  };
+}
+
+/** Sign a `PublishGrant` using the publisher Ed25519 private key. */
+export function signPublishGrant(
+  grant: Omit<PublishGrant, "signature">,
+  options: SignProofOptions,
+): PublishGrant {
+  const digest = computePublishGrantSha256(grant);
+  const signature = signProofDigest(digest, options);
+  return {
+    ...grant,
+    signature,
+  };
+}
+
+function readBindingVersion(value: unknown, path: string): BindingVersion {
+  const b = rec(value, path);
+  return {
+    binding_id: text(b.binding_id, `${path}.binding_id`),
+    digest: text(b.digest, `${path}.digest`),
+    generation: count(b.generation, `${path}.generation`),
+  };
+}
+
+function readTargetProofRef(raw: unknown): ProofRef {
+  const r = rec(raw, "verification");
+  if (r.format !== "target-proof/1") bad("verification.format");
+  const ref = text(r.ref, "verification.ref");
+  const digest = text(r.digest, "verification.digest");
+  const p = rec(r.proof, "verification.proof");
+  const verdict = oneOf(p.verdict, ["pass"], "verification.proof.verdict");
+  const contract_version = oneOf(
+    p.contract_version,
+    ["1"],
+    "verification.proof.contract_version",
+  );
+  const proof: TargetProofPayload = {
+    issuer: text(p.issuer, "verification.proof.issuer"),
+    source_id: text(p.source_id, "verification.proof.source_id"),
+    agent_id: text(p.agent_id, "verification.proof.agent_id"),
+    target_id: text(p.target_id, "verification.proof.target_id"),
+    binding_id: text(p.binding_id, "verification.proof.binding_id"),
+    contract_version,
+    scope: text(p.scope, "verification.proof.scope"),
+    base: readBindingVersion(p.base, "verification.proof.base"),
+    candidate_digest: text(p.candidate_digest, "verification.proof.candidate_digest"),
+    benchmark_digest: text(p.benchmark_digest, "verification.proof.benchmark_digest"),
+    environment_digest: text(p.environment_digest, "verification.proof.environment_digest"),
+    gate_digest: text(p.gate_digest, "verification.proof.gate_digest"),
+    baseline_run_ids: list(p.baseline_run_ids, "verification.proof.baseline_run_ids").map((id, i) =>
+      text(id, `verification.proof.baseline_run_ids[${i}]`),
+    ),
+    candidate_run_ids: list(p.candidate_run_ids, "verification.proof.candidate_run_ids").map(
+      (id, i) => text(id, `verification.proof.candidate_run_ids[${i}]`),
+    ),
+    verdict,
+    expires_at: text(p.expires_at, "verification.proof.expires_at"),
+  };
+  const signature = readSignature(r.signature);
+  return {
+    format: "target-proof/1",
+    ref,
+    digest,
+    proof,
+    signature,
+  };
+}
+
+/** Verify a `ProofRef` (`target-proof/1`) offline against local context and trusted verifier keys. */
+export function verifyTargetProof(
+  proofRef: unknown,
+  context: TargetProofVerificationContext,
+): TargetProofVerdict {
+  const failProof = (
+    detail_reason: string,
+    details: Record<string, string> = {},
+  ): TargetProofVerdict => ({
+    ok: false,
+    code: "verification_gate_failed",
+    reason: "proof_invalid",
+    detail_reason,
+    details,
+  });
+
+  let parsed: ProofRef;
+  try {
+    parsed = readTargetProofRef(proofRef);
+  } catch (err) {
+    return failProof("proof_malformed", {
+      path: err instanceof ShapeError ? err.message : "verification",
+    });
+  }
+
+  const rawProof = (proofRef as Record<string, unknown>).proof as TargetProofPayload;
+  let recomputed: string;
+  try {
+    recomputed = computeTargetProofSha256(rawProof);
+  } catch {
+    return failProof("proof_malformed", { path: "verification.proof" });
+  }
+  if (recomputed !== parsed.digest) {
+    return failProof("proof_digest_mismatch", { expected: recomputed, actual: parsed.digest });
+  }
+
+  const requireSig = context.require_signature ?? context.trusted_keys !== undefined;
+  if (requireSig || context.trusted_keys !== undefined) {
+    const trustedKey =
+      context.trusted_keys !== undefined &&
+      Object.hasOwn(context.trusted_keys, parsed.signature.key_id)
+        ? context.trusted_keys[parsed.signature.key_id]
+        : undefined;
+    if (trustedKey === undefined) {
+      return failProof("proof_key_untrusted", { key_id: parsed.signature.key_id });
+    }
+    if (!verifyProofSignature(parsed.digest, parsed.signature, trustedKey)) {
+      return failProof("proof_signature_invalid", { key_id: parsed.signature.key_id });
+    }
+  }
+
+  const expiresMs = Date.parse(parsed.proof.expires_at);
+  if (!Number.isFinite(expiresMs)) {
+    return failProof("proof_expires_invalid", { expires_at: parsed.proof.expires_at });
+  }
+  const nowMs = (context.now ?? new Date()).getTime();
+  if (expiresMs <= nowMs) {
+    return {
+      ok: false,
+      code: "ref_expired",
+      reason: "proof_expired",
+      detail_reason: "proof_expired",
+      details: { ref: parsed.ref, expires_at: parsed.proof.expires_at },
+    };
+  }
+
+  const p = parsed.proof;
+  if (p.source_id !== context.source_id) {
+    return failProof("source_id_mismatch", { expected: context.source_id, actual: p.source_id });
+  }
+  if (p.agent_id !== context.agent_id) {
+    return failProof("agent_id_mismatch", { expected: context.agent_id, actual: p.agent_id });
+  }
+  if (p.target_id !== context.target_id) {
+    return failProof("target_id_mismatch", { expected: context.target_id, actual: p.target_id });
+  }
+  if (p.binding_id !== context.binding_id) {
+    return failProof("binding_id_mismatch", { expected: context.binding_id, actual: p.binding_id });
+  }
+  if (p.scope !== context.scope) {
+    return failProof("scope_mismatch", { expected: context.scope, actual: p.scope });
+  }
+  if (
+    p.base.binding_id !== context.base.binding_id ||
+    p.base.digest !== context.base.digest ||
+    p.base.generation !== context.base.generation
+  ) {
+    return failProof("base_version_mismatch", {
+      expected_digest: context.base.digest,
+      actual_digest: p.base.digest,
+      expected_generation: String(context.base.generation),
+      actual_generation: String(p.base.generation),
+    });
+  }
+  if (p.candidate_digest !== context.candidate_digest) {
+    return failProof("candidate_digest_mismatch", {
+      expected: context.candidate_digest,
+      actual: p.candidate_digest,
+    });
+  }
+  if (p.baseline_run_ids.length < 1 || p.candidate_run_ids.length < 1) {
+    return failProof("run_ids_empty");
+  }
+
+  return { ok: true, proof_ref: parsed };
+}
+
+function readPublishGrant(raw: unknown): PublishGrant {
+  const g = rec(raw, "grant_ref");
+  return {
+    grant_id: text(g.grant_id, "grant_ref.grant_id"),
+    action: oneOf(g.action, ["push", "rollback"], "grant_ref.action"),
+    source_id: text(g.source_id, "grant_ref.source_id"),
+    agent_id: text(g.agent_id, "grant_ref.agent_id"),
+    scope: text(g.scope, "grant_ref.scope"),
+    binding_id: text(g.binding_id, "grant_ref.binding_id"),
+    expected_current: readBindingVersion(g.expected_current, "grant_ref.expected_current"),
+    target_digest: text(g.target_digest, "grant_ref.target_digest"),
+    expires_at: text(g.expires_at, "grant_ref.expires_at"),
+    signature: readSignature(g.signature),
+  };
+}
+
+/** Verify a `PublishGrant` offline against local context and trusted publisher keys. */
+export function verifyPublishGrant(
+  grant: unknown,
+  context: PublishGrantVerificationContext,
+): PublishGrantVerdict {
+  const failGrant = (
+    detail_reason: string,
+    details: Record<string, string> = {},
+  ): PublishGrantVerdict => ({
+    ok: false,
+    code: "verification_gate_failed",
+    reason: "proof_invalid",
+    detail_reason,
+    details,
+  });
+
+  let parsed: PublishGrant;
+  try {
+    parsed = readPublishGrant(grant);
+  } catch (err) {
+    return failGrant("grant_malformed", {
+      path: err instanceof ShapeError ? err.message : "grant_ref",
+    });
+  }
+
+  let digest: string;
+  try {
+    digest = computePublishGrantSha256(grant as Omit<PublishGrant, "signature">);
+  } catch {
+    return failGrant("grant_malformed", { path: "grant_ref" });
+  }
+
+  const requireSig = context.require_signature ?? context.trusted_keys !== undefined;
+  if (requireSig || context.trusted_keys !== undefined) {
+    const trustedKey =
+      context.trusted_keys !== undefined &&
+      Object.hasOwn(context.trusted_keys, parsed.signature.key_id)
+        ? context.trusted_keys[parsed.signature.key_id]
+        : undefined;
+    if (trustedKey === undefined) {
+      return failGrant("grant_key_untrusted", { key_id: parsed.signature.key_id });
+    }
+    if (!verifyProofSignature(digest, parsed.signature, trustedKey)) {
+      return failGrant("grant_signature_invalid", { key_id: parsed.signature.key_id });
+    }
+  }
+
+  const expiresMs = Date.parse(parsed.expires_at);
+  if (!Number.isFinite(expiresMs)) {
+    return failGrant("grant_expires_invalid", { expires_at: parsed.expires_at });
+  }
+  const nowMs = (context.now ?? new Date()).getTime();
+  if (expiresMs <= nowMs) {
+    return {
+      ok: false,
+      code: "ref_expired",
+      reason: "grant_expired",
+      detail_reason: "grant_expired",
+      details: { grant_id: parsed.grant_id, expires_at: parsed.expires_at },
+    };
+  }
+
+  if (parsed.action !== context.action) {
+    return failGrant("grant_action_mismatch", { expected: context.action, actual: parsed.action });
+  }
+  if (parsed.source_id !== context.source_id) {
+    return failGrant("grant_source_mismatch", {
+      expected: context.source_id,
+      actual: parsed.source_id,
+    });
+  }
+  if (parsed.agent_id !== context.agent_id) {
+    return failGrant("grant_agent_mismatch", {
+      expected: context.agent_id,
+      actual: parsed.agent_id,
+    });
+  }
+  if (parsed.scope !== context.scope) {
+    return failGrant("grant_scope_mismatch", { expected: context.scope, actual: parsed.scope });
+  }
+  if (parsed.binding_id !== context.binding_id) {
+    return failGrant("grant_binding_mismatch", {
+      expected: context.binding_id,
+      actual: parsed.binding_id,
+    });
+  }
+  if (
+    parsed.expected_current.binding_id !== context.expected_current.binding_id ||
+    parsed.expected_current.digest !== context.expected_current.digest ||
+    parsed.expected_current.generation !== context.expected_current.generation
+  ) {
+    return failGrant("grant_expected_current_mismatch", {
+      expected_digest: context.expected_current.digest,
+      actual_digest: parsed.expected_current.digest,
+    });
+  }
+  if (parsed.target_digest !== context.target_digest) {
+    return failGrant("grant_target_digest_mismatch", {
+      expected: context.target_digest,
+      actual: parsed.target_digest,
+    });
+  }
+
+  return { ok: true, grant: parsed };
 }
