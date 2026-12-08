@@ -19,7 +19,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { computeSkillBundleSha256, RsiError } from "@prismshadow/rsi-protocol";
+import {
+  applyTargetChange,
+  computeLoopAssetSha256,
+  computePromptAssetSha256,
+  computeSkillBundleSha256,
+  computeTargetEvidenceSha256,
+  extractMarkdownSections,
+  RsiError,
+  type TargetAsset,
+} from "@prismshadow/rsi-protocol";
 import {
   collectArtifacts,
   collectWorkspaceDiff,
@@ -396,3 +405,151 @@ describe("collectWorkspaceDiff", () => {
     expect(elapsed).toBeLessThan(50);
   });
 });
+
+describe("targets/1 subject evaluation and 4-stage evidence", () => {
+  it("synthesizes a prompt replace_text candidate in isolation and collects 4-stage target_evidence", async () => {
+    const promptMd = "## Rules\nVerify {{repo}} before finishing.\n";
+    const baseAsset: TargetAsset = {
+      kind: "prompt",
+      format: "prompt-template/1",
+      digest: computePromptAssetSha256(promptMd),
+      body: promptMd,
+      sections: extractMarkdownSections(promptMd),
+    };
+    const change = {
+      operation: "replace_text" as const,
+      value: "Audit {{repo}} and run unit tests before finishing.",
+    };
+    const synthesized = applyTargetChange(baseAsset, "prompt:system#rules", change);
+
+    const result = await runEvaluation({
+      stateDir: scratch(),
+      request: request({
+        run_id: "run-prompt-cand-1",
+        subject: {
+          type: "candidate",
+          candidate: {
+            target_id: "prompt:system#rules",
+            binding_id: "system",
+            base: {
+              binding_id: "system",
+              digest: baseAsset.digest,
+              generation: 3,
+            },
+            change,
+            candidate_digest: synthesized.digest,
+          },
+        },
+      }),
+      subjectContext: { baseAsset },
+      backend: fixtureBackend("ok"),
+    });
+
+    expect(result.run_id).toBe("run-prompt-cand-1");
+    expect(result.actual_binding).toEqual({
+      binding_id: "system",
+      digest: synthesized.digest,
+      generation: 3,
+    });
+    expect(result.target_evidence?.map((e) => e.coverage)).toEqual([
+      "acted",
+      "bound",
+      "configured",
+      "triggered",
+    ]);
+    expect(result.target_evidence_sha256).toBe(
+      computeTargetEvidenceSha256(result.target_evidence ?? []),
+    );
+  });
+
+  it("synthesizes a loop set_parameter candidate and rejects binding_conflict or digest_mismatch", async () => {
+    const baseConfig = { "retry.max_attempts": 3, "retry.base_delay_ms": 500 };
+    const baseAsset: TargetAsset = {
+      kind: "loop",
+      format: "loop-config/1",
+      digest: computeLoopAssetSha256(baseConfig),
+      body: baseConfig,
+    };
+    const nextConfig = { "retry.max_attempts": 5, "retry.base_delay_ms": 500 };
+    const nextDigest = computeLoopAssetSha256(nextConfig);
+
+    const okResult = await runEvaluation({
+      stateDir: scratch(),
+      request: request({
+        run_id: "run-loop-cand-1",
+        subject: {
+          type: "candidate",
+          candidate: {
+            target_id: "loop:retry.max_attempts",
+            binding_id: "loop_config",
+            base: {
+              binding_id: "loop_config",
+              digest: baseAsset.digest,
+              generation: 1,
+            },
+            change: { operation: "set_parameter", value: 5 },
+            candidate_digest: nextDigest,
+          },
+        },
+      }),
+      subjectContext: {
+        baseAsset,
+        operationSpec: {
+          type: "set_parameter",
+          schema: { type: "integer", minimum: 1, maximum: 10 },
+        },
+      },
+      backend: fixtureBackend("ok"),
+    });
+    expect(okResult.actual_binding?.digest).toBe(nextDigest);
+
+    // Stale base digest -> 409 binding_conflict
+    await expect(
+      runEvaluation({
+        stateDir: scratch(),
+        request: request({
+          subject: {
+            type: "baseline",
+            target_id: "loop:retry.max_attempts",
+            base: {
+              binding_id: "loop_config",
+              digest: "0".repeat(64),
+              generation: 1,
+            },
+          },
+        }),
+        subjectContext: { baseAsset },
+        backend: fixtureBackend("ok"),
+      }),
+    ).rejects.toMatchObject({ code: "binding_conflict" });
+
+    // Wrong candidate_digest -> 422 verification_gate_failed (reason: digest_mismatch)
+    await expect(
+      runEvaluation({
+        stateDir: scratch(),
+        request: request({
+          subject: {
+            type: "candidate",
+            candidate: {
+              target_id: "loop:retry.max_attempts",
+              binding_id: "loop_config",
+              base: {
+                binding_id: "loop_config",
+                digest: baseAsset.digest,
+                generation: 1,
+              },
+              change: { operation: "set_parameter", value: 5 },
+              candidate_digest: "f".repeat(64),
+            },
+          },
+        }),
+        subjectContext: { baseAsset },
+        backend: fixtureBackend("ok"),
+      }),
+    ).rejects.toMatchObject({
+      code: "verification_gate_failed",
+      details: { reason: "digest_mismatch" },
+    });
+  });
+});
+
