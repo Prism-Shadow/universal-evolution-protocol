@@ -1,1 +1,4 @@
+# Benchmarks and Skill files are hashed byte-for-byte; keep checkouts LF on every platform.
 benchmarks/** text eol=lf
+**/SKILL.md text eol=lf
+**/*.sh text eol=lf
