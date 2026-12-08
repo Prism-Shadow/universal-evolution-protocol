@@ -273,6 +273,12 @@
             <input id="extract-bench-title-input" type="text" required maxlength="256" />
           </label>
           <div id="extract-cases-list" class="extract-cases stack"></div>
+          <div class="check-row">
+            <label
+              ><input type="checkbox" id="extract-auto-open-exp" checked />导入后立即打开「新建
+              RSI 实验」并带入关联 Skill</label
+            >
+          </div>
           <p id="extract-bench-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="extract-bench-status" class="muted" role="status"></span>
@@ -280,6 +286,54 @@
           </div>
         </fieldset>
       </form>
+    </dialog>
+
+    <!-- External Agent Onboarding Dialog -->
+    <dialog id="agent-onboard-dialog" class="config-dialog" aria-labelledby="agent-onboard-title">
+      <div class="drawer-header">
+        <h2 id="agent-onboard-title">接入外部 Agent · 上传对话与 Skills</h2>
+        <form method="dialog"><button class="button quiet">关闭</button></form>
+      </div>
+      <div class="config-form stack">
+        <p class="muted">
+          复制下方提示词发送给你的外部 Agent（如 Claude Code、Codex CLI、OpenCode、Cursor
+          等）。Agent 将自动拉起/连接本机 RSI 服务，并把刚刚的所有对话和本地 Skills
+          上传到工作台。
+        </p>
+        <div class="field-pair">
+          <label class="label"
+            >外部 Agent 类型
+            <select id="onboard-harness">
+              <option value="claude_code">Claude Code</option>
+              <option value="codex">Codex CLI</option>
+              <option value="opencode">OpenCode</option>
+              <option value="penguin">PenguinHarness</option>
+              <option value="custom">其他 / 通用 Agent</option>
+            </select>
+          </label>
+          <label class="label"
+            >目标 Source ID
+            <input
+              id="onboard-source-id"
+              type="text"
+              pattern="[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
+              value="claude-code-local"
+            />
+          </label>
+        </div>
+        <label class="label"
+          >发送给外部 Agent 的接入提示词 (只读预览)
+          <textarea id="onboard-prompt-preview" readonly rows="10" class="mono"></textarea>
+        </label>
+        <div class="config-footer">
+          <button type="button" class="button quiet" data-action="sync-sessions">
+            同步本机 Adapter 存量会话
+          </button>
+          <button type="button" class="button primary" data-action="copy-onboard-modal-prompt">
+            复制接入提示词
+          </button>
+        </div>
+      </div>
     </dialog>
 
     <!-- Override Deploy Dialog -->
