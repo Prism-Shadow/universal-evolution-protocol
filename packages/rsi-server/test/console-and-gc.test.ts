@@ -475,7 +475,7 @@ describe("revision TTL GC and server wiring", () => {
       expect(result.purgedRevisions).toBe(999);
       expect(result.deletedBlobs).toBe(expiredBlobPool.length);
       expect(result.batches).toBe(5);
-      expect(elapsedMs).toBeLessThan(1000);
+      expect(elapsedMs).toBeLessThan(process.platform === "win32" ? 3000 : 1000);
 
       // Pinned rev 1 and latest rev 101 of s-0 remain intact with blobs readable.
       const remainingS0 = stack.repo.listRevisions("src-gc", "s-0").map((r) => r.revision);

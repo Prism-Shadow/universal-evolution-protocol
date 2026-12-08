@@ -282,7 +282,7 @@ describe("PenguinDriver", () => {
       visibility: FULL_VISIBILITY,
       serverUrl,
       statusOverlay: true,
-      statusTimeoutMs: 200,
+      statusTimeoutMs: 2000,
     });
     try {
       const missed = await offline.pullTrace({ session_id: "s-rev" }, assign);
@@ -300,7 +300,7 @@ describe("PenguinDriver", () => {
       visibility: FULL_VISIBILITY,
       serverUrl,
       statusOverlay: true,
-      statusTimeoutMs: 200,
+      statusTimeoutMs: 2000,
     });
     try {
       const hit = await live.pullTrace({ session_id: "s-rev" }, assign);

@@ -159,7 +159,10 @@ function checkWorkbenchTree() {
 }
 
 function listTarPaths(tarball) {
-  const result = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" });
+  const result = spawnSync("tar", ["-tzf", path.basename(tarball)], {
+    cwd: path.dirname(tarball),
+    encoding: "utf8",
+  });
   if (result.status !== 0) {
     fail(`tar -tzf failed: ${result.stderr || result.stdout}`);
   }
