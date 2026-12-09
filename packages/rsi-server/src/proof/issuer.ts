@@ -1,9 +1,14 @@
+import { createHash, randomBytes } from "node:crypto";
 import {
+  canonicalize,
   computeEvaluationId,
   computeProofSha256,
   DOMAIN_NAMES,
+  signPublishGrant,
+  signTargetProof,
   signVerificationProof,
   verifyVerificationProof,
+  type BindingVersion,
   type EvalEnvironment,
   type GatePolicy,
   type ProofDataCoverage,
@@ -11,9 +16,12 @@ import {
   type ProofEvaluator,
   type ProofMetrics,
   type ProofOverride,
+  type ProofRef,
   type ProofRegression,
   type ProofRuntime,
   type ProofTarget,
+  type PublishGrant,
+  type TargetProofPayload,
   type VerificationProof,
 } from "@prismshadow/rsi-protocol";
 import type { ProofKeyStore } from "./key-store.js";
@@ -342,4 +350,245 @@ export function issueVerificationProof(
     regressions,
     pareto_improved: paretoImproved,
   };
+}
+
+export interface IssueTargetProofInput {
+  source_id: string;
+  agent_id: string;
+  target_id: string;
+  binding_id: string;
+  scope: string;
+  base: BindingVersion;
+  candidate_digest: string;
+  benchmark_id: string;
+  benchmark_content_sha256: string;
+  benchmark_status: string;
+  runtime: ProofRuntime;
+  eval_environment: EvalEnvironment;
+  baseline: SideEvaluationInput;
+  candidate: SideEvaluationInput;
+  baseline_run_ids: string[];
+  candidate_run_ids: string[];
+  case_scores: readonly CaseScoreComparison[];
+  gate_policy: GatePolicy;
+  override?: ProofOverride | null;
+  now?: Date;
+  ttl_seconds?: number;
+}
+
+export type IssueTargetProofResult =
+  | {
+      ok: true;
+      proof_ref: ProofRef;
+      delta: { score: number; cost_usd?: number | null; duration_ms?: number | null };
+      regressions: ProofRegression[];
+      pareto_improved: boolean;
+      gate_decision: "approved" | "override_by_user";
+    }
+  | {
+      ok: false;
+      reasons: string[];
+      delta: { score: number; cost_usd?: number | null; duration_ms?: number | null };
+      regressions: ProofRegression[];
+      pareto_improved: boolean;
+    };
+
+export function issueTargetProof(
+  input: IssueTargetProofInput,
+  keyStore: ProofKeyStore,
+): IssueTargetProofResult {
+  const delta = {
+    score: roundDelta(input.candidate.metrics.score - input.baseline.metrics.score),
+    cost_usd: nullableDelta(input.baseline.metrics.cost_usd, input.candidate.metrics.cost_usd),
+    duration_ms: nullableDelta(
+      input.baseline.metrics.duration_ms,
+      input.candidate.metrics.duration_ms,
+    ),
+  };
+  const regressions: ProofRegression[] = input.case_scores
+    .filter((entry) => entry.candidate_score < entry.baseline_score)
+    .map((entry) => ({
+      case_id: entry.case_id,
+      baseline_score: entry.baseline_score,
+      candidate_score: entry.candidate_score,
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    }));
+  const paretoImproved = isParetoImproved(
+    input.baseline.metrics,
+    input.candidate.metrics,
+    regressions,
+  );
+
+  const reasons: string[] = [];
+  const caseIds = input.case_scores.map((entry) => entry.case_id);
+  if (new Set(caseIds).size !== caseIds.length) {
+    reasons.push("case_scores_duplicate");
+  }
+  if (input.benchmark_status !== "published") {
+    reasons.push(`benchmark_not_published:${input.benchmark_status}`);
+  }
+  if (input.candidate.bundle_sha256 !== input.candidate_digest) {
+    reasons.push("candidate_bundle_mismatch");
+  }
+  if ((input.baseline.bundle_sha256 ?? "absent") !== input.base.digest) {
+    reasons.push("baseline_bundle_mismatch");
+  }
+  if (
+    [input.runtime.provider, input.runtime.model_id, input.runtime.thinking].some(
+      (value) => value.trim() === "",
+    )
+  ) {
+    reasons.push("runtime_incomplete");
+  }
+
+  const coverageReasons = validateCoverageAndSymmetry(input.baseline, input.candidate, caseIds);
+  reasons.push(...coverageReasons);
+
+  if (regressions.length > 0) {
+    reasons.push(`regressions_present:${regressions.length}`);
+  }
+  if (input.gate_policy === "score_strict") {
+    if (!(delta.score > 0)) reasons.push("score_not_improved");
+  } else if (!paretoImproved) {
+    reasons.push("pareto_not_improved");
+  }
+
+  const hasOverride = input.override !== undefined && input.override !== null;
+  let gateDecision: "approved" | "override_by_user";
+
+  if (reasons.length === 0 && !hasOverride) {
+    gateDecision = "approved";
+  } else if (hasOverride) {
+    const hardBlockers = reasons.filter(
+      (r) =>
+        r.startsWith("benchmark_not_published") ||
+        r === "candidate_bundle_mismatch" ||
+        r === "baseline_bundle_mismatch" ||
+        r === "runtime_incomplete" ||
+        r === "case_scores_duplicate",
+    );
+    if (hardBlockers.length > 0) {
+      return {
+        ok: false,
+        reasons: hardBlockers,
+        delta,
+        regressions,
+        pareto_improved: paretoImproved,
+      };
+    }
+    if (!overrideCoversAll(input.override, regressions)) {
+      return {
+        ok: false,
+        reasons: ["override_incomplete_or_unacknowledged_regression"],
+        delta,
+        regressions,
+        pareto_improved: paretoImproved,
+      };
+    }
+    gateDecision = "override_by_user";
+  } else {
+    return { ok: false, reasons, delta, regressions, pareto_improved: paretoImproved };
+  }
+
+  const now = input.now ?? new Date();
+  const ttlSeconds = input.ttl_seconds ?? 86_400;
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+  const benchmarkDigest = input.benchmark_content_sha256.replace(/^sha256:/, "");
+  const environmentDigest = createHash("sha256")
+    .update("rsi-eval-env-v1\0")
+    .update(
+      canonicalize({
+        eval_environment: input.eval_environment,
+        runtime: input.runtime,
+        runs_per_case: input.baseline.runs_per_case,
+      }),
+    )
+    .digest("hex");
+  const gateDigest = createHash("sha256")
+    .update("rsi-gate-v1\0")
+    .update(
+      canonicalize({
+        gate_policy: input.gate_policy,
+        gate_decision: gateDecision,
+        delta,
+      }),
+    )
+    .digest("hex");
+
+  const payload: TargetProofPayload = {
+    issuer: "rsi-server",
+    source_id: input.source_id,
+    agent_id: input.agent_id,
+    target_id: input.target_id,
+    binding_id: input.binding_id,
+    contract_version: "1",
+    scope: input.scope,
+    base: input.base,
+    candidate_digest: input.candidate_digest,
+    benchmark_digest: benchmarkDigest,
+    environment_digest: environmentDigest,
+    gate_digest: gateDigest,
+    baseline_run_ids:
+      input.baseline_run_ids.length > 0 ? [...input.baseline_run_ids] : ["run-base-default"],
+    candidate_run_ids:
+      input.candidate_run_ids.length > 0 ? [...input.candidate_run_ids] : ["run-cand-default"],
+    verdict: "pass",
+    expires_at: expiresAt,
+  };
+
+  const signingKey = keyStore.activeKey();
+  const proofRef = signTargetProof(payload, {
+    key_id: signingKey.keyId,
+    privateKey: signingKey.privateKeyPem,
+  });
+
+  return {
+    ok: true,
+    proof_ref: proofRef,
+    delta,
+    regressions,
+    pareto_improved: paretoImproved,
+    gate_decision: gateDecision,
+  };
+}
+
+export interface IssuePublishGrantInput {
+  action: "push" | "rollback";
+  source_id: string;
+  agent_id: string;
+  scope: string;
+  binding_id: string;
+  expected_current: BindingVersion;
+  target_digest: string;
+  grant_id?: string;
+  now?: Date;
+  ttl_seconds?: number;
+}
+
+export function issuePublishGrant(
+  input: IssuePublishGrantInput,
+  keyStore: ProofKeyStore,
+): PublishGrant {
+  const now = input.now ?? new Date();
+  const ttlSeconds = input.ttl_seconds ?? 900; // 15 minutes default
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+  const grantId = input.grant_id ?? `grt_${randomBytes(12).toString("hex")}`;
+  const pubKey = keyStore.activePublisherKey();
+  return signPublishGrant(
+    {
+      grant_id: grantId,
+      action: input.action,
+      source_id: input.source_id,
+      agent_id: input.agent_id,
+      scope: input.scope,
+      binding_id: input.binding_id,
+      expected_current: input.expected_current,
+      target_digest: input.target_digest,
+      expires_at: expiresAt,
+    },
+    {
+      key_id: pubKey.keyId,
+      privateKey: pubKey.privateKeyPem,
+    },
+  );
 }

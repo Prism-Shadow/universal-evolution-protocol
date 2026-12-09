@@ -14,6 +14,13 @@ import {
   type SkillsPullResponse,
   type SkillsPushResponse,
   type SkillsRollbackResponse,
+  type TargetsListRequest,
+  type TargetsListResponse,
+  type TargetsPullRequest,
+  type TargetsPullResponse,
+  type TargetsPushRequest,
+  type TargetsRollbackRequest,
+  type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import { decryptControlToken } from "../service/crypto.js";
 import type { RsiSourceRow } from "../store/types.js";
@@ -98,6 +105,34 @@ export class AdapterClient {
       "rollback",
       body,
     );
+  }
+
+  async listTargets(
+    source: RsiSourceRow,
+    body: TargetsListRequest = {},
+  ): Promise<TargetsListResponse> {
+    return this.request<TargetsListResponse>(source, "POST", "/v1/targets/list", "skills", body);
+  }
+
+  async pullTarget(
+    source: RsiSourceRow,
+    body: TargetsPullRequest,
+  ): Promise<TargetsPullResponse> {
+    return this.request<TargetsPullResponse>(source, "POST", "/v1/targets/pull", "skills", body);
+  }
+
+  async pushTarget(
+    source: RsiSourceRow,
+    body: TargetsPushRequest,
+  ): Promise<WriteReceipt> {
+    return this.request<WriteReceipt>(source, "POST", "/v1/targets/push", "push", body);
+  }
+
+  async rollbackTarget(
+    source: RsiSourceRow,
+    body: TargetsRollbackRequest,
+  ): Promise<WriteReceipt> {
+    return this.request<WriteReceipt>(source, "POST", "/v1/targets/rollback", "rollback", body);
   }
 
   async runEval(

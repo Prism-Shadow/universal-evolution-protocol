@@ -3,12 +3,15 @@ import {
   EVAL_LIMITS,
   RsiError,
   validateAndDecodeSkillBundle,
+  type BindingVersion,
   type EvalJobAccepted,
   type EvalRunRequest,
   type EvalRunResult,
+  type EvalSubject,
   type ProofDataCoverage,
   type SkillBundle,
   type SkillBundleFile,
+  type TargetAsset,
 } from "@prismshadow/rsi-protocol";
 import {
   runEvaluation,
@@ -21,7 +24,8 @@ import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../en
 import type { ExperimentModelClient } from "../model/client.js";
 
 export interface ReferenceDriverDeps {
-  adapterClient: Pick<AdapterClient, "pullSkills" | "runEval" | "getEvalJob">;
+  adapterClient: Pick<AdapterClient, "pullSkills" | "runEval" | "getEvalJob"> &
+    Partial<Pick<AdapterClient, "pullTarget">>;
   benchmarks: Pick<BenchmarkStore, "getCaseDetail">;
   model: ExperimentModelClient;
   pollIntervalMs?: number;
@@ -60,7 +64,10 @@ interface DiagnosisReply {
 
 interface ProposalReply {
   rationale: string;
-  files: Array<{ rel_path: string; content: string; encoding?: "utf8" | "base64" }>;
+  files?: Array<{ rel_path: string; content: string; encoding?: "utf8" | "base64" }>;
+  replacement_text?: string;
+  parameter_value?: unknown;
+  value?: unknown;
 }
 
 function evalCoverage(sessions: number): ProofDataCoverage {
@@ -147,6 +154,12 @@ async function runEval(
 type EvaluateSideContext = Parameters<ExperimentDrivers["evaluateSide"]>[0];
 type CaseDetail = Awaited<ReturnType<BenchmarkStore["getCaseDetail"]>>;
 
+function isUnifiedTargetContext(ctx: EvaluateSideContext): boolean {
+  const kind = ctx.experiment.targetKind ?? "skill";
+  const op = ctx.experiment.operation ?? "bind_artifact";
+  return kind !== "skill" || op !== "bind_artifact";
+}
+
 async function resolveSideBundle(
   deps: ReferenceDriverDeps,
   ctx: EvaluateSideContext,
@@ -168,11 +181,73 @@ async function resolveSideBundle(
   }
 }
 
+async function resolveUnifiedSubject(
+  deps: ReferenceDriverDeps,
+  ctx: EvaluateSideContext,
+  allowPull: boolean,
+): Promise<{
+  subject: EvalSubject | undefined;
+  baseAsset: TargetAsset | undefined;
+  agentStateVersion: string;
+}> {
+  const targetId = ctx.experiment.targetId ?? `skill:${ctx.experiment.skillName}`;
+  const bindingId = ctx.experiment.bindingId ?? ctx.experiment.skillName;
+  const scope = ctx.experiment.scope ?? "default";
+  if (ctx.side === "candidate" && ctx.candidateBinding !== undefined) {
+    return {
+      subject: {
+        type: "candidate",
+        candidate: ctx.candidateBinding,
+      },
+      baseAsset: ctx.baseAsset,
+      agentStateVersion: ctx.candidateBinding.candidate_digest,
+    };
+  }
+  let baseBinding: BindingVersion | undefined = ctx.baseBinding;
+  let baseAsset: TargetAsset | undefined = ctx.baseAsset;
+  if (
+    baseBinding === undefined &&
+    allowPull &&
+    typeof deps.adapterClient.pullTarget === "function"
+  ) {
+    try {
+      const pulled = await deps.adapterClient.pullTarget(ctx.source, {
+        ...(ctx.source.agentId !== null ? { agent_id: ctx.source.agentId } : {}),
+        target_id: targetId,
+        scope,
+      });
+      baseBinding = pulled.binding_version;
+      baseAsset = pulled.asset;
+    } catch (err) {
+      if (
+        !(err instanceof RsiError) ||
+        (String(err.code) !== "target_not_found" && String(err.code) !== "skill_not_found")
+      ) {
+        throw err;
+      }
+    }
+  }
+  const effectiveBase: BindingVersion = baseBinding ?? {
+    binding_id: bindingId,
+    digest: "absent",
+    generation: 0,
+  };
+  return {
+    subject: {
+      type: "baseline",
+      target_id: targetId,
+      base: effectiveBase,
+    },
+    baseAsset,
+    agentStateVersion: effectiveBase.digest,
+  };
+}
+
 async function evaluateCases(
   deps: ReferenceDriverDeps,
   ctx: EvaluateSideContext,
-  bundle: SkillBundle | null,
-  runOne: (detail: CaseDetail, caseId: string) => Promise<EvalRunResult>,
+  agentStateVersion: string,
+  runOne: (detail: CaseDetail, caseId: string, runId: string) => Promise<EvalRunResult>,
 ): Promise<SideEvalOutput> {
   const runsPerCase = ctx.experiment.runsPerCase;
   const caseScores: SideEvalOutput["case_scores"] = [];
@@ -184,7 +259,12 @@ async function evaluateCases(
     );
     const runs: SideEvalOutput["case_scores"][number]["runs"] = [];
     for (let run = 0; run < runsPerCase; run += 1) {
-      const result = await runOne(detail, caseInput.case_id);
+      const runId =
+        `run-${ctx.experiment.expId}-r${ctx.round}-${ctx.splitName}-${ctx.side}-${caseInput.case_id}-${run + 1}`.slice(
+          0,
+          128,
+        );
+      const result = await runOne(detail, caseInput.case_id, runId);
       if (result.status !== "completed") {
         throw new RsiError(
           "source_unavailable",
@@ -208,6 +288,7 @@ async function evaluateCases(
         cost: result.cost_usd ?? null,
         duration_ms: result.duration_ms,
         session_id: result.session_id,
+        run_id: result.run_id ?? runId,
         ...(result.workspace_diff !== undefined ? { workspace_diff: result.workspace_diff } : {}),
       });
     }
@@ -230,7 +311,7 @@ async function evaluateCases(
           (caseScores.reduce((sum, item) => sum + item.score, 0) / caseScores.length) * 100,
         ) / 100;
   return {
-    agent_state_version: bundle?.content_sha256 ?? "absent",
+    agent_state_version: agentStateVersion,
     case_scores: caseScores,
     metrics: {
       score,
@@ -248,6 +329,7 @@ export function createReferenceExperimentDrivers(
 ): Partial<ExperimentDrivers> {
   return {
     async evaluateSide(ctx) {
+      const unified = isUnifiedTargetContext(ctx);
       if (ctx.experiment.evalEnvironment === "platform_mirror") {
         const mirror = deps.platformMirror;
         const backend = mirror?.backend ?? null;
@@ -259,25 +341,51 @@ export function createReferenceExperimentDrivers(
             { phase: "eval" },
           );
         }
-        const bundle = await resolveSideBundle(
+        const allowPull =
+          ctx.source.connectionModes.includes("pull") && ctx.source.endpointUrl !== null;
+        const runCell = mirror.runCell ?? runEvaluation;
+        if (unified) {
+          const { subject, baseAsset, agentStateVersion } = await resolveUnifiedSubject(
+            deps,
+            ctx,
+            allowPull,
+          );
+          return evaluateCases(deps, ctx, agentStateVersion, (detail, caseId, runId) =>
+            runCell({
+              stateDir: mirror.stateDir,
+              backend,
+              codexHomeSource,
+              request: {
+                run_id: runId,
+                case_id: caseId,
+                prompt: detail.case.statement,
+                workspace_files: workspaceFiles(detail),
+                candidate_skills: [],
+                ...(subject !== undefined ? { subject } : {}),
+                ...(baseAsset !== undefined ? { base_asset: baseAsset } : {}),
+                timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS,
+              },
+            }),
+          );
+        }
+        const bundle = await resolveSideBundle(deps, ctx, allowPull);
+        return evaluateCases(
           deps,
           ctx,
-          ctx.source.connectionModes.includes("pull") && ctx.source.endpointUrl !== null,
-        );
-        const runCell = mirror.runCell ?? runEvaluation;
-        return evaluateCases(deps, ctx, bundle, (detail, caseId) =>
-          runCell({
-            stateDir: mirror.stateDir,
-            backend,
-            codexHomeSource,
-            request: {
-              case_id: caseId,
-              prompt: detail.case.statement,
-              workspace_files: workspaceFiles(detail),
-              candidate_skills: bundle === null ? [] : [bundle],
-              timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS,
-            },
-          }),
+          bundle?.content_sha256 ?? "absent",
+          (detail, caseId, _runId) =>
+            runCell({
+              stateDir: mirror.stateDir,
+              backend,
+              codexHomeSource,
+              request: {
+                case_id: caseId,
+                prompt: detail.case.statement,
+                workspace_files: workspaceFiles(detail),
+                candidate_skills: bundle === null ? [] : [bundle],
+                timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS,
+              },
+            }),
         );
       }
 
@@ -288,14 +396,36 @@ export function createReferenceExperimentDrivers(
           { phase: "eval" },
         );
       }
+      if (unified) {
+        const { subject, baseAsset, agentStateVersion } = await resolveUnifiedSubject(
+          deps,
+          ctx,
+          true,
+        );
+        return evaluateCases(deps, ctx, agentStateVersion, (detail, caseId, runId) =>
+          runEval(deps, ctx.source, {
+            run_id: runId,
+            case_id: caseId,
+            prompt: detail.case.statement,
+            workspace_files: workspaceFiles(detail),
+            candidate_skills: [],
+            ...(subject !== undefined ? { subject } : {}),
+            ...(baseAsset !== undefined ? { base_asset: baseAsset } : {}),
+          }),
+        );
+      }
       const bundle = await resolveSideBundle(deps, ctx, true);
-      return evaluateCases(deps, ctx, bundle, (detail, caseId) =>
-        runEval(deps, ctx.source, {
-          case_id: caseId,
-          prompt: detail.case.statement,
-          workspace_files: workspaceFiles(detail),
-          candidate_skills: bundle === null ? [] : [bundle],
-        }),
+      return evaluateCases(
+        deps,
+        ctx,
+        bundle?.content_sha256 ?? "absent",
+        (detail, caseId, _runId) =>
+          runEval(deps, ctx.source, {
+            case_id: caseId,
+            prompt: detail.case.statement,
+            workspace_files: workspaceFiles(detail),
+            candidate_skills: bundle === null ? [] : [bundle],
+          }),
       );
     },
 
@@ -333,6 +463,74 @@ export function createReferenceExperimentDrivers(
     },
 
     async proposeCandidate(ctx) {
+      const targetKind = ctx.experiment.targetKind ?? "skill";
+      const operation = ctx.experiment.operation ?? "bind_artifact";
+      const targetId = ctx.experiment.targetId ?? `skill:${ctx.experiment.skillName}`;
+
+      if (operation === "replace_text") {
+        const reply = await deps.model.completeJson<ProposalReply>({
+          system:
+            'You improve a Target text section. Return ONLY JSON {"rationale": <string>, "replacement_text": <string>}. Conserve any {{var}} placeholders.',
+          user: JSON.stringify({
+            target_kind: targetKind,
+            target_id: targetId,
+            current_value: ctx.baseValue ?? null,
+            clusters: ctx.clusters,
+          }),
+        });
+        const nextText =
+          typeof reply.replacement_text === "string"
+            ? reply.replacement_text
+            : typeof reply.value === "string"
+              ? reply.value
+              : null;
+        if (nextText === null || nextText.trim() === "") {
+          throw new RsiError(
+            "skill_invalid_format",
+            "The model returned no replacement_text for replace_text.",
+            { phase: "push" },
+          );
+        }
+        return {
+          target_change: {
+            operation: "replace_text",
+            value: nextText,
+          },
+          rationale: String(reply.rationale ?? ""),
+        };
+      }
+
+      if (operation === "set_parameter" || targetKind === "loop") {
+        const reply = await deps.model.completeJson<ProposalReply>({
+          system:
+            'You tune a Loop parameter. Return ONLY JSON {"rationale": <string>, "parameter_value": <number|string|boolean>}.',
+          user: JSON.stringify({
+            target_kind: targetKind,
+            target_id: targetId,
+            current_value: ctx.baseValue ?? null,
+            schema:
+              ctx.baseTarget?.operations.find((op) => op.type === "set_parameter")?.schema ?? null,
+            clusters: ctx.clusters,
+          }),
+        });
+        const nextVal =
+          reply.parameter_value !== undefined ? reply.parameter_value : reply.value;
+        if (nextVal === undefined) {
+          throw new RsiError(
+            "skill_invalid_format",
+            "The model returned no parameter_value for set_parameter.",
+            { phase: "push" },
+          );
+        }
+        return {
+          target_change: {
+            operation: "set_parameter",
+            value: nextVal,
+          },
+          rationale: String(reply.rationale ?? ""),
+        };
+      }
+
       const reply = await deps.model.completeJson<ProposalReply>({
         system:
           'You improve a Skill. Return ONLY JSON {"rationale": <string>, "files": [{"rel_path": <string>, "content": <string>, "encoding": "utf8"|"base64"}]}.',

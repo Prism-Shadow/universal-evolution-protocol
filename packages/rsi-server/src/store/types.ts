@@ -13,6 +13,9 @@ import type {
   SkillEvidenceEntry,
   SnapshotHeader,
   SyncStateValue,
+  TargetEvidenceEntry,
+  TargetKind,
+  TargetOperationType,
   VisibilityGap,
   VisibilityMap,
 } from "@prismshadow/rsi-protocol";
@@ -88,6 +91,7 @@ export interface RsiSessionRow {
   gaps: VisibilityGap[] | null;
   activeSkills: string[] | null;
   skillEvidence: SkillEvidenceEntry[] | null;
+  targetEvidence?: TargetEvidenceEntry[] | null;
   integrity: SessionIntegrity | null;
   rawPath: string[] | null;
   recordCount: number;
@@ -192,6 +196,11 @@ export interface RsiExperimentRow {
   benchmarkId: string;
   benchmarkContentSha256: string;
   skillName: string;
+  targetKind?: TargetKind;
+  targetId?: string | null;
+  bindingId?: string | null;
+  scope?: string;
+  operation?: TargetOperationType;
   evalEnvironment: EvalEnvironment;
   runsPerCase: number;
   runtime: ProofRuntime;

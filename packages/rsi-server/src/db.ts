@@ -191,10 +191,21 @@ CREATE INDEX IF NOT EXISTS idx_rsi_runs_exp
   ON rsi_experiment_runs(exp_id, created_at DESC);
 `;
 
+const M4_TARGETS_DDL = `
+ALTER TABLE rsi_sessions ADD COLUMN target_evidence_json TEXT;
+
+ALTER TABLE rsi_experiments ADD COLUMN target_kind TEXT NOT NULL DEFAULT 'skill';
+ALTER TABLE rsi_experiments ADD COLUMN target_id TEXT;
+ALTER TABLE rsi_experiments ADD COLUMN binding_id TEXT;
+ALTER TABLE rsi_experiments ADD COLUMN scope TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE rsi_experiments ADD COLUMN operation TEXT NOT NULL DEFAULT 'bind_artifact';
+`;
+
 const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }> = [
   { name: "2026-11-30-rsi-l3-tables", sql: L3_DDL },
   { name: "2026-12-02-m3-enterprise-base", sql: M3_ENTERPRISE_BASE_DDL },
   { name: "2026-12-02-m3-experiments", sql: M3_EXPERIMENTS_DDL },
+  { name: "2026-12-08-m4-targets", sql: M4_TARGETS_DDL },
 ];
 
 function migrate(db: DatabaseSync): void {

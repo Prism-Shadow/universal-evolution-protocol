@@ -211,7 +211,30 @@ export function fakeExperimentDrivers(): ExperimentDrivers {
       };
     },
 
-    async proposeCandidate({ experiment, round, baseBundle, clusters }) {
+    async proposeCandidate({ experiment, round, baseBundle, baseValue, clusters }) {
+      if (experiment.operation === "replace_text") {
+        const prevText =
+          typeof baseValue === "string"
+            ? baseValue
+            : `## Rules\nFollow instructions carefully.\n`;
+        return {
+          target_change: {
+            operation: "replace_text" as const,
+            value: `${prevText.trimEnd()}\n- Round ${round}: verify all outputs before finishing.\n`,
+          },
+          rationale: `Refined prompt section ${experiment.targetId} for round ${round}.`,
+        };
+      }
+      if (experiment.operation === "set_parameter" || experiment.targetKind === "loop") {
+        const prevNum = typeof baseValue === "number" ? baseValue : 12;
+        return {
+          target_change: {
+            operation: "set_parameter" as const,
+            value: prevNum + round * 2,
+          },
+          rationale: `Tuned loop parameter ${experiment.targetId} for round ${round}.`,
+        };
+      }
       const skillName = experiment.skillName;
       const prevBody =
         baseBundle?.files.find((f) => f.rel_path === "SKILL.md")?.content ??

@@ -791,9 +791,10 @@ async function fetchProofKeys(
 ): Promise<unknown[]> {
   const res = await consoleFetch(fx, `${l3Url}/console/v1/session`, consoleToken);
   if (!res.ok) return [];
-  const body = (await res.json()) as { proof_keys?: unknown };
-  if (!Array.isArray(body.proof_keys)) return [];
-  return body.proof_keys;
+  const body = (await res.json()) as { proof_keys?: unknown; publisher_keys?: unknown };
+  const proofKeys = Array.isArray(body.proof_keys) ? body.proof_keys : [];
+  const publisherKeys = Array.isArray(body.publisher_keys) ? body.publisher_keys : [];
+  return [...proofKeys, ...publisherKeys];
 }
 
 async function ensureHandoff(
