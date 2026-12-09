@@ -6,6 +6,7 @@ const workbench = document.getElementById("workbench");
 const headerMeta = document.getElementById("header-meta");
 const notice = document.getElementById("notice");
 const drawer = document.getElementById("case-drawer");
+const targetDrawer = document.getElementById("target-drawer");
 
 const l3Dialog = document.getElementById("l3-dialog");
 const l3Form = document.getElementById("l3-form");
@@ -25,6 +26,34 @@ const folderInput = document.getElementById("import-folder");
 const UI_STORE_KEY = "rsi-wb-ui";
 const RSI_UP_CMD = "penguin rsi up";
 const CODEX_SMOKE_PROMPT = "请检查当前工作目录的主要文件并给出三行总结。";
+
+const STARTER_BENCHMARK_PAYLOAD = {
+  format: "official",
+  benchmark_id: "bench-starter-v1",
+  files: [
+    {
+      rel_path: "benchmark_config.toml",
+      content:
+        'id = "bench-starter-v1"\ntitle = "RSI Starter Benchmark (2 Cases)"\nstatus = "published"\nruns = 2\n',
+    },
+    {
+      rel_path: "CASE-001-summary/statement/README.md",
+      content: "请阅读工作区说明并用三句话输出清晰的项目检查结论，末尾包含 VERIFIED 字样。\n",
+    },
+    {
+      rel_path: "CASE-001-summary/evaluation/rubric.md",
+      content: "输出包含清晰的三句话结论且末尾包含 VERIFIED 字样得 100 分。\n",
+    },
+    {
+      rel_path: "CASE-002-checklist/statement/README.md",
+      content: "请给出一份包含 3 个要点的代码变更自检清单，末尾包含 VERIFIED 字样。\n",
+    },
+    {
+      rel_path: "CASE-002-checklist/evaluation/rubric.md",
+      content: "包含 3 个自检要点且末尾包含 VERIFIED 字样得 100 分。\n",
+    },
+  ],
+};
 
 const field = (id) => document.getElementById(id);
 const escape = (v) =>
@@ -200,18 +229,70 @@ function starterRubricFromSession(detail, statement) {
   return rubric;
 }
 
-function syncExpSkillFields(presetSkill) {
-  const skills = collectSkillNames();
+function collectTargetsByKind(kindFilter = "") {
+  const targets = state?.active_source_targets ?? [];
+  return targets.filter((t) => {
+    if (!t || typeof t.target_id !== "string") return false;
+    if (kindFilter && t.kind !== kindFilter) return false;
+    return true;
+  });
+}
+
+function syncExpSkillFields(presetTarget) {
+  const kindSelect = field("exp-target-kind");
   const select = field("exp-skill-select");
   const custom = field("exp-skill-custom");
   const customWrap = field("exp-skill-custom-wrap");
-  const useCustomOnly = skills.length === 0;
+  const trimmedPreset = typeof presetTarget === "string" ? presetTarget.trim() : "";
+
+  if (trimmedPreset.startsWith("prompt:") && kindSelect) {
+    kindSelect.value = "prompt";
+  } else if (trimmedPreset.startsWith("loop:") && kindSelect) {
+    kindSelect.value = "loop";
+  } else if (trimmedPreset.startsWith("skill:") && kindSelect) {
+    kindSelect.value = "skill";
+  }
+
+  const currentKind = kindSelect?.value || "skill";
+  const discoveredTargets = collectTargetsByKind(currentKind);
+  const optionsList = [];
+  const seenValues = new Set();
+
+  for (const t of discoveredTargets) {
+    const tid = t.target_id;
+    if (!seenValues.has(tid)) {
+      seenValues.add(tid);
+      const gen = t.current_version?.generation ?? 0;
+      optionsList.push({ value: tid, label: `${tid} (gen ${gen})` });
+    }
+  }
+
+  if (currentKind === "skill") {
+    for (const n of collectSkillNames()) {
+      if (!seenValues.has(n) && !seenValues.has(`skill:${n}`)) {
+        seenValues.add(n);
+        optionsList.push({ value: n, label: `skill:${n}` });
+      }
+    }
+  } else if (currentKind === "prompt" && optionsList.length === 0) {
+    for (const fallback of ["prompt:system#body", "prompt:system#system-instructions"]) {
+      seenValues.add(fallback);
+      optionsList.push({ value: fallback, label: `${fallback} (默认章节)` });
+    }
+  } else if (currentKind === "loop" && optionsList.length === 0) {
+    for (const fallback of ["loop:max_steps", "loop:retry_budget", "loop:tool_timeout_ms"]) {
+      seenValues.add(fallback);
+      optionsList.push({ value: fallback, label: `${fallback} (默认参数)` });
+    }
+  }
+
+  const useCustomOnly = optionsList.length === 0;
   select.innerHTML = [
-    ...skills.map((n) => option(n, n)),
-    option("__custom__", "手动输入其他 Skill 名称…"),
+    ...optionsList.map((o) => option(o.value, o.label)),
+    option("__custom__", "手动输入自定义 Target ID / Skill…"),
   ].join("");
-  const trimmedPreset = typeof presetSkill === "string" ? presetSkill.trim() : "";
-  const presetKnown = trimmedPreset !== "" && skills.includes(trimmedPreset);
+
+  const presetKnown = trimmedPreset !== "" && seenValues.has(trimmedPreset);
   const presetCustom = trimmedPreset !== "" && !presetKnown;
   if (useCustomOnly || presetCustom) {
     select.value = "__custom__";
@@ -220,7 +301,7 @@ function syncExpSkillFields(presetSkill) {
     select.required = false;
     custom.value = trimmedPreset;
   } else {
-    select.value = presetKnown ? trimmedPreset : skills[0];
+    select.value = presetKnown ? trimmedPreset : optionsList[0].value;
     if (customWrap) customWrap.hidden = true;
     custom.required = false;
     select.required = true;
@@ -228,12 +309,25 @@ function syncExpSkillFields(presetSkill) {
   }
 }
 
-function resolvedExpSkillName() {
+function resolvedExpTargetPayload() {
+  const kind = field("exp-target-kind")?.value || "skill";
   const select = field("exp-skill-select");
-  if (select && select.value === "__custom__") {
-    return field("exp-skill-custom").value.trim();
+  const raw =
+    select && select.value === "__custom__"
+      ? field("exp-skill-custom").value.trim()
+      : (select?.value || field("exp-skill-custom").value || "").trim();
+  if (
+    raw.startsWith("skill:") ||
+    raw.startsWith("prompt:") ||
+    raw.startsWith("loop:") ||
+    raw.includes("#") ||
+    kind !== "skill"
+  ) {
+    const targetId =
+      raw.includes(":") ? raw : `${kind}:${raw}`;
+    return { target_id: targetId, target_kind: kind };
   }
-  return (select?.value || field("exp-skill-custom").value || "").trim();
+  return { skill_name: raw, target_kind: "skill" };
 }
 
 function announce(msg) {
@@ -369,6 +463,7 @@ function renderHeader() {
   const handoffBadge = conn.source === "local_handoff" ? badge("本机自动连接", "info") : "";
   const health = state.active_source_health;
   const skillCount = collectSkillNames().length;
+  const targetCount = (state.active_source_targets ?? []).length;
   const sessionCount = (state.recent_sessions ?? []).length;
   const harnessBadges = [];
   if (health?.ok) {
@@ -379,6 +474,7 @@ function renderHeader() {
     harnessBadges.push(
       badge(`${ht} 在线`, "ok"),
       badge(`${skillCount} Skills`),
+      ...(targetCount > 0 ? [badge(`${targetCount} Targets`, "info")] : []),
       badge(`${sessionCount} 会话`),
     );
   }
@@ -412,7 +508,8 @@ function renderEnvironment() {
           ? `<dl class="specs">
         ${spec("服务地址", code(conn.l3_url))}
         ${sess ? spec("Scope", code((sess.scopes || []).join(", "))) : ""}
-        ${sess?.proof_keys?.length ? spec("Ed25519 公钥", code(sess.proof_keys.map((k) => k.key_id).join(", "))) : ""}
+        ${sess?.proof_keys?.length ? spec("Verifier 公钥", code(sess.proof_keys.map((k) => k.key_id).join(", "))) : ""}
+        ${sess?.publisher_keys?.length ? spec("Publisher 公钥", code(sess.publisher_keys.map((k) => k.key_id).join(", "))) : ""}
       </dl>`
           : `<p class="muted">先配置 L3 <code>rsi-server</code> 地址与作用域 <code>console_token</code>。</p>`
       }
@@ -439,6 +536,7 @@ function renderEnvironment() {
       : badge(health.error?.code || "不可用", "bad");
 
   const activeSkills = health?.active_skills ?? [];
+  const activeTargets = state.active_source_targets ?? [];
   const sourceCard = sess
     ? `
     <section class="panel stack">
@@ -467,6 +565,24 @@ function renderEnvironment() {
               })
               .join("")}</div></div>`
           : ""
+      }
+      ${
+        activeTargets.length
+          ? `<div class="label">可进化 Targets (${activeTargets.length})<div class="skill-chips">${activeTargets
+              .slice(0, 18)
+              .map((t) => {
+                const tid = String(t.target_id || "");
+                if (!tid) return "";
+                const gen = t.current_version?.generation ?? 0;
+                return `<span class="skill-chip">
+            ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "")}
+            <button type="button" class="button link chip-action" data-action="pick-target" data-target="${escape(tid)}" title="以此 Target 创建实验">${escape(tid)}</button>
+            <small class="muted">g${escape(String(gen))}</small>
+            <button type="button" class="button quiet chip-action" data-action="inspect-target" data-target="${escape(tid)}" title="拉取并预览当前 Target 值">预览</button>
+          </span>`;
+              })
+              .join("")}</div></div>`
+          : ""
       }`
           : ""
       }
@@ -486,12 +602,15 @@ function renderEnvironment() {
     <section class="panel stack">
       <div class="panel-top">
         <div><p class="eyebrow">题库</p><h2>Benchmarks (${benchmarks.length})</h2></div>
-        ${button("导入题库", "open-benchmark", { style: "quiet" })}
+        <div class="actions">
+          ${!benchmarks.length ? button("一键导入示例题库", "import-starter-bench", { style: "primary" }) : ""}
+          ${button("导入题库", "open-benchmark", { style: "quiet" })}
+        </div>
       </div>
       ${
         benchmarks.length
           ? `<ul class="case-list">${benchmarks.map((b) => `<li><span><code>${escape(b.benchmark_id)}</code></span><small>${b.case_ids.length} 题</small></li>`).join("")}</ul>`
-          : `<p class="muted">尚未导入 Benchmark。</p>`
+          : `<p class="muted">尚未导入 Benchmark。可点击「一键导入示例题库」立即体验完整进化流程。</p>`
       }
     </section>`
     : "";
@@ -592,15 +711,31 @@ function renderStageContent(exp, round) {
       }`;
   } else if (stageKey === "propose") {
     const diff = round?.candidate_diff;
+    const baseGen = round?.base_binding?.generation;
+    const hasValueDiff =
+      round?.base_value !== undefined || round?.candidate_value !== undefined;
+    const formatVal = (v) =>
+      typeof v === "string" ? v : v === undefined || v === null ? "—" : pretty(v);
     detailHtml = `
       ${round?.propose_rationale ? `<p class="callout">${escape(round.propose_rationale)}</p>` : ""}
       ${
         round?.candidate_hash
           ? `<dl class="specs">
-        ${spec("候选 Hash", code(round.candidate_hash))}
-        ${diff ? spec("变更文件", code(`+${diff.added?.length ?? 0} ~${diff.modified?.length ?? 0} -${diff.removed?.length ?? 0}`)) : ""}
-      </dl>`
-          : `<p class="muted">尚未生成候选 Skill。</p>`
+        ${spec("Target ID", code(exp.target_id || `skill:${exp.skill_name}`))}
+        ${spec("Operation", code(exp.operation || "bind_artifact"))}
+        ${baseGen !== undefined ? spec("Base Generation", code(`gen ${baseGen} (${round.base_binding?.digest || "absent"})`)) : ""}
+        ${spec("候选 Digest", code(round.candidate_hash))}
+        ${diff ? spec("变更范围", code(`+${diff.added?.length ?? 0} ~${diff.modified?.length ?? 0} -${diff.removed?.length ?? 0}`)) : ""}
+      </dl>
+      ${
+        hasValueDiff
+          ? `<div class="dataset-grid">
+        <details class="file-card" open><summary>Base Value (${escape(exp.target_id || exp.skill_name)})</summary><pre>${escape(formatVal(round.base_value))}</pre></details>
+        <details class="file-card" open><summary>Candidate Value (${escape(exp.operation || "bind_artifact")})</summary><pre>${escape(formatVal(round.candidate_value))}</pre></details>
+      </div>`
+          : ""
+      }`
+          : `<p class="muted">尚未生成候选 Target。</p>`
       }`;
   } else if (stageKey === "holdout_eval") {
     const gate = round?.gate_status ?? "pending";
@@ -609,7 +744,10 @@ function renderStageContent(exp, round) {
     const isPushOnly =
       Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
     const deployed = round?.deployed;
+    const receipt = round?.write_receipt;
+    const targetProof = round?.target_proof_ref;
     const regressions = round?.regressions ?? [];
+    const targetLabel = exp.target_id || exp.skill_name || "Target";
     detailHtml = `
       <div class="metrics">
         <div class="metric"><p class="muted">基准均分</p><strong>${scorePct(round?.baseline_score)}</strong></div>
@@ -621,19 +759,28 @@ function renderStageContent(exp, round) {
       ${(round?.comparability_warnings || []).length ? `<p class="callout warn">${escape(round.comparability_warnings.join("；"))}</p>` : ""}
       ${regressions.length ? `<div class="callout error">退步用例：${regressions.map((r) => `<code>${escape(r.case_id)}</code> (${scorePct(r.baseline_score)} → ${scorePct(r.candidate_score)})`).join("、")}</div>` : ""}
       ${
-        round?.proof_sha256
+        round?.proof_sha256 || targetProof
           ? `<dl class="specs">
-        ${spec("VerificationProof SHA-256", code(round.proof_sha256))}
-        ${spec("签名公钥 ID", code(round.proof_key_id || "unsigned"))}
+        ${round?.proof_sha256 ? spec("VerificationProof SHA-256", code(round.proof_sha256)) : ""}
+        ${round?.proof_key_id ? spec("Verifier 公钥 ID", code(round.proof_key_id)) : ""}
+        ${targetProof ? spec("Target ProofRef (target-proof/1)", code(`${targetProof.ref} · ${targetProof.digest.slice(0, 16)}…`)) : ""}
+        ${receipt ? spec("WriteReceipt Generation", code(`gen ${receipt.previous_version?.generation ?? 0} → gen ${receipt.applied_version?.generation ?? 1} (restore: ${receipt.restore_ref})`)) : ""}
       </dl>`
           : ""
       }
-      ${deployed ? `<div class="callout">已写回 · Request: <code>${escape(deployed.request_id)}</code>${deployed.backup_id ? ` · Backup: <code>${escape(deployed.backup_id)}</code>` : ""}</div>` : ""}
+      ${
+        receipt?.usage_evidence?.length
+          ? `<div class="callout">四阶执行证据 (${receipt.usage_evidence.length})：${receipt.usage_evidence
+              .map((ev) => `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`)
+              .join(" ")}</div>`
+          : ""
+      }
+      ${deployed ? `<div class="callout">已写回 ${code(targetLabel)} · Request: <code>${escape(deployed.request_id)}</code>${deployed.backup_id ? ` · Restore/Backup: <code>${escape(deployed.backup_id)}</code>` : ""}</div>` : ""}
       <div class="actions">
-        ${round?.candidate_hash && !isPushOnly && gate === "approved" && !deployed ? button("写回候选 Skill", "deploy-round", { style: "primary" }) : ""}
+        ${round?.candidate_hash && !isPushOnly && gate === "approved" && !deployed ? button(`写回候选 ${exp.target_kind || "Target"}`, "deploy-round", { style: "primary" }) : ""}
         ${round?.candidate_hash && !isPushOnly && gate === "rejected" && !deployed ? button("强制覆盖写回…", "open-override", { style: "danger" }) : ""}
         ${round?.proof_sha256 ? button("导出 Proof Bundle", "export-proof-bundle", { style: "quiet" }) : ""}
-        ${deployed?.backup_id && !isPushOnly ? button("回滚本轮写回", "rollback-skill", { style: "danger" }) : ""}
+        ${(deployed?.backup_id || receipt?.restore_ref) && !isPushOnly ? button("回滚本轮写回", "rollback-skill", { style: "danger" }) : ""}
         ${round?.status === "completed" || deployed ? button("开启下一轮", "next-round", { style: "quiet" }) : ""}
       </div>
       ${renderCaseComparisons(exp, round, "holdout")}`;
@@ -789,6 +936,9 @@ function renderSessionsView() {
     const skills = (sess.active_skills ?? [])
       .map((sk) => badge(skillNameOf(sk), "info"))
       .join(" ");
+    const targetEv = (sess.target_evidence ?? [])
+      .map((ev) => badge(`${ev.target_id}:${ev.coverage}`, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info"))
+      .join(" ");
     const ws = sess.workspace ? escape(String(sess.workspace)) : "—";
     const updated = sess.updated_at ? escape(String(sess.updated_at)) : "—";
     return `<tr class="session-row" data-session-key="${escape(key)}">
@@ -796,7 +946,7 @@ function renderSessionsView() {
         <td><code title="${escape(sess.session_id)}">${escape(shortSessionId(sess.session_id))}</code></td>
         <td>${updated}</td>
         <td><small class="muted">${ws}</small></td>
-        <td>${skills || badge("—")}</td>
+        <td>${[skills, targetEv].filter(Boolean).join(" ") || badge("—")}</td>
         <td><button type="button" class="button link" data-action="toggle-session-detail" data-source-id="${escape(sess.source_id)}" data-session-id="${escape(sess.session_id)}">查看详情</button></td>
       </tr>
       <tr class="session-detail-row" id="${escape(detailRowDomId(key))}" hidden><td colspan="6"><div class="muted">点击「查看详情」加载会话摘要…</div></td></tr>`;
@@ -880,11 +1030,11 @@ function renderWorkbench() {
   const expSelector = `
     <div class="experiment-fields">
       <label class="label">当前实验<select id="exp-select">
-        ${exps.map((e) => option(e.exp_id, `${e.exp_id} · ${e.skill_name} (${e.benchmark_id})`, e.exp_id === exp.exp_id)).join("")}
+        ${exps.map((e) => option(e.exp_id, `${e.exp_id} · ${e.target_id || e.skill_name} (${e.benchmark_id})`, e.exp_id === exp.exp_id)).join("")}
       </select></label>
+      <label class="label">Target (${escape(exp.target_kind || "skill")} · ${escape(exp.operation || "bind_artifact")})<input type="text" readonly value="${escape(exp.target_id || `skill:${exp.skill_name}`)}"></label>
       <label class="label">Source<input type="text" readonly value="${escape(exp.source_id)}"></label>
-      <label class="label">评测环境<input type="text" readonly value="${escape(exp.eval_environment)}"></label>
-      <label class="label">门禁策略<input type="text" readonly value="${escape(exp.gate_policy)}"></label>
+      <label class="label">评测环境 / 门禁<input type="text" readonly value="${escape(`${exp.eval_environment} · ${exp.gate_policy}`)}"></label>
     </div>`;
 
   workbench.innerHTML = `
@@ -892,8 +1042,8 @@ function renderWorkbench() {
       ${renderViewTabs()}
       <div class="toolbar">
         <div>
-          <p class="eyebrow">Round ${exp.current_round} · ${escape(exp.status)}</p>
-          <h1>${escape(exp.skill_name)}</h1>
+          <p class="eyebrow">Round ${exp.current_round} · ${escape(exp.status)} · ${escape(exp.target_kind || "skill")}</p>
+          <h1>${escape(exp.target_id || exp.skill_name)}</h1>
         </div>
         <div class="actions">
           ${button("自动执行全轮 (auto)", "run-auto", { style: "quiet", disabled: !avail.auto || Boolean(exp.active_run) })}
@@ -1275,13 +1425,70 @@ async function toggleSessionDetail(sourceId, sessionId) {
     );
     const statement = firstUserStatementFromRecords(detail.records);
     const recCount = Array.isArray(detail.records) ? detail.records.length : 0;
+    const targetEv = detail.session?.target_evidence ?? [];
     row.querySelector("td").innerHTML = `
       <dl class="specs">
         ${spec("记录条数", escape(String(recCount)))}
+        ${
+          targetEv.length
+            ? spec(
+                "四阶 Target 证据",
+                targetEv
+                  .map(
+                    (ev) =>
+                      `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`,
+                  )
+                  .join(" "),
+              )
+            : ""
+        }
         ${statement ? spec("首条用户消息", `<pre>${escape(statement.slice(0, 800))}</pre>`) : ""}
       </dl>`;
   } catch (err) {
     row.querySelector("td").innerHTML = `<p class="callout error">${escape(err.message)}</p>`;
+  }
+}
+
+async function openTargetDrawer(targetId) {
+  const sourceId =
+    state?.selection?.selected_source_id || state?.sources?.[0]?.source_id || "";
+  if (!sourceId || !targetId || !targetDrawer) return;
+  field("target-drawer-title").textContent = targetId;
+  field("target-drawer-content").innerHTML = `<p class="muted">正在从 L2 拉取 Target 资产…</p>`;
+  targetDrawer.showModal();
+  try {
+    const pulled = await api(`/sources/${encodeURIComponent(sourceId)}/targets/pull`, {
+      method: "POST",
+      body: { target_id: targetId },
+    });
+    const t = pulled.target || {};
+    const ver = pulled.binding_version || t.current_version || {};
+    const val = pulled.target_value;
+    const valText =
+      typeof val === "string" ? val : val === undefined || val === null ? "—" : pretty(val);
+    const ops = (t.operations || []).map((o) => code(o.type)).join(", ");
+    field("target-drawer-title").textContent = t.target_id || targetId;
+    field("target-drawer-content").innerHTML = `
+      <div class="toolbar">
+        <div class="status-line">
+          ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "ok")}
+          <code>${escape(t.locator || targetId)}</code>
+        </div>
+        <button type="button" class="button primary" data-action="pick-target-from-drawer" data-target="${escape(t.target_id || targetId)}">以此 Target 创建实验</button>
+      </div>
+      <dl class="specs">
+        ${spec("Binding ID", code(ver.binding_id || t.binding_id || "—"))}
+        ${spec("Current Generation", code(`gen ${ver.generation ?? 0}`))}
+        ${spec("Current Digest", code(ver.digest || "absent"))}
+        ${spec("Asset Format", code(pulled.asset?.format || "—"))}
+        ${spec("支持操作 (operations)", ops || "—")}
+      </dl>
+      <details class="file-card" open>
+        <summary>当前 Target 值 (target_value)</summary>
+        <pre>${escape(valText)}</pre>
+      </details>`;
+  } catch (err) {
+    field("target-drawer-content").innerHTML = `<p class="callout error">${escape(err.message)}</p>`;
   }
 }
 
@@ -1290,11 +1497,12 @@ expForm.addEventListener("submit", async (ev) => {
   field("exp-fields").disabled = true;
   field("exp-error").hidden = true;
   try {
+    const targetPayload = resolvedExpTargetPayload();
     const res = await api("/experiments", {
       body: {
         source_id: field("exp-source").value,
         benchmark_id: field("exp-benchmark").value,
-        skill_name: resolvedExpSkillName(),
+        ...targetPayload,
         eval_environment: field("exp-env").value,
         gate_policy: field("exp-gate").value,
         runs_per_case: Number(field("exp-runs").value || 2),
@@ -1389,6 +1597,10 @@ async function openCaseDrawer(caseId) {
     field("drawer-content").innerHTML = `<p class="callout error">${escape(err.message)}</p>`;
   }
 }
+
+field("exp-target-kind")?.addEventListener("change", () => {
+  syncExpSkillFields("");
+});
 
 field("exp-skill-select")?.addEventListener("change", () => {
   const custom = field("exp-skill-custom");
@@ -1519,6 +1731,14 @@ document.addEventListener("click", (ev) => {
     });
   }
   if (act === "open-benchmark") return openBenchmarkDialog();
+  if (act === "import-starter-bench") {
+    return void runAction(async () => {
+      const res = await api("/benchmarks/import", { body: STARTER_BENCHMARK_PAYLOAD });
+      const importedId = res?.benchmark?.benchmark_id || "bench-starter-v1";
+      await api("/selection", { body: { selected_benchmark_id: importedId } });
+      announce(`已导入示例题库 ${importedId}`);
+    });
+  }
   if (act === "pick-folder") return folderInput.click();
   if (act === "pick-json") return jsonInput.click();
   if (act === "open-exp") return openExpDialog();
@@ -1526,6 +1746,12 @@ document.addEventListener("click", (ev) => {
   if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
   if (act === "refresh-state") return void refresh();
   if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
+  if (act === "pick-target") return openExpDialog(btn.dataset.target);
+  if (act === "pick-target-from-drawer") {
+    targetDrawer?.close();
+    return openExpDialog(btn.dataset.target);
+  }
+  if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target);
   if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
   if (act === "open-extract-bench") return void openExtractBenchDialog();
   if (act === "toggle-session-detail") {
@@ -1602,16 +1828,38 @@ document.addEventListener("click", (ev) => {
   if (act === "rollback-skill") {
     const exp = state?.active_experiment;
     const round = activeRound(exp);
-    if (!exp || !round?.deployed?.backup_id || !round?.candidate_hash) return;
-    if (!confirm("确定将当前 Skill 回滚到写回前版本？")) return;
+    const restoreRef = round?.write_receipt?.restore_ref || round?.deployed?.backup_id;
+    if (!exp || !restoreRef || !round?.candidate_hash) return;
+    if (!confirm("确定将当前 Target / Skill 回滚到写回前版本？")) return;
     return void runAction(async () => {
-      await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
-        method: "POST",
-        body: {
-          backup_id: round.deployed.backup_id,
-          expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
-        },
-      });
+      if (
+        round?.write_receipt?.applied_version ||
+        (exp.target_kind && exp.target_kind !== "skill") ||
+        (exp.operation && exp.operation !== "bind_artifact")
+      ) {
+        const applied = round.write_receipt?.applied_version || {
+          binding_id: exp.binding_id || exp.skill_name,
+          digest: round.candidate_hash,
+          generation: (round.base_binding?.generation ?? 0) + 1,
+        };
+        await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
+          method: "POST",
+          body: {
+            binding_id: applied.binding_id,
+            restore_ref: restoreRef,
+            expected_current: applied,
+            reason: "workbench_rollback",
+          },
+        });
+      } else {
+        await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
+          method: "POST",
+          body: {
+            backup_id: restoreRef,
+            expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
+          },
+        });
+      }
       announce("已完成回滚");
     });
   }

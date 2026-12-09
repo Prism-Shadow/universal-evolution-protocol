@@ -211,16 +211,30 @@
             </label>
           </div>
           <div class="field-pair">
+            <label class="label"
+              >Target 类型 (targets/1)
+              <select id="exp-target-kind">
+                <option value="skill">skill (技能包 / 章节)</option>
+                <option value="prompt">prompt (系统提示词章节)</option>
+                <option value="loop">loop (循环控制参数)</option>
+              </select>
+            </label>
             <div class="stack">
               <label class="label"
-                >被测 Skill
+                >被测 Target / Skill
                 <select id="exp-skill-select"></select>
               </label>
               <label class="label" id="exp-skill-custom-wrap" hidden
-                >自定义 Skill 名称
-                <input id="exp-skill-custom" type="text" placeholder="手动输入 Skill 名称…" />
+                >自定义 Target ID 或 Skill 名称
+                <input
+                  id="exp-skill-custom"
+                  type="text"
+                  placeholder="例如 skill:demo、prompt:system#rules 或 loop:max_steps"
+                />
               </label>
             </div>
+          </div>
+          <div class="field-pair">
             <label class="label"
               >评测环境 (eval_environment)
               <select id="exp-env">
@@ -228,8 +242,6 @@
                 <option value="platform_mirror">platform_mirror (L3 灰盒镜像)</option>
               </select>
             </label>
-          </div>
-          <div class="field-pair">
             <label class="label"
               >门禁策略 (gate_policy)
               <select id="exp-gate">
@@ -237,6 +249,8 @@
                 <option value="pareto">pareto (帕累托门禁)</option>
               </select>
             </label>
+          </div>
+          <div class="field-pair">
             <label class="label"
               >每题运行次数 (runs_per_case, 2..50)
               <input id="exp-runs" type="number" min="2" max="50" value="2" />
@@ -320,6 +334,20 @@
         </form>
       </div>
       <div id="drawer-content" class="drawer-content"></div>
+    </dialog>
+
+    <!-- Target Inspector Drawer -->
+    <dialog id="target-drawer" aria-labelledby="target-drawer-title">
+      <div class="drawer-header">
+        <div>
+          <p class="eyebrow">targets/1 · 资产与版本检查器</p>
+          <h2 id="target-drawer-title">加载中…</h2>
+        </div>
+        <form method="dialog">
+          <button class="button quiet" aria-label="关闭 Target 详情">关闭</button>
+        </form>
+      </div>
+      <div id="target-drawer-content" class="drawer-content"></div>
     </dialog>
 
     <input id="import-json" type="file" accept=".json,application/json" hidden />
