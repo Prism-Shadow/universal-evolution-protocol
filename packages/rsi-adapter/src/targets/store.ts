@@ -100,6 +100,11 @@ export interface TargetStore {
     entries: readonly TargetEvidenceEntry[],
     updatedAt: string,
   ): number;
+  collectEvalUsageEvidence(
+    sourceId: string,
+    bindingId: string,
+    actualDigest: string,
+  ): TargetEvidenceEntry[];
   getConsumedGrant(sourceId: string, grantId: string): TargetConsumedGrantRow | null;
 }
 
@@ -425,6 +430,43 @@ export function createTargetStore(
         }
         return updatedCount;
       });
+    },
+
+    collectEvalUsageEvidence(sourceId, bindingId, actualDigest) {
+      const rows = db
+        .prepare(
+          `SELECT result_json FROM eval_jobs
+            WHERE source_id = ? AND state = 'completed' AND result_json IS NOT NULL
+            ORDER BY updated_at ASC`,
+        )
+        .all(sourceId) as Row[];
+      const matched: TargetEvidenceEntry[] = [];
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(String(row.result_json)) as {
+            target_evidence?: TargetEvidenceEntry[];
+          };
+          if (!Array.isArray(parsed.target_evidence)) continue;
+          for (const item of parsed.target_evidence) {
+            if (item.binding_id === bindingId && item.actual_digest === actualDigest) {
+              matched.push(item);
+            }
+          }
+        } catch {
+          // Ignore malformed historical result_json
+        }
+      }
+      const sorted = sortTargetEvidence(matched);
+      const deduped: TargetEvidenceEntry[] = [];
+      const seen = new Set<string>();
+      for (const item of sorted) {
+        const sig = `${item.run_id}\0${item.target_id}\0${item.binding_id}\0${item.actual_digest}\0${item.coverage}\0${item.call_id ?? ""}\0${item.record_index ?? ""}`;
+        if (!seen.has(sig)) {
+          seen.add(sig);
+          deduped.push(item);
+        }
+      }
+      return deduped;
     },
 
     getConsumedGrant(sourceId, grantId) {

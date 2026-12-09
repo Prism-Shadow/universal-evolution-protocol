@@ -1099,6 +1099,12 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           await mkdir(path.dirname(backupPath), { recursive: true });
           await writeFile(backupPath, JSON.stringify(backupManifest, null, 2), { mode: 0o600 });
 
+          const initialEvidence = db.targets.collectEvalUsageEvidence(
+            sourceId,
+            candidate.binding_id,
+            synthesized.digest,
+          );
+
           db.targets.beginWriteReceipt({
             sourceId,
             agentId,
@@ -1115,7 +1121,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               synthesizedAsset: synthesized,
               ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
             }),
-            usageEvidence: [],
+            usageEvidence: initialEvidence,
             createdAt,
             updatedAt: createdAt,
           });
@@ -1155,7 +1161,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             previous_version: currentVersion,
             applied_version: appliedVersion,
             restore_ref: restoreRef,
-            usage_evidence: [],
+            usage_evidence: initialEvidence,
           };
         },
       );

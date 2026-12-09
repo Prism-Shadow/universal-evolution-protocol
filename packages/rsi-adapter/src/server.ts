@@ -23,7 +23,7 @@ export interface StartedAdapter {
 }
 
 export async function startRsiAdapter(
-  options: AdapterOptions & Pick<CodexStackOptions, "isolation"> = {},
+  options: AdapterOptions & Pick<CodexStackOptions, "isolation" | "evalBackend"> = {},
 ): Promise<StartedAdapter> {
   const config = resolveConfig(options);
   const db = openAdapterDatabase(config.stateDir);
@@ -32,6 +32,7 @@ export async function startRsiAdapter(
   if (config.driver === "codex") {
     const stack = createCodexStack(config, db, {
       ...(options.isolation !== undefined ? { isolation: options.isolation } : {}),
+      ...(options.evalBackend !== undefined ? { evalBackend: options.evalBackend } : {}),
       resolveSubjectContext: async (subject) =>
         targetsRef?.resolveEvalSubjectContext(subject, config.agentId),
     });
