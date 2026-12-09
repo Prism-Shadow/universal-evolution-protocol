@@ -16,6 +16,7 @@ import {
 import type { AdapterDatabase } from "../db.js";
 import type { HarnessDriver, ListTracesArgs, PullTraceArgs } from "../drivers/types.js";
 import type { SkillEngine } from "../skills/engine.js";
+import type { TargetEngine } from "../targets/engine.js";
 import {
   errorResponse,
   HttpRefusal,
@@ -31,6 +32,7 @@ type Obj = Record<string, unknown>;
 export interface AdapterRoutesOptions {
   driver: HarnessDriver;
   engine: SkillEngine;
+  targets?: TargetEngine;
   db: AdapterDatabase;
   sourceId: string;
   agentId?: string;
@@ -79,7 +81,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
       const body = await readObjectBody(c, "skills");
       const agentId = namedAgent(body.agent_id, options.agentId, "skills");
       const skillsDir = await driver.resolveSkillsDir(agentId, "skills");
-      return c.json(await engine.pull(skillsDir, body));
+      return c.json(await engine.pull(skillsDir, body, agentId));
     },
   );
 
@@ -125,6 +127,64 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
           requested,
         ),
       );
+    },
+  );
+
+  app.post(
+    "/v1/targets/list",
+    requireControl(tokens, { scope: ["targets:read", "control:read"], phase: "skills" }),
+    async (c) => {
+      if (options.targets === undefined) {
+        throw unsupported("skills", "targets.list is not supported.");
+      }
+      const body = await readObjectBody(c, "skills");
+      return c.json(await options.targets.list(body, options.agentId));
+    },
+  );
+
+  app.post(
+    "/v1/targets/pull",
+    requireControl(tokens, { scope: ["targets:read", "control:read"], phase: "skills" }),
+    async (c) => {
+      if (options.targets === undefined) {
+        throw unsupported("skills", "targets.pull is not supported.");
+      }
+      const body = await readObjectBody(c, "skills");
+      return c.json(await options.targets.pull(body, options.agentId));
+    },
+  );
+
+  app.post(
+    "/v1/targets/push",
+    bodyLimit({
+      maxSize: SKILLS_PUSH_BODY_LIMIT,
+      onError: (c) =>
+        errorResponse(
+          c,
+          new RsiError("skill_too_large", "The targets.push body exceeds 20 MB.", {
+            phase: "push",
+          }),
+        ),
+    }),
+    requireControl(tokens, { scope: ["targets:write", "skills:write"], phase: "push" }),
+    async (c) => {
+      if (options.targets === undefined) {
+        throw unsupported("push", "targets.push is not supported.");
+      }
+      const body = await readObjectBody(c, "push");
+      return c.json(await options.targets.push(body, options.agentId));
+    },
+  );
+
+  app.post(
+    "/v1/targets/rollback",
+    requireControl(tokens, { scope: ["targets:write", "skills:write"], phase: "rollback" }),
+    async (c) => {
+      if (options.targets === undefined) {
+        throw unsupported("rollback", "targets.rollback is not supported.");
+      }
+      const body = await readObjectBody(c, "rollback");
+      return c.json(await options.targets.rollback(body, options.agentId));
     },
   );
 
@@ -207,6 +267,9 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     access_level: options.accessLevel,
     capabilities: driver.capabilities(),
     default_visibility: options.defaultVisibility,
+    ...(options.targets !== undefined
+      ? { extensions: { targets: options.targets.extensionInfo() } }
+      : {}),
   };
 }
 

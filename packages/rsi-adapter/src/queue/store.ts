@@ -118,6 +118,9 @@ export interface HookRow {
 export interface EvalJobRecord {
   jobId: string;
   sourceId: string;
+  runId?: string | null;
+  requestSha256?: string | null;
+  actualBindingJson?: string | null;
   requestJson: string;
   state: "queued" | "running" | "completed" | "failed" | "timeout";
   sessionId: string | null;
@@ -221,10 +224,14 @@ export interface QueueStore {
   updateEvalJob(
     jobId: string,
     patch: Partial<
-      Pick<EvalJobRecord, "state" | "sessionId" | "resultJson" | "errorJson" | "updatedAt">
+      Pick<
+        EvalJobRecord,
+        "state" | "sessionId" | "resultJson" | "errorJson" | "actualBindingJson" | "updatedAt"
+      >
     >,
   ): void;
   getEvalJob(jobId: string): EvalJobRecord | null;
+  getEvalJobByRunId(sourceId: string, runId: string): EvalJobRecord | null;
   /** On startup: a job this process never finished cannot be resumed; mark it failed. */
   failInterruptedEvalJobs(sourceId: string, updatedAt: string, errorJson: string): number;
 }
@@ -857,12 +864,15 @@ export function createQueueStore(
     createEvalJob(input) {
       db.prepare(
         `INSERT INTO eval_jobs
-           (job_id, source_id, request_json, state, session_id, result_json, error_json,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (job_id, source_id, run_id, request_sha256, actual_binding_json, request_json,
+            state, session_id, result_json, error_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.jobId,
         input.sourceId,
+        input.runId ?? null,
+        input.requestSha256 ?? null,
+        input.actualBindingJson ?? null,
         input.requestJson,
         input.state,
         input.sessionId,
@@ -881,6 +891,7 @@ export function createQueueStore(
         ["session_id", "sessionId"],
         ["result_json", "resultJson"],
         ["error_json", "errorJson"],
+        ["actual_binding_json", "actualBindingJson"],
         ["updated_at", "updatedAt"],
       ];
       for (const [column, key] of fields) {
@@ -896,11 +907,22 @@ export function createQueueStore(
     getEvalJob(jobId) {
       const row = db
         .prepare(
-          `SELECT job_id, source_id, request_json, state, session_id, result_json, error_json,
-                  created_at, updated_at
+          `SELECT job_id, source_id, run_id, request_sha256, actual_binding_json, request_json,
+                  state, session_id, result_json, error_json, created_at, updated_at
              FROM eval_jobs WHERE job_id = ?`,
         )
         .get(jobId) as Row | undefined;
+      return row === undefined ? null : toEvalJob(row);
+    },
+
+    getEvalJobByRunId(sourceId, runId) {
+      const row = db
+        .prepare(
+          `SELECT job_id, source_id, run_id, request_sha256, actual_binding_json, request_json,
+                  state, session_id, result_json, error_json, created_at, updated_at
+             FROM eval_jobs WHERE source_id = ? AND run_id = ?`,
+        )
+        .get(sourceId, runId) as Row | undefined;
       return row === undefined ? null : toEvalJob(row);
     },
 
@@ -954,6 +976,13 @@ function toEvalJob(r: Row): EvalJobRecord {
   return {
     jobId: String(r.job_id),
     sourceId: String(r.source_id),
+    runId: r.run_id === null || r.run_id === undefined ? null : String(r.run_id),
+    requestSha256:
+      r.request_sha256 === null || r.request_sha256 === undefined ? null : String(r.request_sha256),
+    actualBindingJson:
+      r.actual_binding_json === null || r.actual_binding_json === undefined
+        ? null
+        : String(r.actual_binding_json),
     requestJson: String(r.request_json),
     state: String(r.state) as EvalJobRecord["state"],
     sessionId: r.session_id === null ? null : String(r.session_id),

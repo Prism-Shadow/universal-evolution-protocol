@@ -41,6 +41,12 @@ export interface HarnessHookControl {
   remove(hookId: string, purgeBuffer: boolean): Promise<HookUninstallResponse>;
 }
 
+export interface TargetRoots {
+  skillsDir: string;
+  promptsDir?: string;
+  loopFile?: string;
+}
+
 export interface HarnessDriver {
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
@@ -49,6 +55,7 @@ export interface HarnessDriver {
   listTraces(req: ListTracesArgs): Promise<TracesListResponse>;
   pullTrace(req: PullTraceArgs, assignRevision: RevisionAssigner): Promise<TracesPullResponse>;
   resolveSkillsDir(agentId: string, phase: RsiErrorPhase): Promise<string>;
+  resolveTargetRoots?(agentId: string, scope: string, phase: RsiErrorPhase): Promise<TargetRoots>;
   hooks?: HarnessHookControl;
   /** A synchronous result, or `{ job_id }` when the request asked for a job. */
   evalRun?(body: unknown): Promise<EvalRunResult | EvalJobAccepted>;

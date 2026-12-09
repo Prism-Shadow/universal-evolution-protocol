@@ -18,7 +18,13 @@ import type {
 import { HOOK_EVENTS, RsiError } from "@prismshadow/rsi-protocol";
 import type { AdapterConfig } from "../../config.js";
 import type { AdapterDatabase } from "../../db.js";
-import type { HarnessDriver, ListTracesArgs, PullTraceArgs, RevisionAssigner } from "../types.js";
+import type {
+  HarnessDriver,
+  ListTracesArgs,
+  PullTraceArgs,
+  RevisionAssigner,
+  TargetRoots,
+} from "../types.js";
 import { CaptureQueue } from "../../queue/capture.js";
 import { reconstructPushPayload } from "../../queue/deliver.js";
 import type { QueueStore } from "../../queue/store.js";
@@ -171,6 +177,18 @@ export class CodexDriver implements HarnessDriver {
 
   async resolveSkillsDir(_agentId: string, _phase: RsiErrorPhase): Promise<string> {
     return path.join(this.options.config.codexHome, "skills");
+  }
+
+  async resolveTargetRoots(
+    _agentId: string,
+    _scope: string,
+    _phase: RsiErrorPhase,
+  ): Promise<TargetRoots> {
+    return {
+      skillsDir: path.join(this.options.config.codexHome, "skills"),
+      promptsDir: path.join(this.options.config.codexHome, "prompts"),
+      loopFile: path.join(this.options.config.codexHome, "loop.json"),
+    };
   }
 
   get hooks(): CodexHooks | undefined {

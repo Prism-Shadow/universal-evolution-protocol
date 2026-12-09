@@ -21,8 +21,10 @@ export function controlCredential(token: string, scopes: readonly string[]): Sto
 
 export function requireControl(
   tokens: readonly StoredControlToken[],
-  opts: { scope: string; phase: RsiErrorPhase },
+  opts: { scope: string | readonly string[]; phase: RsiErrorPhase },
 ): MiddlewareHandler {
+  const allowedScopes = typeof opts.scope === "string" ? [opts.scope] : opts.scope;
+  const primaryScope = allowedScopes[0] ?? "control:read";
   const unauthorized = () =>
     new RsiError("unauthorized", "A valid Bearer token is required.", { phase: opts.phase });
   return async (c, next) => {
@@ -34,8 +36,8 @@ export function requireControl(
       if (hashesEqual(presented, token.tokenHash)) matched = token;
     }
     if (matched === undefined) throw unauthorized();
-    if (!matched.scopes.includes(opts.scope)) {
-      throw new RsiError("permission_denied", `The token lacks the ${opts.scope} scope.`, {
+    if (!allowedScopes.some((s) => matched.scopes.includes(s))) {
+      throw new RsiError("permission_denied", `The token lacks the ${primaryScope} scope.`, {
         phase: opts.phase,
       });
     }

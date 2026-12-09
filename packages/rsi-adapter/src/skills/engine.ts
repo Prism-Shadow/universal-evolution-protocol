@@ -72,7 +72,7 @@ export interface RollbackReconcileResult {
 }
 
 export interface SkillEngine {
-  pull(skillsDir: string, body: unknown): Promise<SkillsPullResponse>;
+  pull(skillsDir: string, body: unknown, agentId?: string): Promise<SkillsPullResponse>;
   push(skillsDir: string, agentId: string, body: unknown): Promise<SkillsPushResponse>;
   rollback(
     body: unknown,
@@ -87,6 +87,7 @@ export function createSkillEngine(deps: SkillEngineOptions): SkillEngine {
   const stateDir = resolveStateDir(deps);
   const ctx: EngineContext = {
     store: deps.db.skills,
+    targets: deps.db.targets,
     sourceId: deps.sourceId,
     harnessType: deps.harnessType,
     stateDir,
@@ -95,7 +96,7 @@ export function createSkillEngine(deps: SkillEngineOptions): SkillEngine {
     now,
   };
   return {
-    pull: (skillsDir, body) => pullSkills(skillsDir, body, now),
+    pull: (skillsDir, body, agentId) => pullSkills(ctx, skillsDir, body, agentId),
     push: (skillsDir, agentId, body) => pushSkills(ctx, skillsDir, agentId, body),
     rollback: (body, resolveSkillsDir, requestedAgentId) =>
       rollbackSkills(ctx, body, resolveSkillsDir, requestedAgentId),
@@ -262,9 +263,10 @@ export function diffSkillFiles(
 }
 
 async function pullSkills(
+  ctx: EngineContext,
   skillsDir: string,
   body: unknown,
-  now: () => Date,
+  agentId?: string,
 ): Promise<SkillsPullResponse> {
   const phase = "skills" as const;
   const record = objectBody(body, phase);
@@ -275,6 +277,11 @@ async function pullSkills(
   ) {
     throw invalidRequest(phase, "names must be an array of strings.");
   }
+  const effectiveAgentId =
+    agentId ??
+    (typeof record.agent_id === "string" && record.agent_id !== ""
+      ? record.agent_id
+      : "default_agent");
   const entries = await readdir(skillsDir, { withFileTypes: true }).catch((error: unknown) => {
     if (notFile(error)) return [];
     throw error;
@@ -287,6 +294,8 @@ async function pullSkills(
     .filter((name) => wanted === undefined || (wanted as string[]).includes(name))
     .sort();
   const skills: SkillBundle[] = [];
+  const pulledAt = ctx.now().toISOString();
+  const seenNames = new Set<string>();
   for (const name of names) {
     let installed: Awaited<ReturnType<typeof readInstalledSkillBundle>>;
     try {
@@ -297,13 +306,39 @@ async function pullSkills(
     }
     if (installed !== null && installed.files.some((file) => file.rel_path === "SKILL.md")) {
       skills.push(installed.bundle);
+      seenNames.add(name);
+      ctx.targets?.reconcileBinding({
+        sourceId: ctx.sourceId,
+        agentId: effectiveAgentId,
+        scope: "default",
+        bindingId: name,
+        kind: "skill",
+        actualDigest: installed.bundle.content_sha256,
+        nowIso: pulledAt,
+      });
     }
   }
-  return { pulled_at: now().toISOString(), skills };
+  if (wanted !== undefined) {
+    for (const reqName of wanted as string[]) {
+      if (!seenNames.has(reqName) && SKILL_NAME.test(reqName)) {
+        ctx.targets?.reconcileBinding({
+          sourceId: ctx.sourceId,
+          agentId: effectiveAgentId,
+          scope: "default",
+          bindingId: reqName,
+          kind: "skill",
+          actualDigest: "absent",
+          nowIso: pulledAt,
+        });
+      }
+    }
+  }
+  return { pulled_at: pulledAt, skills };
 }
 
 interface EngineContext {
   store: AdapterDatabase["skills"];
+  targets?: AdapterDatabase["targets"];
   sourceId: string;
   harnessType: HarnessType;
   stateDir: string;
@@ -556,6 +591,15 @@ async function pushSkills(
         },
         at,
       );
+      ctx.targets?.reconcileBinding({
+        sourceId: ctx.sourceId,
+        agentId,
+        scope: "default",
+        bindingId: name,
+        kind: "skill",
+        actualDigest: candidate,
+        nowIso: at,
+      });
     } catch (error) {
       // Abort the intent only when the disk is known to be back at its previous state. If a
       // rename-back fails, leave the intent pending so reconcile owns the remains.
@@ -906,13 +950,25 @@ async function rollbackSkills(
           applied.push({ entry, hadCurrent });
           current[entry.name] = targetHashOf(entry);
         }
+        const rbAt = ctx.now().toISOString();
         ctx.store.commitRollbackIntent(
           intentId,
           backupId,
           ctx.sourceId,
           backup.agentId,
-          ctx.now().toISOString(),
+          rbAt,
         );
+        for (const { entry } of applied) {
+          ctx.targets?.reconcileBinding({
+            sourceId: ctx.sourceId,
+            agentId: backup.agentId,
+            scope: "default",
+            bindingId: entry.name,
+            kind: "skill",
+            actualDigest: targetHashOf(entry),
+            nowIso: rbAt,
+          });
+        }
       } catch (error) {
         let restored = !restoreFailed;
         for (const { entry, hadCurrent } of applied.reverse()) {
@@ -1376,7 +1432,7 @@ function skillLockFilePath(stateDir: string, normalizedSkillsDir: string, name: 
   return path.join(stateDir, LOCKS_DIR, `${digest}.lock`);
 }
 
-async function withSkillLocks<T>(
+export async function withSkillLocks<T>(
   stateDir: string,
   skillsDir: string,
   names: readonly string[],

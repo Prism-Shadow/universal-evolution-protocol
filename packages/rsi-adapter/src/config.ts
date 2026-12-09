@@ -25,6 +25,8 @@ export const FULL_VISIBILITY: VisibilityMap = {
 export const CONTROL_SCOPES = [
   "control:read",
   "skills:write",
+  "targets:read",
+  "targets:write",
   "hooks:read",
   "hooks:manage",
   "eval:run",
@@ -63,7 +65,10 @@ export interface AdapterOptions {
   connectionModes?: readonly ConnectionMode[];
   trustedProofKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   trustedProofKeysFile?: string;
+  trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
+  trustedPublisherKeysFile?: string;
   requireProofSignature?: boolean;
+  requirePublishGrant?: boolean;
   evalImage?: string;
 }
 
@@ -88,7 +93,9 @@ export interface AdapterConfig {
   accessLevel: AccessLevel;
   harnessVersion?: string;
   trustedProofKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
+  trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   requireProofSignature?: boolean;
+  requirePublishGrant?: boolean;
   evalImage?: string;
 }
 
@@ -125,11 +132,18 @@ export function resolveConfig(
       ? [{ token: env.RSI_CONTROL_TOKEN, scopes: CONTROL_SCOPES }]
       : []);
   const trustedProofKeys = resolveTrustedProofKeys(options, env);
+  const trustedPublisherKeys = resolveTrustedPublisherKeys(options, env);
   const requireProofSignature =
     options.requireProofSignature ??
     readStrictBoolean(
       env.RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE,
       "RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE",
+    );
+  const requirePublishGrant =
+    options.requirePublishGrant ??
+    readStrictBoolean(
+      env.RSI_ADAPTER_REQUIRE_PUBLISH_GRANT,
+      "RSI_ADAPTER_REQUIRE_PUBLISH_GRANT",
     );
   const connectionModes = options.connectionModes ??
     parseConnectionModes(blankToUndefined(env.RSI_ADAPTER_CONNECTION_MODES)) ?? ["push", "pull"];
@@ -158,7 +172,9 @@ export function resolveConfig(
     accessLevel: "white_box",
     harnessVersion: options.harnessVersion,
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
+    ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
+    ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
   };
 }
@@ -302,6 +318,26 @@ function resolveTrustedProofKeys(
   const file = blankToUndefined(env.RSI_ADAPTER_TRUSTED_PROOF_KEYS_FILE);
   if (file !== undefined) {
     return loadTrustedProofKeysFile(file, "RSI_ADAPTER_TRUSTED_PROOF_KEYS_FILE");
+  }
+  return undefined;
+}
+
+function resolveTrustedPublisherKeys(
+  options: AdapterOptions,
+  env: NodeJS.ProcessEnv,
+): Readonly<Record<string, ProofPublicKeyInput>> | undefined {
+  if (options.trustedPublisherKeys !== undefined) return options.trustedPublisherKeys;
+  const optionFile = blankToUndefined(options.trustedPublisherKeysFile);
+  if (optionFile !== undefined) {
+    return loadTrustedProofKeysFile(optionFile, "trustedPublisherKeysFile");
+  }
+  const inline = blankToUndefined(env.RSI_ADAPTER_TRUSTED_PUBLISHER_KEYS);
+  if (inline !== undefined) {
+    return parseTrustedProofKeysJson(inline, "RSI_ADAPTER_TRUSTED_PUBLISHER_KEYS");
+  }
+  const file = blankToUndefined(env.RSI_ADAPTER_TRUSTED_PUBLISHER_KEYS_FILE);
+  if (file !== undefined) {
+    return loadTrustedProofKeysFile(file, "RSI_ADAPTER_TRUSTED_PUBLISHER_KEYS_FILE");
   }
   return undefined;
 }
