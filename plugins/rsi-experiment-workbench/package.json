@@ -1,6 +1,6 @@
 {
   "name": "@penguinharness/rsi-experiment-workbench",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Self-contained RSI Experiment Workbench plugin for PenguinHarness: bundles the local L3 RSI Server and L2 RSI Adapter, exposes `penguin rsi` commands, HTTP stack controls, Settings status, an Agent Skill, and the four-stage experiment workbench.",
   "license": "Apache-2.0",

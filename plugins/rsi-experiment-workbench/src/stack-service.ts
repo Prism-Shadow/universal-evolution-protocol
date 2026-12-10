@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   importBenchmarkDir,
   realEffects,
+  resolveNodeExecutable,
   rsiDown,
   rsiStatus,
   rsiUp,
@@ -47,11 +48,12 @@ export function resolveBundledBinary(kind: "server" | "adapter"): string {
 function stackEffects(overrides?: Partial<RsiStackEffects>): RsiStackEffects {
   const serverBin = resolveBundledBinary("server");
   const adapterBin = resolveBundledBinary("adapter");
+  const nodeBin = resolveNodeExecutable();
   return {
     ...realEffects,
     ...overrides,
     resolveBinary: (kind) => ({
-      command: process.execPath,
+      command: nodeBin,
       prefixArgs: [kind === "server" ? serverBin : adapterBin],
     }),
   };

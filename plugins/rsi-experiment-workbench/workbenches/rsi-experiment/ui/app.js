@@ -24,7 +24,7 @@ const jsonInput = document.getElementById("import-json");
 const folderInput = document.getElementById("import-folder");
 
 const UI_STORE_KEY = "rsi-wb-ui";
-const RSI_UP_CMD = "penguin rsi up";
+const RSI_UP_CMD = "penguin exec rsi.up";
 const CODEX_SMOKE_PROMPT = "请检查当前工作目录的主要文件并给出三行总结。";
 
 const STARTER_BENCHMARK_PAYLOAD = {
@@ -653,7 +653,7 @@ function renderUnconfigured() {
         </article>
         <article class="quickstart-step">
           <h3>步骤 2 · ${conn.handoff_available ? "连接本机 RSI" : "重新检测本机连接"}</h3>
-          <p class="muted">${conn.handoff_available ? "已检测到本机交接文件，点击即可重新连上 L3。" : "待 <code>penguin rsi up</code> 就绪后点击刷新，即可自动连上 L3。"}</p>
+          <p class="muted">${conn.handoff_available ? "已检测到本机交接文件，点击即可重新连上 L3。" : `待 <code>${escape(RSI_UP_CMD)}</code> 就绪后点击刷新，即可自动连上 L3。`}</p>
           <div class="actions">
             ${button("一键启动本机 RSI", "start-local-rsi", { style: "primary" })}
             ${reconnectAction}

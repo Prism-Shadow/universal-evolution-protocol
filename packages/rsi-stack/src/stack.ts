@@ -134,6 +134,49 @@ const CONTROL_SCOPES = [
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
+/**
+ * Resolves a standalone Node.js binary when running inside an Electron GUI host
+ * (such as `PenguinHarness.exe`) where `process.execPath` is the Electron binary
+ * and `rsi-server` / `rsi-adapter` require Node 24's built-in `node:sqlite`.
+ */
+export function resolveNodeExecutable(
+  execPath: string = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const base = path.basename(execPath);
+  if (/^node(?:\.exe)?$/i.test(base) && !process.versions.electron) {
+    return execPath;
+  }
+  try {
+    const locator = platform === "win32" ? "where.exe" : "which";
+    const out = execFileSync(locator, ["node"], {
+      encoding: "utf8",
+      timeout: 3_000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const first = out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line !== "" && fs.existsSync(line));
+    if (first) return first;
+  } catch {
+    // Fall through to common Node install locations.
+  }
+  const candidates =
+    platform === "win32"
+      ? [
+          "C:\\nvm4w\\nodejs\\node.exe",
+          "C:\\Program Files\\nodejs\\node.exe",
+          path.join(process.env.LOCALAPPDATA ?? "", "Programs", "nodejs", "node.exe"),
+        ]
+      : ["/usr/local/bin/node", "/opt/homebrew/bin/node", "/usr/bin/node"];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return execPath;
+}
+
 export function resolveRsiBinary(
   kind: "server" | "adapter",
   override?: string,
@@ -150,11 +193,12 @@ export function resolveRsiBinary(
   if (envOverride) {
     return scriptOrExecutable(envOverride);
   }
+  const nodeBin = resolveNodeExecutable();
   const pkgExport = kind === "server" ? "@prismshadow/rsi-server/bin" : "@prismshadow/rsi-adapter/bin";
   try {
     const resolved = fileURLToPath(import.meta.resolve(pkgExport));
     if (fs.existsSync(resolved)) {
-      return { command: process.execPath, prefixArgs: [resolved] };
+      return { command: nodeBin, prefixArgs: [resolved] };
     }
   } catch {
     // Package export unavailable outside a linked install.
@@ -166,7 +210,7 @@ export function resolveRsiBinary(
   ];
   for (const sibling of siblingCandidates) {
     if (fs.existsSync(sibling)) {
-      return { command: process.execPath, prefixArgs: [sibling] };
+      return { command: nodeBin, prefixArgs: [sibling] };
     }
   }
   const name = kind === "server" ? "penguin-rsi-server" : "penguin-rsi-adapter";
@@ -175,7 +219,7 @@ export function resolveRsiBinary(
 
 function scriptOrExecutable(target: string): { command: string; prefixArgs: string[] } {
   if (target.endsWith(".js") || target.endsWith(".mjs") || target.endsWith(".cjs")) {
-    return { command: process.execPath, prefixArgs: [target] };
+    return { command: resolveNodeExecutable(), prefixArgs: [target] };
   }
   return { command: target, prefixArgs: [] };
 }
@@ -1364,7 +1408,10 @@ export const realEffects: RsiStackEffects = {
         detached: true,
         windowsHide: true,
         stdio: ["ignore", fd, fd],
-        env,
+        env: {
+          ...env,
+          ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+        },
         ...(shell ? { shell: true } : {}),
       });
       child.once("error", (err) => finish({ ok: false, error: err.message }));
