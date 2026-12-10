@@ -588,4 +588,64 @@ describe("RSI Experiment Workbench L3 bridge", () => {
       restore_ref: "trst_0123456789abcdef01234567",
     });
   });
+
+  it("ingests external agent conversation and active_skills via POST /workbench/sessions/ingest", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
+    vi.stubEnv("RSI_ADMIN_TOKEN", "rsi_admin_env_tok");
+
+    let pushedPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/console/v1/sources")) {
+        return Response.json({ sources: [] });
+      }
+      if (target.includes("/console/v1/sources/") && init?.method === "PUT") {
+        return Response.json({ source: { source_id: "claude-code-local" } }, { status: 201 });
+      }
+      if (target.includes("/admin/v1/sources/") && target.endsWith("/tokens")) {
+        return Response.json({ secret: "rsi_ing_minted_123" }, { status: 201 });
+      }
+      if (target.includes("/console/v1/sessions/")) {
+        return Response.json({ error: { code: "session_not_found" } }, { status: 404 });
+      }
+      if (target.endsWith("/v1/traces/push")) {
+        pushedPayload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Response.json({ status: "accepted", stored_revision: 1 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ingestRes = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sessions/ingest",
+        body: {
+          source_id: "claude-code-local",
+          harness_type: "claude_code",
+          session_id: "sess-demo-1",
+          workspace: "/repo/demo",
+          active_skills: ["code-review", "tdd"],
+          messages: [
+            { role: "user", text: "Help me review this module" },
+            { role: "assistant", text: "Found 2 issues and fixed them." },
+          ],
+        },
+      }),
+    );
+    expect(ingestRes.status).toBe(200);
+    expect(ingestRes.body).toMatchObject({
+      ok: true,
+      source_id: "claude-code-local",
+      session_id: "sess-demo-1",
+      active_skills: ["code-review", "tdd"],
+    });
+    expect(pushedPayload).not.toBeNull();
+    const snapshot = ((pushedPayload as unknown) as { snapshot: Record<string, unknown> }).snapshot;
+    expect(snapshot.active_skills).toEqual(["code-review", "tdd"]);
+    expect(snapshot.content_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(snapshot.metadata_sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
 });

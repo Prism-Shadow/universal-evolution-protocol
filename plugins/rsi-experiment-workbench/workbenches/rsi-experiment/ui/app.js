@@ -23,6 +23,7 @@ const overrideDialog = field("override-dialog");
 const overrideForm = field("override-form");
 const extractBenchDialog = field("extract-bench-dialog");
 const extractBenchForm = field("extract-bench-form");
+const agentOnboardDialog = field("agent-onboard-dialog");
 const jsonInput = field("import-json");
 const folderInput = field("import-folder");
 
@@ -121,6 +122,81 @@ let refreshInFlight = false;
 let activeView = "experiments";
 let sessionsSkillFilter = "";
 const selectedSessionKeys = new Set();
+const expandedSessionDetails = new Map();
+let extractedTurnsByIdx = [];
+let extractedPresetSkill = "";
+
+function buildAgentOnboardingPrompt(opts = {}) {
+  const harnessType = opts.harnessType || "claude_code";
+  const sourceId =
+    opts.sourceId ||
+    state?.selection?.selected_source_id ||
+    `${harnessType.replace(/_/g, "-")}-local`;
+  const l3Url = state?.connection?.l3_url || "http://127.0.0.1:7373";
+  return [
+    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），自动拉起所需服务，并将我们刚刚的所有对话记录和本地 Skills 上传过去，以便我在 RSI 工作台中挑选 Skill 并开展进化实验。请直接在终端执行以下 3 步：`,
+    "",
+    "### 步骤 1：确认或拉起本机 RSI 服务栈",
+    `先检查 \`${l3Url}/healthz\` 是否在线；若未运行，优先执行 \`penguin exec rsi.up\`（或检查 \`~/.penguin/rsi-server/admin-token\`）。`,
+    "",
+    "### 步骤 2：整理刚刚的对话与本地 Skills 写入临时文件",
+    "回顾我们刚刚的完整对话（所有用户提问、你的关键执行动作与最终回答），并扫描当前项目与用户目录下的 Skills（如 `.claude/skills/*/SKILL.md`、`~/.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`、`~/.codex/skills/*/SKILL.md`），用 Node 写入临时文件：",
+    "```bash",
+    "node -e '",
+    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path");',
+    "const payload = {",
+    `  source_id: ${JSON.stringify(sourceId)},`,
+    `  harness_type: ${JSON.stringify(harnessType)},`,
+    "  workspace: process.cwd(),",
+    '  session_id: "sess-" + Date.now(),',
+    '  active_skills: ["<填入本次对话用到或本地发现的 Skill 名称>"],',
+    '  skill_dirs: ["<可选：本地包含 SKILL.md 的 Skill 目录路径>"],',
+    "  messages: [",
+    '    { role: "user", text: "<填入用户刚才的提问>" },',
+    '    { role: "assistant", text: "<填入你的执行过程与最终回答>" }',
+    "  ]",
+    "};",
+    'fs.writeFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), JSON.stringify(payload, null, 2));',
+    "'",
+    "```",
+    "",
+    "### 步骤 3：执行以下零依赖同步脚本上传对话与 Skills 到 RSI 工作台",
+    "```bash",
+    "node -e '",
+    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto"), cp = require("node:child_process");',
+    "(async () => {",
+    '  const home = process.env.RSI_SERVER_HOME || path.join(os.homedir(), ".penguin", "rsi-server");',
+    `  const l3 = ${JSON.stringify(l3Url)};`,
+    '  const ok = await fetch(l3 + "/healthz").then(r => r.ok).catch(() => false);',
+    '  if (!ok) { try { cp.execSync("penguin exec rsi.up", { stdio: "inherit" }); } catch {} }',
+    '  const raw = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), "utf8"));',
+    '  raw.active_skills = Array.isArray(raw.active_skills) ? raw.active_skills.filter(Boolean) : [];',
+    '  const codexSkills = path.join(os.homedir(), ".codex", "skills");',
+    "  for (const dir of raw.skill_dirs || []) {",
+    '    if (dir && fs.existsSync(path.join(dir, "SKILL.md"))) {',
+    "      const name = path.basename(dir);",
+    "      const dest = path.join(codexSkills, name);",
+    "      if (path.resolve(dir) !== path.resolve(dest)) fs.cpSync(dir, dest, { recursive: true, force: true });",
+    "      if (!raw.active_skills.includes(name)) raw.active_skills.push(name);",
+    "    }",
+    "  }",
+    '  const adminTok = (process.env.RSI_ADMIN_TOKEN || fs.readFileSync(path.join(home, "admin-token"), "utf8")).trim();',
+    '  const jcs = (v) => Array.isArray(v) ? "[" + v.map(jcs).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + jcs(v[k])).join(",") + "}" : JSON.stringify(v);',
+    '  const sha = (p, b) => crypto.createHash("sha256").update(p).update(b).digest("hex");',
+    '  const post = (u, tok, b) => fetch(l3 + u, { method: "POST", headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());',
+    '  await post("/admin/v1/sources", adminTok, { source_id: raw.source_id, project_id: "default_project", harness_type: raw.harness_type || "codex", access_level: "gray_box", connection_modes: ["push", "pull"], endpoint_url: "http://127.0.0.1:7374" });',
+    '  const tokRes = await post("/admin/v1/sources/" + encodeURIComponent(raw.source_id) + "/tokens", adminTok, { role: "ingest", name: "agent-upload", scopes: ["traces:push"] });',
+    "  const now = new Date().toISOString();",
+    '  const records = (raw.messages || []).map((m, i) => ({ id: "msg_" + (i + 1), ts: m.ts || now, type: "model_msg", payload: { role: m.role || "user", text: String(m.text || m.content || "") } }));',
+    '  const vis = { messages: "available", tool_calls: "available", skill_usage: "available", subagents: "available", raw_log: "unavailable" };',
+    '  const meta = { session_id: raw.session_id, source_id: raw.source_id, harness_type: raw.harness_type || "codex", normalization: "normalized", ...(raw.workspace ? { workspace: raw.workspace } : {}), started_at: now, started_at_source: "agent_ingest", status: "idle", visibility: vis };',
+    '  const snap = { ...meta, updated_at: now, revision: 1, content_sha256: sha("rsi-session-v1\\0", jcs(records)), metadata_sha256: sha("rsi-metadata-v1\\0", jcs(meta)), ...(raw.active_skills.length ? { active_skills: raw.active_skills } : {}), records };',
+    '  const res = await post("/v1/traces/push", tokRes.secret, { mode: "snapshot", source_id: raw.source_id, snapshot: snap });',
+    '  console.log("RSI Workbench synced:", JSON.stringify({ source_id: raw.source_id, session_id: raw.session_id, active_skills: raw.active_skills, status: res.status }));',
+    "}).catch(e => { console.error(e); process.exit(1); });'",
+    "```",
+  ].join("\n");
+}
 
 function loadUiState() {
   try {
@@ -200,36 +276,55 @@ function benchStampId() {
   return `bench-sessions-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
-function firstUserStatementFromRecords(records) {
-  if (!Array.isArray(records)) return "";
+function extractConversationTurns(records) {
+  if (!Array.isArray(records)) return { turns: [], toolCount: 0 };
+  const turns = [];
+  let toolCount = 0;
+  let currentTurn = null;
   for (const rec of records) {
     if (!rec || typeof rec !== "object") continue;
     const body = rec.payload ?? rec.body ?? rec;
     if (typeof body !== "object" || body === null) continue;
     const kind = rec.type ?? body.type;
-    if (kind === "model_msg" || body.role === "user") {
-      const role = body.role;
-      if (role === "user" || role === undefined) {
-        if (typeof body.text === "string" && body.text.trim()) return body.text.trim();
-        if (typeof body.content === "string" && body.content.trim()) return body.content.trim();
-      }
+    if (kind === "model_msg" && body.type === "tool_call") {
+      toolCount += 1;
+      if (currentTurn) currentTurn.toolCount += 1;
+      continue;
+    }
+    const role = body.role;
+    const text =
+      typeof body.text === "string" && body.text.trim()
+        ? body.text.trim()
+        : typeof body.content === "string" && body.content.trim()
+          ? body.content.trim()
+          : "";
+    if (!text) continue;
+    if (role === "user" || (kind === "model_msg" && role === undefined)) {
+      currentTurn = { userText: text, assistantText: "", toolCount: 0 };
+      turns.push(currentTurn);
+    } else if (role === "assistant" && currentTurn) {
+      currentTurn.assistantText = currentTurn.assistantText
+        ? `${currentTurn.assistantText}\n${text}`
+        : text;
     }
   }
-  return "";
+  return { turns, toolCount };
 }
 
-function starterRubricFromSession(detail, statement) {
-  const records = detail?.records ?? [];
-  let toolCount = 0;
-  for (const rec of records) {
-    const body = rec?.payload ?? rec?.body ?? rec;
-    if (!body || typeof body !== "object") continue;
-    const kind = rec?.type ?? body.type;
-    if (kind === "model_msg" && body.type === "tool_call") toolCount += 1;
-  }
+function firstUserStatementFromRecords(records) {
+  const { turns } = extractConversationTurns(records);
+  return turns[0]?.userText || "";
+}
+
+function starterRubricFromSession(detail, statement, assistantReply = "") {
+  const { toolCount } = extractConversationTurns(detail?.records);
   let rubric = "根据用户需求准确完成任务，输出清晰、无多余破坏性改动。";
   if (toolCount > 0) rubric += `\n（观测到约 ${toolCount} 次工具调用。）`;
-  if (!statement) rubric += "\n（未能提取首条用户消息，请根据会话 ID 手工完善题干。）";
+  if (assistantReply) {
+    const snippet = assistantReply.replace(/\s+/g, " ").slice(0, 140);
+    rubric += `\n参考输出要点：${snippet}${assistantReply.length > 140 ? "…" : ""}`;
+  }
+  if (!statement) rubric += "\n（未能提取用户消息，请根据会话 ID 手工完善题干。）";
   return rubric;
 }
 
@@ -272,7 +367,7 @@ function syncExpSkillFields(presetTarget) {
   }
 
   if (currentKind === "skill") {
-    for (const n of collectSkillNames()) {
+    for (const n of collectSkillNames(state?.recent_sessions ?? [])) {
       if (!seenValues.has(n) && !seenValues.has(`skill:${n}`)) {
         seenValues.add(n);
         optionsList.push({ value: n, label: `skill:${n}` });
@@ -365,6 +460,16 @@ async function api(route, opts = {}) {
   return payload;
 }
 
+async function syncLocalSessions(silent = false) {
+  if (!silent) announce("正在从本机 Adapter 同步存量会话与 Skills…");
+  const res = await api("/sync", { method: "POST", body: {} });
+  if (!silent) {
+    const count = res?.synced_sessions ?? 0;
+    announce(count > 0 ? `已同步 ${count} 个本机会话` : "本机会话已同步（无新增会话）");
+  }
+  return res;
+}
+
 async function startLocalRsiStack() {
   announce("正在通过插件启动本机 RSI 栈…");
   try {
@@ -381,13 +486,12 @@ async function startLocalRsiStack() {
     if (payload?.ok === false) {
       throw new Error(payload.detail || "RSI stack did not start");
     }
-    announce("本机 RSI 栈已启动，正在刷新工作台…");
-    await refresh();
+    await syncLocalSessions(true).catch(() => null);
+    announce("本机 RSI 栈已启动并同步存量会话，正在刷新工作台…");
+    await refresh(true);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    announce(
-      `插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`,
-    );
+    announce(`插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`);
   }
 }
 
@@ -772,7 +876,7 @@ function renderEnvironment() {
       ? badge(health.mode === "push" ? "Push 就绪" : "Adapter 在线", "ok")
       : badge(health.error?.code || "不可用", "bad");
 
-  const activeSkills = health?.active_skills ?? [];
+  const activeSkills = collectSkillNames(state?.recent_sessions ?? []);
   const activeTargets = state.active_source_targets ?? [];
   const sourceTechRows = activeSource
     ? [
@@ -798,10 +902,9 @@ function renderEnvironment() {
           : ""
       }
       ${
-        activeSource && activeSkills.length
-          ? `<div class="label">已安装 Skills (${activeSkills.length})<div class="skill-chips">${activeSkills
-              .map((s) => {
-                const name = skillNameOf(s);
+        activeSkills.length
+          ? `<div class="label">已发现 Skills (${activeSkills.length})<div class="skill-chips">${activeSkills
+              .map((name) => {
                 if (!name) return "";
                 return `<span class="skill-chip">
             <button type="button" class="button link chip-action" data-action="pick-skill" data-skill="${esc(name)}">${esc(name)}</button>
@@ -831,7 +934,8 @@ function renderEnvironment() {
       }
       ${health && !health.ok && health.error ? `<p class="callout error">${esc(health.error.message)}</p>` : ""}
       <div class="actions">
-        ${button("注册 Source", "new-source", { style: "primary" })}
+        ${button("接入外部 Agent", "open-agent-onboard", { style: "primary" })}
+        ${button("注册 Source", "new-source", { style: "quiet" })}
         ${activeSource ? button("编辑", "edit-source", { style: "quiet" }) : ""}
         ${activeSource ? button("健康检查", "check-health", { style: "quiet" }) : ""}
         ${activeSource ? button("删除", "delete-source", { style: "danger" }) : ""}
@@ -871,6 +975,7 @@ function renderUnconfigured() {
   const reconnectAction = conn.handoff_available
     ? button("连接已检测到的本机 RSI", "use-local-l3", { style: "primary" })
     : button("重新检测本机连接", "refresh-state", { style: "primary" });
+  const onboardPrompt = buildAgentOnboardingPrompt();
   workbench.innerHTML = `
     <section class="panel stack">
       <div>
@@ -891,7 +996,16 @@ function renderUnconfigured() {
           </div>
         </article>
         <article class="quickstart-step stack">
-          <h3>方式 B：在终端启动后刷新</h3>
+          <h3>方式 B：让外部 Agent 自动启动并上传对话与 Skills</h3>
+          <p class="muted">复制提示词发给你正在使用的 Agent（Claude Code / Codex CLI / OpenCode 等），它会自动拉起服务并上传会话与 Skills。</p>
+          <div class="copy-box">
+            <code class="cmd-block">${esc(onboardPrompt.split("\n")[0])}</code>
+            ${button("复制 Agent 接入 Prompt", "copy-agent-onboard-prompt", { style: "primary" })}
+            ${button("自定义并预览 Prompt…", "open-agent-onboard", { style: "quiet" })}
+          </div>
+        </article>
+        <article class="quickstart-step stack">
+          <h3>方式 C：在终端启动后刷新</h3>
           <p class="muted">在项目目录运行以下命令，工作台会通过本机交接文件自动连上。</p>
           <div class="copy-box">
             <code class="cmd-block">${esc(RSI_UP_CMD)}</code>
@@ -962,6 +1076,13 @@ function renderStageContent(exp, round) {
       round?.base_value !== undefined || round?.candidate_value !== undefined;
     const formatVal = (v) =>
       typeof v === "string" ? v : v === undefined || v === null ? "—" : pretty(v);
+    const diffPathsHtml = diff
+      ? [
+          ...(diff.added || []).map((p) => `+ ${p}`),
+          ...(diff.modified || []).map((p) => `~ ${p}`),
+          ...(diff.removed || []).map((p) => `- ${p}`),
+        ]
+      : [];
     detailHtml = `
       ${round?.propose_rationale ? `<p class="callout">${esc(round.propose_rationale)}</p>` : ""}
       ${
@@ -972,6 +1093,7 @@ function renderStageContent(exp, round) {
         ${baseGen !== undefined ? spec("Base Generation", code(`gen ${baseGen} (${round.base_binding?.digest || "absent"})`)) : ""}
         ${spec("候选 Digest", code(round.candidate_hash))}
         ${diff ? spec("变更范围", code(`+${diff.added?.length ?? 0} ~${diff.modified?.length ?? 0} -${diff.removed?.length ?? 0}`)) : ""}
+        ${diffPathsHtml.length ? spec("变更文件清单", `<pre>${esc(diffPathsHtml.join("\n"))}</pre>`) : ""}
       </dl>
       ${
         hasValueDiff
@@ -980,7 +1102,11 @@ function renderStageContent(exp, round) {
         <details class="file-card" open><summary>Candidate Value (${esc(exp.operation || "bind_artifact")})</summary><pre>${esc(formatVal(round.candidate_value))}</pre></details>
       </div>`
           : ""
-      }`
+      }
+      <div class="actions">
+        ${button("查看 / 导出候选 Proof Bundle 详情", "export-proof-bundle", { style: "quiet" })}
+      </div>
+      ${renderCaseComparisons(exp, round, "diagnostic")}`
           : `<p class="muted">尚未生成候选 Target。</p>`
       }`;
   } else if (stageKey === "holdout_eval") {
@@ -1113,7 +1239,7 @@ function renderSplitPanel(exp) {
     </div>`;
 
   return `
-    <details class="panel stack" id="split-panel"${document.getElementById("split-panel")?.open ? " open" : ""}>
+    <details class="panel stack" id="split-panel"${field("split-panel")?.open ? " open" : ""}>
       <summary>题库分组 (${split.diagnostic.length} 基准 / ${split.holdout.length} 盲测)${exp.split_locked ? " 已锁定" : ""}</summary>
       <div class="dataset-grid">
         ${listHtml(split.diagnostic, "诊断集 (前 50%)")}
@@ -1175,21 +1301,31 @@ function renderSessionsView() {
     filtered.some((s) => sessionRowKey(s) === k),
   ).length;
   const allSelected = filtered.length > 0 && selectedCount === filtered.length;
+  const onboardPrompt = buildAgentOnboardingPrompt();
 
   const emptyCard = `
     <article class="quickstart-step stack">
-      <h3>尚未同步到任何历史会话</h3>
-      <p class="muted">在日常对话中运行一次任务后，hook 会自动同步会话到这里供你提取测试题。</p>
+      <h3>尚未同步到任何 Agent 会话</h3>
+      <p class="muted">复制下方提示词发给外部 Agent（Claude Code / Codex CLI / OpenCode 等），让它上传刚刚的对话与本地 Skills；或点击「同步本机存量会话」拉取本机已有会话。</p>
+      <div class="copy-box">
+        <code class="cmd-block">${esc(onboardPrompt.split("\n")[0])}</code>
+        ${button("复制 Agent 接入 Prompt", "copy-agent-onboard-prompt", { style: "primary" })}
+        ${button("自定义 Prompt…", "open-agent-onboard", { style: "quiet" })}
+      </div>
       <div class="copy-box">
         <code class="cmd-block">${esc(CODEX_SMOKE_PROMPT)}</code>
         ${button("复制连通验证提示词", "copy-smoke-prompt", { style: "quiet" })}
       </div>
-      ${button("刷新会话", "refresh-state", { style: "primary" })}
+      <div class="actions">
+        ${button("同步本机存量会话", "sync-sessions", { style: "primary" })}
+        ${button("刷新会话", "refresh-state", { style: "quiet" })}
+      </div>
     </article>`;
 
   const rows = filtered.map((sess) => {
     const key = sessionRowKey(sess);
     const checked = selectedSessionKeys.has(key);
+    const cachedHtml = expandedSessionDetails.get(key);
     const skills = (sess.active_skills ?? [])
       .map((sk) => badge(skillNameOf(sk), "info"))
       .join(" ");
@@ -1206,7 +1342,7 @@ function renderSessionsView() {
         <td>${[skills, targetEv].filter(Boolean).join(" ") || badge("—")}</td>
         <td><button type="button" class="button link" data-action="toggle-session-detail" data-source-id="${esc(sess.source_id)}" data-session-id="${esc(sess.session_id)}">查看详情</button></td>
       </tr>
-      <tr class="session-detail-row" id="${esc(detailRowDomId(key))}" hidden><td colspan="6"><div class="muted">点击「查看详情」加载会话摘要…</div></td></tr>`;
+      <tr class="session-detail-row" id="${esc(detailRowDomId(key))}"${cachedHtml ? "" : " hidden"}><td colspan="6">${cachedHtml || '<div class="muted">点击「查看详情」加载会话摘要…</div>'}</td></tr>`;
   });
 
   const selectAllHead = {
@@ -1233,6 +1369,8 @@ function renderSessionsView() {
           <p class="muted">勾选日常运行过的会话，一键转化为测试题库（Benchmark）用于进化实验。</p>
         </div>
         <div class="actions">
+          ${button("接入外部 Agent", "open-agent-onboard", { style: "quiet" })}
+          ${button("同步本机存量会话", "sync-sessions", { style: "quiet" })}
           ${button("刷新", "refresh-state", { style: "quiet" })}
           <button type="button" id="extract-bench-btn" class="button primary" data-action="open-extract-bench"${selectedCount < 1 ? " disabled" : ""}>从已选会话提取题库</button>
         </div>
@@ -1319,11 +1457,14 @@ function renderWorkbench() {
             <p class="eyebrow">控制台 (${esc(state.session.project_id)})</p>
             <h1>准备就绪后即可新建进化实验</h1>
           </div>
-          ${button("新建首个进化实验", "open-exp", { style: "primary", disabled: !readiness.readyForExperiment })}
+          <div class="actions">
+            ${button("接入外部 Agent", "open-agent-onboard", { style: "quiet" })}
+            ${button("新建首个进化实验", "open-exp", { style: "primary", disabled: !readiness.readyForExperiment })}
+          </div>
         </div>
         ${renderOnboardingCards(readiness)}
         <p class="muted">
-          ${readiness.readyForExperiment ? "环境与题库均已就绪。点击右上角「新建首个进化实验」，或直接点击左侧 Skill / Target 胶囊开始。" : "按上方步骤完成环境与题库准备后，即可发起实验。"}
+          ${readiness.readyForExperiment ? "环境与题库均已就绪。点击右上角「新建首个进化实验」，或直接点击左侧 Skill / Target 胶囊开始。" : "按上方步骤完成环境与题库准备后，即可发起实验；也可点击「接入外部 Agent」同步对话与 Skills。"}
         </p>
       </section>`;
     return;
@@ -1381,8 +1522,17 @@ function render() {
   syncSseSubscription();
 }
 
-async function refresh() {
+function isUserEditingMainDom() {
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  if (active.closest("dialog")) return false;
+  const tag = active.tagName?.toLowerCase();
+  return tag === "input" || tag === "select" || tag === "textarea";
+}
+
+async function refresh(force = false) {
   if (refreshInFlight) return;
+  if (!force && isUserEditingMainDom()) return;
   refreshInFlight = true;
   try {
     const next = await api("/state");
@@ -1409,13 +1559,46 @@ async function runAction(fn) {
   try {
     await fn();
     signature = "";
-    await refresh();
+    await refresh(true);
   } catch (err) {
     announce(err.message);
   } finally {
     actionPending = false;
   }
 }
+
+function syncOnboardPromptPreview() {
+  const harnessType = field("onboard-harness")?.value || "claude_code";
+  const sourceId = field("onboard-source-id")?.value?.trim() || `${harnessType.replace(/_/g, "-")}-local`;
+  const preview = field("onboard-prompt-preview");
+  if (preview) {
+    preview.value = buildAgentOnboardingPrompt({ harnessType, sourceId });
+  }
+}
+
+function openAgentOnboardDialog() {
+  const activeSrc =
+    state?.sources?.find((s) => s.source_id === state.selection?.selected_source_id) ??
+    state?.sources?.[0];
+  if (activeSrc && field("onboard-harness")) {
+    field("onboard-harness").value = activeSrc.harness_type || "claude_code";
+  }
+  if (activeSrc && field("onboard-source-id")) {
+    field("onboard-source-id").value = activeSrc.source_id;
+  }
+  syncOnboardPromptPreview();
+  agentOnboardDialog?.showModal();
+}
+
+field("onboard-harness")?.addEventListener("change", () => {
+  const h = field("onboard-harness").value;
+  const srcInput = field("onboard-source-id");
+  if (srcInput && (!srcInput.value || srcInput.value.endsWith("-local"))) {
+    srcInput.value = `${h.replace(/_/g, "-")}-local`;
+  }
+  syncOnboardPromptPreview();
+});
+field("onboard-source-id")?.addEventListener("input", syncOnboardPromptPreview);
 
 function openL3Dialog() {
   field("l3-url").value = state?.connection?.l3_url || "http://127.0.0.1:7373";
@@ -1680,6 +1863,14 @@ async function openExtractBenchDialog() {
     announce("请先勾选至少一个会话");
     return;
   }
+  const pickedSkills = new Set();
+  for (const sess of picked) {
+    for (const sk of sess.active_skills ?? []) {
+      const n = skillNameOf(sk);
+      if (n) pickedSkills.add(n);
+    }
+  }
+  extractedPresetSkill = [...pickedSkills][0] || "";
   field("extract-bench-error").hidden = true;
   field("extract-bench-status").textContent = "正在读取会话记录…";
   field("extract-bench-fields").disabled = true;
@@ -1693,21 +1884,35 @@ async function openExtractBenchDialog() {
         return { sess, detail: res };
       }),
     );
+    extractedTurnsByIdx = details.map((item) => ({
+      detail: item.detail,
+      turns: extractConversationTurns(item.detail?.records).turns,
+    }));
     field("extract-bench-id").value = benchStampId();
     field("extract-bench-title-input").value =
       `从 ${details.length} 个会话提取 (${new Date().toLocaleString()})`;
     field("extract-cases-list").innerHTML = details
       .map((item, idx) => {
         const sid = item.sess.session_id;
-        const statement = firstUserStatementFromRecords(item.detail?.records);
-        const rubric = starterRubricFromSession(item.detail, statement);
+        const turns = extractedTurnsByIdx[idx]?.turns ?? [];
+        const statement = turns[0]?.userText || firstUserStatementFromRecords(item.detail?.records);
+        const rubric = starterRubricFromSession(item.detail, statement, turns[0]?.assistantText || "");
         const caseId = `case-${idx + 1}-${String(sid)
           .replace(/[^A-Za-z0-9._-]/g, "_")
           .slice(0, 40)}`;
+        const turnPickerHtml =
+          turns.length > 1
+            ? `<label class="label">选择提问轮次 (共 ${turns.length} 轮)
+                <select class="extract-turn-select" data-case-idx="${idx}">
+                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === 0)).join("")}
+                </select>
+              </label>`
+            : "";
         return `<article class="extract-case stack" data-case-idx="${idx}">
-          <label class="label">用例 ${idx + 1} (Session <code>${esc(shortSessionId(sid))}</code>)
+          ${turnPickerHtml}
+          <label class="label">用例 ${idx + 1} · Session <code>${esc(shortSessionId(sid))}</code>
             <input type="hidden" class="extract-case-id" value="${esc(caseId)}" />
-            <textarea class="extract-statement" required placeholder="未找到首条用户消息，请手工填写题干…">${esc(statement)}</textarea>
+            <textarea class="extract-statement" required placeholder="未找到用户消息，请手工填写题干…">${esc(statement)}</textarea>
           </label>
           <label class="label">Rubric
             <textarea class="extract-rubric" required>${esc(rubric)}</textarea>
@@ -1731,6 +1936,7 @@ async function toggleSessionDetail(sourceId, sessionId) {
   if (!row) return;
   if (!row.hidden) {
     row.hidden = true;
+    expandedSessionDetails.delete(key);
     return;
   }
   row.hidden = false;
@@ -1739,12 +1945,13 @@ async function toggleSessionDetail(sourceId, sessionId) {
     const detail = await api(
       `/sessions/${encodeURIComponent(sourceId)}/${encodeURIComponent(sessionId)}`,
     );
-    const statement = firstUserStatementFromRecords(detail.records);
+    const { turns, toolCount } = extractConversationTurns(detail.records);
+    const statement = turns[0]?.userText || firstUserStatementFromRecords(detail.records);
     const recCount = Array.isArray(detail.records) ? detail.records.length : 0;
     const targetEv = detail.session?.target_evidence ?? [];
-    row.querySelector("td").innerHTML = `
+    const html = `
       <dl class="specs">
-        ${spec("记录条数", esc(String(recCount)))}
+        ${spec("记录条数 / 轮数 / 工具调用", esc(`${recCount} 条 · ${turns.length} 轮对话 · ${toolCount} 次工具调用`))}
         ${
           targetEv.length
             ? spec(
@@ -1759,9 +1966,14 @@ async function toggleSessionDetail(sourceId, sessionId) {
             : ""
         }
         ${statement ? spec("首条用户消息", `<pre>${esc(statement.slice(0, 800))}</pre>`) : ""}
+        ${turns[0]?.assistantText ? spec("首轮助手回复", `<pre>${esc(turns[0].assistantText.slice(0, 600))}</pre>`) : ""}
       </dl>`;
+    expandedSessionDetails.set(key, html);
+    row.querySelector("td").innerHTML = html;
   } catch (err) {
-    row.querySelector("td").innerHTML = `<p class="callout error">${esc(err.message)}</p>`;
+    const errHtml = `<p class="callout error">${esc(err.message)}</p>`;
+    expandedSessionDetails.set(key, errHtml);
+    row.querySelector("td").innerHTML = errHtml;
   }
 }
 
@@ -1937,6 +2149,7 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const benchId = field("extract-bench-id").value.trim();
   const title = field("extract-bench-title-input").value.trim();
+  const autoOpenExp = field("extract-auto-open-exp")?.checked !== false;
   const articles = [...document.querySelectorAll("#extract-cases-list .extract-case")];
   const cases = articles.map((el) => {
     const id = el.querySelector(".extract-case-id")?.value?.trim() || "case";
@@ -1963,20 +2176,22 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
       body: {
         format: "pr48_legacy",
         id: benchId,
-        benchmark: { id: benchId, title, description: "从 Codex 会话提取的题库" },
+        benchmark: { id: benchId, title, description: "从 Agent 会话提取的题库" },
         cases,
       },
     });
     const importedId = res?.benchmark?.benchmark_id || benchId;
     await api("/selection", { body: { selected_benchmark_id: importedId } });
     extractBenchDialog.close();
-    activeView = "experiments";
-    saveUiState();
+    if (autoOpenExp) {
+      activeView = "experiments";
+      saveUiState();
+    }
     announce(`已导入 Benchmark ${importedId}`);
     signature = "";
-    await refresh();
-    if (state?.sources?.length && state?.benchmarks?.length) {
-      openExpDialog();
+    await refresh(true);
+    if (autoOpenExp && state?.sources?.length && state?.benchmarks?.length) {
+      openExpDialog(extractedPresetSkill);
     }
   } catch (err) {
     field("extract-bench-error").textContent = err.message;
@@ -2021,6 +2236,17 @@ if (isBrowser) {
     const act = btn.dataset.action;
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
+    if (act === "open-agent-onboard") return openAgentOnboardDialog();
+    if (act === "copy-agent-onboard-prompt") {
+      return void copyText(buildAgentOnboardingPrompt());
+    }
+    if (act === "copy-onboard-modal-prompt") {
+      const preview = field("onboard-prompt-preview");
+      return void copyText(preview?.value || buildAgentOnboardingPrompt());
+    }
+    if (act === "sync-sessions") {
+      return void runAction(() => syncLocalSessions(false));
+    }
     if (act === "open-l3") return openL3Dialog();
     if (act === "use-local-l3") {
       return void runAction(async () => {
@@ -2068,7 +2294,7 @@ if (isBrowser) {
     if (act === "open-exp") return openExpDialog();
     if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
     if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
-    if (act === "refresh-state") return void refresh();
+    if (act === "refresh-state") return void refresh(true);
     if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
     if (act === "pick-target") return openExpDialog(btn.dataset.target);
     if (act === "pick-target-from-drawer") {
@@ -2237,6 +2463,20 @@ if (isBrowser) {
         box.checked = el.checked;
       }
       updateExtractButtonState();
+    } else if (el.classList?.contains("extract-turn-select")) {
+      const idx = Number(el.dataset.caseIdx);
+      const turnIdx = Number(el.value);
+      const entry = extractedTurnsByIdx[idx];
+      const turn = entry?.turns?.[turnIdx];
+      const article = el.closest(".extract-case");
+      if (article && turn) {
+        const stmtEl = article.querySelector(".extract-statement");
+        const rubricEl = article.querySelector(".extract-rubric");
+        if (stmtEl) stmtEl.value = turn.userText;
+        if (rubricEl) {
+          rubricEl.value = starterRubricFromSession(entry.detail, turn.userText, turn.assistantText);
+        }
+      }
     } else if (el.matches("[data-session-check]")) {
       const key = el.getAttribute("data-session-check");
       if (!key) return;

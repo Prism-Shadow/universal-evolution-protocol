@@ -121,6 +121,7 @@ const CONSOLE_SCOPES = [
   "experiment:run",
   "sources:manage",
   "skills:deploy_approved",
+  "skills:override",
   "skills:rollback",
 ] as const;
 

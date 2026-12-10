@@ -23,10 +23,24 @@ function healthSummary(status: RsiStatusResult | null): { state: "ready" | "atte
       textZh: "本机 L3/L2 RSI 栈已运行，交接文件有效。",
     };
   }
+  const missing: string[] = [];
+  const missingZh: string[] = [];
+  if (l3 !== "ok") {
+    missing.push("L3 down");
+    missingZh.push("L3 未运行");
+  }
+  if (l2 !== "ok") {
+    missing.push("L2 down");
+    missingZh.push("L2 未运行");
+  }
+  if (!handoffOk) {
+    missing.push(status.handoff.present ? "handoff invalid" : "handoff missing");
+    missingZh.push(status.handoff.present ? "交接文件失效" : "交接文件缺失");
+  }
   return {
     state: "attention",
-    text: "Local RSI stack needs attention (L3/L2 health or handoff).",
-    textZh: "本地 RSI 栈需要处理（L3/L2 健康或交接文件）。",
+    text: `Local RSI stack needs attention (${missing.join(", ")}).`,
+    textZh: `本地 RSI 栈需要处理（${missingZh.join("、")}）。`,
   };
 }
 

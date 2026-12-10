@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -59,6 +60,182 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const STAGES = new Set(["diagnose_eval", "diagnose", "propose", "holdout_eval", "auto"]);
+const HARNESS_TYPES = new Set(["codex", "penguin", "claude_code", "opencode", "custom"]);
+
+const DEFAULT_VISIBILITY = {
+  messages: "available",
+  tool_calls: "available",
+  skill_usage: "available",
+  subagents: "available",
+  raw_log: "unavailable",
+} as const;
+
+function canonicalizeJcs(value: unknown): string {
+  if (value === null || typeof value === "boolean" || typeof value === "number") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJcs(item)).join(",")}]`;
+  }
+  if (isPlainObject(value)) {
+    const members: string[] = [];
+    for (const key of Object.keys(value).sort()) {
+      const member = value[key];
+      if (member === undefined) continue;
+      members.push(`${JSON.stringify(key)}:${canonicalizeJcs(member)}`);
+    }
+    return `{${members.join(",")}}`;
+  }
+  return "null";
+}
+
+function sha256Domain(prefix: string, body: string): string {
+  const hash = createHash("sha256");
+  hash.update(prefix, "utf8");
+  hash.update(body, "utf8");
+  return hash.digest("hex");
+}
+
+export function buildAgentSessionSnapshot(input: {
+  sessionId: string;
+  sourceId: string;
+  harnessType: string;
+  workspace?: string;
+  startedAt: string;
+  updatedAt: string;
+  revision: number;
+  activeSkills: string[];
+  records: Array<Record<string, unknown>>;
+}): Record<string, unknown> {
+  const contentSha256 = sha256Domain("rsi-session-v1\0", canonicalizeJcs(input.records));
+  const metaSubset: Record<string, unknown> = {
+    session_id: input.sessionId,
+    source_id: input.sourceId,
+    harness_type: input.harnessType,
+    normalization: "normalized",
+    ...(input.workspace ? { workspace: input.workspace } : {}),
+    started_at: input.startedAt,
+    started_at_source: "agent_ingest",
+    status: "idle",
+    visibility: DEFAULT_VISIBILITY,
+  };
+  const metadataSha256 = sha256Domain("rsi-metadata-v1\0", canonicalizeJcs(metaSubset));
+  return {
+    ...metaSubset,
+    updated_at: input.updatedAt,
+    revision: input.revision,
+    content_sha256: contentSha256,
+    metadata_sha256: metadataSha256,
+    ...(input.activeSkills.length > 0 ? { active_skills: input.activeSkills } : {}),
+    records: input.records,
+  };
+}
+
+function resolveRsiServerHome(): string {
+  return process.env.RSI_SERVER_HOME?.trim() || path.join(os.homedir(), ".penguin", "rsi-server");
+}
+
+async function readLocalAdminToken(): Promise<string | null> {
+  const envTok = process.env.RSI_ADMIN_TOKEN?.trim();
+  if (envTok) return envTok;
+  try {
+    const raw = await readFile(path.join(resolveRsiServerHome(), "admin-token"), "utf8");
+    const trimmed = raw.trim();
+    return trimmed !== "" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readLocalAdapterCreds(sourceId: string): Promise<{
+  ingest_token?: string;
+  control_token?: string;
+} | null> {
+  const credPath = path.join(
+    os.homedir(),
+    ".penguin",
+    "rsi-adapter",
+    sourceId,
+    "local-credentials.json",
+  );
+  const parsed = await readSafeJsonFile(credPath);
+  if (!isPlainObject(parsed)) return null;
+  return {
+    ...(typeof parsed.ingest_token === "string" ? { ingest_token: parsed.ingest_token.trim() } : {}),
+    ...(typeof parsed.control_token === "string"
+      ? { control_token: parsed.control_token.trim() }
+      : {}),
+  };
+}
+
+async function ensureLocalIngestToken(cfg: L3Config, sourceId: string): Promise<string | null> {
+  const envTok = process.env.RSI_INGEST_TOKEN?.trim();
+  if (envTok) return envTok;
+  const creds = await readLocalAdapterCreds(sourceId);
+  if (creds?.ingest_token) return creds.ingest_token;
+  const adminToken = await readLocalAdminToken();
+  if (!adminToken) return null;
+  try {
+    const res = await fetch(
+      new URL(`${cfg.l3_url}/admin/v1/sources/${encodeURIComponent(sourceId)}/tokens`),
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({
+          role: "ingest",
+          name: "workbench-agent-ingest",
+          scopes: ["traces:push"],
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!res.ok) return null;
+    const body = (await res.json()) as { secret?: string };
+    return typeof body.secret === "string" && body.secret.trim() !== "" ? body.secret.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeIngestRecords(
+  body: Record<string, unknown>,
+  nowIso: string,
+): Array<Record<string, unknown>> | null {
+  if (Array.isArray(body.records) && body.records.length > 0) {
+    return body.records.filter(isPlainObject);
+  }
+  if (!Array.isArray(body.messages) || body.messages.length === 0) return null;
+  const records: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < body.messages.length; i++) {
+    const msg = body.messages[i];
+    if (!isPlainObject(msg)) continue;
+    const role =
+      typeof msg.role === "string" && msg.role.trim() !== "" ? msg.role.trim() : "user";
+    const text =
+      typeof msg.text === "string"
+        ? msg.text
+        : typeof msg.content === "string"
+          ? msg.content
+          : JSON.stringify(msg.content ?? "");
+    if (text.trim() === "") continue;
+    const ts = typeof msg.ts === "string" && msg.ts.trim() !== "" ? msg.ts.trim() : nowIso;
+    records.push({
+      id: `msg_${i + 1}`,
+      ts,
+      type: "model_msg",
+      payload: { role, text },
+    });
+  }
+  return records.length > 0 ? records : null;
+}
 
 function errorResponse(status: number, code: string, message: string): WorkbenchResponse {
   return { status, body: { error: { code, message } } };
@@ -770,6 +947,296 @@ export default {
                 // Sessions
                 if (request.method === "GET" && route === "/sessions") {
                   return forwardL3(cfg, "GET", "/sessions", { query: request.query });
+                }
+
+                if (request.method === "POST" && route === "/sessions/ingest") {
+                  if (!isPlainObject(request.body)) {
+                    return errorResponse(
+                      400,
+                      "invalid_request",
+                      "Request body must be a JSON object.",
+                    );
+                  }
+                  const selRaw = await readSafeJsonFile(selectionFile);
+                  const sel: UiSelection = isPlainObject(selRaw) ? (selRaw as UiSelection) : {};
+                  const rawSourceId =
+                    typeof request.body.source_id === "string" && request.body.source_id.trim() !== ""
+                      ? request.body.source_id.trim()
+                      : sel.selected_source_id || "codex-local";
+                  if (!SAFE_SEGMENT.test(rawSourceId)) {
+                    return errorResponse(400, "invalid_request", "Invalid source_id.");
+                  }
+                  const rawHarness =
+                    typeof request.body.harness_type === "string" &&
+                    HARNESS_TYPES.has(request.body.harness_type)
+                      ? request.body.harness_type
+                      : "codex";
+                  const rawSessionId =
+                    typeof request.body.session_id === "string" &&
+                    request.body.session_id.trim() !== ""
+                      ? request.body.session_id.trim()
+                      : `sess-${Date.now()}`;
+                  if (!SAFE_SEGMENT.test(rawSessionId)) {
+                    return errorResponse(400, "invalid_request", "Invalid session_id.");
+                  }
+                  const workspace =
+                    typeof request.body.workspace === "string" && request.body.workspace.trim() !== ""
+                      ? request.body.workspace.trim()
+                      : undefined;
+                  const activeSkills = Array.isArray(request.body.active_skills)
+                    ? request.body.active_skills
+                        .filter((s: unknown): s is string => typeof s === "string" && s.trim() !== "")
+                        .map((s: string) => s.trim())
+                    : [];
+                  const nowIso = new Date().toISOString();
+                  const records = normalizeIngestRecords(request.body, nowIso);
+                  if (!records) {
+                    return errorResponse(
+                      400,
+                      "invalid_request",
+                      "Either non-empty messages or records array is required.",
+                    );
+                  }
+
+                  try {
+                    const sourcesRes = await callL3Json(cfg, "GET", "/sources", {
+                      timeoutMs: STATE_TIMEOUT_MS,
+                    });
+                    const existingSources =
+                      isPlainObject(sourcesRes.payload) && Array.isArray(sourcesRes.payload.sources)
+                        ? (sourcesRes.payload.sources as Array<Record<string, unknown>>)
+                        : [];
+                    const foundSource = existingSources.find((s) => s.source_id === rawSourceId);
+                    if (!foundSource) {
+                      await callL3Json(
+                        cfg,
+                        "PUT",
+                        `/sources/${encodeURIComponent(rawSourceId)}`,
+                        {
+                          body: {
+                            harness_type: rawHarness,
+                            access_level: "gray_box",
+                            connection_modes: ["push"],
+                          },
+                          timeoutMs: STATE_TIMEOUT_MS,
+                        },
+                      );
+                    }
+
+                    const explicitToken =
+                      typeof request.body.ingest_token === "string" &&
+                      request.body.ingest_token.trim() !== ""
+                        ? request.body.ingest_token.trim()
+                        : null;
+                    const ingestToken =
+                      explicitToken ?? (await ensureLocalIngestToken(cfg, rawSourceId));
+                    if (!ingestToken) {
+                      return errorResponse(
+                        502,
+                        "ingest_token_unavailable",
+                        "Unable to resolve or mint an L3 ingest token for this source.",
+                      );
+                    }
+
+                    let nextRevision = 1;
+                    let startedAt = nowIso;
+                    const existingSess = await callL3Json(
+                      cfg,
+                      "GET",
+                      `/sessions/${encodeURIComponent(rawSourceId)}/${encodeURIComponent(rawSessionId)}`,
+                      { timeoutMs: STATE_TIMEOUT_MS },
+                    ).catch(() => null);
+                    if (
+                      existingSess &&
+                      existingSess.status === 200 &&
+                      isPlainObject(existingSess.payload) &&
+                      isPlainObject(existingSess.payload.session)
+                    ) {
+                      const rev = existingSess.payload.session.stored_revision;
+                      if (typeof rev === "number" && Number.isInteger(rev) && rev >= 1) {
+                        nextRevision = rev + 1;
+                      }
+                      if (typeof existingSess.payload.session.started_at === "string") {
+                        startedAt = existingSess.payload.session.started_at;
+                      }
+                    }
+
+                    const snapshot = buildAgentSessionSnapshot({
+                      sessionId: rawSessionId,
+                      sourceId: rawSourceId,
+                      harnessType:
+                        typeof foundSource?.harness_type === "string"
+                          ? foundSource.harness_type
+                          : rawHarness,
+                      ...(workspace !== undefined ? { workspace } : {}),
+                      startedAt,
+                      updatedAt: nowIso,
+                      revision: nextRevision,
+                      activeSkills,
+                      records,
+                    });
+
+                    const pushRes = await fetch(new URL(`${cfg.l3_url}/v1/traces/push`), {
+                      method: "POST",
+                      headers: {
+                        authorization: `Bearer ${ingestToken}`,
+                        "content-type": "application/json",
+                        accept: "application/json",
+                      },
+                      body: JSON.stringify({
+                        mode: "snapshot",
+                        source_id: rawSourceId,
+                        snapshot,
+                      }),
+                      redirect: "error",
+                      signal: AbortSignal.timeout(30_000),
+                    });
+                    const pushPayload = await pushRes.json().catch(() => null);
+                    if (!pushRes.ok) {
+                      return errorResponse(
+                        pushRes.status,
+                        "push_failed",
+                        extractErrorMessage(
+                          pushPayload,
+                          `L3 /v1/traces/push returned HTTP ${pushRes.status}.`,
+                        ),
+                      );
+                    }
+                    return {
+                      status: 200,
+                      body: {
+                        ok: true,
+                        source_id: rawSourceId,
+                        session_id: rawSessionId,
+                        active_skills: activeSkills,
+                        push: pushPayload,
+                      },
+                    };
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    return errorResponse(502, "l3_unreachable", `Session ingest failed: ${msg}`);
+                  }
+                }
+
+                if (request.method === "POST" && route === "/sync") {
+                  try {
+                    const selRaw = await readSafeJsonFile(selectionFile);
+                    const sel: UiSelection = isPlainObject(selRaw) ? (selRaw as UiSelection) : {};
+                    const sourcesRes = await callL3Json(cfg, "GET", "/sources", {
+                      timeoutMs: STATE_TIMEOUT_MS,
+                    });
+                    const sources =
+                      isPlainObject(sourcesRes.payload) && Array.isArray(sourcesRes.payload.sources)
+                        ? (sourcesRes.payload.sources as Array<Record<string, unknown>>)
+                        : [];
+                    const bodyObj = isPlainObject(request.body) ? request.body : {};
+                    const targetSourceId =
+                      (typeof bodyObj.source_id === "string" && bodyObj.source_id.trim()) ||
+                      sel.selected_source_id ||
+                      (typeof sources[0]?.source_id === "string" ? sources[0].source_id : "") ||
+                      "codex-local";
+                    const targetSource = sources.find((s) => s.source_id === targetSourceId);
+                    const l2Url =
+                      typeof targetSource?.endpoint_url === "string" &&
+                      targetSource.endpoint_url.trim() !== ""
+                        ? targetSource.endpoint_url.trim().replace(/\/+$/, "")
+                        : "http://127.0.0.1:7374";
+                    const creds = await readLocalAdapterCreds(targetSourceId);
+                    const controlToken = creds?.control_token;
+                    const ingestToken =
+                      creds?.ingest_token ?? (await ensureLocalIngestToken(cfg, targetSourceId));
+                    if (!controlToken) {
+                      return {
+                        status: 200,
+                        body: {
+                          ok: true,
+                          source_id: targetSourceId,
+                          synced_sessions: 0,
+                          session_ids: [],
+                          detail: "No local L2 adapter control credentials found for this source.",
+                        },
+                      };
+                    }
+                    const listRes = await fetch(new URL(`${l2Url}/v1/traces/list`), {
+                      method: "POST",
+                      headers: {
+                        authorization: `Bearer ${controlToken}`,
+                        "content-type": "application/json",
+                        accept: "application/json",
+                      },
+                      body: JSON.stringify({ page: 1, page_size: 20 }),
+                      redirect: "error",
+                      signal: AbortSignal.timeout(15_000),
+                    });
+                    if (!listRes.ok) {
+                      return {
+                        status: 200,
+                        body: {
+                          ok: false,
+                          source_id: targetSourceId,
+                          synced_sessions: 0,
+                          session_ids: [],
+                          detail: `L2 /v1/traces/list returned HTTP ${listRes.status}.`,
+                        },
+                      };
+                    }
+                    const listBody = (await listRes.json().catch(() => ({}))) as {
+                      sessions?: Array<{ session_id?: string }>;
+                    };
+                    const items = Array.isArray(listBody.sessions) ? listBody.sessions : [];
+                    const syncedIds: string[] = [];
+                    for (const item of items.slice(0, 20)) {
+                      const sid = typeof item?.session_id === "string" ? item.session_id : "";
+                      if (!sid) continue;
+                      const pullRes = await fetch(new URL(`${l2Url}/v1/traces/pull`), {
+                        method: "POST",
+                        headers: {
+                          authorization: `Bearer ${controlToken}`,
+                          "content-type": "application/json",
+                          accept: "application/json",
+                        },
+                        body: JSON.stringify({ session_id: sid }),
+                        redirect: "error",
+                        signal: AbortSignal.timeout(15_000),
+                      }).catch(() => null);
+                      if (!pullRes || !pullRes.ok) continue;
+                      const pullBody = (await pullRes.json().catch(() => null)) as {
+                        snapshot?: Record<string, unknown>;
+                      } | null;
+                      if (pullBody?.snapshot && ingestToken) {
+                        const pushRes = await fetch(new URL(`${cfg.l3_url}/v1/traces/push`), {
+                          method: "POST",
+                          headers: {
+                            authorization: `Bearer ${ingestToken}`,
+                            "content-type": "application/json",
+                            accept: "application/json",
+                          },
+                          body: JSON.stringify({
+                            mode: "snapshot",
+                            source_id: targetSourceId,
+                            snapshot: pullBody.snapshot,
+                          }),
+                          redirect: "error",
+                          signal: AbortSignal.timeout(15_000),
+                        }).catch(() => null);
+                        if (pushRes?.ok) syncedIds.push(sid);
+                      } else if (pullBody?.snapshot) {
+                        syncedIds.push(sid);
+                      }
+                    }
+                    return {
+                      status: 200,
+                      body: {
+                        ok: true,
+                        source_id: targetSourceId,
+                        synced_sessions: syncedIds.length,
+                        session_ids: syncedIds,
+                      },
+                    };
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    return errorResponse(502, "sync_failed", `Local session sync failed: ${msg}`);
+                  }
                 }
 
                 if (
