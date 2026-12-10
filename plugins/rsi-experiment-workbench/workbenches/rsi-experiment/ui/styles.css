@@ -134,6 +134,7 @@ summary:focus-visible {
   position: sticky;
   top: 18px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   max-height: calc(100vh - 40px);
   overflow: auto;
@@ -235,6 +236,7 @@ pre code {
 }
 .stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 13px;
 }
 .experiment-fields {
@@ -246,29 +248,11 @@ pre code {
 .experiment-fields select {
   width: 100%;
 }
-.auto-action {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
-.env-overview {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 0.88rem;
-}
-.round-tag {
-  font-size: 0.75rem;
-  font-weight: 650;
-  color: var(--muted);
-}
 .label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
+  min-width: 0;
   color: var(--muted);
   font-size: 0.77rem;
   font-weight: 700;
@@ -343,10 +327,6 @@ select:hover:not(:disabled) {
 .badge.info {
   color: var(--blue);
   background: var(--blue-bg);
-}
-.badge.test {
-  color: var(--wb-tone-done-fg, #553695);
-  background: var(--wb-tone-done-bg, #f0eafe);
 }
 .badge.busy::before {
   content: "";
@@ -463,16 +443,14 @@ summary + * {
   margin-top: 9px;
 }
 .dataset-grid,
-.metrics,
-.trace-layout {
+.metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 .dataset-box,
 .metric,
-.cluster,
-.history-card {
+.cluster {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -534,30 +512,59 @@ summary + * {
 .score-row + .score-row {
   border-top: 1px solid var(--line);
 }
-progress {
-  appearance: none;
-  width: 100%;
-  height: 7px;
-  border: none;
+.onboarding-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.onboarding-card {
+  display: grid;
+  align-content: space-between;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel-subtle);
-  overflow: hidden;
+  min-width: 0;
 }
-progress::-webkit-progress-bar {
-  background: var(--panel-subtle);
+.onboarding-card.ready {
+  border-color: var(--line-strong);
 }
-progress::-webkit-progress-value {
-  background: var(--blue);
-  border-radius: 10px;
-}
-progress::-moz-progress-bar {
-  background: var(--blue);
-  border-radius: 10px;
-}
-.progress-bar {
+.next-step-banner {
   display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--blue-bg);
+}
+.next-step-banner.ok {
+  background: var(--green-bg);
+  border-color: var(--green);
+}
+.next-step-banner.warn {
+  background: var(--amber-bg);
+  border-color: var(--amber);
+}
+.next-step-banner strong {
+  display: block;
+  font-size: 0.88rem;
+  margin-bottom: 2px;
+}
+.tech-details {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.tech-details summary {
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+.tech-details summary:hover {
+  color: var(--text);
 }
 .callout {
   background: var(--blue-bg);
@@ -836,6 +843,7 @@ dialog::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   padding: 4px 6px 4px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 20px;
@@ -847,6 +855,20 @@ dialog::backdrop {
   min-height: 26px;
   font-size: 0.72rem;
   border-radius: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.skill-chip button[data-action="pick-target"],
+.skill-chip button[data-action="pick-skill"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.environment select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 .sessions-toolbar {
   display: flex;
@@ -895,7 +917,7 @@ dialog::backdrop {
   }
   .dataset-grid,
   .metrics,
-  .trace-layout,
+  .onboarding-grid,
   .field-pair {
     grid-template-columns: 1fr;
   }
