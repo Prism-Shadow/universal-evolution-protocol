@@ -9,8 +9,11 @@ import { canonicalize } from "./jcs.js";
 import type {
   ChildRef,
   ProofMetrics,
+  PublishGrant,
   SkillBundleRawFile,
   SnapshotHeader,
+  TargetEvidenceEntry,
+  TargetProofPayload,
   VerificationProof,
   VisibilityGap,
 } from "./types.js";
@@ -157,4 +160,45 @@ export function computeProofSha256(
 ): string {
   const { proof_sha256: _hash, signature: _sig, ...body } = proof as Record<string, unknown>;
   return sha256Hex("rsi-proof-v1\0", canonicalize(body));
+}
+
+/** `hex(SHA-256("rsi-prompt-v1\0" || utf8(text.replace(/\r\n/g, "\n"))))`. */
+export function computePromptAssetSha256(text: string): string {
+  return sha256Hex("rsi-prompt-v1\0", text.replace(/\r\n/g, "\n"));
+}
+
+/** `hex(SHA-256("rsi-loop-v1\0" || JCS(config)))`. */
+export function computeLoopAssetSha256(config: Record<string, unknown>): string {
+  return sha256Hex("rsi-loop-v1\0", canonicalize(config));
+}
+
+export function sortTargetEvidence(
+  entries: readonly TargetEvidenceEntry[],
+): TargetEvidenceEntry[] {
+  return [...entries].sort(
+    (a, b) =>
+      compareText(a.run_id, b.run_id) ||
+      compareText(a.target_id, b.target_id) ||
+      compareText(a.binding_id, b.binding_id) ||
+      compareText(a.coverage, b.coverage) ||
+      compareText(a.call_id ?? "", b.call_id ?? "") ||
+      (a.record_index ?? -1) - (b.record_index ?? -1) ||
+      compareText(canonicalize(a), canonicalize(b)),
+  );
+}
+
+/** `hex(SHA-256("rsi-target-evidence-v1\0" || JCS(sorted(entries))))`. */
+export function computeTargetEvidenceSha256(entries: readonly TargetEvidenceEntry[]): string {
+  return sha256Hex("rsi-target-evidence-v1\0", canonicalize(sortTargetEvidence(entries)));
+}
+
+/** `hex(SHA-256("rsi-target-proof-v1\0" || JCS(proof)))`. */
+export function computeTargetProofSha256(proof: TargetProofPayload): string {
+  return sha256Hex("rsi-target-proof-v1\0", canonicalize(proof));
+}
+
+/** `hex(SHA-256("rsi-publish-grant-v1\0" || JCS(grant without signature)))`. */
+export function computePublishGrantSha256(grant: Omit<PublishGrant, "signature">): string {
+  const { signature: _sig, ...body } = grant as Record<string, unknown>;
+  return sha256Hex("rsi-publish-grant-v1\0", canonicalize(body));
 }

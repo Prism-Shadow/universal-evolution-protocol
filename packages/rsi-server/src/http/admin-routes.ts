@@ -390,19 +390,29 @@ export function adminRoutes(deps: AdminDeps): Hono {
   });
 
   app.get("/proof-keys", (c) => {
-    return c.json({ keys: proofKeys.listPublicKeys() });
+    return c.json({
+      keys: proofKeys.listPublicKeys(),
+      publisher_keys: proofKeys.listPublisherPublicKeys(),
+    });
   });
 
   app.post("/proof-keys/rotate", async (c) => {
     let customKeyId: string | undefined;
+    let role: "verifier" | "publisher" = "verifier";
     const contentType = c.req.header("content-type");
     if (contentType !== undefined && contentType !== "") {
       const body = await readJsonObject(c, fail);
       if (body.key_id !== undefined) customKeyId = requireString(body, "key_id", fail, 128);
+      if (body.role !== undefined) {
+        role = requireEnum(body, "role", ["verifier", "publisher"] as const, fail);
+      }
     }
     let rotated;
     try {
-      rotated = proofKeys.rotateKey(customKeyId);
+      rotated =
+        role === "publisher"
+          ? proofKeys.rotatePublisherKey(customKeyId)
+          : proofKeys.rotateKey(customKeyId);
     } catch (err) {
       fail(400, "invalid_request", err instanceof Error ? err.message : String(err));
     }
@@ -411,22 +421,24 @@ export function adminRoutes(deps: AdminDeps): Hono {
       sourceId: null,
       actor: "admin",
       tokenId: null,
-      action: "proof_key.rotate",
+      action: role === "publisher" ? "publisher_key.rotate" : "proof_key.rotate",
       proofSha256: null,
       backupId: null,
       result: "rotated",
-      details: { key_id: rotated.keyId },
+      details: { key_id: rotated.keyId, role },
     });
     return c.json(
       {
         key: {
           key_id: rotated.keyId,
           alg: "ed25519",
+          role,
           public_key: rotated.publicKeyBase64Url,
           public_key_pem: rotated.publicKeyPem,
           active: true,
         },
         keys: proofKeys.listPublicKeys(),
+        publisher_keys: proofKeys.listPublisherPublicKeys(),
       },
       201,
     );

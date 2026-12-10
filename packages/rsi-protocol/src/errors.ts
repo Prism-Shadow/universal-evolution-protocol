@@ -158,6 +158,21 @@ export const RSI_ERROR_META: Readonly<Record<RsiErrorCode, ErrorMeta>> = {
     retryable: true,
     repair_hint: "Restore the backup by hand or accept the degradation.",
   },
+  target_not_found: {
+    status: 404,
+    retryable: false,
+    repair_hint: "List the available targets with targets.list and use an existing target_id.",
+  },
+  ref_expired: {
+    status: 410,
+    retryable: false,
+    repair_hint: "Issue a fresh ProofRef or PublishGrant with a future expires_at.",
+  },
+  binding_conflict: {
+    status: 409,
+    retryable: true,
+    repair_hint: "Target binding changed under you: targets.pull and re-verify against the latest BindingVersion.",
+  },
 };
 
 export interface RsiErrorOptions {

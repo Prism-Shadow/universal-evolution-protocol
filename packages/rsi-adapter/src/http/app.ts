@@ -6,6 +6,7 @@ import type { AccessLevel, ConnectionMode, VisibilityMap } from "@prismshadow/rs
 import type { AdapterDatabase } from "../db.js";
 import type { HarnessDriver } from "../drivers/types.js";
 import type { SkillEngine } from "../skills/engine.js";
+import type { TargetEngine } from "../targets/engine.js";
 import { errorResponse, HttpRefusal, refuse } from "./edge.js";
 import type { StoredControlToken } from "./gate.js";
 import { mountAdapterRoutes } from "./routes.js";
@@ -13,6 +14,7 @@ import { mountAdapterRoutes } from "./routes.js";
 export interface AdapterAppOptions {
   driver: HarnessDriver;
   engine: SkillEngine;
+  targets?: TargetEngine;
   db: AdapterDatabase;
   sourceId: string;
   agentId?: string;

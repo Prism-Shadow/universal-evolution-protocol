@@ -27,14 +27,21 @@ import {
 } from "node:fs";
 import path from "node:path";
 import {
+  applyTargetChange,
+  computeTargetEvidenceSha256,
   RsiError,
+  sortTargetEvidence,
   validateAndDecodeSkillBundle,
+  type BindingVersion,
   type EvalArtifact,
   type EvalRunRequest,
   type EvalRunResult,
   type EvalWorkspaceDiff,
   type EvalWorkspaceFileOutput,
   type SkillBundleFile,
+  type TargetAsset,
+  type TargetEvidenceEntry,
+  type TargetOperationSpec,
 } from "@prismshadow/rsi-protocol";
 import { sha256Prefixed } from "./hash.js";
 import { killProcessTree } from "./process-tree.js";
@@ -223,12 +230,26 @@ export function dockerBackend(image = DEFAULT_EVAL_IMAGE): EvalBackend {
   };
 }
 
+export interface EvalSubjectContext {
+  /**
+   * Current baseline asset for `request.subject` (resolved by the caller before invoking the
+   * cell). Used for `baseline` runs and as the base for `candidate` synthesis.
+   */
+  baseAsset?: TargetAsset;
+  /** Optional operation spec for schema/bounds validation during candidate synthesis. */
+  operationSpec?: TargetOperationSpec;
+  /** Optional actual binding version override. */
+  actualBinding?: BindingVersion;
+}
+
 export interface RunEvaluationInput {
   stateDir: string;
   request: EvalRunRequest & { timeout_s: number };
   backend: EvalBackend;
   /** A host Codex home whose `auth.json` is copied in; nothing else is read. */
   codexHomeSource?: string;
+  /** Baseline asset and operation spec when `request.subject` is present. */
+  subjectContext?: EvalSubjectContext;
   /** Injected for tests. */
   spawnImpl?: typeof spawn;
   now?: () => Date;
@@ -237,6 +258,7 @@ export interface RunEvaluationInput {
 }
 
 interface EvalPaths {
+  fsId: string;
   root: string;
   work: string;
   home: string;
@@ -245,8 +267,10 @@ interface EvalPaths {
 }
 
 function evalPaths(stateDir: string, runId: string): EvalPaths {
-  const root = path.join(stateDir, "eval", runId);
+  const fsId = runId.replace(/:/g, "_");
+  const root = path.join(stateDir, "eval", fsId);
   return {
+    fsId,
     root,
     work: path.join(root, "work"),
     home: path.join(root, "home"),
@@ -487,10 +511,261 @@ export function sweepEvalCells(stateDir: string): number {
   return swept;
 }
 
+interface ResolvedEvalSubject {
+  targetId: string;
+  expectedDigest?: string;
+  actualBinding: BindingVersion;
+  asset?: TargetAsset;
+}
+
+function resolveEvalSubject(
+  request: EvalRunRequest,
+  subjectContext?: EvalSubjectContext,
+): ResolvedEvalSubject | undefined {
+  if (request.subject === undefined) return undefined;
+  if (request.subject.type === "baseline") {
+    const { target_id, base } = request.subject;
+    if (
+      subjectContext?.baseAsset !== undefined &&
+      subjectContext.baseAsset.digest !== base.digest
+    ) {
+      throw new RsiError("binding_conflict", "Target baseline digest changed since pull.", {
+        phase: "eval",
+        details: {
+          binding_id: base.binding_id,
+          expected_digest: base.digest,
+          current_digest: subjectContext.baseAsset.digest,
+        },
+      });
+    }
+    const actualBinding = subjectContext?.actualBinding ?? base;
+    return {
+      targetId: target_id,
+      expectedDigest: base.digest,
+      actualBinding,
+      ...(base.digest !== "absent" && subjectContext?.baseAsset !== undefined
+        ? { asset: subjectContext.baseAsset }
+        : {}),
+    };
+  }
+
+  const cand = request.subject.candidate;
+  let baseAsset = subjectContext?.baseAsset;
+  if (baseAsset !== undefined && baseAsset.digest !== cand.base.digest) {
+    throw new RsiError(
+      "binding_conflict",
+      "Candidate base digest does not match current target asset.",
+      {
+        phase: "eval",
+        details: {
+          binding_id: cand.binding_id,
+          expected_digest: cand.base.digest,
+          current_digest: baseAsset.digest,
+        },
+      },
+    );
+  }
+  if (baseAsset === undefined) {
+    if (cand.change.operation === "bind_artifact") {
+      baseAsset = {
+        kind: "skill",
+        format: "skill-bundle/1",
+        digest: cand.base.digest,
+        body: cand.change.value,
+      };
+    } else {
+      throw new RsiError(
+        "invalid_request",
+        `subjectContext.baseAsset is required to synthesize ${cand.change.operation}.`,
+        { phase: "eval" },
+      );
+    }
+  }
+  const synthesized = applyTargetChange(
+    baseAsset,
+    cand.target_id,
+    cand.change,
+    subjectContext?.operationSpec,
+  );
+  if (synthesized.digest !== cand.candidate_digest) {
+    throw new RsiError(
+      "verification_gate_failed",
+      "Synthesized candidate digest does not match candidate_digest.",
+      {
+        phase: "eval",
+        details: {
+          reason: "digest_mismatch",
+          expected_digest: cand.candidate_digest,
+          actual_digest: synthesized.digest,
+        },
+      },
+    );
+  }
+  const actualBinding = subjectContext?.actualBinding ?? {
+    binding_id: cand.binding_id,
+    digest: synthesized.digest,
+    generation: cand.base.generation,
+  };
+  return {
+    targetId: cand.target_id,
+    expectedDigest: cand.candidate_digest,
+    actualBinding,
+    asset: synthesized,
+  };
+}
+
+function mountSubjectAsset(
+  homeDir: string,
+  actualBinding: BindingVersion,
+  asset: TargetAsset | undefined,
+  candidateHashes: Record<string, string>,
+): void {
+  if (asset === undefined || asset.digest === "absent") return;
+  if (asset.format === "skill-bundle/1") {
+    const decoded = validateAndDecodeSkillBundle(asset.body);
+    if (!decoded.ok) {
+      throw new RsiError("invalid_request", `Subject Skill bundle is invalid: ${decoded.reason}.`, {
+        phase: "eval",
+      });
+    }
+    for (const file of decoded.files) {
+      writeUnderRoot(
+        path.join(homeDir, "skills", decoded.name),
+        file.rel_path,
+        Buffer.from(file.bytes),
+      );
+    }
+    candidateHashes[decoded.name] = decoded.content_sha256;
+    return;
+  }
+  if (asset.format === "prompt-template/1") {
+    const text =
+      typeof asset.body === "string"
+        ? asset.body
+        : isRecord(asset.body) && typeof asset.body.content === "string"
+          ? asset.body.content
+          : "";
+    const bytes = Buffer.from(text, "utf8");
+    writeUnderRoot(path.join(homeDir, "prompts"), `${actualBinding.binding_id}.md`, bytes);
+    if (actualBinding.binding_id === "system" || actualBinding.binding_id === "AGENTS") {
+      writeUnderRoot(homeDir, "AGENTS.md", bytes);
+    }
+    return;
+  }
+  if (asset.format === "loop-config/1") {
+    const bytes = Buffer.from(`${JSON.stringify(asset.body, null, 2)}\n`, "utf8");
+    writeUnderRoot(homeDir, "loop.json", bytes);
+  }
+}
+
+function collectSubjectEvidence(input: {
+  runId: string;
+  targetId: string;
+  expectedDigest?: string;
+  actualBinding: BindingVersion;
+  threadId: string | null;
+  stdout: string;
+  finalOutput: string | null;
+  workspaceDiff: EvalWorkspaceDiff;
+  status: EvalRunResult["status"];
+}): TargetEvidenceEntry[] {
+  if (input.actualBinding.digest === "absent") return [];
+  const baseFields = {
+    run_id: input.runId,
+    target_id: input.targetId,
+    binding_id: input.actualBinding.binding_id,
+    ...(input.expectedDigest !== undefined ? { expected_digest: input.expectedDigest } : {}),
+    actual_digest: input.actualBinding.digest,
+  };
+  const entries: TargetEvidenceEntry[] = [{ ...baseFields, coverage: "configured" }];
+  if (input.threadId === null) return sortTargetEvidence(entries);
+
+  entries.push({ ...baseFields, coverage: "bound" });
+
+  let sawTurnActivity = false;
+  const toolCallIds: string[] = [];
+  const seenCallIds = new Set<string>();
+  const addCallId = (id: unknown): void => {
+    if (typeof id === "string" && id !== "" && !seenCallIds.has(id) && toolCallIds.length < 16) {
+      seenCallIds.add(id);
+      toolCallIds.push(id);
+    }
+  };
+
+  for (const line of input.stdout.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed)) continue;
+    const type = parsed.type;
+    if (
+      type === "turn.started" ||
+      type === "turn.completed" ||
+      type === "item.completed" ||
+      type === "event_msg" ||
+      type === "response_item" ||
+      type === "tool_call"
+    ) {
+      sawTurnActivity = true;
+    }
+    if (type === "tool_call") {
+      addCallId(parsed.call_id ?? parsed.tool_call_id ?? parsed.id);
+    }
+    if (isRecord(parsed.item)) {
+      const item = parsed.item;
+      if (
+        item.type === "command_execution" ||
+        item.type === "mcp_tool_call" ||
+        item.type === "function_call" ||
+        item.type === "tool_call"
+      ) {
+        addCallId(item.call_id ?? item.tool_call_id ?? item.id);
+      }
+    }
+    if (isRecord(parsed.payload)) {
+      const payload = parsed.payload;
+      if (
+        payload.type === "function_call" ||
+        payload.type === "custom_tool_call" ||
+        payload.type === "tool_call"
+      ) {
+        addCallId(payload.call_id ?? payload.tool_call_id ?? payload.id);
+      }
+    }
+  }
+
+  const triggered =
+    sawTurnActivity ||
+    toolCallIds.length > 0 ||
+    input.finalOutput !== null ||
+    input.workspaceDiff.changed_paths.length > 0;
+  if (triggered) {
+    entries.push({ ...baseFields, coverage: "triggered" });
+  }
+  if (toolCallIds.length > 0) {
+    for (const callId of toolCallIds) {
+      entries.push({ ...baseFields, coverage: "acted", call_id: callId });
+    }
+  } else if (
+    triggered &&
+    (input.status === "completed" ||
+      input.finalOutput !== null ||
+      input.workspaceDiff.changed_paths.length > 0)
+  ) {
+    entries.push({ ...baseFields, coverage: "acted" });
+  }
+  return sortTargetEvidence(entries);
+}
+
 export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunResult> {
   const request = input.request;
   const clock = input.clock ?? (() => performance.now());
-  const runId = (input.newRunId ?? randomUUID)();
+  const runId = request.run_id ?? (input.newRunId ?? randomUUID)();
+  const resolvedSubject = resolveEvalSubject(request, input.subjectContext);
   const paths = evalPaths(input.stateDir, runId);
   for (const dir of [paths.work, paths.home, paths.tmp, paths.archive]) {
     mkdirSync(dir, { recursive: true });
@@ -522,6 +797,15 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
         );
       }
       candidateHashes[decoded.name] = decoded.content_sha256;
+    }
+
+    if (resolvedSubject !== undefined) {
+      mountSubjectAsset(
+        paths.home,
+        resolvedSubject.actualBinding,
+        resolvedSubject.asset,
+        candidateHashes,
+      );
     }
 
     if (input.codexHomeSource !== undefined) {
@@ -587,9 +871,9 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       request.workspace_files ?? [],
       artifacts,
     );
-    writeFileSync(path.join(paths.archive, `${runId}.jsonl`), stdout, { mode: 0o600 });
+    writeFileSync(path.join(paths.archive, `${paths.fsId}.jsonl`), stdout, { mode: 0o600 });
     if (stderr !== "")
-      writeFileSync(path.join(paths.archive, `${runId}.stderr`), stderr, { mode: 0o600 });
+      writeFileSync(path.join(paths.archive, `${paths.fsId}.stderr`), stderr, { mode: 0o600 });
 
     if (threadId === null) {
       throw new RsiError(
@@ -602,6 +886,22 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     }
 
     const status = timedOut ? "timeout" : exitCode === 0 ? "completed" : "failed";
+    const subjectEvidence =
+      resolvedSubject === undefined
+        ? undefined
+        : collectSubjectEvidence({
+            runId,
+            targetId: resolvedSubject.targetId,
+            ...(resolvedSubject.expectedDigest !== undefined
+              ? { expectedDigest: resolvedSubject.expectedDigest }
+              : {}),
+            actualBinding: resolvedSubject.actualBinding,
+            threadId,
+            stdout,
+            finalOutput,
+            workspaceDiff: workspace_diff,
+            status,
+          });
     const result: EvalRunResult = {
       status,
       session_id: threadId,
@@ -610,9 +910,17 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       workspace_diff,
       ...(status === "completed" && finalOutput !== null ? { final_output: finalOutput } : {}),
       candidate_hashes: candidateHashes,
+      ...(request.run_id !== undefined || resolvedSubject !== undefined ? { run_id: runId } : {}),
+      ...(resolvedSubject !== undefined ? { actual_binding: resolvedSubject.actualBinding } : {}),
+      ...(subjectEvidence !== undefined
+        ? {
+            target_evidence: subjectEvidence,
+            target_evidence_sha256: computeTargetEvidenceSha256(subjectEvidence),
+          }
+        : {}),
     };
     writeFileSync(
-      path.join(paths.archive, `${runId}.result.json`),
+      path.join(paths.archive, `${paths.fsId}.result.json`),
       JSON.stringify(result, null, 2),
       {
         mode: 0o600,

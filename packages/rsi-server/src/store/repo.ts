@@ -93,6 +93,7 @@ function sessionOf(r: Row): RsiSessionRow {
     gaps: fromJson(r.gaps_json),
     activeSkills: fromJson(r.active_skills_json),
     skillEvidence: fromJson(r.skill_evidence_json),
+    targetEvidence: fromJson(r.target_evidence_json),
     integrity: fromJson(r.integrity_json),
     rawPath: fromJson(r.raw_path),
     recordCount: Number(r.record_count),
@@ -143,6 +144,16 @@ function auditLogOf(r: Row): RsiAuditLogRow {
 }
 
 function experimentOf(r: Row): RsiExperimentRow {
+  const skillName = r.skill_name as string;
+  const targetKind = ((r.target_kind as string | null) ?? "skill") as NonNullable<
+    RsiExperimentRow["targetKind"]
+  >;
+  const targetId = (r.target_id as string | null) ?? `skill:${skillName}`;
+  const bindingId = (r.binding_id as string | null) ?? skillName;
+  const scope = (r.scope as string | null) ?? "default";
+  const operation = ((r.operation as string | null) ?? "bind_artifact") as NonNullable<
+    RsiExperimentRow["operation"]
+  >;
   return {
     expId: r.exp_id as string,
     projectId: r.project_id as string,
@@ -150,7 +161,12 @@ function experimentOf(r: Row): RsiExperimentRow {
     agentId: (r.agent_id as string | null) ?? null,
     benchmarkId: r.benchmark_id as string,
     benchmarkContentSha256: r.benchmark_content_sha256 as string,
-    skillName: r.skill_name as string,
+    skillName,
+    targetKind,
+    targetId,
+    bindingId,
+    scope,
+    operation,
     evalEnvironment: r.eval_environment as RsiExperimentRow["evalEnvironment"],
     runsPerCase: Number(r.runs_per_case),
     runtime: JSON.parse(r.runtime_json as string),
@@ -408,8 +424,8 @@ export class RsiRepo {
             workspace, parent_session_id, forked_from_id, child_sessions_json, started_at,
             started_at_source, ended_at, status, stored_revision, sync_state, content_sha256,
             metadata_sha256, visibility_json, gaps_json, active_skills_json,
-            skill_evidence_json, integrity_json, raw_path, record_count, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            skill_evidence_json, target_evidence_json, integrity_json, raw_path, record_count, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(source_id, session_id) DO UPDATE SET
            project_id = excluded.project_id, harness_type = excluded.harness_type,
            harness_version = excluded.harness_version, normalization = excluded.normalization,
@@ -423,6 +439,7 @@ export class RsiRepo {
            visibility_json = excluded.visibility_json, gaps_json = excluded.gaps_json,
            active_skills_json = excluded.active_skills_json,
            skill_evidence_json = excluded.skill_evidence_json,
+           target_evidence_json = excluded.target_evidence_json,
            integrity_json = excluded.integrity_json, raw_path = excluded.raw_path,
            record_count = excluded.record_count, updated_at = excluded.updated_at`,
         header.source_id,
@@ -447,6 +464,7 @@ export class RsiRepo {
         toJson(header.gaps),
         toJson(header.active_skills),
         toJson(header.skill_evidence),
+        toJson(header.target_evidence),
         toJson(header.integrity),
         toJson(header.raw_path),
         recordCount,
@@ -611,17 +629,28 @@ export class RsiRepo {
   }
 
   upsertExperiment(row: RsiExperimentRow): RsiExperimentRow {
+    const targetKind = row.targetKind ?? "skill";
+    const targetId = row.targetId ?? `skill:${row.skillName}`;
+    const bindingId = row.bindingId ?? row.skillName;
+    const scope = row.scope ?? "default";
+    const operation = row.operation ?? "bind_artifact";
     this.run(
       `INSERT INTO rsi_experiments
          (exp_id, project_id, source_id, agent_id, benchmark_id, benchmark_content_sha256,
-          skill_name, eval_environment, runs_per_case, runtime_json, gate_policy,
+          skill_name, target_kind, target_id, binding_id, scope, operation,
+          eval_environment, runs_per_case, runtime_json, gate_policy,
           split_locked, current_round, status, state_json, etag, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(exp_id) DO UPDATE SET
          agent_id = excluded.agent_id,
          benchmark_id = excluded.benchmark_id,
          benchmark_content_sha256 = excluded.benchmark_content_sha256,
          skill_name = excluded.skill_name,
+         target_kind = excluded.target_kind,
+         target_id = excluded.target_id,
+         binding_id = excluded.binding_id,
+         scope = excluded.scope,
+         operation = excluded.operation,
          eval_environment = excluded.eval_environment,
          runs_per_case = excluded.runs_per_case,
          runtime_json = excluded.runtime_json,
@@ -639,6 +668,11 @@ export class RsiRepo {
       row.benchmarkId,
       row.benchmarkContentSha256,
       row.skillName,
+      targetKind,
+      targetId,
+      bindingId,
+      scope,
+      operation,
       row.evalEnvironment,
       row.runsPerCase,
       JSON.stringify(row.runtime),

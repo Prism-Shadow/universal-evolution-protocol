@@ -1,18 +1,25 @@
+import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
   RsiError,
+  TARGET_KINDS,
+  TARGET_OPERATION_TYPES,
+  type BindingVersion,
   type EvalEnvironment,
   type GatePolicy,
   type ProofRuntime,
+  type TargetKind,
+  type TargetOperationType,
 } from "@prismshadow/rsi-protocol";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import type { AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
-import type { ExperimentEngine } from "../experiments/engine.js";
+import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
 import { formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
+import { issuePublishGrant } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import { parseShortStrings } from "../service/validate.js";
@@ -27,6 +34,7 @@ import {
 import {
   MAX_PAGE,
   NAME_ID_PATTERN,
+  TARGET_ID_PATTERN,
   errorCodeOf,
   nameId,
   parseNonNegativeInt,
@@ -122,6 +130,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       agent_id: auth.agentId,
       scopes: [...auth.scopes],
       proof_keys: deps.proofKeys.listPublicKeys(),
+      publisher_keys: deps.proofKeys.listPublisherPublicKeys(),
       features: { experiment_stages: deps.experiments.stageAvailability() },
     });
   });
@@ -360,6 +369,257 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
+  app.post(
+    "/sources/:sourceId/targets/list",
+    limitJsonBody,
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+      assertConsoleSourceAccess(auth, source);
+      if (!source.connectionModes.includes("pull")) {
+        fail(
+          409,
+          "push_only_source",
+          "This source is push-only; targets cannot be listed online.",
+        );
+      }
+      const contentType = c.req.header("content-type");
+      const body =
+        contentType !== undefined && contentType !== "" ? await readJsonObject(c, fail) : {};
+      const kind =
+        body.kind === undefined ? undefined : requireEnum(body, "kind", TARGET_KINDS, fail);
+      const scope =
+        body.scope === undefined ? undefined : requireString(body, "scope", fail, 128);
+      const cursor =
+        body.cursor === undefined ? undefined : requireString(body, "cursor", fail, 256);
+      const limit =
+        body.limit === undefined
+          ? undefined
+          : typeof body.limit === "number" && Number.isSafeInteger(body.limit) && body.limit >= 1
+            ? body.limit
+            : fail(400, "invalid_request", "limit must be a positive integer.");
+      const res = await deps.adapterClient.listTargets(source, {
+        ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+        ...(kind !== undefined ? { kind } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      return c.json(res);
+    },
+  );
+
+  app.post(
+    "/sources/:sourceId/targets/pull",
+    limitJsonBody,
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+      assertConsoleSourceAccess(auth, source);
+      if (!source.connectionModes.includes("pull")) {
+        fail(
+          409,
+          "push_only_source",
+          "This source is push-only; targets cannot be pulled online.",
+        );
+      }
+      const body = await readJsonObject(c, fail);
+      const targetId = requireString(body, "target_id", fail, 192);
+      if (!TARGET_ID_PATTERN.test(targetId)) {
+        fail(400, "invalid_request", "target_id has an invalid format.");
+      }
+      const scope =
+        body.scope === undefined ? undefined : requireString(body, "scope", fail, 128);
+      const res = await deps.adapterClient.pullTarget(source, {
+        ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+        target_id: targetId,
+        ...(scope !== undefined ? { scope } : {}),
+      });
+      return c.json(res);
+    },
+  );
+
+  app.post(
+    "/sources/:sourceId/targets/rollback",
+    limitJsonBody,
+    requireConsoleAuth(gateDeps, {
+      scope: "skills:rollback",
+      onDenied: ({ token }) => {
+        recordAudit(repo, deps.now, {
+          projectId: token.projectId,
+          sourceId: null,
+          actor: `token:${token.tokenId}`,
+          tokenId: token.tokenId,
+          action: "target.rollback",
+          proofSha256: null,
+          backupId: null,
+          result: "denied",
+          details: { code: "permission_denied", scope: "skills:rollback" },
+        });
+      },
+    }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+      assertConsoleSourceAccess(auth, source);
+      if (!source.connectionModes.includes("pull")) {
+        recordAudit(repo, deps.now, {
+          projectId: auth.projectId,
+          sourceId: source.sourceId,
+          actor: auth.actor,
+          tokenId: auth.token.tokenId,
+          action: "target.rollback",
+          proofSha256: null,
+          backupId: null,
+          result: "denied",
+          details: { code: "push_only_source" },
+        });
+        fail(
+          409,
+          "push_only_source",
+          "This source is push-only; run rollback directly on the host adapter.",
+        );
+      }
+
+      let bindingId: string;
+      let restoreRef: string;
+      let expectedCurrent: BindingVersion;
+      let targetDigest: string;
+      let scope: string;
+      let reason: string;
+      let requestId: string;
+      try {
+        const body = await readJsonObject(c, fail);
+        bindingId = requireString(body, "binding_id", fail, 128);
+        restoreRef = requireString(body, "restore_ref", fail, 256);
+        scope = body.scope === undefined ? "default" : requireString(body, "scope", fail, 128);
+        reason =
+          body.reason === undefined
+            ? "console_rollback"
+            : requireString(body, "reason", fail, 1024);
+        requestId =
+          body.request_id === undefined
+            ? `rbk-${randomBytes(8).toString("hex")}`
+            : requireString(body, "request_id", fail, 256);
+        const expCurRaw = body.expected_current;
+        if (typeof expCurRaw !== "object" || expCurRaw === null || Array.isArray(expCurRaw)) {
+          fail(400, "invalid_request", "expected_current must be an object.");
+        }
+        const expCurObj = expCurRaw as Record<string, unknown>;
+        const expBindingId =
+          expCurObj.binding_id === undefined
+            ? bindingId
+            : requireString(expCurObj, "binding_id", fail, 128);
+        const expDigest = requireString(expCurObj, "digest", fail, 128);
+        const expGen = expCurObj.generation;
+        if (typeof expGen !== "number" || !Number.isSafeInteger(expGen) || expGen < 0) {
+          fail(400, "invalid_request", "expected_current.generation must be a non-negative integer.");
+        }
+        expectedCurrent = {
+          binding_id: expBindingId,
+          digest: expDigest,
+          generation: expGen,
+        };
+
+        if (typeof body.target_digest === "string" && body.target_digest !== "") {
+          targetDigest = body.target_digest;
+        } else {
+          // Discover previous_version.digest from any experiment round that produced restoreRef.
+          let discovered: string | undefined;
+          const exps = repo.listExperiments({
+            projectId: auth.projectId,
+            sourceId: source.sourceId,
+          });
+          for (const exp of exps) {
+            const st = exp.state as Partial<ExperimentState>;
+            for (const r of Object.values(st.rounds ?? {})) {
+              if (r.write_receipt?.restore_ref === restoreRef) {
+                discovered = r.write_receipt.previous_version.digest;
+                break;
+              }
+            }
+            if (discovered !== undefined) break;
+          }
+          targetDigest = discovered ?? "absent";
+        }
+      } catch (err) {
+        recordAudit(repo, deps.now, {
+          projectId: auth.projectId,
+          sourceId: source.sourceId,
+          actor: auth.actor,
+          tokenId: auth.token.tokenId,
+          action: "target.rollback",
+          proofSha256: null,
+          backupId: null,
+          result: "denied",
+          details: { code: errorCodeOf(err) },
+        });
+        throw err;
+      }
+
+      const grant = issuePublishGrant(
+        {
+          action: "rollback",
+          source_id: source.sourceId,
+          agent_id: source.agentId ?? "default_agent",
+          scope,
+          binding_id: bindingId,
+          expected_current: expectedCurrent,
+          target_digest: targetDigest,
+          now: deps.now(),
+        },
+        deps.proofKeys,
+      );
+
+      let receipt: Awaited<ReturnType<AdapterClient["rollbackTarget"]>>;
+      try {
+        receipt = await deps.adapterClient.rollbackTarget(source, {
+          ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+          request_id: requestId,
+          scope,
+          binding_id: bindingId,
+          expected_current: expectedCurrent,
+          restore_ref: restoreRef,
+          reason,
+          grant_ref: grant,
+        });
+      } catch (err) {
+        recordAudit(repo, deps.now, {
+          projectId: auth.projectId,
+          sourceId: source.sourceId,
+          actor: auth.actor,
+          tokenId: auth.token.tokenId,
+          action: "target.rollback",
+          proofSha256: null,
+          backupId: restoreRef,
+          result: "failed",
+          details: { code: errorCodeOf(err), binding_id: bindingId },
+        });
+        throw err;
+      }
+
+      recordAudit(repo, deps.now, {
+        projectId: auth.projectId,
+        sourceId: source.sourceId,
+        actor: auth.actor,
+        tokenId: auth.token.tokenId,
+        action: "target.rollback",
+        proofSha256: null,
+        backupId: restoreRef,
+        result: "rolled_back",
+        details: {
+          binding_id: bindingId,
+          scope,
+          applied_version: receipt.applied_version,
+          grant_id: grant.grant_id,
+        },
+      });
+      return c.json(receipt);
+    },
+  );
+
   app.get("/sessions", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), (c) => {
     const auth = c.get("consoleAuth");
     const sourceId = c.req.query("source_id");
@@ -553,7 +813,30 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const body = await readJsonObject(c, fail);
       const sourceId = sourceIdValue(requireString(body, "source_id", fail, 128), fail);
       const benchmarkId = requireString(body, "benchmark_id", fail, 128);
-      const skillName = nameId(requireString(body, "skill_name", fail, 128), "skill_name", fail);
+      const skillName =
+        body.skill_name === undefined
+          ? undefined
+          : nameId(requireString(body, "skill_name", fail, 128), "skill_name", fail);
+      const targetId =
+        body.target_id === undefined ? undefined : requireString(body, "target_id", fail, 192);
+      if (targetId !== undefined && !TARGET_ID_PATTERN.test(targetId)) {
+        fail(400, "invalid_request", "target_id has an invalid format.");
+      }
+      if (skillName === undefined && targetId === undefined) {
+        fail(400, "invalid_request", "Either skill_name or target_id must be provided.");
+      }
+      const targetKind: TargetKind | undefined =
+        body.target_kind === undefined
+          ? undefined
+          : requireEnum(body, "target_kind", TARGET_KINDS, fail);
+      const bindingId =
+        body.binding_id === undefined ? undefined : requireString(body, "binding_id", fail, 128);
+      const scope =
+        body.scope === undefined ? undefined : requireString(body, "scope", fail, 128);
+      const operation: TargetOperationType | undefined =
+        body.operation === undefined
+          ? undefined
+          : requireEnum(body, "operation", TARGET_OPERATION_TYPES, fail);
       const evalEnv =
         body.eval_environment === undefined
           ? undefined
@@ -572,7 +855,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const created = await deps.experiments.createExperiment(auth, {
         source_id: sourceId,
         benchmark_id: benchmarkId,
-        skill_name: skillName,
+        ...(skillName !== undefined ? { skill_name: skillName } : {}),
+        ...(targetId !== undefined ? { target_id: targetId } : {}),
+        ...(targetKind !== undefined ? { target_kind: targetKind } : {}),
+        ...(bindingId !== undefined ? { binding_id: bindingId } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+        ...(operation !== undefined ? { operation } : {}),
         ...(evalEnv !== undefined ? { eval_environment: evalEnv } : {}),
         ...(gatePolicy !== undefined ? { gate_policy: gatePolicy } : {}),
         ...(runsPerCase !== undefined ? { runs_per_case: runsPerCase } : {}),

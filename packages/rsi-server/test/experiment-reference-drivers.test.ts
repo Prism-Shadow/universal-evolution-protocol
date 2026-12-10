@@ -269,8 +269,8 @@ describe("reference experiment drivers", () => {
       baseBundle: base,
       clusters: [],
     });
-    expect(reply.skill_bundle.name).toBe("helper");
-    expect(reply.skill_bundle.content_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(reply.skill_bundle!.name).toBe("helper");
+    expect(reply.skill_bundle!.content_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(reply.rationale).toContain("final check");
   });
 

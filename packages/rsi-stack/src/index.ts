@@ -8,6 +8,7 @@ export {
 export { registerRsiStackCommands, type RsiStackIo } from "./cli.js";
 export {
   realEffects,
+  resolveNodeExecutable,
   resolveRsiBinary,
   rsiDown,
   rsiStatus,

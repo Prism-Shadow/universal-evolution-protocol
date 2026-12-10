@@ -57,10 +57,15 @@ export {
   type StoredSigningKey,
 } from "./proof/key-store.js";
 export {
+  issuePublishGrant,
+  issueTargetProof,
   issueVerificationProof,
   type CaseScoreComparison,
   type IssueProofInput,
   type IssueProofResult,
+  type IssuePublishGrantInput,
+  type IssueTargetProofInput,
+  type IssueTargetProofResult,
   type SideEvaluationInput,
 } from "./proof/issuer.js";
 export {
@@ -106,6 +111,7 @@ export {
 export { RunEventBus, formatSseEvent, type RunEventRecord } from "./experiments/events.js";
 export {
   ExperimentEngine,
+  inferTargetIdentity,
   type DiagnosticCluster,
   type ExperimentDrivers,
   type ExperimentEngineDeps,

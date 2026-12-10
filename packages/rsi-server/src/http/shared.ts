@@ -31,6 +31,7 @@ import { isJsonContentType } from "./edge.js";
 
 export const SOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const NAME_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+export const TARGET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:#-]{0,191}$/;
 export const MAX_PAGE = 200;
 
 export type FailFn = (status: number, code: string, message: string) => never;
@@ -90,6 +91,7 @@ export const sessionView = (s: RsiSessionRow) => ({
   gaps: s.gaps,
   active_skills: s.activeSkills,
   skill_evidence: s.skillEvidence,
+  target_evidence: s.targetEvidence ?? null,
   integrity: s.integrity,
   raw_path: s.rawPath,
   record_count: s.recordCount,

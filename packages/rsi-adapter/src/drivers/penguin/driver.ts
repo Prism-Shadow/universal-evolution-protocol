@@ -20,7 +20,13 @@ import {
   type TracesPullResponse,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
-import type { HarnessDriver, ListTracesArgs, PullTraceArgs, RevisionAssigner } from "../types.js";
+import type {
+  HarnessDriver,
+  ListTracesArgs,
+  PullTraceArgs,
+  RevisionAssigner,
+  TargetRoots,
+} from "../types.js";
 import {
   findPenguinSession,
   listPenguinSessions,
@@ -251,6 +257,27 @@ export class PenguinDriver implements HarnessDriver {
       "agent_state",
       "skills",
     );
+  }
+
+  async resolveTargetRoots(
+    agentId: string,
+    _scope: string,
+    phase: RsiErrorPhase,
+  ): Promise<TargetRoots> {
+    const resolved = this.resolveAgent(agentId, phase, true);
+    const agentStateDir = path.join(
+      this.options.penguinDataDir,
+      "projects",
+      this.options.projectId,
+      "agents",
+      resolved!,
+      "agent_state",
+    );
+    return {
+      skillsDir: path.join(agentStateDir, "skills"),
+      promptsDir: path.join(agentStateDir, "prompts"),
+      loopFile: path.join(agentStateDir, "loop.json"),
+    };
   }
 
   close(): void {

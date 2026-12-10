@@ -1,24 +1,24 @@
 ---
 name: rsi-workbench
-description: Operate the bundled local RSI stack (L3 rsi-server + L2 rsi-adapter), ingest conversation history and local Skills into the RSI Experiment Workbench, and run four-stage Skill evolution experiments.
-version: 2026.12.08.1
+description: Operate the bundled local RSI stack (L3 rsi-server + L2 rsi-adapter), ingest conversation history and local Targets/Skills into the RSI Experiment Workbench, and run four-stage Target/Skill evolution experiments.
+version: 2026.12.10.2
 ---
 
 # RSI Experiment Workbench
 
 This plugin ships a self-contained local RSI stack (`rsi-server` + `rsi-adapter`) and the **RSI Experiment Workbench** (`rsi-experiment`).
 
-When a user asks you to connect to the RSI workbench, start the local RSI stack, upload the current conversation and local Skills, or run a four-stage Skill improvement experiment, follow the workflow below directly without asking the user to manually copy tokens or configure URLs.
+When a user asks you to connect to the RSI workbench, start the local RSI stack, upload the current conversation and local Skills, or run a four-stage Target/Skill improvement experiment, follow the workflow below directly without asking the user to manually copy tokens or configure URLs.
 
 ## 1. Ensure the Local RSI Stack is Up
 
 1. Check if L3 is already healthy at `http://127.0.0.1:7373/healthz`.
 2. If not running, start the stack idempotently:
    ```bash
-   penguin rsi up --json
+   penguin exec rsi.up -- --json
    ```
    - This starts or attaches to L3 (`127.0.0.1:7373`) and L2 (`127.0.0.1:7374`), registers the default source, installs Codex hooks when applicable, and writes `~/.penguin/rsi-server/workbench-handoff.json` (`0600` / owner-only ACL) so the Workbench UI auto-connects without token copy-paste.
-   - Other CLI commands: `penguin rsi status --json`, `penguin rsi down`, `penguin rsi benchmark import <dir>`.
+   - Other CLI commands: `penguin exec rsi.status -- --json`, `penguin exec rsi.down`, `penguin exec rsi.benchmark.import <dir>`.
 
 ## 2. Upload Conversation & Local Skills (External Agent Self-Onboarding)
 
@@ -44,22 +44,22 @@ When the user asks to upload the recent conversation and local Skills into the R
      ```
    - Or trigger `POST /workbench/sync` to pull and ingest existing rollout sessions from the local L2 adapter (`127.0.0.1:7374`).
 
-## 3. Run the 4-Stage Skill Evolution Loop
+## 3. Run the 4-Stage Target/Skill Evolution Loop
 
-Once the stack is up and sessions/Skills are visible in the Workbench:
+Once the stack is up and sessions/Targets are visible in the Workbench:
 
 1. **Benchmark**:
-   - In the Workbench **会话与题库提取** tab, select the uploaded session(s), pick the conversation turn, review the auto-filled prompt & rubric, and click **导入题库** (or import an official benchmark directory via `penguin rsi benchmark import <dir>`).
+   - In the Workbench **会话与题库提取** tab, select the uploaded session(s), pick the conversation turn, review the auto-filled prompt & rubric, and click **导入题库** (or import an official benchmark directory via `penguin exec rsi.benchmark.import <dir>`).
 2. **Create Experiment**:
-   - Pick the target `source_id`, `benchmark_id`, `skill_name` (auto-discovered from adapter health and session `active_skills`), `eval_environment` (`target_harness` or `platform_mirror`), and `gate_policy` (`score_strict` or `pareto`).
+   - Pick the target `source_id`, `benchmark_id`, target kind (`skill` / `prompt` / `loop`) and target/skill id (auto-discovered from adapter health, targets list, and session `active_skills`), `eval_environment` (`target_harness` or `platform_mirror`), and `gate_policy` (`score_strict` or `pareto`).
 3. **Execute the 4 Stages** (`POST /console/v1/experiments/:expId/rounds/:round/stages/:stage/run` or via Workbench UI):
    - Stage 1 `diagnose_eval`: Baseline evaluation on the diagnostic split (first 50%). Locks the diagnostic/holdout split.
-   - Stage 2 `diagnose`: Clusters failure traces and evidence into actionable Skill defects.
-   - Stage 3 `propose`: Generates a candidate Skill bundle, records file diffs (`candidate_diff`), and re-evaluates on the diagnostic split.
-   - Stage 4 `holdout_eval`: Blind evaluation on the holdout split (remaining 50%) and issues an Ed25519-signed `VerificationProof`.
+   - Stage 2 `diagnose`: Clusters failure traces and evidence into actionable defects.
+   - Stage 3 `propose`: Generates a candidate target/skill bundle, records diffs (`candidate_diff` / value diff), and re-evaluates on the diagnostic split.
+   - Stage 4 `holdout_eval`: Blind evaluation on the holdout split (remaining 50%) and issues Ed25519-signed `VerificationProof`.
    - Or run `auto` to execute all 4 stages in sequence while streaming progress from `GET /console/v1/runs/:runId/events` (SSE).
    - Note: Stage execution requires L3 experiment drivers (`RSI_EXPERIMENT_MODEL_URL` + `RSI_EXPERIMENT_MODEL` or `--experiment-drivers`).
 4. **Deploy / Override / Rollback**:
-   - When `gate_status === "approved"`, deploy the candidate Skill back to the L2 source (`POST .../deploy`).
+   - When `gate_status === "approved"`, deploy the candidate back to the L2 source (`POST .../deploy`).
    - When `gate_status === "rejected"`, human owners can review regressions and either start the next round or submit an audited override (`override.reason` + `acknowledged_regressions`).
-   - Any deployed round with a `backup_id` can be rolled back via `POST /console/v1/sources/:sourceId/skills/rollback`.
+   - Any deployed round with a `backup_id` or `restore_ref` can be rolled back via `/sources/:sourceId/skills/rollback` or `/sources/:sourceId/targets/rollback`.

@@ -495,6 +495,100 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     });
   });
 
+  it("populates active_source_targets in GET /workbench/state and forwards /sources/:id/targets/{list,pull,rollback}", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
+
+    const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/console/v1/session")) {
+        return Response.json({ project_id: "p1", scopes: ["experiment:read"] });
+      }
+      if (target.endsWith("/console/v1/sources")) {
+        return Response.json({
+          sources: [
+            { source_id: "src-targets", harness_type: "codex", connection_modes: ["push", "pull"] },
+          ],
+        });
+      }
+      if (target.endsWith("/console/v1/benchmarks")) return Response.json({ benchmarks: [] });
+      if (target.endsWith("/console/v1/experiments")) return Response.json({ experiments: [] });
+      if (target.includes("/console/v1/sessions")) {
+        return Response.json({ sessions: [], total: 0 });
+      }
+      if (target.endsWith("/console/v1/sources/src-targets/health")) {
+        return Response.json({ ok: true, active_skills: [] });
+      }
+      if (target.endsWith("/console/v1/sources/src-targets/targets/list")) {
+        return Response.json({
+          targets: [
+            {
+              target_id: "prompt:system#rules",
+              kind: "prompt",
+              binding_id: "system",
+              current_version: { binding_id: "system", digest: "abc", generation: 1 },
+            },
+          ],
+          has_more: false,
+        });
+      }
+      if (target.endsWith("/console/v1/sources/src-targets/targets/pull")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { target_id?: string };
+        return Response.json({
+          target: { target_id: parsed.target_id, kind: "prompt" },
+          target_value: "## Rules\nBe accurate.\n",
+        });
+      }
+      if (target.endsWith("/console/v1/sources/src-targets/targets/rollback")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { restore_ref?: string };
+        return Response.json({
+          restore_ref: parsed.restore_ref,
+          applied_version: { binding_id: "system", digest: "abc", generation: 2 },
+        });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const stateRes = await main.handle(req({ method: "GET", path: "/workbench/state" }));
+    expect(stateRes.status).toBe(200);
+    expect(stateRes.body).toMatchObject({
+      configured: true,
+      active_source_targets: [{ target_id: "prompt:system#rules", kind: "prompt" }],
+    });
+
+    const pullRes = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sources/src-targets/targets/pull",
+        body: { target_id: "prompt:system#rules" },
+      }),
+    );
+    expect(pullRes.status).toBe(200);
+    expect(pullRes.body).toMatchObject({
+      target: { target_id: "prompt:system#rules", kind: "prompt" },
+      target_value: "## Rules\nBe accurate.\n",
+    });
+
+    const rbkRes = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sources/src-targets/targets/rollback",
+        body: {
+          binding_id: "system",
+          restore_ref: "trst_0123456789abcdef01234567",
+          expected_current: { binding_id: "system", digest: "def", generation: 1 },
+          reason: "workbench_rollback",
+        },
+      }),
+    );
+    expect(rbkRes.status).toBe(200);
+    expect(rbkRes.body).toMatchObject({
+      restore_ref: "trst_0123456789abcdef01234567",
+    });
+  });
+
   it("ingests external agent conversation and active_skills via POST /workbench/sessions/ingest", async () => {
     const { main } = makeHandler();
     vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");

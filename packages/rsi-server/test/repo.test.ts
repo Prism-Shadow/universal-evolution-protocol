@@ -85,7 +85,7 @@ describe("schema", () => {
     const again = openRsiDatabase(dbPath);
     try {
       expect(again.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toMatchObject({
-        n: 3,
+        n: 4,
       });
     } finally {
       again.close();

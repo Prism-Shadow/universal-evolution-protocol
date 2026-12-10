@@ -19,6 +19,7 @@ export type {
   ListTracesArgs,
   PullTraceArgs,
   RevisionAssigner,
+  TargetRoots,
 } from "./drivers/types.js";
 export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
@@ -92,6 +93,24 @@ export { startRsiAdapter } from "./server.js";
 export type { StartedAdapter } from "./server.js";
 export { createSkillEngine, diffSkillFiles, readInstalledSkillBundle } from "./skills/engine.js";
 export type { RollbackReconcileResult, SkillEngine, SkillEngineOptions } from "./skills/engine.js";
+export {
+  createTargetEngine,
+  DEFAULT_LOOP_PARAMETERS,
+  DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+} from "./targets/engine.js";
+export type {
+  LoopParameterDefinition,
+  TargetEngine,
+  TargetEngineOptions,
+} from "./targets/engine.js";
+export { createTargetStore, toWireWriteReceipt } from "./targets/store.js";
+export type {
+  TargetBindingRow,
+  TargetConsumedGrantRow,
+  TargetReceiptStatus,
+  TargetStore,
+  TargetWriteReceiptRow,
+} from "./targets/store.js";
 export type {
   NewSkillRollbackIntent,
   SkillBackup,

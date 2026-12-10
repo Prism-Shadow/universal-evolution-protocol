@@ -4,10 +4,17 @@
  * driver itself. Both `bin.ts` and `server.ts` build the stack here so the CLI and the HTTP
  * surface cannot drift.
  */
+import type { EvalSubjectContext } from "@prismshadow/rsi-eval-cell";
+import type { EvalSubject } from "@prismshadow/rsi-protocol";
 import { CodexAppServerClient } from "./app-server.js";
 import { CodexDriver } from "./driver.js";
 import { createEvalRunner, type EvalRunner } from "./eval-runner.js";
-import { dockerBackend, inspectIsolation, type IsolationReport } from "./eval.js";
+import {
+  dockerBackend,
+  inspectIsolation,
+  type EvalBackend,
+  type IsolationReport,
+} from "./eval.js";
 import {
   createCodexHooks,
   resolveHookNodeExecutable,
@@ -28,6 +35,10 @@ export interface CodexStackOptions {
   /** This adapter's entry point, for the hook shim command. Defaults to `process.argv[1]`. */
   adapterPath?: string;
   isolation?: IsolationReport;
+  evalBackend?: EvalBackend;
+  resolveSubjectContext?: (
+    subject: EvalSubject | undefined,
+  ) => Promise<EvalSubjectContext | undefined>;
 }
 
 export function createCodexStack(
@@ -66,20 +77,25 @@ export function createCodexStack(
       }
     },
   });
+  const backend =
+    options.evalBackend ?? (isolation.backend === "docker" ? dockerBackend(image) : null);
   const evalRunner = createEvalRunner({
     db,
     sourceId: config.sourceId,
     stateDir: config.stateDir,
     // Bubblewrap is probed but not implemented in this PR; only Docker is an execution backend.
-    backend: isolation.backend === "docker" ? dockerBackend(image) : null,
+    backend,
     codexHomeSource: config.codexHome,
+    ...(options.resolveSubjectContext !== undefined
+      ? { resolveSubjectContext: options.resolveSubjectContext }
+      : {}),
   });
   const driver = new CodexDriver({
     config,
     db,
     hooks,
     evalRunner,
-    evalAvailable: isolation.backend !== null,
+    evalAvailable: backend !== null,
   });
   return { driver, hooks, evalRunner, isolation };
 }

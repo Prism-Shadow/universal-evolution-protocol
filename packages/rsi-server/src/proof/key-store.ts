@@ -5,12 +5,14 @@ import { generateProofKeyPair, PROOF_KEY_ID_PATTERN } from "@prismshadow/rsi-pro
 import { assertOwnerOnly, restrictOwnerOnly, writeOwnerOnlyFile } from "../service/secure-file.js";
 
 const SIGNING_KEYS_DIR = "signing-keys";
+const PUBLISHER_KEYS_DIR = "publisher-keys";
 const ACTIVE_KEY_FILE = "active-key";
 const ED25519_SPKI_PREFIX_BYTES = 12;
 
 export interface ProofPublicKeyInfo {
   key_id: string;
   alg: "ed25519";
+  role?: "verifier" | "publisher";
   public_key: string;
   public_key_pem: string;
   active: boolean;
@@ -45,21 +47,39 @@ function writeRestrictedAtomic(file: string, content: string): void {
   restrictOwnerOnly(file);
 }
 
-function makeKeyId(now: Date): string {
+function makeKeyId(now: Date, prefix = "l3"): string {
   const day = now.toISOString().slice(0, 10).replaceAll("-", "");
-  return `l3-${day}-${randomBytes(4).toString("hex")}`;
+  return `${prefix}-${day}-${randomBytes(4).toString("hex")}`;
 }
 
 export class ProofKeyStore {
+  private publisherActiveKeyId = "";
+  private readonly publisherKeys = new Map<string, StoredSigningKey>();
+  private readonly publisherDir: string | null;
+
   private constructor(
     private readonly dir: string | null,
     private readonly now: () => Date,
     private readonly keys: Map<string, StoredSigningKey>,
     private activeKeyId: string,
-  ) {}
+    publisherDir: string | null = null,
+    publisherKeys?: Map<string, StoredSigningKey>,
+    publisherActiveKeyId = "",
+  ) {
+    this.publisherDir = publisherDir;
+    if (publisherKeys !== undefined && publisherKeys.size > 0) {
+      for (const [k, v] of publisherKeys) this.publisherKeys.set(k, v);
+      this.publisherActiveKeyId =
+        publisherActiveKeyId !== "" && this.publisherKeys.has(publisherActiveKeyId)
+          ? publisherActiveKeyId
+          : [...this.publisherKeys.keys()].sort().at(-1)!;
+    } else {
+      this.rotatePublisherKey();
+    }
+  }
 
   static createEphemeral(now: () => Date = () => new Date()): ProofKeyStore {
-    const keyId = makeKeyId(now());
+    const keyId = makeKeyId(now(), "l3");
     const pair = generateProofKeyPair();
     const keys = new Map<string, StoredSigningKey>([
       [
@@ -99,8 +119,33 @@ export class ProofKeyStore {
       if (keys.has(candidate)) activeKeyId = candidate;
     }
 
+    const pubDir = path.join(dataDir, PUBLISHER_KEYS_DIR);
+    fs.mkdirSync(pubDir, { recursive: true });
+    const pubKeys = new Map<string, StoredSigningKey>();
+    for (const entry of fs.readdirSync(pubDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".pem")) continue;
+      const keyId = entry.name.slice(0, -4);
+      if (!PROOF_KEY_ID_PATTERN.test(keyId)) continue;
+      const keyPath = path.join(pubDir, entry.name);
+      assertOwnerOnly(keyPath);
+      const privateKeyPem = fs.readFileSync(keyPath, "utf8").trim();
+      const { publicKeyPem, publicKeyBase64Url } = publicMaterialFromPrivatePem(privateKeyPem);
+      pubKeys.set(keyId, { keyId, privateKeyPem, publicKeyPem, publicKeyBase64Url });
+    }
+    let pubActiveKeyId = "";
+    const pubActivePath = path.join(pubDir, ACTIVE_KEY_FILE);
+    if (fs.existsSync(pubActivePath)) {
+      assertOwnerOnly(pubActivePath);
+      const candidate = fs.readFileSync(pubActivePath, "utf8").trim();
+      if (pubKeys.has(candidate)) pubActiveKeyId = candidate;
+    }
+    if (pubKeys.size > 0 && pubActiveKeyId === "") {
+      pubActiveKeyId = [...pubKeys.keys()].sort().at(-1)!;
+      writeRestrictedAtomic(pubActivePath, `${pubActiveKeyId}\n`);
+    }
+
     if (keys.size === 0) {
-      const store = new ProofKeyStore(dir, now, keys, "");
+      const store = new ProofKeyStore(dir, now, keys, "", pubDir, pubKeys, pubActiveKeyId);
       store.rotateKey();
       return store;
     }
@@ -109,11 +154,15 @@ export class ProofKeyStore {
       activeKeyId = [...keys.keys()].sort().at(-1)!;
       writeRestrictedAtomic(activePath, `${activeKeyId}\n`);
     }
-    return new ProofKeyStore(dir, now, keys, activeKeyId);
+    return new ProofKeyStore(dir, now, keys, activeKeyId, pubDir, pubKeys, pubActiveKeyId);
   }
 
   activeKey(): StoredSigningKey {
     return this.keys.get(this.activeKeyId)!;
+  }
+
+  activePublisherKey(): StoredSigningKey {
+    return this.publisherKeys.get(this.publisherActiveKeyId)!;
   }
 
   listPublicKeys(): ProofPublicKeyInfo[] {
@@ -128,6 +177,19 @@ export class ProofKeyStore {
       }));
   }
 
+  listPublisherPublicKeys(): ProofPublicKeyInfo[] {
+    return [...this.publisherKeys.values()]
+      .sort((a, b) => (a.keyId < b.keyId ? -1 : a.keyId > b.keyId ? 1 : 0))
+      .map((item) => ({
+        key_id: item.keyId,
+        alg: "ed25519" as const,
+        role: "publisher" as const,
+        public_key: item.publicKeyBase64Url,
+        public_key_pem: item.publicKeyPem,
+        active: item.keyId === this.publisherActiveKeyId,
+      }));
+  }
+
   publicKeyMap(): Record<string, string> {
     const out = Object.create(null) as Record<string, string>;
     for (const key of this.keys.values()) {
@@ -139,6 +201,46 @@ export class ProofKeyStore {
       });
     }
     return out;
+  }
+
+  publisherPublicKeyMap(): Record<string, string> {
+    const out = Object.create(null) as Record<string, string>;
+    for (const key of this.publisherKeys.values()) {
+      Object.defineProperty(out, key.keyId, {
+        value: key.publicKeyBase64Url,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  }
+
+  rotatePublisherKey(customKeyId?: string): StoredSigningKey {
+    let keyId = customKeyId ?? makeKeyId(this.now(), "pub");
+    if (!PROOF_KEY_ID_PATTERN.test(keyId)) {
+      throw new Error(`Invalid publisher key_id ${JSON.stringify(keyId)}.`);
+    }
+    if (this.publisherKeys.has(keyId)) {
+      if (customKeyId !== undefined) {
+        throw new Error(`Publisher key ${JSON.stringify(keyId)} already exists.`);
+      }
+      keyId = `${keyId}-${randomBytes(2).toString("hex")}`;
+    }
+    const pair = generateProofKeyPair();
+    const stored: StoredSigningKey = {
+      keyId,
+      privateKeyPem: pair.privateKeyPem,
+      publicKeyPem: pair.publicKeyPem,
+      publicKeyBase64Url: pair.publicKeyBase64Url,
+    };
+    if (this.publisherDir !== null) {
+      writeRestrictedAtomic(path.join(this.publisherDir, `${keyId}.pem`), `${pair.privateKeyPem}\n`);
+      writeRestrictedAtomic(path.join(this.publisherDir, ACTIVE_KEY_FILE), `${keyId}\n`);
+    }
+    this.publisherKeys.set(keyId, stored);
+    this.publisherActiveKeyId = keyId;
+    return stored;
   }
 
   rotateKey(customKeyId?: string): StoredSigningKey {

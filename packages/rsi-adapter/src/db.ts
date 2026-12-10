@@ -8,6 +8,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { createQueueStore, type QueueStore } from "./queue/store.js";
 import { createSkillStore } from "./skills/store.js";
 import type { SkillStore } from "./skills/store.js";
+import { createTargetStore, type TargetStore } from "./targets/store.js";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
 
@@ -204,6 +205,53 @@ CREATE INDEX IF NOT EXISTS idx_skill_push_intents_pending
   ON skill_push_intents (status, source_id, agent_id);
 `;
 
+const M4_TARGETS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS target_bindings (
+  source_id   TEXT NOT NULL,
+  agent_id    TEXT NOT NULL,
+  scope       TEXT NOT NULL,
+  binding_id  TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  last_digest TEXT NOT NULL,
+  generation  INTEGER NOT NULL,
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (source_id, agent_id, scope, binding_id)
+);
+
+CREATE TABLE IF NOT EXISTS target_write_receipts (
+  source_id             TEXT NOT NULL,
+  agent_id              TEXT NOT NULL,
+  scope                 TEXT NOT NULL,
+  request_id            TEXT NOT NULL,
+  action                TEXT NOT NULL CHECK (action IN ('push', 'rollback')),
+  status                TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('pending', 'completed', 'aborted')),
+  payload_sha256        TEXT NOT NULL,
+  binding_id            TEXT NOT NULL,
+  previous_version_json TEXT NOT NULL,
+  applied_version_json  TEXT NOT NULL,
+  restore_ref           TEXT NOT NULL,
+  intent_json           TEXT,
+  usage_evidence_json   TEXT NOT NULL DEFAULT '[]',
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL,
+  PRIMARY KEY (source_id, agent_id, scope, request_id)
+);
+
+CREATE TABLE IF NOT EXISTS target_consumed_grants (
+  source_id   TEXT NOT NULL,
+  grant_id    TEXT NOT NULL,
+  request_id  TEXT NOT NULL,
+  consumed_at TEXT NOT NULL,
+  PRIMARY KEY (source_id, grant_id)
+);
+
+ALTER TABLE eval_jobs ADD COLUMN run_id TEXT;
+ALTER TABLE eval_jobs ADD COLUMN request_sha256 TEXT;
+ALTER TABLE eval_jobs ADD COLUMN actual_binding_json TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_eval_jobs_source_run
+  ON eval_jobs (source_id, run_id) WHERE run_id IS NOT NULL;
+`;
+
 const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }> = [
   { name: "2026-12-01-adapter-state", sql: SCHEMA },
   { name: "2026-12-02-rollback-intents", sql: ROLLBACK_INTENTS_SCHEMA },
@@ -211,11 +259,13 @@ const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }>
   { name: "2026-12-02-m2-hooks", sql: M2_HOOKS_SCHEMA },
   { name: "2026-12-02-m2-eval-jobs", sql: M2_EVAL_JOBS_SCHEMA },
   { name: "2026-12-03-push-intents", sql: PUSH_INTENTS_SCHEMA },
+  { name: "2026-12-08-m4-targets", sql: M4_TARGETS_SCHEMA },
 ];
 
 export class AdapterDatabase {
   readonly skills: SkillStore;
   readonly queue: QueueStore;
+  readonly targets: TargetStore;
   private closed = false;
   private txDepth = 0;
   private savepointSeq = 0;
@@ -226,6 +276,7 @@ export class AdapterDatabase {
   ) {
     this.skills = createSkillStore(db, (work) => this.transaction(work));
     this.queue = createQueueStore(db, (work) => this.transaction(work));
+    this.targets = createTargetStore(db, (work) => this.transaction(work));
   }
 
   /**

@@ -11,6 +11,9 @@ import type {
   HookEventName,
   SessionStatus,
   SyncStateValue,
+  TargetEvidenceCoverage,
+  TargetKind,
+  TargetOperationType,
 } from "./types.js";
 
 export const HARNESS_TYPES: readonly HarnessType[] = [
@@ -47,3 +50,24 @@ export const HOOK_EVENTS: readonly HookEventName[] = ["Stop", "SessionEnd"];
 
 /** `native_log` is legal on the wire; an adapter that cannot honour it refuses at install. */
 export const HOOK_DELIVERY_MODES: readonly HookDeliveryMode[] = ["local_buffer", "native_log"];
+
+export const TARGET_KINDS: readonly TargetKind[] = [
+  "skill",
+  "prompt",
+  "loop",
+  "context_memory",
+  "tool_policy",
+];
+
+export const TARGET_OPERATION_TYPES: readonly TargetOperationType[] = [
+  "replace_text",
+  "set_parameter",
+  "bind_artifact",
+];
+
+export const TARGET_EVIDENCE_COVERAGES: readonly TargetEvidenceCoverage[] = [
+  "configured",
+  "bound",
+  "triggered",
+  "acted",
+];

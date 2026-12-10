@@ -669,6 +669,7 @@ export default {
                         active_experiment: null,
                         active_benchmark: null,
                         active_source_health: null,
+                        active_source_targets: [],
                         recent_sessions: [],
                         recent_sessions_error: null,
                       },
@@ -703,6 +704,7 @@ export default {
                           active_experiment: null,
                           active_benchmark: null,
                           active_source_health: null,
+                          active_source_targets: [],
                           recent_sessions: [],
                           recent_sessions_error: null,
                         },
@@ -767,13 +769,21 @@ export default {
                         ? benchmarks[0].benchmark_id
                         : "");
 
-                    const [healthRes, benchRes, sessionsOutcome] = await Promise.all([
+                    const [healthRes, targetsRes, benchRes, sessionsOutcome] = await Promise.all([
                       requestedSourceId && encodeSeg(requestedSourceId)
                         ? callL3Json(
                             cfg,
                             "GET",
                             `/sources/${encodeURIComponent(requestedSourceId)}/health`,
                             { timeoutMs: STATE_TIMEOUT_MS },
+                          ).catch(() => null)
+                        : Promise.resolve(null),
+                      requestedSourceId && encodeSeg(requestedSourceId)
+                        ? callL3Json(
+                            cfg,
+                            "POST",
+                            `/sources/${encodeURIComponent(requestedSourceId)}/targets/list`,
+                            { body: {}, timeoutMs: STATE_TIMEOUT_MS },
                           ).catch(() => null)
                         : Promise.resolve(null),
                       requestedBenchId && encodeSeg(requestedBenchId)
@@ -800,6 +810,13 @@ export default {
 
                     const activeSourceHealth =
                       healthRes && healthRes.status === 200 ? healthRes.payload : null;
+                    const activeSourceTargets =
+                      targetsRes &&
+                      targetsRes.status === 200 &&
+                      isPlainObject(targetsRes.payload) &&
+                      Array.isArray(targetsRes.payload.targets)
+                        ? (targetsRes.payload.targets as Array<Record<string, unknown>>)
+                        : [];
                     const activeBenchmark =
                       benchRes &&
                       benchRes.status === 200 &&
@@ -842,6 +859,7 @@ export default {
                         active_experiment: activeExperiment,
                         active_benchmark: activeBenchmark,
                         active_source_health: activeSourceHealth,
+                        active_source_targets: activeSourceTargets,
                         recent_sessions,
                         recent_sessions_error,
                       },
@@ -861,6 +879,7 @@ export default {
                         active_experiment: null,
                         active_benchmark: null,
                         active_source_health: null,
+                        active_source_targets: [],
                         recent_sessions: [],
                         recent_sessions_error: null,
                       },
@@ -907,6 +926,20 @@ export default {
                   const id = encodeSeg(decodeURIComponent(match[1]!));
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
                   return forwardL3(cfg, "POST", `/sources/${id}/skills/rollback`, {
+                    body: request.body,
+                  });
+                }
+
+                if (
+                  request.method === "POST" &&
+                  (match = route.match(
+                    /^\/sources\/([^/]+)\/targets\/(list|pull|rollback)$/,
+                  )) !== null
+                ) {
+                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const action = match[2]!;
+                  if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
+                  return forwardL3(cfg, "POST", `/sources/${id}/targets/${action}`, {
                     body: request.body,
                   });
                 }

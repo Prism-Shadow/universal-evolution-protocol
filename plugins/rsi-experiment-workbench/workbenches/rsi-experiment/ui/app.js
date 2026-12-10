@@ -1,34 +1,65 @@
-const embedded = /\/workbenches\/[^/]+\/ui\//.test(location.pathname);
+const isBrowser = typeof document !== "undefined" && typeof location !== "undefined";
+const embedded = isBrowser && /\/workbenches\/[^/]+\/ui\//.test(location.pathname);
 const API_BASE = embedded ? "../api/workbench" : "./api/main/workbench";
 
-const environment = document.getElementById("environment");
-const workbench = document.getElementById("workbench");
-const headerMeta = document.getElementById("header-meta");
-const notice = document.getElementById("notice");
-const drawer = document.getElementById("case-drawer");
+const field = (id) => (isBrowser ? document.getElementById(id) : null);
 
-const l3Dialog = document.getElementById("l3-dialog");
-const l3Form = document.getElementById("l3-form");
-const sourceDialog = document.getElementById("source-dialog");
-const sourceForm = document.getElementById("source-form");
-const benchDialog = document.getElementById("benchmark-dialog");
-const benchForm = document.getElementById("benchmark-form");
-const expDialog = document.getElementById("exp-dialog");
-const expForm = document.getElementById("exp-form");
-const overrideDialog = document.getElementById("override-dialog");
-const overrideForm = document.getElementById("override-form");
-const extractBenchDialog = document.getElementById("extract-bench-dialog");
-const extractBenchForm = document.getElementById("extract-bench-form");
-const agentOnboardDialog = document.getElementById("agent-onboard-dialog");
-const jsonInput = document.getElementById("import-json");
-const folderInput = document.getElementById("import-folder");
+const environment = field("environment");
+const workbench = field("workbench");
+const headerMeta = field("header-meta");
+const notice = field("notice");
+const drawer = field("case-drawer");
+const targetDrawer = field("target-drawer");
+
+const l3Dialog = field("l3-dialog");
+const l3Form = field("l3-form");
+const sourceDialog = field("source-dialog");
+const sourceForm = field("source-form");
+const benchDialog = field("benchmark-dialog");
+const benchForm = field("benchmark-form");
+const expDialog = field("exp-dialog");
+const expForm = field("exp-form");
+const overrideDialog = field("override-dialog");
+const overrideForm = field("override-form");
+const extractBenchDialog = field("extract-bench-dialog");
+const extractBenchForm = field("extract-bench-form");
+const agentOnboardDialog = field("agent-onboard-dialog");
+const jsonInput = field("import-json");
+const folderInput = field("import-folder");
 
 const UI_STORE_KEY = "rsi-wb-ui";
-const RSI_UP_CMD = "penguin rsi up";
+const RSI_UP_CMD = "penguin exec rsi.up";
 const CODEX_SMOKE_PROMPT = "请检查当前工作目录的主要文件并给出三行总结。";
 
-const field = (id) => document.getElementById(id);
-const escape = (v) =>
+const STARTER_BENCHMARK_PAYLOAD = {
+  format: "official",
+  benchmark_id: "bench-starter-v1",
+  files: [
+    {
+      rel_path: "benchmark_config.toml",
+      content:
+        'id = "bench-starter-v1"\ntitle = "RSI Starter Benchmark (2 Cases)"\nstatus = "published"\nruns = 2\n',
+    },
+    {
+      rel_path: "CASE-001-summary/statement/README.md",
+      content: "请阅读工作区说明并用三句话输出清晰的项目检查结论，末尾包含 VERIFIED 字样。\n",
+    },
+    {
+      rel_path: "CASE-001-summary/evaluation/rubric.md",
+      content: "输出包含清晰的三句话结论且末尾包含 VERIFIED 字样得 100 分。\n",
+    },
+    {
+      rel_path: "CASE-002-checklist/statement/README.md",
+      content: "请给出一份包含 3 个要点的代码变更自检清单，末尾包含 VERIFIED 字样。\n",
+    },
+    {
+      rel_path: "CASE-002-checklist/evaluation/rubric.md",
+      content: "包含 3 个自检要点且末尾包含 VERIFIED 字样得 100 分。\n",
+    },
+  ],
+};
+
+const esc = (v) =>
   String(v ?? "").replace(
     /[&<>"']/g,
     (ch) =>
@@ -42,39 +73,45 @@ const escape = (v) =>
   );
 const pretty = (v) => JSON.stringify(v, null, 2);
 const scorePct = (v) => (Number.isFinite(v) ? `${(v * 100).toFixed(1).replace(/\.0$/, "")}%` : "—");
-const badge = (text, type = "") => `<span class="badge ${type}">${escape(text)}</span>`;
+const badge = (text, type = "") => `<span class="badge ${type}">${esc(text)}</span>`;
 const button = (text, action, opts = {}) =>
-  `<button type="button" class="button ${opts.style ?? ""}" data-action="${action}"${opts.disabled ? " disabled" : ""}>${escape(text)}</button>`;
-const spec = (name, value) => `<div><dt>${escape(name)}</dt><dd>${value}</dd></div>`;
-const code = (v) => `<code>${escape(v)}</code>`;
+  `<button type="button" class="button ${opts.style ?? ""}" data-action="${action}"${opts.disabled ? " disabled" : ""}>${esc(text)}</button>`;
+const spec = (name, value) => `<div><dt>${esc(name)}</dt><dd>${value}</dd></div>`;
+const code = (v) => `<code>${esc(v)}</code>`;
 const option = (v, label, sel = false) =>
-  `<option value="${escape(v)}"${sel ? " selected" : ""}>${escape(label)}</option>`;
+  `<option value="${esc(v)}"${sel ? " selected" : ""}>${esc(label)}</option>`;
 
 const STAGES = [
   {
     key: "diagnose_eval",
     num: 1,
     title: "基准评测",
-    desc: "在诊断集（前 50%）执行当前版本 Skill 并评分。",
+    desc: "用当前版本跑前 50% 诊断题，建立基准得分。",
   },
   {
     key: "diagnose",
     num: 2,
     title: "缺陷诊断",
-    desc: "结合失分 Trace 与证据定位共性 Skill 缺陷。",
+    desc: "分析丢分题目的执行轨迹，归类共性问题。",
   },
-  { key: "propose", num: 3, title: "生成与复测", desc: "改写候选 Skill 并在诊断集复测对比。" },
+  {
+    key: "propose",
+    num: 3,
+    title: "生成与复测",
+    desc: "自动改写候选版本，并在诊断题上重跑对比。",
+  },
   {
     key: "holdout_eval",
     num: 4,
     title: "盲测与门禁",
-    desc: "保留集盲测并签发 Ed25519 VerificationProof。",
+    desc: "用后 50% 保留题盲测候选版本，达标后写回生效。",
   },
 ];
 
 let state = null;
 let signature = "";
 let selectedStageIdx = 0;
+let userStageSelection = { stateKey: "", idx: 0 };
 let activeEventSource = null;
 let subscribedRunId = null;
 let sseEvents = [];
@@ -100,7 +137,7 @@ function buildAgentOnboardingPrompt(opts = {}) {
     `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），自动拉起所需服务，并将我们刚刚的所有对话记录和本地 Skills 上传过去，以便我在 RSI 工作台中挑选 Skill 并开展进化实验。请直接在终端执行以下 3 步：`,
     "",
     "### 步骤 1：确认或拉起本机 RSI 服务栈",
-    `先检查 \`${l3Url}/healthz\` 是否在线；若未运行，优先执行 \`penguin rsi up\`（或检查 \`~/.penguin/rsi-server/admin-token\`）。`,
+    `先检查 \`${l3Url}/healthz\` 是否在线；若未运行，优先执行 \`penguin exec rsi.up\`（或检查 \`~/.penguin/rsi-server/admin-token\`）。`,
     "",
     "### 步骤 2：整理刚刚的对话与本地 Skills 写入临时文件",
     "回顾我们刚刚的完整对话（所有用户提问、你的关键执行动作与最终回答），并扫描当前项目与用户目录下的 Skills（如 `.claude/skills/*/SKILL.md`、`~/.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`、`~/.codex/skills/*/SKILL.md`），用 Node 写入临时文件：",
@@ -131,7 +168,7 @@ function buildAgentOnboardingPrompt(opts = {}) {
     '  const home = process.env.RSI_SERVER_HOME || path.join(os.homedir(), ".penguin", "rsi-server");',
     `  const l3 = ${JSON.stringify(l3Url)};`,
     '  const ok = await fetch(l3 + "/healthz").then(r => r.ok).catch(() => false);',
-    '  if (!ok) { try { cp.execSync("penguin rsi up", { stdio: "inherit" }); } catch {} }',
+    '  if (!ok) { try { cp.execSync("penguin exec rsi.up", { stdio: "inherit" }); } catch {} }',
     '  const raw = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), "utf8"));',
     '  raw.active_skills = Array.isArray(raw.active_skills) ? raw.active_skills.filter(Boolean) : [];',
     '  const codexSkills = path.join(os.homedir(), ".codex", "skills");',
@@ -167,17 +204,13 @@ function loadUiState() {
     if (raw.activeView === "sessions" || raw.activeView === "experiments") {
       activeView = raw.activeView;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
 }
 
 function saveUiState() {
   try {
     localStorage.setItem(UI_STORE_KEY, JSON.stringify({ activeView }));
-  } catch {
-    // ignore
-  }
+  } catch {}
 }
 
 function skillNameOf(entry) {
@@ -295,18 +328,78 @@ function starterRubricFromSession(detail, statement, assistantReply = "") {
   return rubric;
 }
 
-function syncExpSkillFields(presetSkill) {
-  const skills = collectSkillNames(state?.recent_sessions ?? []);
+function collectTargetsByKind(kindFilter = "") {
+  const targets = state?.active_source_targets ?? [];
+  return targets.filter((t) => {
+    if (!t || typeof t.target_id !== "string") return false;
+    if (kindFilter && t.kind !== kindFilter) return false;
+    return true;
+  });
+}
+
+function syncExpSkillFields(presetTarget) {
+  const kindSelect = field("exp-target-kind");
   const select = field("exp-skill-select");
   const custom = field("exp-skill-custom");
   const customWrap = field("exp-skill-custom-wrap");
-  const useCustomOnly = skills.length === 0;
+  const trimmedPreset = typeof presetTarget === "string" ? presetTarget.trim() : "";
+
+  if (trimmedPreset.startsWith("prompt:") && kindSelect) {
+    kindSelect.value = "prompt";
+  } else if (trimmedPreset.startsWith("loop:") && kindSelect) {
+    kindSelect.value = "loop";
+  } else if (trimmedPreset.startsWith("skill:") && kindSelect) {
+    kindSelect.value = "skill";
+  }
+
+  const currentKind = kindSelect?.value || "skill";
+  const discoveredTargets = collectTargetsByKind(currentKind);
+  const optionsList = [];
+  const seenValues = new Set();
+
+  for (const t of discoveredTargets) {
+    const tid = t.target_id;
+    if (!seenValues.has(tid)) {
+      seenValues.add(tid);
+      const gen = t.current_version?.generation ?? 0;
+      optionsList.push({ value: tid, label: `${tid} (gen ${gen})` });
+    }
+  }
+
+  if (currentKind === "skill") {
+    for (const n of collectSkillNames(state?.recent_sessions ?? [])) {
+      if (!seenValues.has(n) && !seenValues.has(`skill:${n}`)) {
+        seenValues.add(n);
+        optionsList.push({ value: n, label: `skill:${n}` });
+      }
+    }
+  } else if (currentKind === "prompt" && optionsList.length === 0) {
+    for (const fallback of [
+      "prompt:system#guardrails",
+      "prompt:system#output_style",
+      "prompt:system#body",
+    ]) {
+      seenValues.add(fallback);
+      optionsList.push({ value: fallback, label: `${fallback} (默认章节)` });
+    }
+  } else if (currentKind === "loop" && optionsList.length === 0) {
+    for (const fallback of [
+      "loop:retry.max_attempts",
+      "loop:retry.base_delay_ms",
+      "loop:turn.max_tool_calls",
+    ]) {
+      seenValues.add(fallback);
+      optionsList.push({ value: fallback, label: `${fallback} (默认参数)` });
+    }
+  }
+
+  const useCustomOnly = optionsList.length === 0;
   select.innerHTML = [
-    ...skills.map((n) => option(n, n)),
-    option("__custom__", "手动输入其他 Skill 名称…"),
+    ...optionsList.map((o) => option(o.value, o.label)),
+    option("__custom__", "手动输入自定义 Target ID / Skill…"),
   ].join("");
-  const trimmedPreset = typeof presetSkill === "string" ? presetSkill.trim() : "";
-  const presetKnown = trimmedPreset !== "" && skills.includes(trimmedPreset);
+
+  const presetKnown = trimmedPreset !== "" && seenValues.has(trimmedPreset);
   const presetCustom = trimmedPreset !== "" && !presetKnown;
   if (useCustomOnly || presetCustom) {
     select.value = "__custom__";
@@ -315,7 +408,7 @@ function syncExpSkillFields(presetSkill) {
     select.required = false;
     custom.value = trimmedPreset;
   } else {
-    select.value = presetKnown ? trimmedPreset : skills[0];
+    select.value = presetKnown ? trimmedPreset : optionsList[0].value;
     if (customWrap) customWrap.hidden = true;
     custom.required = false;
     select.required = true;
@@ -323,12 +416,25 @@ function syncExpSkillFields(presetSkill) {
   }
 }
 
-function resolvedExpSkillName() {
+function resolvedExpTargetPayload() {
+  const kind = field("exp-target-kind")?.value || "skill";
   const select = field("exp-skill-select");
-  if (select && select.value === "__custom__") {
-    return field("exp-skill-custom").value.trim();
+  const raw =
+    select && select.value === "__custom__"
+      ? field("exp-skill-custom").value.trim()
+      : (select?.value || field("exp-skill-custom").value || "").trim();
+  if (
+    raw.startsWith("skill:") ||
+    raw.startsWith("prompt:") ||
+    raw.startsWith("loop:") ||
+    raw.includes("#") ||
+    kind !== "skill"
+  ) {
+    const targetId =
+      raw.includes(":") ? raw : `${kind}:${raw}`;
+    return { target_id: targetId, target_kind: kind };
   }
-  return (select?.value || field("exp-skill-custom").value || "").trim();
+  return { skill_name: raw, target_kind: "skill" };
 }
 
 function announce(msg) {
@@ -398,6 +504,222 @@ function activeRound(exp) {
   );
 }
 
+const STAGE_NEXT_PROMPTS = {
+  diagnose_eval: {
+    headline: "下一步：运行基准评测",
+    detail: "用当前版本跑前 50% 诊断题，建立基准得分。",
+    ctaLabel: "运行基准评测",
+  },
+  diagnose: {
+    headline: "下一步：运行缺陷诊断",
+    detail: "分析基准评测中的失分记录，归类共性问题。",
+    ctaLabel: "运行缺陷诊断",
+  },
+  propose: {
+    headline: "下一步：生成候选版本并复测",
+    detail: "根据诊断结论自动改写候选版本，并在诊断集复测对比。",
+    ctaLabel: "生成并复测",
+  },
+  holdout_eval: {
+    headline: "下一步：运行盲测与门禁",
+    detail: "在后 50% 保留题上盲测候选版本，校验是否涨分且无退步。",
+    ctaLabel: "运行盲测与门禁",
+  },
+};
+
+function deriveReadiness(st) {
+  const conn = st?.connection ?? {};
+  const connected = Boolean(st?.configured && st?.session);
+  const sources = st?.sources ?? [];
+  const hasSource = sources.length > 0;
+  const sourceHealthy = Boolean(st?.active_source_health?.ok);
+  const benchmarks = st?.benchmarks ?? [];
+  const hasBenchmark = benchmarks.length > 0;
+
+  const skillSet = new Set();
+  for (const entry of st?.active_source_health?.active_skills ?? []) {
+    const n = skillNameOf(entry);
+    if (n) skillSet.add(n);
+  }
+  const skillCount = skillSet.size;
+  const targetCount = (st?.active_source_targets ?? []).length;
+  const readyForExperiment = Boolean(connected && hasSource && hasBenchmark);
+
+  const steps = [
+    {
+      num: 1,
+      key: "connect",
+      title: "1. 连接进化服务",
+      done: connected,
+      statusLabel: connected ? "已就绪" : "待连接",
+      detail: connected
+        ? `已连接 ${conn.l3_url || "本机服务"}`
+        : "启动本机 RSI 服务或填写远程服务地址。",
+      actions: connected
+        ? []
+        : [
+            { label: "一键启动本机 RSI", action: "start-local-rsi", style: "primary" },
+            ...(conn.handoff_available
+              ? [{ label: "连接本机 RSI", action: "use-local-l3", style: "quiet" }]
+              : []),
+            { label: "手动配置连接", action: "open-l3", style: "quiet" },
+          ],
+    },
+    {
+      num: 2,
+      key: "source",
+      title: "2. 准备被测环境与资产",
+      done: hasSource,
+      statusLabel: hasSource ? (sourceHealthy ? "已就绪" : "已注册") : "待注册",
+      detail: hasSource
+        ? `发现 ${skillCount} 个 Skills，${targetCount} 个可进化 Targets`
+        : "注册要优化的本地 Agent 来源以扫描 Skills 与 Targets。",
+      actions: !connected
+        ? []
+        : hasSource
+          ? [{ label: "健康检查", action: "check-health", style: "quiet" }]
+          : [{ label: "注册 Source", action: "new-source", style: "primary" }],
+    },
+    {
+      num: 3,
+      key: "benchmark",
+      title: "3. 导入测试题库",
+      done: hasBenchmark,
+      statusLabel: hasBenchmark ? `已就绪 (${benchmarks.length} 套)` : "待导入",
+      detail: hasBenchmark
+        ? `已有 ${benchmarks.length} 套测试题库可用于实验评测`
+        : "准备用于打分的测试集。初次体验可直接导入内置 2 题示例。",
+      actions: !connected
+        ? []
+        : hasBenchmark
+          ? [{ label: "导入新题库", action: "open-benchmark", style: "quiet" }]
+          : [
+              { label: "一键导入示例题库", action: "import-starter-bench", style: "primary" },
+              { label: "导入本地题库", action: "open-benchmark", style: "quiet" },
+            ],
+    },
+  ];
+
+  return {
+    connected,
+    hasSource,
+    sourceHealthy,
+    hasBenchmark,
+    skillCount,
+    targetCount,
+    readyForExperiment,
+    steps,
+  };
+}
+
+function deriveRoundNextAction(exp, round, stageFeatures = {}) {
+  if (!exp || !round) {
+    return {
+      recommendedStageIdx: 0,
+      status: "idle",
+      tone: "info",
+      headline: "等待加载实验轮次",
+      detail: "",
+      ctaLabel: "",
+      ctaAction: "",
+      ctaDisabled: true,
+    };
+  }
+  const activeRun = exp.active_run;
+  if (activeRun && (activeRun.status === "queued" || activeRun.status === "running")) {
+    const idx = Math.max(0, STAGES.findIndex((s) => s.key === activeRun.stage));
+    const stTitle = STAGES[idx]?.title || activeRun.stage;
+    return {
+      recommendedStageIdx: idx,
+      status: "running",
+      tone: "info",
+      headline: `正在执行 ${stTitle}`,
+      detail: "日志会实时刷新，请等待当前阶段完成。",
+      ctaLabel: "",
+      ctaAction: "",
+      ctaDisabled: true,
+    };
+  }
+
+  for (let i = 0; i < STAGES.length; i += 1) {
+    const stage = STAGES[i];
+    const st = round?.stages?.[stage.key]?.status ?? "pending";
+    if (st !== "completed") {
+      const prompt = STAGE_NEXT_PROMPTS[stage.key];
+      const driverMissing = stageFeatures[stage.key] === false;
+      return {
+        recommendedStageIdx: i,
+        status: st === "failed" ? "failed" : "pending",
+        tone: st === "failed" ? "warn" : "info",
+        headline: st === "failed" ? `${stage.title}失败，可重试` : prompt.headline,
+        detail: driverMissing
+          ? `服务端未配置 ${stage.key} 驱动，暂不可运行此阶段。`
+          : prompt.detail,
+        ctaLabel: prompt.ctaLabel,
+        ctaAction: "run-recommended-stage",
+        ctaDisabled: driverMissing,
+      };
+    }
+  }
+
+  const isPushOnly =
+    Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
+  if (round.deployed) {
+    return {
+      recommendedStageIdx: 3,
+      status: "deployed",
+      tone: "ok",
+      headline: "本轮改进已写回生效",
+      detail: "可开启下一轮继续迭代，或在发现问题时一键回滚。",
+      ctaLabel: "开启下一轮",
+      ctaAction: "next-round",
+      ctaDisabled: false,
+    };
+  }
+  if (round.gate_status === "approved" && !isPushOnly && round.candidate_hash) {
+    return {
+      recommendedStageIdx: 3,
+      status: "ready_deploy",
+      tone: "ok",
+      headline: "盲测通过，可写回本地",
+      detail: "候选版本已通过门禁校验，点击写回即可应用到目标环境。",
+      ctaLabel: "写回候选版本",
+      ctaAction: "deploy-round",
+      ctaDisabled: false,
+    };
+  }
+  if (round.gate_status === "rejected") {
+    return {
+      recommendedStageIdx: 3,
+      status: "rejected",
+      tone: "warn",
+      headline: "门禁未通过，已拦截写回",
+      detail: "候选版本存在退步或未达标，建议开启下一轮重新生成，或填写理由强制写回。",
+      ctaLabel: "开启下一轮",
+      ctaAction: "next-round",
+      ctaDisabled: false,
+    };
+  }
+  return {
+    recommendedStageIdx: 3,
+    status: "completed",
+    tone: "ok",
+    headline: "本轮盲测已完成",
+    detail: "可导出证明包或开启下一轮实验。",
+    ctaLabel: "开启下一轮",
+    ctaAction: "next-round",
+    ctaDisabled: false,
+  };
+}
+
+function resolveSelectedStageIdx(exp, round, nextAction) {
+  const key = `${exp?.exp_id ?? ""}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`;
+  if (userStageSelection.stateKey !== key) {
+    userStageSelection = { stateKey: key, idx: nextAction.recommendedStageIdx };
+  }
+  return userStageSelection.idx;
+}
+
 function syncSseSubscription() {
   const run = state?.active_experiment?.active_run;
   const runId = run && (run.status === "queued" || run.status === "running") ? run.run_id : null;
@@ -419,9 +741,7 @@ function syncSseSubscription() {
     let data = ev.data;
     try {
       data = JSON.parse(ev.data);
-    } catch {
-      // keep raw
-    }
+    } catch {}
     sseEvents.push({ type: ev.type, data, at: new Date().toLocaleTimeString() });
     if (sseEvents.length > 80) sseEvents.shift();
     const logEl = document.getElementById("sse-log");
@@ -444,9 +764,7 @@ function syncSseSubscription() {
   ]) {
     es.addEventListener(name, handleEvent);
   }
-  es.onerror = () => {
-    // Reconciled on next poll.
-  };
+  es.onerror = () => {};
 }
 
 function renderSseLines() {
@@ -454,7 +772,7 @@ function renderSseLines() {
   return sseEvents
     .map(
       (ev) =>
-        `[${escape(ev.at)}] ${escape(ev.type)} ${escape(typeof ev.data === "string" ? ev.data : JSON.stringify(ev.data))}`,
+        `[${esc(ev.at)}] ${esc(ev.type)} ${esc(typeof ev.data === "string" ? ev.data : JSON.stringify(ev.data))}`,
     )
     .join("\n");
 }
@@ -473,6 +791,7 @@ function renderHeader() {
   const handoffBadge = conn.source === "local_handoff" ? badge("本机自动连接", "info") : "";
   const health = state.active_source_health;
   const skillCount = collectSkillNames().length;
+  const targetCount = (state.active_source_targets ?? []).length;
   const sessionCount = (state.recent_sessions ?? []).length;
   const harnessBadges = [];
   if (health?.ok) {
@@ -483,6 +802,7 @@ function renderHeader() {
     harnessBadges.push(
       badge(`${ht} 在线`, "ok"),
       badge(`${skillCount} Skills`),
+      ...(targetCount > 0 ? [badge(`${targetCount} Targets`, "info")] : []),
       badge(`${sessionCount} 会话`),
     );
   }
@@ -505,59 +825,80 @@ function renderEnvironment() {
   const activeSource = sources.find((s) => s.source_id === selectedSourceId) ?? sources[0] ?? null;
   const health = state.active_source_health;
 
+  const l3TechRows = [
+    conn.l3_url ? spec("服务地址", code(conn.l3_url)) : "",
+    sess ? spec("Scope", code((sess.scopes || []).join(", "))) : "",
+    sess?.proof_keys?.length
+      ? spec("Verifier 公钥", code(sess.proof_keys.map((k) => k.key_id).join(", ")))
+      : "",
+    sess?.publisher_keys?.length
+      ? spec("Publisher 公钥", code(sess.publisher_keys.map((k) => k.key_id).join(", ")))
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
   const l3Card = `
     <section class="panel stack">
       <div class="panel-top">
-        <div><p class="eyebrow">L3 平台</p><h2>RSI Server</h2></div>
+        <div><p class="eyebrow">步骤 1 / 环境</p><h2>进化服务</h2></div>
         ${badge(sess ? "已连接" : state.configured ? "异常" : "待配置", sess ? "ok" : state.configured ? "bad" : "warn")}
       </div>
       ${
         conn.l3_url
-          ? `<dl class="specs">
-        ${spec("服务地址", code(conn.l3_url))}
-        ${sess ? spec("Scope", code((sess.scopes || []).join(", "))) : ""}
-        ${sess?.proof_keys?.length ? spec("Ed25519 公钥", code(sess.proof_keys.map((k) => k.key_id).join(", "))) : ""}
-      </dl>`
-          : `<p class="muted">先配置 L3 <code>rsi-server</code> 地址与作用域 <code>console_token</code>。</p>`
+          ? `<p class="muted">当前服务地址 ${code(conn.l3_url)}</p>`
+          : `<p class="muted">先启动本机进化服务或填写远程服务地址。</p>`
       }
-      ${conn.error ? `<p class="callout error">${escape(conn.error)}</p>` : ""}
+      ${conn.error ? `<p class="callout error">${esc(conn.error)}</p>` : ""}
       ${!state.configured && conn.disconnected ? `<p class="muted">已手动断开连接，不会自动回连本机交接文件。</p>` : ""}
       <div class="actions">
         ${!state.configured ? button("一键启动本机 RSI", "start-local-rsi", { style: "primary" }) : ""}
         ${!state.configured && conn.handoff_available ? button("连接本机 RSI", "use-local-l3", { style: "quiet" }) : ""}
-        ${button(state.configured ? "更改连接" : "配置 L3 连接", "open-l3", { style: state.configured ? "quiet" : "primary" })}
+        ${button(state.configured ? "更改连接" : "配置连接", "open-l3", { style: state.configured ? "quiet" : "primary" })}
         ${state.configured ? button("断开", "remove-l3", { style: "quiet" }) : ""}
       </div>
+      ${
+        l3TechRows
+          ? `<details class="tech-details"><summary>查看连接与密钥参数</summary><dl class="specs">${l3TechRows}</dl></details>`
+          : ""
+      }
     </section>`;
 
   const sourcePickerHtml = sources.length
-    ? `<label class="label">当前 Source<select id="source-select">
-        ${sources.map((s) => option(s.source_id, `${s.source_id} (${s.harness_type} · ${s.connection_modes.join("+")})`, s.source_id === activeSource?.source_id)).join("")}
+    ? `<label class="label">当前被测环境 (Source)<select id="source-select">
+        ${sources.map((s) => option(s.source_id, `${s.source_id} (${s.harness_type})`, s.source_id === activeSource?.source_id)).join("")}
       </select></label>`
-    : `<p class="muted">L3 暂无注册 Source。</p>`;
+    : `<p class="muted">暂无已注册的被测环境，请先注册一个 Source。</p>`;
 
   const healthBadge = !health
     ? ""
     : health.ok
-      ? badge(health.mode === "push" ? "Push-Only 就绪" : "Adapter 在线", "ok")
+      ? badge(health.mode === "push" ? "Push 就绪" : "Adapter 在线", "ok")
       : badge(health.error?.code || "不可用", "bad");
 
   const activeSkills = collectSkillNames(state?.recent_sessions ?? []);
+  const activeTargets = state.active_source_targets ?? [];
+  const sourceTechRows = activeSource
+    ? [
+        spec("访问级别", code(activeSource.access_level)),
+        spec("模式", code((activeSource.connection_modes || []).join(", "))),
+        activeSource.endpoint_url ? spec("Adapter URL", code(activeSource.endpoint_url)) : "",
+      ]
+        .filter(Boolean)
+        .join("")
+    : "";
+
   const sourceCard = sess
     ? `
     <section class="panel stack">
       <div class="panel-top">
-        <div><p class="eyebrow">来源 (L2 / Push)</p><h2>执行来源</h2></div>
+        <div><p class="eyebrow">步骤 2 / 被测对象</p><h2>被测环境与资产</h2></div>
         ${healthBadge}
       </div>
       ${sourcePickerHtml}
       ${
-        activeSource
-          ? `<dl class="specs">
-        ${spec("访问级别", code(activeSource.access_level))}
-        ${spec("模式", code((activeSource.connection_modes || []).join(", ")))}
-        ${activeSource.endpoint_url ? spec("Adapter URL", code(activeSource.endpoint_url)) : ""}
-      </dl>`
+        activeSource && (activeSkills.length || activeTargets.length)
+          ? `<p class="muted">点击任意 Skill 或 Target 可直接创建实验。</p>`
           : ""
       }
       ${
@@ -566,14 +907,32 @@ function renderEnvironment() {
               .map((name) => {
                 if (!name) return "";
                 return `<span class="skill-chip">
-            <button type="button" class="button link chip-action" data-action="pick-skill" data-skill="${escape(name)}">${escape(name)}</button>
-            <button type="button" class="button quiet chip-action" data-action="copy-skill-prompt" data-skill="${escape(name)}" title="复制测试提示词">复制</button>
+            <button type="button" class="button link chip-action" data-action="pick-skill" data-skill="${esc(name)}">${esc(name)}</button>
+            <button type="button" class="button quiet chip-action" data-action="copy-skill-prompt" data-skill="${esc(name)}" title="复制测试提示词">复制</button>
           </span>`;
               })
               .join("")}</div></div>`
           : ""
       }
-      ${health && !health.ok && health.error ? `<p class="callout error">${escape(health.error.message)}</p>` : ""}
+      ${
+        activeSource && activeTargets.length
+          ? `<div class="label">可进化 Targets (${activeTargets.length})<div class="skill-chips">${activeTargets
+              .slice(0, 18)
+              .map((t) => {
+                const tid = String(t.target_id || "");
+                if (!tid) return "";
+                const gen = t.current_version?.generation ?? 0;
+                return `<span class="skill-chip">
+            ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "")}
+            <button type="button" class="button link chip-action" data-action="pick-target" data-target="${esc(tid)}" title="以此 Target 创建实验">${esc(tid)}</button>
+            <small class="muted">g${esc(String(gen))}</small>
+            <button type="button" class="button quiet chip-action" data-action="inspect-target" data-target="${esc(tid)}" title="拉取并预览当前 Target 值">预览</button>
+          </span>`;
+              })
+              .join("")}</div></div>`
+          : ""
+      }
+      ${health && !health.ok && health.error ? `<p class="callout error">${esc(health.error.message)}</p>` : ""}
       <div class="actions">
         ${button("接入外部 Agent", "open-agent-onboard", { style: "primary" })}
         ${button("注册 Source", "new-source", { style: "quiet" })}
@@ -581,6 +940,11 @@ function renderEnvironment() {
         ${activeSource ? button("健康检查", "check-health", { style: "quiet" }) : ""}
         ${activeSource ? button("删除", "delete-source", { style: "danger" }) : ""}
       </div>
+      ${
+        sourceTechRows
+          ? `<details class="tech-details"><summary>查看来源配置参数</summary><dl class="specs">${sourceTechRows}</dl></details>`
+          : ""
+      }
     </section>`
     : "";
 
@@ -589,13 +953,16 @@ function renderEnvironment() {
     ? `
     <section class="panel stack">
       <div class="panel-top">
-        <div><p class="eyebrow">题库</p><h2>Benchmarks (${benchmarks.length})</h2></div>
-        ${button("导入题库", "open-benchmark", { style: "quiet" })}
+        <div><p class="eyebrow">步骤 3 / 题库</p><h2>测试题库 (${benchmarks.length})</h2></div>
+        <div class="actions">
+          ${!benchmarks.length ? button("一键导入示例题库", "import-starter-bench", { style: "primary" }) : ""}
+          ${button("导入题库", "open-benchmark", { style: "quiet" })}
+        </div>
       </div>
       ${
         benchmarks.length
-          ? `<ul class="case-list">${benchmarks.map((b) => `<li><span><code>${escape(b.benchmark_id)}</code></span><small>${b.case_ids.length} 题</small></li>`).join("")}</ul>`
-          : `<p class="muted">尚未导入 Benchmark。</p>`
+          ? `<ul class="case-list">${benchmarks.map((b) => `<li><span><code>${esc(b.benchmark_id)}</code></span><small>${b.case_ids.length} 题</small></li>`).join("")}</ul>`
+          : `<p class="muted">尚未导入测试题库。点击「一键导入示例题库」即可载入 2 道内置示例题。</p>`
       }
     </section>`
     : "";
@@ -612,32 +979,37 @@ function renderUnconfigured() {
   workbench.innerHTML = `
     <section class="panel stack">
       <div>
-        <p class="eyebrow">RSI API · /console/v1</p>
-        <h1>RSI 实验工作台</h1>
+        <p class="eyebrow">RSI 实验工作台</p>
+        <h1>先连接进化服务，即可开始评测与改写</h1>
       </div>
       <p class="muted">
-        本工作台通过作用域 <code>console</code> 令牌连接独立的 L3 <code>rsi-server</code>（默认 <code>http://127.0.0.1:7373</code>），
-        支持外部 Agent 一键自举接入、会话与 Skills 自动同步、题库冻结、四阶段进化编排（基准评测 → 缺陷诊断 → 候选生成 → 盲测门禁）、SSE 实时流、Ed25519 证明校验与 Skill 写回/回滚。
+        工作台用测试题库给本地 Skill、Prompt 或 Loop 参数跑分，自动找出失分原因并生成候选改进版本，盲测通过后再一键写回生效。
       </p>
-      ${conn.disconnected ? `<p class="callout">当前处于手动断开状态。你可以重新连接本机 RSI，或手动填写远程 L3 地址与 Token。</p>` : ""}
+      ${conn.disconnected ? `<p class="callout">当前已手动断开。你可以重新连接本机服务，或手动填写远程服务地址。</p>` : ""}
       <div class="quickstart-steps">
         <article class="quickstart-step stack">
-          <h3>方式 A · 复制一段 Prompt 让外部 Agent 自动拉起服务并上传对话与 Skills</h3>
-          <p class="muted">无需手动配环境：复制下方提示词发给你正在使用的 Agent（Claude Code / Codex / OpenCode 等），它会自己拉起本机 RSI 服务，并把刚刚的所有对话与本地 Skills 上传到工作台。</p>
+          <h3>方式 A：直接在界面启动本机服务 (推荐)</h3>
+          <div class="actions">
+            ${button("一键启动本机 RSI", "start-local-rsi", { style: "primary" })}
+            ${reconnectAction}
+            ${button("手动连接远程服务", "open-l3", { style: "quiet" })}
+          </div>
+        </article>
+        <article class="quickstart-step stack">
+          <h3>方式 B：让外部 Agent 自动启动并上传对话与 Skills</h3>
+          <p class="muted">复制提示词发给你正在使用的 Agent（Claude Code / Codex CLI / OpenCode 等），它会自动拉起服务并上传会话与 Skills。</p>
           <div class="copy-box">
-            <code class="cmd-block">${escape(onboardPrompt.split("\n")[0])}</code>
+            <code class="cmd-block">${esc(onboardPrompt.split("\n")[0])}</code>
             ${button("复制 Agent 接入 Prompt", "copy-agent-onboard-prompt", { style: "primary" })}
             ${button("自定义并预览 Prompt…", "open-agent-onboard", { style: "quiet" })}
           </div>
         </article>
-        <article class="quickstart-step">
-          <h3>方式 B · 在本机直接启动 RSI 栈</h3>
-          <p class="muted">点击一键启动，或在项目目录执行 <code>${escape(RSI_UP_CMD)}</code>，工作台将通过本机 handoff 文件自动连接（无需粘贴 Token）。</p>
-          <div class="actions">
-            ${button("一键启动本机 RSI", "start-local-rsi", { style: "primary" })}
-            ${reconnectAction}
-            ${button("复制启动命令", "copy-rsi-up-cmd", { style: "quiet" })}
-            ${button("手动配置 / 连接远程 L3", "open-l3", { style: "quiet" })}
+        <article class="quickstart-step stack">
+          <h3>方式 C：在终端启动后刷新</h3>
+          <p class="muted">在项目目录运行以下命令，工作台会通过本机交接文件自动连上。</p>
+          <div class="copy-box">
+            <code class="cmd-block">${esc(RSI_UP_CMD)}</code>
+            ${button("复制命令", "copy-rsi-up-cmd", { style: "quiet" })}
           </div>
         </article>
       </div>
@@ -659,7 +1031,7 @@ function renderStageContent(exp, round) {
   const runBanner = activeRun
     ? `<div class="callout stack">
         <div class="toolbar">
-          <span><strong>运行中</strong> · ${escape(activeRun.stage)} (${escape(activeRun.run_id)})</span>
+          <span><strong>运行中</strong> ${esc(activeRun.stage)} (${esc(activeRun.run_id)})</span>
           ${badge(activeRun.status, "info busy")}
         </div>
         <div id="sse-log" class="event-log">${renderSseLines()}</div>
@@ -668,7 +1040,7 @@ function renderStageContent(exp, round) {
 
   const driverNotice =
     avail[stageKey] === false
-      ? `<p class="callout warn">当前 L3 服务端未注入 <code>${escape(stageKey)}</code> 实验驱动（将返回 501 unsupported_capability）。可在启动 <code>penguin-rsi-server</code> 时传入 <code>--experiment-drivers</code> 或配置 <code>RSI_EXPERIMENT_MODEL_*</code>。</p>`
+      ? `<p class="callout warn">当前 L3 服务端未注入 <code>${esc(stageKey)}</code> 实验驱动（将返回 501 unsupported_capability）。可在启动 <code>penguin-rsi-server</code> 时传入 <code>--experiment-drivers</code> 或配置 <code>RSI_EXPERIMENT_MODEL_*</code>。</p>`
       : "";
 
   let detailHtml = "";
@@ -682,16 +1054,16 @@ function renderStageContent(exp, round) {
   } else if (stageKey === "diagnose") {
     const clusters = round?.clusters ?? [];
     detailHtml = `
-      ${round?.diagnosis_summary ? `<p class="callout">${escape(round.diagnosis_summary)}</p>` : ""}
+      ${round?.diagnosis_summary ? `<p class="callout">${esc(round.diagnosis_summary)}</p>` : ""}
       ${
         clusters.length
           ? clusters
               .map(
                 (c) => `
           <article class="cluster">
-            <div class="panel-top"><h3>${escape(c.label)}</h3>${badge(c.severity, c.severity === "high" ? "bad" : c.severity === "medium" ? "warn" : "info")}</div>
-            <p class="muted">${escape(c.evidence_summary)}</p>
-            <p><code>${escape((c.case_ids || []).join(" · "))}</code></p>
+            <div class="panel-top"><h3>${esc(c.label)}</h3>${badge(c.severity, c.severity === "high" ? "bad" : c.severity === "medium" ? "warn" : "info")}</div>
+            <p class="muted">${esc(c.evidence_summary)}</p>
+            <p><code>${esc((c.case_ids || []).join(", "))}</code></p>
           </article>`,
               )
               .join("")
@@ -699,6 +1071,11 @@ function renderStageContent(exp, round) {
       }`;
   } else if (stageKey === "propose") {
     const diff = round?.candidate_diff;
+    const baseGen = round?.base_binding?.generation;
+    const hasValueDiff =
+      round?.base_value !== undefined || round?.candidate_value !== undefined;
+    const formatVal = (v) =>
+      typeof v === "string" ? v : v === undefined || v === null ? "—" : pretty(v);
     const diffPathsHtml = diff
       ? [
           ...(diff.added || []).map((p) => `+ ${p}`),
@@ -707,19 +1084,30 @@ function renderStageContent(exp, round) {
         ]
       : [];
     detailHtml = `
-      ${round?.propose_rationale ? `<p class="callout">${escape(round.propose_rationale)}</p>` : ""}
+      ${round?.propose_rationale ? `<p class="callout">${esc(round.propose_rationale)}</p>` : ""}
       ${
         round?.candidate_hash
           ? `<dl class="specs">
-        ${spec("候选 Hash", code(round.candidate_hash))}
-        ${diff ? spec("变更文件统计", code(`+${diff.added?.length ?? 0} ~${diff.modified?.length ?? 0} -${diff.removed?.length ?? 0}`)) : ""}
-        ${diffPathsHtml.length ? spec("变更文件清单", `<pre>${escape(diffPathsHtml.join("\n"))}</pre>`) : ""}
+        ${spec("Target ID", code(exp.target_id || `skill:${exp.skill_name}`))}
+        ${spec("Operation", code(exp.operation || "bind_artifact"))}
+        ${baseGen !== undefined ? spec("Base Generation", code(`gen ${baseGen} (${round.base_binding?.digest || "absent"})`)) : ""}
+        ${spec("候选 Digest", code(round.candidate_hash))}
+        ${diff ? spec("变更范围", code(`+${diff.added?.length ?? 0} ~${diff.modified?.length ?? 0} -${diff.removed?.length ?? 0}`)) : ""}
+        ${diffPathsHtml.length ? spec("变更文件清单", `<pre>${esc(diffPathsHtml.join("\n"))}</pre>`) : ""}
       </dl>
+      ${
+        hasValueDiff
+          ? `<div class="dataset-grid">
+        <details class="file-card" open><summary>Base Value (${esc(exp.target_id || exp.skill_name)})</summary><pre>${esc(formatVal(round.base_value))}</pre></details>
+        <details class="file-card" open><summary>Candidate Value (${esc(exp.operation || "bind_artifact")})</summary><pre>${esc(formatVal(round.candidate_value))}</pre></details>
+      </div>`
+          : ""
+      }
       <div class="actions">
         ${button("查看 / 导出候选 Proof Bundle 详情", "export-proof-bundle", { style: "quiet" })}
       </div>
       ${renderCaseComparisons(exp, round, "diagnostic")}`
-          : `<p class="muted">尚未生成候选 Skill。</p>`
+          : `<p class="muted">尚未生成候选 Target。</p>`
       }`;
   } else if (stageKey === "holdout_eval") {
     const gate = round?.gate_status ?? "pending";
@@ -728,7 +1116,10 @@ function renderStageContent(exp, round) {
     const isPushOnly =
       Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
     const deployed = round?.deployed;
+    const receipt = round?.write_receipt;
+    const targetProof = round?.target_proof_ref;
     const regressions = round?.regressions ?? [];
+    const targetLabel = exp.target_id || exp.skill_name || "Target";
     detailHtml = `
       <div class="metrics">
         <div class="metric"><p class="muted">基准均分</p><strong>${scorePct(round?.baseline_score)}</strong></div>
@@ -736,23 +1127,35 @@ function renderStageContent(exp, round) {
         <div class="metric"><p class="muted">Delta</p><strong>${round?.delta ? scorePct(round.delta.score) : "—"}</strong></div>
         <div class="metric"><p class="muted">门禁结论</p><strong>${badge(gate, gateBadgeType)}</strong></div>
       </div>
-      ${(round?.gate_reasons || []).length ? `<p class="callout">${escape(round.gate_reasons.join("；"))}</p>` : ""}
-      ${(round?.comparability_warnings || []).length ? `<p class="callout warn">${escape(round.comparability_warnings.join("；"))}</p>` : ""}
-      ${regressions.length ? `<div class="callout error">退步用例：${regressions.map((r) => `<code>${escape(r.case_id)}</code> (${scorePct(r.baseline_score)} → ${scorePct(r.candidate_score)})`).join("、")}</div>` : ""}
+      ${(round?.gate_reasons || []).length ? `<p class="callout">${esc(round.gate_reasons.join("；"))}</p>` : ""}
+      ${(round?.comparability_warnings || []).length ? `<p class="callout warn">${esc(round.comparability_warnings.join("；"))}</p>` : ""}
+      ${regressions.length ? `<div class="callout error">退步用例：${regressions.map((r) => `<code>${esc(r.case_id)}</code> (${scorePct(r.baseline_score)} → ${scorePct(r.candidate_score)})`).join("、")}</div>` : ""}
       ${
-        round?.proof_sha256
-          ? `<dl class="specs">
-        ${spec("VerificationProof SHA-256", code(round.proof_sha256))}
-        ${spec("签名公钥 ID", code(round.proof_key_id || "unsigned"))}
-      </dl>`
+        round?.proof_sha256 || targetProof || receipt
+          ? `<details class="tech-details">
+        <summary>查看签名证明与写回回执</summary>
+        <dl class="specs">
+          ${round?.proof_sha256 ? spec("VerificationProof SHA-256", code(round.proof_sha256)) : ""}
+          ${round?.proof_key_id ? spec("Verifier 公钥 ID", code(round.proof_key_id)) : ""}
+          ${targetProof ? spec("Target ProofRef (target-proof/1)", code(`${targetProof.ref} / ${targetProof.digest.slice(0, 16)}…`)) : ""}
+          ${receipt ? spec("WriteReceipt Generation", code(`gen ${receipt.previous_version?.generation ?? 0} → gen ${receipt.applied_version?.generation ?? 1} (restore: ${receipt.restore_ref})`)) : ""}
+        </dl>
+      </details>`
           : ""
       }
-      ${deployed ? `<div class="callout">已写回 · Request: <code>${escape(deployed.request_id)}</code>${deployed.backup_id ? ` · Backup: <code>${escape(deployed.backup_id)}</code>` : ""}</div>` : ""}
+      ${
+        receipt?.usage_evidence?.length
+          ? `<div class="callout">执行证据 (${receipt.usage_evidence.length})：${receipt.usage_evidence
+              .map((ev) => `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`)
+              .join(" ")}</div>`
+          : ""
+      }
+      ${deployed ? `<div class="callout">已写回 ${code(targetLabel)}，请求号 <code>${esc(deployed.request_id)}</code>${deployed.backup_id ? `，备份号 <code>${esc(deployed.backup_id)}</code>` : ""}</div>` : ""}
       <div class="actions">
-        ${round?.candidate_hash && !isPushOnly && gate === "approved" && !deployed ? button("写回候选 Skill", "deploy-round", { style: "primary" }) : ""}
+        ${round?.candidate_hash && !isPushOnly && gate === "approved" && !deployed ? button(`写回候选 ${exp.target_kind || "Target"}`, "deploy-round", { style: "primary" }) : ""}
         ${round?.candidate_hash && !isPushOnly && gate === "rejected" && !deployed ? button("强制覆盖写回…", "open-override", { style: "danger" }) : ""}
         ${round?.proof_sha256 ? button("导出 Proof Bundle", "export-proof-bundle", { style: "quiet" }) : ""}
-        ${deployed?.backup_id && !isPushOnly ? button("回滚本轮写回", "rollback-skill", { style: "danger" }) : ""}
+        ${(deployed?.backup_id || receipt?.restore_ref) && !isPushOnly ? button("回滚本轮写回", "rollback-skill", { style: "danger" }) : ""}
         ${round?.status === "completed" || deployed ? button("开启下一轮", "next-round", { style: "quiet" }) : ""}
       </div>
       ${renderCaseComparisons(exp, round, "holdout")}`;
@@ -762,8 +1165,8 @@ function renderStageContent(exp, round) {
     <section class="panel stack">
       <div class="toolbar">
         <div>
-          <h2>${stage.num}. ${escape(stage.title)}</h2>
-          <p class="muted">${escape(stage.desc)}</p>
+          <h2>${stage.num}. ${esc(stage.title)}</h2>
+          <p class="muted">${esc(stage.desc)}</p>
         </div>
         <div class="actions">
           ${badge(st, st === "completed" ? "ok" : st === "failed" ? "bad" : st === "running" ? "info busy" : "")}
@@ -789,8 +1192,8 @@ function renderCaseComparisons(exp, round, splitFilter) {
       .map(
         (c) => `
       <div class="score-row">
-        <button type="button" class="button link" data-case="${escape(c.case_id)}">${escape(c.title || c.case_id)}</button>
-        <span class="muted">${escape(c.case_id)}</span>
+        <button type="button" class="button link" data-case="${esc(c.case_id)}">${esc(c.title || c.case_id)}</button>
+        <span class="muted">${esc(c.case_id)}</span>
         ${badge("待运行")}
       </div>`,
       )
@@ -800,7 +1203,7 @@ function renderCaseComparisons(exp, round, splitFilter) {
     ["用例", "基准分", "候选分", "Delta"],
     rows.map(
       (r) => `<tr>
-      <td><button type="button" class="button link" data-case="${escape(r.case_id)}">${escape(r.case_id)}</button></td>
+      <td><button type="button" class="button link" data-case="${esc(r.case_id)}">${esc(r.case_id)}</button></td>
       <td class="number">${scorePct(r.baseline_score)}</td>
       <td class="number">${scorePct(r.candidate_score)}</td>
       <td class="number ${r.delta > 0 ? "positive" : r.delta < 0 ? "negative" : ""}">${scorePct(r.delta)}</td>
@@ -811,7 +1214,10 @@ function renderCaseComparisons(exp, round, splitFilter) {
 
 function table(head, rows) {
   const body = Array.isArray(rows) ? rows.join("") : String(rows ?? "");
-  return `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th>${escape(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const headHtml = head
+    .map((h) => `<th>${h && typeof h === "object" && "html" in h ? h.html : esc(h)}</th>`)
+    .join("");
+  return `<div class="table-wrap"><table><thead><tr>${headHtml}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function renderSplitPanel(exp) {
@@ -823,18 +1229,18 @@ function renderSplitPanel(exp) {
 
   const listHtml = (ids, label) => `
     <div class="dataset-box">
-      <h3>${escape(label)} · ${ids.length} 题</h3>
+      <h3>${esc(label)} (${ids.length} 题)</h3>
       <ul class="case-list">${ids
         .map((id) => {
           const c = caseMap.get(id);
-          return `<li><button type="button" class="button link" data-case="${escape(id)}">${escape(c?.title || id)}</button><small>${escape(c?.stratum || id)}</small></li>`;
+          return `<li><button type="button" class="button link" data-case="${esc(id)}">${esc(c?.title || id)}</button><small>${esc(c?.stratum || id)}</small></li>`;
         })
         .join("")}</ul>
     </div>`;
 
   return `
-    <details class="panel stack" id="split-panel"${document.getElementById("split-panel")?.open ? " open" : ""}>
-      <summary>题库分组 (${split.diagnostic.length} 基准 / ${split.holdout.length} 盲测) ${exp.split_locked ? "· 已锁定" : ""}</summary>
+    <details class="panel stack" id="split-panel"${field("split-panel")?.open ? " open" : ""}>
+      <summary>题库分组 (${split.diagnostic.length} 基准 / ${split.holdout.length} 盲测)${exp.split_locked ? " 已锁定" : ""}</summary>
       <div class="dataset-grid">
         ${listHtml(split.diagnostic, "诊断集 (前 50%)")}
         ${listHtml(split.holdout, "保留盲测集 (后 50%)")}
@@ -873,12 +1279,16 @@ function filteredSessions() {
 
 function updateExtractButtonState() {
   const btn = document.getElementById("extract-bench-btn");
-  if (!btn) return;
+  const selectAllEl = document.getElementById("sessions-select-all");
   const filtered = filteredSessions();
   const selectedCount = [...selectedSessionKeys].filter((k) =>
     filtered.some((s) => sessionRowKey(s) === k),
   ).length;
-  btn.disabled = selectedCount < 1;
+  if (btn) btn.disabled = selectedCount < 1;
+  if (selectAllEl) {
+    selectAllEl.checked = filtered.length > 0 && selectedCount === filtered.length;
+    selectAllEl.indeterminate = selectedCount > 0 && selectedCount < filtered.length;
+  }
 }
 
 function renderSessionsView() {
@@ -890,19 +1300,20 @@ function renderSessionsView() {
   const selectedCount = [...selectedSessionKeys].filter((k) =>
     filtered.some((s) => sessionRowKey(s) === k),
   ).length;
+  const allSelected = filtered.length > 0 && selectedCount === filtered.length;
   const onboardPrompt = buildAgentOnboardingPrompt();
 
   const emptyCard = `
     <article class="quickstart-step stack">
       <h3>尚未同步到任何 Agent 会话</h3>
-      <p class="muted">复制下方提示词发给外部 Agent（如 Claude Code、Codex CLI、OpenCode 等），让它自动连接工作台并上传刚刚的所有对话与本地 Skills；或点击「同步本机存量会话」拉取本机已有会话。</p>
+      <p class="muted">复制下方提示词发给外部 Agent（Claude Code / Codex CLI / OpenCode 等），让它上传刚刚的对话与本地 Skills；或点击「同步本机存量会话」拉取本机已有会话。</p>
       <div class="copy-box">
-        <code class="cmd-block">${escape(onboardPrompt.split("\n")[0])}</code>
+        <code class="cmd-block">${esc(onboardPrompt.split("\n")[0])}</code>
         ${button("复制 Agent 接入 Prompt", "copy-agent-onboard-prompt", { style: "primary" })}
         ${button("自定义 Prompt…", "open-agent-onboard", { style: "quiet" })}
       </div>
       <div class="copy-box">
-        <code class="cmd-block">${escape(CODEX_SMOKE_PROMPT)}</code>
+        <code class="cmd-block">${esc(CODEX_SMOKE_PROMPT)}</code>
         ${button("复制连通验证提示词", "copy-smoke-prompt", { style: "quiet" })}
       </div>
       <div class="actions">
@@ -918,25 +1329,32 @@ function renderSessionsView() {
     const skills = (sess.active_skills ?? [])
       .map((sk) => badge(skillNameOf(sk), "info"))
       .join(" ");
-    const ws = sess.workspace ? escape(String(sess.workspace)) : "—";
-    const updated = sess.updated_at ? escape(String(sess.updated_at)) : "—";
-    return `<tr class="session-row" data-session-key="${escape(key)}">
-        <td><input type="checkbox" data-session-check="${escape(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${escape(sess.session_id)}"/></td>
-        <td><code title="${escape(sess.session_id)}">${escape(shortSessionId(sess.session_id))}</code></td>
+    const targetEv = (sess.target_evidence ?? [])
+      .map((ev) => badge(`${ev.target_id}:${ev.coverage}`, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info"))
+      .join(" ");
+    const ws = sess.workspace ? esc(String(sess.workspace)) : "—";
+    const updated = sess.updated_at ? esc(String(sess.updated_at)) : "—";
+    return `<tr class="session-row" data-session-key="${esc(key)}">
+        <td><input type="checkbox" data-session-check="${esc(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${esc(sess.session_id)}"/></td>
+        <td><code title="${esc(sess.session_id)}">${esc(shortSessionId(sess.session_id))}</code></td>
         <td>${updated}</td>
         <td><small class="muted">${ws}</small></td>
-        <td>${skills || badge("—")}</td>
-        <td><button type="button" class="button link" data-action="toggle-session-detail" data-source-id="${escape(sess.source_id)}" data-session-id="${escape(sess.session_id)}">查看详情</button></td>
+        <td>${[skills, targetEv].filter(Boolean).join(" ") || badge("—")}</td>
+        <td><button type="button" class="button link" data-action="toggle-session-detail" data-source-id="${esc(sess.source_id)}" data-session-id="${esc(sess.session_id)}">查看详情</button></td>
       </tr>
-      <tr class="session-detail-row" id="${escape(detailRowDomId(key))}"${cachedHtml ? "" : " hidden"}><td colspan="6">${cachedHtml || '<div class="muted">点击「查看详情」加载会话摘要…</div>'}</td></tr>`;
+      <tr class="session-detail-row" id="${esc(detailRowDomId(key))}"${cachedHtml ? "" : " hidden"}><td colspan="6">${cachedHtml || '<div class="muted">点击「查看详情」加载会话摘要…</div>'}</td></tr>`;
   });
 
+  const selectAllHead = {
+    html: `<input type="checkbox" id="sessions-select-all"${allSelected ? " checked" : ""} aria-label="全选或取消全选会话" />`,
+  };
+
   const bodyHtml = sessionsError
-    ? `<p class="callout error" role="alert">读取会话列表失败：${escape(sessionsError)}</p>`
+    ? `<p class="callout error" role="alert">读取会话列表失败：${esc(sessionsError)}</p>`
     : !sessions.length
       ? emptyCard
       : table(
-          ["", "Session", "更新于", "工作区", "Skills", ""],
+          [selectAllHead, "Session", "更新于", "工作区", "Skills", ""],
           rows.length
             ? rows
             : [`<tr><td colspan="6"><p class="muted">无匹配会话。</p></td></tr>`],
@@ -946,12 +1364,15 @@ function renderSessionsView() {
     <section class="panel stack">
       ${renderViewTabs()}
       <div class="toolbar">
-        <h1>会话与题库提取</h1>
+        <div>
+          <h1>会话与题库提取</h1>
+          <p class="muted">勾选日常运行过的会话，一键转化为测试题库（Benchmark）用于进化实验。</p>
+        </div>
         <div class="actions">
           ${button("接入外部 Agent", "open-agent-onboard", { style: "quiet" })}
           ${button("同步本机存量会话", "sync-sessions", { style: "quiet" })}
           ${button("刷新", "refresh-state", { style: "quiet" })}
-          <button type="button" id="extract-bench-btn" class="button primary" data-action="open-extract-bench"${selectedCount < 1 ? " disabled" : ""}>从已选会话提取 Benchmark</button>
+          <button type="button" id="extract-bench-btn" class="button primary" data-action="open-extract-bench"${selectedCount < 1 ? " disabled" : ""}>从已选会话提取题库</button>
         </div>
       </div>
       <div class="sessions-toolbar">
@@ -964,6 +1385,52 @@ function renderSessionsView() {
       </div>
       ${bodyHtml}
     </section>`;
+}
+
+function renderOnboardingCards(readiness) {
+  const cardsHtml = readiness.steps
+    .map((step) => {
+      const actionsHtml = step.actions
+        .map((a) => button(a.label, a.action, { style: a.style }))
+        .join("");
+      const sessionExtractHint =
+        step.key === "benchmark" && !step.done
+          ? `<button type="button" class="button link" data-view="sessions">或从历史会话提取题库</button>`
+          : "";
+      return `
+        <article class="onboarding-card${step.done ? " ready" : ""}">
+          <div class="stack">
+            <div class="panel-top">
+              <h3>${esc(step.title)}</h3>
+              ${badge(step.statusLabel, step.done ? "ok" : "warn")}
+            </div>
+            <p class="muted">${esc(step.detail)}</p>
+          </div>
+          <div class="actions">${actionsHtml}${sessionExtractHint}</div>
+        </article>`;
+    })
+    .join("");
+  return `<div class="onboarding-grid">${cardsHtml}</div>`;
+}
+
+function renderNextStepBanner(nextAction) {
+  if (!nextAction || nextAction.status === "idle") return "";
+  const toneClass = nextAction.tone === "ok" ? " ok" : nextAction.tone === "warn" ? " warn" : "";
+  const ctaHtml =
+    nextAction.ctaLabel && nextAction.ctaAction
+      ? button(nextAction.ctaLabel, nextAction.ctaAction, {
+          style: "primary",
+          disabled: nextAction.ctaDisabled,
+        })
+      : badge("执行中", "info busy");
+  return `
+    <div class="next-step-banner${toneClass}">
+      <div>
+        <strong>${esc(nextAction.headline)}</strong>
+        ${nextAction.detail ? `<p class="muted">${esc(nextAction.detail)}</p>` : ""}
+      </div>
+      <div class="actions">${ctaHtml}</div>
+    </div>`;
 }
 
 function renderWorkbench() {
@@ -981,25 +1448,30 @@ function renderWorkbench() {
   const avail = state.session?.features?.experiment_stages ?? {};
 
   if (!exp) {
+    const readiness = deriveReadiness(state);
     workbench.innerHTML = `
       <section class="panel stack">
         ${renderViewTabs()}
         <div class="toolbar">
           <div>
-            <p class="eyebrow">L3 Console · ${escape(state.session.project_id)}</p>
-            <h1>RSI 实验工作台</h1>
+            <p class="eyebrow">控制台 (${esc(state.session.project_id)})</p>
+            <h1>准备就绪后即可新建进化实验</h1>
           </div>
           <div class="actions">
             ${button("接入外部 Agent", "open-agent-onboard", { style: "quiet" })}
-            ${button("新建实验", "open-exp", { style: "primary", disabled: !state.sources.length || !state.benchmarks.length })}
+            ${button("新建首个进化实验", "open-exp", { style: "primary", disabled: !readiness.readyForExperiment })}
           </div>
         </div>
+        ${renderOnboardingCards(readiness)}
         <p class="muted">
-          ${!state.sources.length ? "请先在左侧注册一个 L3 Source，或点击「接入外部 Agent」复制一段 Prompt 让外部 Agent 自动注册并上传会话与 Skills。" : !state.benchmarks.length ? "请先在左侧导入一个 Benchmark 题库，或切换到「会话与题库提取」从刚刚上传的 Agent 对话中提取题库。" : "已有可用 Source 与 Benchmark，点击「新建实验」或点击左侧已发现的 Skill 开始四阶段进化实验。"}
+          ${readiness.readyForExperiment ? "环境与题库均已就绪。点击右上角「新建首个进化实验」，或直接点击左侧 Skill / Target 胶囊开始。" : "按上方步骤完成环境与题库准备后，即可发起实验；也可点击「接入外部 Agent」同步对话与 Skills。"}
         </p>
       </section>`;
     return;
   }
+
+  const nextAction = deriveRoundNextAction(exp, round, avail);
+  selectedStageIdx = resolveSelectedStageIdx(exp, round, nextAction);
 
   const flowHtml = `<nav class="flow" aria-label="四阶段流程">${STAGES.map((st, idx) => {
     const status = stageStatusOf(round, st.key);
@@ -1007,18 +1479,18 @@ function renderWorkbench() {
     const complete = status === "completed";
     return `<button type="button" class="step${active ? " active" : ""}${complete ? " complete" : ""}" data-stage-idx="${idx}" ${active ? 'aria-current="step"' : ""}>
       <span class="step-number">${complete ? "✓" : st.num}</span>
-      <span><strong>${escape(st.title)}</strong><small>${escape(status)}</small></span>
+      <span><strong>${esc(st.title)}</strong><small>${esc(status)}</small></span>
     </button>`;
   }).join("")}</nav>`;
 
   const expSelector = `
     <div class="experiment-fields">
       <label class="label">当前实验<select id="exp-select">
-        ${exps.map((e) => option(e.exp_id, `${e.exp_id} · ${e.skill_name} (${e.benchmark_id})`, e.exp_id === exp.exp_id)).join("")}
+        ${exps.map((e) => option(e.exp_id, `${e.exp_id} (${e.target_id || e.skill_name})`, e.exp_id === exp.exp_id)).join("")}
       </select></label>
-      <label class="label">Source<input type="text" readonly value="${escape(exp.source_id)}"></label>
-      <label class="label">评测环境<input type="text" readonly value="${escape(exp.eval_environment)}"></label>
-      <label class="label">门禁策略<input type="text" readonly value="${escape(exp.gate_policy)}"></label>
+      <label class="label">Target (${esc(exp.target_kind || "skill")} / ${esc(exp.operation || "bind_artifact")})<input type="text" readonly value="${esc(exp.target_id || `skill:${exp.skill_name}`)}"></label>
+      <label class="label">Source<input type="text" readonly value="${esc(exp.source_id)}"></label>
+      <label class="label">评测环境 / 门禁<input type="text" readonly value="${esc(`${exp.eval_environment} / ${exp.gate_policy}`)}"></label>
     </div>`;
 
   workbench.innerHTML = `
@@ -1026,16 +1498,17 @@ function renderWorkbench() {
       ${renderViewTabs()}
       <div class="toolbar">
         <div>
-          <p class="eyebrow">Round ${exp.current_round} · ${escape(exp.status)}</p>
-          <h1>${escape(exp.skill_name)}</h1>
+          <p class="eyebrow">Round ${exp.current_round} / ${esc(exp.status)} / ${esc(exp.target_kind || "skill")}</p>
+          <h1>${esc(exp.target_id || exp.skill_name)}</h1>
         </div>
         <div class="actions">
-          ${button("自动执行全轮 (auto)", "run-auto", { style: "quiet", disabled: !avail.auto || Boolean(exp.active_run) })}
+          ${button("一键自动跑完本轮", "run-auto", { style: "quiet", disabled: !avail.auto || Boolean(exp.active_run) })}
           ${button("新建实验", "open-exp", { style: "primary" })}
         </div>
       </div>
       ${expSelector}
       ${flowHtml}
+      ${renderNextStepBanner(nextAction)}
     </section>
     ${renderStageContent(exp, round)}
     ${renderSplitPanel(exp)}`;
@@ -1074,7 +1547,7 @@ async function refresh(force = false) {
       render();
     }
   } catch (err) {
-    workbench.innerHTML = `<div class="panel callout error" role="alert">${escape(err.message)}</div>`;
+    workbench.innerHTML = `<div class="panel callout error" role="alert">${esc(err.message)}</div>`;
   } finally {
     refreshInFlight = false;
   }
@@ -1135,7 +1608,7 @@ function openL3Dialog() {
   l3Dialog.showModal();
 }
 
-l3Form.addEventListener("submit", async (ev) => {
+l3Form?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   field("l3-error").hidden = true;
   field("l3-status").textContent = "正在验证 L3 会话…";
@@ -1162,8 +1635,8 @@ l3Form.addEventListener("submit", async (ev) => {
 
 function openSourceDialog(existing = null) {
   field("source-title").textContent = existing
-    ? `编辑 Source · ${existing.source_id}`
-    : "注册 L3 Source";
+    ? `编辑被测环境 (${existing.source_id})`
+    : "注册被测环境";
   field("src-id").value = existing?.source_id || "";
   field("src-id").readOnly = Boolean(existing);
   field("src-harness").value = existing?.harness_type || "codex";
@@ -1184,9 +1657,9 @@ function syncSourcePullFields() {
   field("src-endpoint-wrap").hidden = !pull;
   field("src-token-wrap").hidden = !pull;
 }
-field("src-mode-pull").addEventListener("change", syncSourcePullFields);
+field("src-mode-pull")?.addEventListener("change", syncSourcePullFields);
 
-sourceForm.addEventListener("submit", async (ev) => {
+sourceForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const id = field("src-id").value.trim();
   const modes = [];
@@ -1292,7 +1765,7 @@ async function folderToPr48Payload(files) {
   return { format: "pr48_legacy", id: meta.id || folderName, skill_id: meta.skill_id, cases };
 }
 
-jsonInput.addEventListener("change", async () => {
+jsonInput?.addEventListener("change", async () => {
   const file = jsonInput.files[0];
   if (!file) return;
   folderInput.value = "";
@@ -1308,7 +1781,7 @@ jsonInput.addEventListener("change", async () => {
   }
 });
 
-folderInput.addEventListener("change", async () => {
+folderInput?.addEventListener("change", async () => {
   if (!folderInput.files.length) return;
   jsonInput.value = "";
   try {
@@ -1322,7 +1795,7 @@ folderInput.addEventListener("change", async () => {
   }
 });
 
-benchForm.addEventListener("submit", async (ev) => {
+benchForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (!stagedBenchPayload) return;
   const customId = field("bench-id").value.trim();
@@ -1417,7 +1890,7 @@ async function openExtractBenchDialog() {
     }));
     field("extract-bench-id").value = benchStampId();
     field("extract-bench-title-input").value =
-      `从 ${details.length} 个会话提取 · ${new Date().toLocaleString()}`;
+      `从 ${details.length} 个会话提取 (${new Date().toLocaleString()})`;
     field("extract-cases-list").innerHTML = details
       .map((item, idx) => {
         const sid = item.sess.session_id;
@@ -1437,12 +1910,12 @@ async function openExtractBenchDialog() {
             : "";
         return `<article class="extract-case stack" data-case-idx="${idx}">
           ${turnPickerHtml}
-          <label class="label">用例 ${idx + 1} · Session <code>${escape(shortSessionId(sid))}</code>
-            <input type="hidden" class="extract-case-id" value="${escape(caseId)}" />
-            <textarea class="extract-statement" required placeholder="未找到用户消息，请手工填写题干…">${escape(statement)}</textarea>
+          <label class="label">用例 ${idx + 1} · Session <code>${esc(shortSessionId(sid))}</code>
+            <input type="hidden" class="extract-case-id" value="${esc(caseId)}" />
+            <textarea class="extract-statement" required placeholder="未找到用户消息，请手工填写题干…">${esc(statement)}</textarea>
           </label>
           <label class="label">Rubric
-            <textarea class="extract-rubric" required>${escape(rubric)}</textarea>
+            <textarea class="extract-rubric" required>${esc(rubric)}</textarea>
           </label>
         </article>`;
       })
@@ -1475,31 +1948,89 @@ async function toggleSessionDetail(sourceId, sessionId) {
     const { turns, toolCount } = extractConversationTurns(detail.records);
     const statement = turns[0]?.userText || firstUserStatementFromRecords(detail.records);
     const recCount = Array.isArray(detail.records) ? detail.records.length : 0;
+    const targetEv = detail.session?.target_evidence ?? [];
     const html = `
       <dl class="specs">
-        ${spec("记录条数 / 轮数 / 工具调用", escape(`${recCount} 条 · ${turns.length} 轮对话 · ${toolCount} 次工具调用`))}
-        ${statement ? spec("首条用户消息", `<pre>${escape(statement.slice(0, 800))}</pre>`) : ""}
-        ${turns[0]?.assistantText ? spec("首轮助手回复", `<pre>${escape(turns[0].assistantText.slice(0, 600))}</pre>`) : ""}
+        ${spec("记录条数 / 轮数 / 工具调用", esc(`${recCount} 条 · ${turns.length} 轮对话 · ${toolCount} 次工具调用`))}
+        ${
+          targetEv.length
+            ? spec(
+                "四阶 Target 证据",
+                targetEv
+                  .map(
+                    (ev) =>
+                      `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`,
+                  )
+                  .join(" "),
+              )
+            : ""
+        }
+        ${statement ? spec("首条用户消息", `<pre>${esc(statement.slice(0, 800))}</pre>`) : ""}
+        ${turns[0]?.assistantText ? spec("首轮助手回复", `<pre>${esc(turns[0].assistantText.slice(0, 600))}</pre>`) : ""}
       </dl>`;
     expandedSessionDetails.set(key, html);
     row.querySelector("td").innerHTML = html;
   } catch (err) {
-    const errHtml = `<p class="callout error">${escape(err.message)}</p>`;
+    const errHtml = `<p class="callout error">${esc(err.message)}</p>`;
     expandedSessionDetails.set(key, errHtml);
     row.querySelector("td").innerHTML = errHtml;
   }
 }
 
-expForm.addEventListener("submit", async (ev) => {
+async function openTargetDrawer(targetId) {
+  const sourceId =
+    state?.selection?.selected_source_id || state?.sources?.[0]?.source_id || "";
+  if (!sourceId || !targetId || !targetDrawer) return;
+  field("target-drawer-title").textContent = targetId;
+  field("target-drawer-content").innerHTML = `<p class="muted">正在从 L2 拉取 Target 资产…</p>`;
+  targetDrawer.showModal();
+  try {
+    const pulled = await api(`/sources/${encodeURIComponent(sourceId)}/targets/pull`, {
+      method: "POST",
+      body: { target_id: targetId },
+    });
+    const t = pulled.target || {};
+    const ver = pulled.binding_version || t.current_version || {};
+    const val = pulled.target_value;
+    const valText =
+      typeof val === "string" ? val : val === undefined || val === null ? "—" : pretty(val);
+    const ops = (t.operations || []).map((o) => code(o.type)).join(", ");
+    field("target-drawer-title").textContent = t.target_id || targetId;
+    field("target-drawer-content").innerHTML = `
+      <div class="toolbar">
+        <div class="status-line">
+          ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "ok")}
+          <code>${esc(t.locator || targetId)}</code>
+        </div>
+        <button type="button" class="button primary" data-action="pick-target-from-drawer" data-target="${esc(t.target_id || targetId)}">以此 Target 创建实验</button>
+      </div>
+      <dl class="specs">
+        ${spec("Binding ID", code(ver.binding_id || t.binding_id || "—"))}
+        ${spec("Current Generation", code(`gen ${ver.generation ?? 0}`))}
+        ${spec("Current Digest", code(ver.digest || "absent"))}
+        ${spec("Asset Format", code(pulled.asset?.format || "—"))}
+        ${spec("支持操作 (operations)", ops || "—")}
+      </dl>
+      <details class="file-card" open>
+        <summary>当前 Target 值 (target_value)</summary>
+        <pre>${esc(valText)}</pre>
+      </details>`;
+  } catch (err) {
+    field("target-drawer-content").innerHTML = `<p class="callout error">${esc(err.message)}</p>`;
+  }
+}
+
+expForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   field("exp-fields").disabled = true;
   field("exp-error").hidden = true;
   try {
+    const targetPayload = resolvedExpTargetPayload();
     const res = await api("/experiments", {
       body: {
         source_id: field("exp-source").value,
         benchmark_id: field("exp-benchmark").value,
-        skill_name: resolvedExpSkillName(),
+        ...targetPayload,
         eval_environment: field("exp-env").value,
         gate_policy: field("exp-gate").value,
         runs_per_case: Number(field("exp-runs").value || 2),
@@ -1521,7 +2052,7 @@ expForm.addEventListener("submit", async (ev) => {
   }
 });
 
-overrideForm.addEventListener("submit", async (ev) => {
+overrideForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const exp = state?.active_experiment;
   const round = activeRound(exp);
@@ -1569,31 +2100,35 @@ async function openCaseDrawer(caseId) {
     field("drawer-title").textContent = c.title || caseId;
     field("drawer-content").innerHTML = `
       <div class="status-line">
-        <code>${escape(c.case_id || caseId)}</code>
+        <code>${esc(c.case_id || caseId)}</code>
         ${c.stratum ? badge(c.stratum) : ""}
       </div>
-      <details class="file-card" open><summary>题干 · prompt.md</summary><pre>${escape(c.prompt || "")}</pre></details>
+      <details class="file-card" open><summary>题干 (prompt.md)</summary><pre>${esc(c.prompt || "")}</pre></details>
       <section class="stack"><h3>初始工作区 (${(detail.workspace || []).length})</h3>
-        ${(detail.workspace || []).map((f) => `<details class="file-card"><summary><code>${escape(f.rel_path)}</code></summary><pre>${escape(f.content)}</pre></details>`).join("") || '<p class="muted">空工作区</p>'}
+        ${(detail.workspace || []).map((f) => `<details class="file-card"><summary><code>${esc(f.rel_path)}</code></summary><pre>${esc(f.content)}</pre></details>`).join("") || '<p class="muted">空工作区</p>'}
       </section>
       ${
         diff
           ? `<section class="stack">
-        <h3>运行后工作区 Diff (Round ${diff.round} · ${escape(diff.split)} · ${escape(diff.side)} #${diff.run_index})</h3>
+        <h3>运行后工作区 Diff (Round ${diff.round} / ${esc(diff.split)} / ${esc(diff.side)} #${diff.run_index})</h3>
         <dl class="specs">
           ${spec("Session ID", code(diff.session_id))}
           ${spec("Changed Paths", code((diff.changed_paths || []).join(", ") || "无"))}
           ${spec("Removed Paths", code((diff.removed_paths || []).join(", ") || "无"))}
         </dl>
-        ${(diff.output_files || []).map((f) => `<details class="file-card"><summary><code>${escape(f.rel_path)}</code></summary><pre>${escape(f.content)}</pre></details>`).join("")}
+        ${(diff.output_files || []).map((f) => `<details class="file-card"><summary><code>${esc(f.rel_path)}</code></summary><pre>${esc(f.content)}</pre></details>`).join("")}
       </section>`
           : '<p class="muted">暂无该用例的运行 Diff 记录。</p>'
       }`;
   } catch (err) {
     field("drawer-title").textContent = caseId;
-    field("drawer-content").innerHTML = `<p class="callout error">${escape(err.message)}</p>`;
+    field("drawer-content").innerHTML = `<p class="callout error">${esc(err.message)}</p>`;
   }
 }
+
+field("exp-target-kind")?.addEventListener("change", () => {
+  syncExpSkillFields("");
+});
 
 field("exp-skill-select")?.addEventListener("change", () => {
   const custom = field("exp-skill-custom");
@@ -1623,9 +2158,7 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
     let rubric = rubricRaw;
     try {
       rubric = JSON.parse(rubricRaw);
-    } catch {
-      // keep plain-text rubric
-    }
+    } catch {}
     return {
       id,
       title: id,
@@ -1669,225 +2202,302 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
   }
 });
 
-document.addEventListener("click", (ev) => {
-  const viewTab = ev.target.closest("[data-view]");
-  if (viewTab) {
-    activeView = viewTab.dataset.view === "sessions" ? "sessions" : "experiments";
-    saveUiState();
-    renderWorkbench();
-    return;
-  }
-  const stageBtn = ev.target.closest("[data-stage-idx]");
-  if (stageBtn) {
-    selectedStageIdx = Number(stageBtn.dataset.stageIdx);
-    renderWorkbench();
-    return;
-  }
-  const caseBtn = ev.target.closest("[data-case]");
-  if (caseBtn) {
-    void openCaseDrawer(caseBtn.dataset.case);
-    return;
-  }
-  const btn = ev.target.closest("button[data-action]");
-  if (!btn || btn.disabled) return;
-  const act = btn.dataset.action;
-
-  if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
-  if (act === "open-agent-onboard") return openAgentOnboardDialog();
-  if (act === "copy-agent-onboard-prompt") {
-    return void copyText(buildAgentOnboardingPrompt());
-  }
-  if (act === "copy-onboard-modal-prompt") {
-    const preview = field("onboard-prompt-preview");
-    return void copyText(preview?.value || buildAgentOnboardingPrompt());
-  }
-  if (act === "sync-sessions") {
-    return void runAction(() => syncLocalSessions(false));
-  }
-  if (act === "open-l3") return openL3Dialog();
-  if (act === "use-local-l3") {
-    return void runAction(async () => {
-      await api("/connection/use-local", { method: "POST", body: {} });
-      announce("已连接本机 RSI Server");
-    });
-  }
-  if (act === "remove-l3") {
-    return void runAction(async () => {
-      await api("/connection/remove", { method: "POST", body: {} });
-      announce("已断开 L3 连接");
-    });
-  }
-  if (act === "new-source") return openSourceDialog(null);
-  if (act === "edit-source") {
-    const src =
-      state?.sources?.find((s) => s.source_id === state.selection?.selected_source_id) ??
-      state?.sources?.[0];
-    return openSourceDialog(src || null);
-  }
-  if (act === "delete-source") {
-    const id = state?.selection?.selected_source_id;
-    if (!id || !confirm(`确定删除 Source ${id}？`)) return;
-    return void runAction(() => api(`/sources/${encodeURIComponent(id)}`, { method: "DELETE" }));
-  }
-  if (act === "check-health") {
-    const id = state?.selection?.selected_source_id;
-    if (!id) return;
-    return void runAction(async () => {
-      const h = await api(`/sources/${encodeURIComponent(id)}/health`);
-      announce(h.ok ? "Source 健康检查通过" : `Source 异常: ${h.error?.message || "unknown"}`);
-    });
-  }
-  if (act === "open-benchmark") return openBenchmarkDialog();
-  if (act === "pick-folder") return folderInput.click();
-  if (act === "pick-json") return jsonInput.click();
-  if (act === "open-exp") return openExpDialog();
-  if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
-  if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
-  if (act === "refresh-state") return void refresh(true);
-  if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
-  if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
-  if (act === "open-extract-bench") return void openExtractBenchDialog();
-  if (act === "toggle-session-detail") {
-    return void toggleSessionDetail(btn.dataset.sourceId, btn.dataset.sessionId);
-  }
-  if (act === "run-stage" || act === "run-auto") {
-    const exp = state?.active_experiment;
-    if (!exp) return;
-    const stageKey =
-      act === "run-auto" ? "auto" : (STAGES[selectedStageIdx]?.key ?? "diagnose_eval");
-    return void runAction(async () => {
-      const r = await api(
-        `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stageKey)}/run`,
-        { method: "POST", body: {} },
-      );
-      announce(`已启动 ${stageKey} (${r.run_id})`);
-    });
-  }
-  if (act === "next-round") {
-    const exp = state?.active_experiment;
-    if (!exp) return;
-    return void runAction(() =>
-      api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/next`, {
-        method: "POST",
-        body: {},
-      }),
-    );
-  }
-  if (act === "deploy-round") {
-    const exp = state?.active_experiment;
-    const round = activeRound(exp);
-    if (!exp || !round?.candidate_hash) return;
-    return void runAction(async () => {
-      await api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/deploy`, {
-        method: "POST",
-        body: {
-          candidate_hash: round.candidate_hash,
-          rollout_stage: "full",
-          request_id: `wb-${Date.now()}`,
-        },
-      });
-      announce("候选 Skill 已写回目标 Source");
-    });
-  }
-  if (act === "open-override") {
-    const exp = state?.active_experiment;
-    const round = activeRound(exp);
-    field("override-summary").textContent =
-      (round?.gate_reasons || []).join("；") || "当前门禁未通过，强制覆盖将写入 L3 审计日志。";
-    field("override-reason").value = "";
-    field("override-error").hidden = true;
-    overrideDialog.showModal();
-    return;
-  }
-  if (act === "export-proof-bundle") {
-    const exp = state?.active_experiment;
-    const round = activeRound(exp);
-    if (!exp || !round) return;
-    return void runAction(async () => {
-      const bundle = await api(
-        `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/proof-bundle`,
-        { method: "POST", body: {} },
-      );
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${exp.exp_id}-round-${round.round}-proof-bundle.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      announce("已导出 Proof Bundle");
-    });
-  }
-  if (act === "rollback-skill") {
-    const exp = state?.active_experiment;
-    const round = activeRound(exp);
-    if (!exp || !round?.deployed?.backup_id || !round?.candidate_hash) return;
-    if (!confirm("确定将当前 Skill 回滚到写回前版本？")) return;
-    return void runAction(async () => {
-      await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
-        method: "POST",
-        body: {
-          backup_id: round.deployed.backup_id,
-          expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
-        },
-      });
-      announce("已完成回滚");
-    });
-  }
-  if (act === "swap-split") {
-    const exp = state?.active_experiment;
-    if (!exp?.split) return;
-    const fromId = field("swap-from")?.value;
-    const toId = field("swap-to")?.value;
-    if (!fromId || !toId) return;
-    const diagnostic = exp.split.diagnostic.map((id) => (id === fromId ? toId : id));
-    const holdout = exp.split.holdout.map((id) => (id === toId ? fromId : id));
-    return void runAction(async () => {
-      await api(`/experiments/${encodeURIComponent(exp.exp_id)}/split`, {
-        method: "PATCH",
-        body: { diagnostic, holdout },
-      });
-      announce("已更新题库分组");
-    });
-  }
-});
-
-document.addEventListener("change", (ev) => {
-  const el = ev.target;
-  if (el.id === "source-select") {
-    void runAction(() => api("/selection", { body: { selected_source_id: el.value } }));
-  } else if (el.id === "exp-select") {
-    void runAction(() => api("/selection", { body: { selected_exp_id: el.value } }));
-  } else if (el.id === "sessions-skill-filter") {
-    sessionsSkillFilter = el.value;
-    renderWorkbench();
-  } else if (el.classList?.contains("extract-turn-select")) {
-    const idx = Number(el.dataset.caseIdx);
-    const turnIdx = Number(el.value);
-    const entry = extractedTurnsByIdx[idx];
-    const turn = entry?.turns?.[turnIdx];
-    const article = el.closest(".extract-case");
-    if (article && turn) {
-      const stmtEl = article.querySelector(".extract-statement");
-      const rubricEl = article.querySelector(".extract-rubric");
-      if (stmtEl) stmtEl.value = turn.userText;
-      if (rubricEl) {
-        rubricEl.value = starterRubricFromSession(entry.detail, turn.userText, turn.assistantText);
-      }
+if (isBrowser) {
+  document.addEventListener("click", (ev) => {
+    const viewTab = ev.target.closest("[data-view]");
+    if (viewTab) {
+      activeView = viewTab.dataset.view === "sessions" ? "sessions" : "experiments";
+      saveUiState();
+      renderWorkbench();
+      return;
     }
-  } else if (el.matches("[data-session-check]")) {
-    const key = el.getAttribute("data-session-check");
-    if (!key) return;
-    if (el.checked) selectedSessionKeys.add(key);
-    else selectedSessionKeys.delete(key);
-    updateExtractButtonState();
-  }
-});
+    const stageBtn = ev.target.closest("[data-stage-idx]");
+    if (stageBtn) {
+      const nextIdx = Number(stageBtn.dataset.stageIdx);
+      const exp = state?.active_experiment;
+      const round = activeRound(exp);
+      const avail = state?.session?.features?.experiment_stages ?? {};
+      const nextAction = deriveRoundNextAction(exp, round, avail);
+      userStageSelection = {
+        stateKey: `${exp?.exp_id ?? ""}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`,
+        idx: nextIdx,
+      };
+      selectedStageIdx = nextIdx;
+      renderWorkbench();
+      return;
+    }
+    const caseBtn = ev.target.closest("[data-case]");
+    if (caseBtn) {
+      void openCaseDrawer(caseBtn.dataset.case);
+      return;
+    }
+    const btn = ev.target.closest("button[data-action]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.action;
 
-loadUiState();
-void refresh();
-pollTimer = setInterval(refresh, 1500);
-window.addEventListener("beforeunload", () => {
-  if (pollTimer) clearInterval(pollTimer);
-  if (activeEventSource) activeEventSource.close();
-});
+    if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
+    if (act === "open-agent-onboard") return openAgentOnboardDialog();
+    if (act === "copy-agent-onboard-prompt") {
+      return void copyText(buildAgentOnboardingPrompt());
+    }
+    if (act === "copy-onboard-modal-prompt") {
+      const preview = field("onboard-prompt-preview");
+      return void copyText(preview?.value || buildAgentOnboardingPrompt());
+    }
+    if (act === "sync-sessions") {
+      return void runAction(() => syncLocalSessions(false));
+    }
+    if (act === "open-l3") return openL3Dialog();
+    if (act === "use-local-l3") {
+      return void runAction(async () => {
+        await api("/connection/use-local", { method: "POST", body: {} });
+        announce("已连接本机 RSI Server");
+      });
+    }
+    if (act === "remove-l3") {
+      return void runAction(async () => {
+        await api("/connection/remove", { method: "POST", body: {} });
+        announce("已断开连接");
+      });
+    }
+    if (act === "new-source") return openSourceDialog(null);
+    if (act === "edit-source") {
+      const src =
+        state?.sources?.find((s) => s.source_id === state.selection?.selected_source_id) ??
+        state?.sources?.[0];
+      return openSourceDialog(src || null);
+    }
+    if (act === "delete-source") {
+      const id = state?.selection?.selected_source_id;
+      if (!id || !confirm(`确定删除 Source ${id}？`)) return;
+      return void runAction(() => api(`/sources/${encodeURIComponent(id)}`, { method: "DELETE" }));
+    }
+    if (act === "check-health") {
+      const id = state?.selection?.selected_source_id;
+      if (!id) return;
+      return void runAction(async () => {
+        const h = await api(`/sources/${encodeURIComponent(id)}/health`);
+        announce(h.ok ? "环境检查通过" : `环境异常: ${h.error?.message || "unknown"}`);
+      });
+    }
+    if (act === "open-benchmark") return openBenchmarkDialog();
+    if (act === "import-starter-bench") {
+      return void runAction(async () => {
+        const res = await api("/benchmarks/import", { body: STARTER_BENCHMARK_PAYLOAD });
+        const importedId = res?.benchmark?.benchmark_id || "bench-starter-v1";
+        await api("/selection", { body: { selected_benchmark_id: importedId } });
+        announce(`已导入示例题库 ${importedId}`);
+      });
+    }
+    if (act === "pick-folder") return folderInput.click();
+    if (act === "pick-json") return jsonInput.click();
+    if (act === "open-exp") return openExpDialog();
+    if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
+    if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
+    if (act === "refresh-state") return void refresh(true);
+    if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
+    if (act === "pick-target") return openExpDialog(btn.dataset.target);
+    if (act === "pick-target-from-drawer") {
+      targetDrawer?.close();
+      return openExpDialog(btn.dataset.target);
+    }
+    if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target);
+    if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
+    if (act === "open-extract-bench") return void openExtractBenchDialog();
+    if (act === "toggle-session-detail") {
+      return void toggleSessionDetail(btn.dataset.sourceId, btn.dataset.sessionId);
+    }
+    if (act === "run-stage" || act === "run-auto" || act === "run-recommended-stage") {
+      const exp = state?.active_experiment;
+      if (!exp) return;
+      const round = activeRound(exp);
+      const avail = state?.session?.features?.experiment_stages ?? {};
+      let stageKey = "auto";
+      if (act === "run-stage") {
+        stageKey = STAGES[selectedStageIdx]?.key ?? "diagnose_eval";
+      } else if (act === "run-recommended-stage") {
+        const nextAction = deriveRoundNextAction(exp, round, avail);
+        selectedStageIdx = nextAction.recommendedStageIdx;
+        userStageSelection = {
+          stateKey: `${exp.exp_id}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`,
+          idx: nextAction.recommendedStageIdx,
+        };
+        stageKey = STAGES[nextAction.recommendedStageIdx]?.key ?? "diagnose_eval";
+      }
+      return void runAction(async () => {
+        const r = await api(
+          `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stageKey)}/run`,
+          { method: "POST", body: {} },
+        );
+        announce(`已启动 ${stageKey} (${r.run_id})`);
+      });
+    }
+    if (act === "next-round") {
+      const exp = state?.active_experiment;
+      if (!exp) return;
+      return void runAction(() =>
+        api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/next`, {
+          method: "POST",
+          body: {},
+        }),
+      );
+    }
+    if (act === "deploy-round") {
+      const exp = state?.active_experiment;
+      const round = activeRound(exp);
+      if (!exp || !round?.candidate_hash) return;
+      return void runAction(async () => {
+        await api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/deploy`, {
+          method: "POST",
+          body: {
+            candidate_hash: round.candidate_hash,
+            rollout_stage: "full",
+            request_id: `wb-${Date.now()}`,
+          },
+        });
+        announce("候选版本已写回目标环境");
+      });
+    }
+    if (act === "open-override") {
+      const exp = state?.active_experiment;
+      const round = activeRound(exp);
+      field("override-summary").textContent =
+        (round?.gate_reasons || []).join("；") || "当前门禁未通过，强制覆盖将写入审计日志。";
+      field("override-reason").value = "";
+      field("override-error").hidden = true;
+      overrideDialog.showModal();
+      return;
+    }
+    if (act === "export-proof-bundle") {
+      const exp = state?.active_experiment;
+      const round = activeRound(exp);
+      if (!exp || !round) return;
+      return void runAction(async () => {
+        const bundle = await api(
+          `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/proof-bundle`,
+          { method: "POST", body: {} },
+        );
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${exp.exp_id}-round-${round.round}-proof-bundle.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        announce("已导出 Proof Bundle");
+      });
+    }
+    if (act === "rollback-skill") {
+      const exp = state?.active_experiment;
+      const round = activeRound(exp);
+      const restoreRef = round?.write_receipt?.restore_ref || round?.deployed?.backup_id;
+      if (!exp || !restoreRef || !round?.candidate_hash) return;
+      if (!confirm("确定将当前 Target 或 Skill 回滚到写回前版本？")) return;
+      return void runAction(async () => {
+        if (
+          round?.write_receipt?.applied_version ||
+          (exp.target_kind && exp.target_kind !== "skill") ||
+          (exp.operation && exp.operation !== "bind_artifact")
+        ) {
+          const applied = round.write_receipt?.applied_version || {
+            binding_id: exp.binding_id || exp.skill_name,
+            digest: round.candidate_hash,
+            generation: (round.base_binding?.generation ?? 0) + 1,
+          };
+          await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
+            method: "POST",
+            body: {
+              binding_id: applied.binding_id,
+              restore_ref: restoreRef,
+              expected_current: applied,
+              reason: "workbench_rollback",
+            },
+          });
+        } else {
+          await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
+            method: "POST",
+            body: {
+              backup_id: restoreRef,
+              expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
+            },
+          });
+        }
+        announce("已完成回滚");
+      });
+    }
+    if (act === "swap-split") {
+      const exp = state?.active_experiment;
+      if (!exp?.split) return;
+      const fromId = field("swap-from")?.value;
+      const toId = field("swap-to")?.value;
+      if (!fromId || !toId) return;
+      const diagnostic = exp.split.diagnostic.map((id) => (id === fromId ? toId : id));
+      const holdout = exp.split.holdout.map((id) => (id === toId ? fromId : id));
+      return void runAction(async () => {
+        await api(`/experiments/${encodeURIComponent(exp.exp_id)}/split`, {
+          method: "PATCH",
+          body: { diagnostic, holdout },
+        });
+        announce("已更新题库分组");
+      });
+    }
+  });
+
+  document.addEventListener("change", (ev) => {
+    const el = ev.target;
+    if (el.id === "source-select") {
+      void runAction(() => api("/selection", { body: { selected_source_id: el.value } }));
+    } else if (el.id === "exp-select") {
+      void runAction(() => api("/selection", { body: { selected_exp_id: el.value } }));
+    } else if (el.id === "sessions-skill-filter") {
+      sessionsSkillFilter = el.value;
+      renderWorkbench();
+    } else if (el.id === "sessions-select-all") {
+      const filtered = filteredSessions();
+      for (const sess of filtered) {
+        const key = sessionRowKey(sess);
+        if (el.checked) selectedSessionKeys.add(key);
+        else selectedSessionKeys.delete(key);
+      }
+      for (const box of document.querySelectorAll("[data-session-check]")) {
+        box.checked = el.checked;
+      }
+      updateExtractButtonState();
+    } else if (el.classList?.contains("extract-turn-select")) {
+      const idx = Number(el.dataset.caseIdx);
+      const turnIdx = Number(el.value);
+      const entry = extractedTurnsByIdx[idx];
+      const turn = entry?.turns?.[turnIdx];
+      const article = el.closest(".extract-case");
+      if (article && turn) {
+        const stmtEl = article.querySelector(".extract-statement");
+        const rubricEl = article.querySelector(".extract-rubric");
+        if (stmtEl) stmtEl.value = turn.userText;
+        if (rubricEl) {
+          rubricEl.value = starterRubricFromSession(entry.detail, turn.userText, turn.assistantText);
+        }
+      }
+    } else if (el.matches("[data-session-check]")) {
+      const key = el.getAttribute("data-session-check");
+      if (!key) return;
+      if (el.checked) selectedSessionKeys.add(key);
+      else selectedSessionKeys.delete(key);
+      updateExtractButtonState();
+    }
+  });
+
+  loadUiState();
+  void refresh();
+  pollTimer = setInterval(refresh, 1500);
+  window.addEventListener("beforeunload", () => {
+    if (pollTimer) clearInterval(pollTimer);
+    if (activeEventSource) activeEventSource.close();
+  });
+}
+
+globalThis.__RSI_WB_MODEL__ = {
+  STAGES,
+  deriveReadiness,
+  deriveRoundNextAction,
+  resolveSelectedStageIdx,
+};

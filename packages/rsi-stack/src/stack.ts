@@ -135,6 +135,49 @@ const CONTROL_SCOPES = [
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
+/**
+ * Resolves a standalone Node.js binary when running inside an Electron GUI host
+ * (such as `PenguinHarness.exe`) where `process.execPath` is the Electron binary
+ * and `rsi-server` / `rsi-adapter` require Node 24's built-in `node:sqlite`.
+ */
+export function resolveNodeExecutable(
+  execPath: string = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const base = path.basename(execPath);
+  if (/^node(?:\.exe)?$/i.test(base) && !process.versions.electron) {
+    return execPath;
+  }
+  try {
+    const locator = platform === "win32" ? "where.exe" : "which";
+    const out = execFileSync(locator, ["node"], {
+      encoding: "utf8",
+      timeout: 3_000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const first = out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line !== "" && fs.existsSync(line));
+    if (first) return first;
+  } catch {
+    // Fall through to common Node install locations.
+  }
+  const candidates =
+    platform === "win32"
+      ? [
+          "C:\\nvm4w\\nodejs\\node.exe",
+          "C:\\Program Files\\nodejs\\node.exe",
+          path.join(process.env.LOCALAPPDATA ?? "", "Programs", "nodejs", "node.exe"),
+        ]
+      : ["/usr/local/bin/node", "/opt/homebrew/bin/node", "/usr/bin/node"];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return execPath;
+}
+
 export function resolveRsiBinary(
   kind: "server" | "adapter",
   override?: string,
@@ -151,11 +194,12 @@ export function resolveRsiBinary(
   if (envOverride) {
     return scriptOrExecutable(envOverride);
   }
+  const nodeBin = resolveNodeExecutable();
   const pkgExport = kind === "server" ? "@prismshadow/rsi-server/bin" : "@prismshadow/rsi-adapter/bin";
   try {
     const resolved = fileURLToPath(import.meta.resolve(pkgExport));
     if (fs.existsSync(resolved)) {
-      return { command: process.execPath, prefixArgs: [resolved] };
+      return { command: nodeBin, prefixArgs: [resolved] };
     }
   } catch {
     // Package export unavailable outside a linked install.
@@ -167,7 +211,7 @@ export function resolveRsiBinary(
   ];
   for (const sibling of siblingCandidates) {
     if (fs.existsSync(sibling)) {
-      return { command: process.execPath, prefixArgs: [sibling] };
+      return { command: nodeBin, prefixArgs: [sibling] };
     }
   }
   const name = kind === "server" ? "penguin-rsi-server" : "penguin-rsi-adapter";
@@ -176,7 +220,7 @@ export function resolveRsiBinary(
 
 function scriptOrExecutable(target: string): { command: string; prefixArgs: string[] } {
   if (target.endsWith(".js") || target.endsWith(".mjs") || target.endsWith(".cjs")) {
-    return { command: process.execPath, prefixArgs: [target] };
+    return { command: resolveNodeExecutable(), prefixArgs: [target] };
   }
   return { command: target, prefixArgs: [] };
 }
@@ -423,6 +467,7 @@ async function ensureL2Running(
     l3Url: string;
     codexHome?: string;
     trustedKeysPath?: string;
+    trustedPublisherKeysPath?: string;
     ingestToken: string;
     controlToken: string;
   },
@@ -492,6 +537,9 @@ async function ensureL2Running(
       ...fx.env,
       RSI_INGEST_TOKEN: opts.ingestToken,
       RSI_CONTROL_TOKEN: opts.controlToken,
+      ...(opts.trustedPublisherKeysPath !== undefined
+        ? { RSI_ADAPTER_TRUSTED_PUBLISHER_KEYS_FILE: opts.trustedPublisherKeysPath }
+        : {}),
     },
     logFile,
     shell: binary.prefixArgs.length === 0 && fx.platform === "win32",
@@ -789,12 +837,13 @@ async function fetchProofKeys(
   fx: RsiStackEffects,
   l3Url: string,
   consoleToken: string,
-): Promise<unknown[]> {
+): Promise<{ proofKeys: unknown[]; publisherKeys: unknown[] }> {
   const res = await consoleFetch(fx, `${l3Url}/console/v1/session`, consoleToken);
-  if (!res.ok) return [];
-  const body = (await res.json()) as { proof_keys?: unknown };
-  if (!Array.isArray(body.proof_keys)) return [];
-  return body.proof_keys;
+  if (!res.ok) return { proofKeys: [], publisherKeys: [] };
+  const body = (await res.json()) as { proof_keys?: unknown; publisher_keys?: unknown };
+  const proofKeys = Array.isArray(body.proof_keys) ? body.proof_keys : [];
+  const publisherKeys = Array.isArray(body.publisher_keys) ? body.publisher_keys : [];
+  return { proofKeys, publisherKeys };
 }
 
 async function ensureHandoff(
@@ -809,7 +858,7 @@ async function ensureHandoff(
     adminToken: string;
     l2StateDir: string;
   },
-): Promise<{ trustedKeysPath?: string }> {
+): Promise<{ trustedKeysPath?: string; trustedPublisherKeysPath?: string }> {
   let consoleToken = "";
   const existingText = await fx.readTextFile(opts.handoffFile);
   if (existingText !== null) {
@@ -839,12 +888,21 @@ async function ensureHandoff(
     );
   }
 
-  const proofKeys = await fetchProofKeys(fx, opts.l3Url, consoleToken);
+  const { proofKeys, publisherKeys } = await fetchProofKeys(fx, opts.l3Url, consoleToken);
   let trustedKeysPath: string | undefined;
+  let trustedPublisherKeysPath: string | undefined;
   if (proofKeys.length > 0) {
     trustedKeysPath = path.join(opts.l2StateDir, "trusted-proof-keys.json");
     await fx.mkdir(opts.l2StateDir);
     await fx.writeFileAtomic(trustedKeysPath, `${JSON.stringify({ keys: proofKeys })}\n`);
+  }
+  if (publisherKeys.length > 0) {
+    trustedPublisherKeysPath = path.join(opts.l2StateDir, "trusted-publisher-keys.json");
+    await fx.mkdir(opts.l2StateDir);
+    await fx.writeFileAtomic(
+      trustedPublisherKeysPath,
+      `${JSON.stringify({ keys: publisherKeys })}\n`,
+    );
   }
 
   const handoff: LocalRsiHandoff = {
@@ -860,7 +918,7 @@ async function ensureHandoff(
   await fx.mkdir(path.dirname(opts.handoffFile));
   await fx.writeFileAtomic(opts.handoffFile, `${JSON.stringify(handoff)}\n`);
 
-  return { trustedKeysPath };
+  return { trustedKeysPath, trustedPublisherKeysPath };
 }
 
 async function fetchActiveSkills(
@@ -1020,6 +1078,7 @@ export async function rsiUp(
   }
 
   let trustedKeysPath: string | undefined;
+  let trustedPublisherKeysPath: string | undefined;
   try {
     const handoffOut = await ensureHandoff(effects, {
       handoffFile: resolved.handoffFile,
@@ -1032,6 +1091,7 @@ export async function rsiUp(
       l2StateDir: resolved.l2StateDir,
     });
     trustedKeysPath = handoffOut.trustedKeysPath;
+    trustedPublisherKeysPath = handoffOut.trustedPublisherKeysPath;
   } catch (err) {
     return {
       ...base,
@@ -1054,6 +1114,7 @@ export async function rsiUp(
       l3Url,
       codexHome: resolved.codexHome,
       trustedKeysPath,
+      trustedPublisherKeysPath,
       ingestToken,
       controlToken,
     },
@@ -1348,7 +1409,10 @@ export const realEffects: RsiStackEffects = {
         detached: true,
         windowsHide: true,
         stdio: ["ignore", fd, fd],
-        env,
+        env: {
+          ...env,
+          ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+        },
         ...(shell ? { shell: true } : {}),
       });
       child.once("error", (err) => finish({ ok: false, error: err.message }));

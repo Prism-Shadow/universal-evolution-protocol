@@ -12,6 +12,7 @@ import { createAdapterApp } from "./http/app.js";
 import { controlCredential } from "./http/gate.js";
 import { startCaptureDeliveryLoop } from "./queue/daemon.js";
 import { createSkillEngine } from "./skills/engine.js";
+import { createTargetEngine, type TargetEngine } from "./targets/engine.js";
 
 export interface StartedAdapter {
   url: string;
@@ -22,17 +23,19 @@ export interface StartedAdapter {
 }
 
 export async function startRsiAdapter(
-  options: AdapterOptions & Pick<CodexStackOptions, "isolation"> = {},
+  options: AdapterOptions & Pick<CodexStackOptions, "isolation" | "evalBackend"> = {},
 ): Promise<StartedAdapter> {
   const config = resolveConfig(options);
   const db = openAdapterDatabase(config.stateDir);
   let driver: HarnessDriver;
+  let targetsRef: TargetEngine | undefined;
   if (config.driver === "codex") {
-    const stack = createCodexStack(
-      config,
-      db,
-      options.isolation !== undefined ? { isolation: options.isolation } : {},
-    );
+    const stack = createCodexStack(config, db, {
+      ...(options.isolation !== undefined ? { isolation: options.isolation } : {}),
+      ...(options.evalBackend !== undefined ? { evalBackend: options.evalBackend } : {}),
+      resolveSubjectContext: async (subject) =>
+        targetsRef?.resolveEvalSubjectContext(subject, config.agentId),
+    });
     // A job this process never finished cannot resume; report it instead of leaving it running.
     stack.evalRunner.recover();
     driver = stack.driver;
@@ -60,9 +63,30 @@ export async function startRsiAdapter(
     trustedProofKeys: config.trustedProofKeys,
     requireProofSignature: config.requireProofSignature,
   });
+  const targets = createTargetEngine({
+    db,
+    driver,
+    sourceId: config.sourceId,
+    stateDir: config.stateDir,
+    ...(config.agentId !== undefined ? { defaultAgentId: config.agentId } : {}),
+    ...(config.trustedProofKeys !== undefined
+      ? { trustedVerifierKeys: config.trustedProofKeys }
+      : {}),
+    ...(config.trustedPublisherKeys !== undefined
+      ? { trustedPublisherKeys: config.trustedPublisherKeys }
+      : {}),
+    ...(config.requireProofSignature !== undefined
+      ? { requireProofSignature: config.requireProofSignature }
+      : {}),
+    ...(config.requirePublishGrant !== undefined
+      ? { requirePublishGrant: config.requirePublishGrant }
+      : {}),
+  });
+  targetsRef = targets;
   const app = createAdapterApp({
     driver,
     engine,
+    targets,
     db,
     sourceId: config.sourceId,
     agentId: config.agentId,
@@ -73,6 +97,7 @@ export async function startRsiAdapter(
   });
   try {
     await engine.reconcile();
+    await targets.reconcile();
     // Restarting with updated credentials or L3 source capabilities should resume delivery
     // instead of staying wedged on a prior auth/permission refusal.
     const priorSourceState = db.queue.getSourceState(config.sourceId);

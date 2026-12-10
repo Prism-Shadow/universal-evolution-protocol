@@ -147,6 +147,7 @@ function headerOf(v: unknown, where: string): SnapshotHeader {
     throw invalid(`${where}.summary must be an object.`);
   optionalStringArray(v, "active_skills", where, 128);
   optionalObjectArray(v, "skill_evidence", where);
+  optionalObjectArray(v, "target_evidence", where);
   optionalObjectArray(v, "gaps", where);
   if (v.integrity !== undefined) {
     if (
