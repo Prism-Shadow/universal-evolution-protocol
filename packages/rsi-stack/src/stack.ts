@@ -422,6 +422,7 @@ async function ensureL2Running(
     l3Url: string;
     codexHome?: string;
     trustedKeysPath?: string;
+    trustedPublisherKeysPath?: string;
     ingestToken: string;
     controlToken: string;
   },
@@ -491,6 +492,9 @@ async function ensureL2Running(
       ...fx.env,
       RSI_INGEST_TOKEN: opts.ingestToken,
       RSI_CONTROL_TOKEN: opts.controlToken,
+      ...(opts.trustedPublisherKeysPath !== undefined
+        ? { RSI_ADAPTER_TRUSTED_PUBLISHER_KEYS_FILE: opts.trustedPublisherKeysPath }
+        : {}),
     },
     logFile,
     shell: binary.prefixArgs.length === 0 && fx.platform === "win32",
@@ -788,13 +792,13 @@ async function fetchProofKeys(
   fx: RsiStackEffects,
   l3Url: string,
   consoleToken: string,
-): Promise<unknown[]> {
+): Promise<{ proofKeys: unknown[]; publisherKeys: unknown[] }> {
   const res = await consoleFetch(fx, `${l3Url}/console/v1/session`, consoleToken);
-  if (!res.ok) return [];
+  if (!res.ok) return { proofKeys: [], publisherKeys: [] };
   const body = (await res.json()) as { proof_keys?: unknown; publisher_keys?: unknown };
   const proofKeys = Array.isArray(body.proof_keys) ? body.proof_keys : [];
   const publisherKeys = Array.isArray(body.publisher_keys) ? body.publisher_keys : [];
-  return [...proofKeys, ...publisherKeys];
+  return { proofKeys, publisherKeys };
 }
 
 async function ensureHandoff(
@@ -809,7 +813,7 @@ async function ensureHandoff(
     adminToken: string;
     l2StateDir: string;
   },
-): Promise<{ trustedKeysPath?: string }> {
+): Promise<{ trustedKeysPath?: string; trustedPublisherKeysPath?: string }> {
   let consoleToken = "";
   const existingText = await fx.readTextFile(opts.handoffFile);
   if (existingText !== null) {
@@ -839,12 +843,21 @@ async function ensureHandoff(
     );
   }
 
-  const proofKeys = await fetchProofKeys(fx, opts.l3Url, consoleToken);
+  const { proofKeys, publisherKeys } = await fetchProofKeys(fx, opts.l3Url, consoleToken);
   let trustedKeysPath: string | undefined;
+  let trustedPublisherKeysPath: string | undefined;
   if (proofKeys.length > 0) {
     trustedKeysPath = path.join(opts.l2StateDir, "trusted-proof-keys.json");
     await fx.mkdir(opts.l2StateDir);
     await fx.writeFileAtomic(trustedKeysPath, `${JSON.stringify({ keys: proofKeys })}\n`);
+  }
+  if (publisherKeys.length > 0) {
+    trustedPublisherKeysPath = path.join(opts.l2StateDir, "trusted-publisher-keys.json");
+    await fx.mkdir(opts.l2StateDir);
+    await fx.writeFileAtomic(
+      trustedPublisherKeysPath,
+      `${JSON.stringify({ keys: publisherKeys })}\n`,
+    );
   }
 
   const handoff: LocalRsiHandoff = {
@@ -860,7 +873,7 @@ async function ensureHandoff(
   await fx.mkdir(path.dirname(opts.handoffFile));
   await fx.writeFileAtomic(opts.handoffFile, `${JSON.stringify(handoff)}\n`);
 
-  return { trustedKeysPath };
+  return { trustedKeysPath, trustedPublisherKeysPath };
 }
 
 async function fetchActiveSkills(
@@ -1020,6 +1033,7 @@ export async function rsiUp(
   }
 
   let trustedKeysPath: string | undefined;
+  let trustedPublisherKeysPath: string | undefined;
   try {
     const handoffOut = await ensureHandoff(effects, {
       handoffFile: resolved.handoffFile,
@@ -1032,6 +1046,7 @@ export async function rsiUp(
       l2StateDir: resolved.l2StateDir,
     });
     trustedKeysPath = handoffOut.trustedKeysPath;
+    trustedPublisherKeysPath = handoffOut.trustedPublisherKeysPath;
   } catch (err) {
     return {
       ...base,
@@ -1054,6 +1069,7 @@ export async function rsiUp(
       l3Url,
       codexHome: resolved.codexHome,
       trustedKeysPath,
+      trustedPublisherKeysPath,
       ingestToken,
       controlToken,
     },

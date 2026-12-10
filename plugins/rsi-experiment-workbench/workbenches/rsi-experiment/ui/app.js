@@ -275,12 +275,20 @@ function syncExpSkillFields(presetTarget) {
       }
     }
   } else if (currentKind === "prompt" && optionsList.length === 0) {
-    for (const fallback of ["prompt:system#body", "prompt:system#system-instructions"]) {
+    for (const fallback of [
+      "prompt:system#guardrails",
+      "prompt:system#output_style",
+      "prompt:system#body",
+    ]) {
       seenValues.add(fallback);
       optionsList.push({ value: fallback, label: `${fallback} (默认章节)` });
     }
   } else if (currentKind === "loop" && optionsList.length === 0) {
-    for (const fallback of ["loop:max_steps", "loop:retry_budget", "loop:tool_timeout_ms"]) {
+    for (const fallback of [
+      "loop:retry.max_attempts",
+      "loop:retry.base_delay_ms",
+      "loop:turn.max_tool_calls",
+    ]) {
       seenValues.add(fallback);
       optionsList.push({ value: fallback, label: `${fallback} (默认参数)` });
     }

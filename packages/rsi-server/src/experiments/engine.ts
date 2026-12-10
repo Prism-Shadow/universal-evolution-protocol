@@ -357,8 +357,16 @@ function isUnifiedTargetExperiment(exp: RsiExperimentRow): boolean {
 function defaultBaseAsset(exp: RsiExperimentRow): TargetAsset {
   const t = experimentTargetOf(exp);
   if (t.targetKind === "prompt") {
-    const defaultBody =
-      "# System Instructions\n\nFollow the benchmark task instructions carefully.\n";
+    const defaultBody = [
+      "# Agent System Instructions",
+      "",
+      "## Guardrails",
+      "Verify workspace state and run relevant checks before declaring completion.",
+      "",
+      "## Output Style",
+      "Report conclusions first, followed by concise verification evidence.",
+      "",
+    ].join("\n");
     return {
       kind: "prompt",
       format: "prompt-template/1",
@@ -368,7 +376,11 @@ function defaultBaseAsset(exp: RsiExperimentRow): TargetAsset {
     };
   }
   if (t.targetKind === "loop") {
-    const defaultLoop = { max_steps: 12, retry_budget: 2, tool_timeout_ms: 30_000 };
+    const defaultLoop = {
+      "retry.max_attempts": 3,
+      "retry.base_delay_ms": 500,
+      "turn.max_tool_calls": 24,
+    };
     return {
       kind: "loop",
       format: "loop-config/1",

@@ -258,6 +258,7 @@ export interface RunEvaluationInput {
 }
 
 interface EvalPaths {
+  fsId: string;
   root: string;
   work: string;
   home: string;
@@ -266,8 +267,10 @@ interface EvalPaths {
 }
 
 function evalPaths(stateDir: string, runId: string): EvalPaths {
-  const root = path.join(stateDir, "eval", runId);
+  const fsId = runId.replace(/:/g, "_");
+  const root = path.join(stateDir, "eval", fsId);
   return {
+    fsId,
     root,
     work: path.join(root, "work"),
     home: path.join(root, "home"),
@@ -636,7 +639,12 @@ function mountSubjectAsset(
     return;
   }
   if (asset.format === "prompt-template/1") {
-    const text = typeof asset.body === "string" ? asset.body : "";
+    const text =
+      typeof asset.body === "string"
+        ? asset.body
+        : isRecord(asset.body) && typeof asset.body.content === "string"
+          ? asset.body.content
+          : "";
     const bytes = Buffer.from(text, "utf8");
     writeUnderRoot(path.join(homeDir, "prompts"), `${actualBinding.binding_id}.md`, bytes);
     if (actualBinding.binding_id === "system" || actualBinding.binding_id === "AGENTS") {
@@ -863,9 +871,9 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       request.workspace_files ?? [],
       artifacts,
     );
-    writeFileSync(path.join(paths.archive, `${runId}.jsonl`), stdout, { mode: 0o600 });
+    writeFileSync(path.join(paths.archive, `${paths.fsId}.jsonl`), stdout, { mode: 0o600 });
     if (stderr !== "")
-      writeFileSync(path.join(paths.archive, `${runId}.stderr`), stderr, { mode: 0o600 });
+      writeFileSync(path.join(paths.archive, `${paths.fsId}.stderr`), stderr, { mode: 0o600 });
 
     if (threadId === null) {
       throw new RsiError(
@@ -912,7 +920,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
         : {}),
     };
     writeFileSync(
-      path.join(paths.archive, `${runId}.result.json`),
+      path.join(paths.archive, `${paths.fsId}.result.json`),
       JSON.stringify(result, null, 2),
       {
         mode: 0o600,

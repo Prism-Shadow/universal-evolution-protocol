@@ -130,7 +130,11 @@ export interface TargetEngine {
     agentId?: string,
     scope?: string,
   ): Promise<EvalSubjectContext | undefined>;
-  reconcile(): Promise<{ completed: string[]; aborted: string[] }>;
+  reconcile(filter?: {
+    agentId?: string;
+    scope?: string;
+    bindingId?: string;
+  }): Promise<{ completed: string[]; aborted: string[] }>;
 }
 
 type Obj = Record<string, unknown>;
@@ -539,7 +543,15 @@ async function applyAssetToDisk(
         phase: "push",
       });
     }
-    const text = normalizeTextLf(String(asset.body));
+    const rawBody =
+      typeof asset.body === "string"
+        ? asset.body
+        : typeof asset.body === "object" &&
+            asset.body !== null &&
+            typeof (asset.body as { content?: unknown }).content === "string"
+          ? (asset.body as { content: string }).content
+          : String(asset.body ?? "");
+    const text = normalizeTextLf(rawBody);
     await mkdir(roots.promptsDir, { recursive: true });
     const targetFile = path.join(roots.promptsDir, `${bindingId}.md`);
     const tmpFile = path.join(
@@ -873,7 +885,6 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           phase,
         });
       }
-      await this.reconcile();
 
       const record = objectBody(body, phase);
       const requestId = requireNonEmptyString(record, "request_id", phase);
@@ -883,6 +894,10 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         phase,
       );
       const scope = resolveScope(record.scope, phase);
+      const dryRun = record.dry_run === true;
+      if (record.dry_run !== undefined && typeof record.dry_run !== "boolean") {
+        throw new RsiError("invalid_request", "dry_run must be a boolean.", { phase });
+      }
       const candidate = parseCandidateBinding(record.candidate, phase);
       if (record.verification === undefined) {
         throw new RsiError("invalid_request", "verification is required.", { phase });
@@ -908,6 +923,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         [`target:${scope}:${candidate.binding_id}`],
         phase,
         async () => {
+          await this.reconcile({ agentId, scope, bindingId: candidate.binding_id });
           const existingReceipt = db.targets.getReceipt(sourceId, agentId, scope, requestId);
           if (existingReceipt !== null && existingReceipt.status === "completed") {
             if (existingReceipt.payloadSha256 !== intentSha) {
@@ -971,9 +987,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               target_digest: candidate.candidate_digest,
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
-                : options.trustedVerifierKeys !== undefined
-                  ? { trusted_keys: options.trustedVerifierKeys }
-                  : {}),
+                : {}),
               ...(options.requireProofSignature !== undefined
                 ? { require_signature: options.requireProofSignature }
                 : {}),
@@ -1080,6 +1094,23 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
                 ? currentVersion.generation
                 : currentVersion.generation + 1,
           };
+          const initialEvidence = db.targets.collectEvalUsageEvidence(
+            sourceId,
+            candidate.binding_id,
+            synthesized.digest,
+          );
+
+          if (dryRun) {
+            return {
+              request_id: requestId,
+              binding_id: candidate.binding_id,
+              previous_version: currentVersion,
+              applied_version: appliedVersion,
+              restore_ref: "dry_run",
+              usage_evidence: initialEvidence,
+            };
+          }
+
           const restoreRef = `trst_${randomBytes(12).toString("hex")}`;
           const backupPath = path.join(stateDir, TARGET_BACKUPS_DIR, `${restoreRef}.json`);
           const existedBefore = currentVersion.digest !== "absent";
@@ -1098,12 +1129,6 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           const createdAt = now().toISOString();
           await mkdir(path.dirname(backupPath), { recursive: true });
           await writeFile(backupPath, JSON.stringify(backupManifest, null, 2), { mode: 0o600 });
-
-          const initialEvidence = db.targets.collectEvalUsageEvidence(
-            sourceId,
-            candidate.binding_id,
-            synthesized.digest,
-          );
 
           db.targets.beginWriteReceipt({
             sourceId,
@@ -1173,7 +1198,6 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       if (!skillsCap.rollback || !skillsCap.writable) {
         throw new RsiError("target_write_denied", "Target rollback is not permitted.", { phase });
       }
-      await this.reconcile();
 
       const record = objectBody(body, phase);
       const requestId = requireNonEmptyString(record, "request_id", phase);
@@ -1218,6 +1242,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         [`target:${scope}:${bindingId}`],
         phase,
         async () => {
+          await this.reconcile({ agentId, scope, bindingId });
           const existingReceipt = db.targets.getReceipt(sourceId, agentId, scope, requestId);
           if (existingReceipt !== null && existingReceipt.status === "completed") {
             if (existingReceipt.payloadSha256 !== intentSha) {
@@ -1283,9 +1308,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               target_digest: targetDigest,
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
-                : options.trustedVerifierKeys !== undefined
-                  ? { trusted_keys: options.trustedVerifierKeys }
-                  : {}),
+                : {}),
               ...(options.requireProofSignature !== undefined
                 ? { require_signature: options.requireProofSignature }
                 : {}),
@@ -1382,17 +1405,28 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             updatedAt: createdAt,
           });
 
-          await applyAssetToDisk(roots, bindingId, manifest.asset);
-          db.targets.commitWriteReceipt({
-            sourceId,
-            agentId,
-            scope,
-            requestId,
-            bindingKind: manifest.kind,
-            appliedVersion,
-            ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
-            updatedAt: now().toISOString(),
-          });
+          try {
+            await applyAssetToDisk(roots, bindingId, manifest.asset);
+            db.targets.commitWriteReceipt({
+              sourceId,
+              agentId,
+              scope,
+              requestId,
+              bindingKind: manifest.kind,
+              appliedVersion,
+              ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
+              updatedAt: now().toISOString(),
+            });
+          } catch (err) {
+            db.targets.abortWriteReceipt(
+              sourceId,
+              agentId,
+              scope,
+              requestId,
+              now().toISOString(),
+            );
+            throw err;
+          }
 
           return {
             request_id: requestId,
@@ -1459,11 +1493,16 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       };
     },
 
-    async reconcile() {
+    async reconcile(filter) {
       const completed: string[] = [];
       const aborted: string[] = [];
-      const pending = db.targets.listPendingReceipts({ sourceId });
+      const pending = db.targets.listPendingReceipts({
+        sourceId,
+        ...(filter?.agentId !== undefined ? { agentId: filter.agentId } : {}),
+      });
       for (const row of pending) {
+        if (filter?.scope !== undefined && row.scope !== filter.scope) continue;
+        if (filter?.bindingId !== undefined && row.bindingId !== filter.bindingId) continue;
         const allBindings = await discoverAll(row.agentId, row.scope, "push");
         const matched = allBindings.find((b) => b.bindingId === row.bindingId);
         const diskDigest = matched?.asset.digest ?? "absent";

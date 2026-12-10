@@ -355,6 +355,7 @@ export function createReferenceExperimentDrivers(
               stateDir: mirror.stateDir,
               backend,
               codexHomeSource,
+              ...(baseAsset !== undefined ? { subjectContext: { baseAsset } } : {}),
               request: {
                 run_id: runId,
                 case_id: caseId,
@@ -362,7 +363,6 @@ export function createReferenceExperimentDrivers(
                 workspace_files: workspaceFiles(detail),
                 candidate_skills: [],
                 ...(subject !== undefined ? { subject } : {}),
-                ...(baseAsset !== undefined ? { base_asset: baseAsset } : {}),
                 timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS,
               },
             }),

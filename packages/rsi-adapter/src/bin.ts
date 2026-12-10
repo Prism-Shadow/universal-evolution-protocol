@@ -318,6 +318,10 @@ function optionsFrom(flags: Flags): AdapterOptions {
     flags["trusted-proof-keys"] === undefined
       ? undefined
       : parseTrustedProofKeysJson(flags["trusted-proof-keys"], "--trusted-proof-keys");
+  const trustedPublisherKeys =
+    flags["trusted-publisher-keys"] === undefined
+      ? undefined
+      : parseTrustedProofKeysJson(flags["trusted-publisher-keys"], "--trusted-publisher-keys");
   const requireProofSignature =
     flags["require-proof-signature"] === undefined
       ? undefined
@@ -339,6 +343,10 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
     ...(flags["trusted-proof-keys-file"] !== undefined
       ? { trustedProofKeysFile: flags["trusted-proof-keys-file"] }
+      : {}),
+    ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
+    ...(flags["trusted-publisher-keys-file"] !== undefined
+      ? { trustedPublisherKeysFile: flags["trusted-publisher-keys-file"] }
       : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
   };

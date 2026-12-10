@@ -208,6 +208,19 @@ function shiftSectionsAfterReplace(
         end_byte: oldSlice.start_byte + replacementBytes.byteLength,
         section_sha256: nextSectionSha,
       };
+    } else if (
+      sameFile &&
+      entry.start_byte <= oldSlice.start_byte &&
+      entry.end_byte >= oldSlice.end_byte &&
+      (entry.start_byte < oldSlice.start_byte ||
+        entry.end_byte > oldSlice.end_byte ||
+        oldSlice.start_byte === oldSlice.end_byte)
+    ) {
+      // Enclosing section (e.g. `body`); adjust its end_byte; its sha256 will be refreshed by caller.
+      updated[key] = {
+        ...entry,
+        end_byte: Math.max(entry.start_byte, entry.end_byte + delta),
+      };
     } else if (sameFile && entry.start_byte >= oldSlice.end_byte) {
       updated[key] = {
         ...entry,
@@ -216,14 +229,11 @@ function shiftSectionsAfterReplace(
       };
     } else if (
       sameFile &&
-      entry.start_byte <= oldSlice.start_byte &&
-      entry.end_byte >= oldSlice.end_byte
+      entry.start_byte >= oldSlice.start_byte &&
+      entry.end_byte <= oldSlice.end_byte
     ) {
-      // Enclosing section (e.g. `body`); adjust its end_byte; its sha256 will be refreshed by caller if needed.
-      updated[key] = {
-        ...entry,
-        end_byte: entry.end_byte + delta,
-      };
+      // Child section inside the replaced range; re-extracted or omitted.
+      continue;
     } else {
       updated[key] = { ...entry };
     }

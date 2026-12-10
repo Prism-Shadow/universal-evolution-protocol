@@ -218,6 +218,11 @@ export function createEvalRunner(options: EvalRunnerOptions): EvalRunner {
                 { phase: "eval" },
               );
             }
+            throw new RsiError(
+              "source_unavailable",
+              "Previous evaluation ended without a recorded payload.",
+              { phase: "eval" },
+            );
           }
           // In-flight (`queued` or `running`):
           if (request.async) {
@@ -227,6 +232,11 @@ export function createEvalRunner(options: EvalRunnerOptions): EvalRunner {
           if (inFlight !== undefined) {
             return await inFlight;
           }
+          throw new RsiError(
+            "source_unavailable",
+            "Previous evaluation was interrupted before completion.",
+            { phase: "eval" },
+          );
         }
       }
 
