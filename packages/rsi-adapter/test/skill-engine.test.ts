@@ -1021,4 +1021,36 @@ describe("skill write-back", () => {
     expect(pulled.skills.map((skill) => skill.name)).toEqual([name]);
     expect(pulled.skills[0]?.content_sha256).toBe(hashOf(filesOf(name)));
   });
+
+  it("discovers and updates cross-agent skills in ~/.agents/skills when primary is ~/.codex/skills", async () => {
+    const codexSkillsDir = path.join(root, ".codex", "skills");
+    const agentsSkillsDir = path.join(root, ".agents", "skills");
+    await mkdir(codexSkillsDir, { recursive: true });
+    const name = "neat-freak";
+    const before = filesOf(name, "before");
+    const after = filesOf(name, "after");
+    const agentSkillDir = path.join(agentsSkillsDir, name);
+    await mkdir(agentSkillDir, { recursive: true });
+    await writeFile(path.join(agentSkillDir, "SKILL.md"), before["SKILL.md"]);
+
+    const pulled = await engine.pull(codexSkillsDir, {});
+    expect(pulled.skills.map((s) => s.name)).toEqual([name]);
+    expect(pulled.skills[0]?.content_sha256).toBe(hashOf(before));
+
+    const pushed = await engine.push(
+      codexSkillsDir,
+      AGENT,
+      request(name, after, hashOf(before), { request_id: "req-agents-skill" }),
+    );
+    expect(pushed.applied).toEqual([name]);
+    expect(await readFile(path.join(agentSkillDir, "SKILL.md"), "utf8")).toBe(after["SKILL.md"]);
+
+    const rolled = await engine.rollback(
+      { backup_id: pushed.backup_id, expected_current_hashes: { [name]: hashOf(after) } },
+      async () => codexSkillsDir,
+      AGENT,
+    );
+    expect(rolled.restored).toEqual([name]);
+    expect(await readFile(path.join(agentSkillDir, "SKILL.md"), "utf8")).toBe(before["SKILL.md"]);
+  });
 });

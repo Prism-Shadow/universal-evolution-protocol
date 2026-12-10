@@ -390,6 +390,57 @@ describe("rsiUp", () => {
     expect(l2Spawn.env.RSI_CONTROL_TOKEN).toBe("control-secret");
   });
 
+  it("passes --watch-parent-pid and rebinds running daemons whose lock lacks matching parentPid", async () => {
+    const l3Dir = path.join(root, "l3");
+    const l2Dir = path.join(root, "l2");
+    const killed: unknown[] = [];
+    const alive = new Set([301, 302]);
+    const inner = baseEffects(root, {
+      files: {
+        [path.join(l3Dir, "admin-token")]: "admin-secret\n",
+        [path.join(l3Dir, "server.lock")]: JSON.stringify({
+          pid: 301,
+          port: 18373,
+          host: "127.0.0.1",
+          startedAt: "",
+        }),
+        [path.join(l2Dir, "adapter.lock")]: "302\n",
+      },
+      isPidAlive: (pid) => alive.has(pid),
+      killPid: (pid, signal) => {
+        killed.push([pid, signal]);
+        alive.delete(Math.abs(pid));
+      },
+    });
+    const spawns: { args: string[] }[] = [];
+    const fx: RsiStackEffects = {
+      ...inner,
+      spawnDetached: async (req) => {
+        spawns.push(req);
+        return { ok: true };
+      },
+    };
+    const result = await rsiUp(
+      {
+        driver: "codex",
+        l3Port: 18373,
+        l2Port: 18374,
+        l3DataDir: l3Dir,
+        l2StateDir: l2Dir,
+        handoffFile: path.join(l3Dir, "workbench-handoff.json"),
+        installHooks: false,
+        watchParentPid: 7777,
+      },
+      fx,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.l3.status).toBe("started");
+    expect(result.l2.status).toBe("started");
+    expect(killed.length).toBe(2);
+    expect(spawns[0]?.args).toEqual(expect.arrayContaining(["--watch-parent-pid", "7777"]));
+    expect(spawns[1]?.args).toEqual(expect.arrayContaining(["--watch-parent-pid", "7777"]));
+  });
+
   it("uses RSI_ADMIN_TOKEN when admin-token file is absent", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");

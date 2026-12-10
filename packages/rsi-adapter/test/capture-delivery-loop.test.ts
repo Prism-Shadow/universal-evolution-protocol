@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { TracesPullResponse } from "@prismshadow/rsi-protocol";
+import { RsiError, type TracesPullResponse } from "@prismshadow/rsi-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FULL_VISIBILITY } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
@@ -136,6 +136,60 @@ describe("capture→delivery daemon loop", () => {
     );
     expect(db.queue.listPendingSpoolEvents(SOURCE, 10)).toHaveLength(1);
     expect(errors).toHaveLength(1);
+  });
+
+  it("consumes a spool event without error when pullTrace throws session_not_found", async () => {
+    const errors: unknown[] = [];
+    db.queue.insertSpoolEvent({
+      eventId: "evt-missing-rollout",
+      hookId: "hook-1",
+      sourceId: SOURCE,
+      sessionId: "sess-missing",
+      observedAt: "2026-12-03T00:00:00.000Z",
+      transcriptPath: null,
+      payloadJson: "{}",
+    });
+    await runCaptureDeliveryTick(
+      options(
+        fakeDriver(async () => {
+          throw new RsiError("session_not_found", "No rollout for session sess-missing.", {
+            phase: "pull_traces",
+          });
+        }),
+        { onError: (err) => errors.push(err) },
+      ),
+    );
+    expect(db.queue.listPendingSpoolEvents(SOURCE, 10)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it("discovers and pulls active Codex sessions from listTraces even without a spool event", async () => {
+    const pulled: string[] = [];
+    const customDriver: HarnessDriver = {
+      ...fakeDriver(async (sessionId) => {
+        pulled.push(sessionId);
+        return { snapshot: {} as TracesPullResponse["snapshot"] };
+      }),
+      listTraces: async () => ({
+        sessions: [
+          {
+            session_id: "sess-active-1",
+            source_id: SOURCE,
+            harness_type: "codex",
+            status: "unknown",
+            started_at: "2026-12-03T00:00:00.000Z",
+            source_updated_at: "2026-12-03T00:05:00.000Z",
+          },
+        ],
+        page: 1,
+        page_size: 15,
+        has_more: false,
+      }),
+    };
+    await runCaptureDeliveryTick(
+      options(customDriver, { now: () => new Date("2026-12-03T00:06:00.000Z") }),
+    );
+    expect(pulled).toEqual(["sess-active-1"]);
   });
 
   it("coalesces overlapping ticks into one capture", async () => {

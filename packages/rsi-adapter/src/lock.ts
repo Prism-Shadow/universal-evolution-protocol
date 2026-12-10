@@ -5,14 +5,32 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export function acquireAdapterLock(stateDir: string): () => void {
+export function parseAdapterLock(text: string): { pid: number; parentPid?: number } | null {
+  const lines = text.trim().split(/\r?\n/);
+  const pid = Number(lines[0]?.trim());
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const parentRaw = lines[1]?.trim();
+  const parentPid = parentRaw !== undefined && parentRaw !== "" ? Number(parentRaw) : undefined;
+  return {
+    pid,
+    ...(parentPid !== undefined && Number.isInteger(parentPid) && parentPid > 0
+      ? { parentPid }
+      : {}),
+  };
+}
+
+export function acquireAdapterLock(stateDir: string, parentPid?: number): () => void {
   mkdirSync(stateDir, { recursive: true });
   const lockPath = path.join(stateDir, "adapter.lock");
+  const lockContent =
+    parentPid !== undefined && Number.isInteger(parentPid) && parentPid > 0
+      ? `${process.pid}\n${parentPid}\n`
+      : `${process.pid}\n`;
   for (;;) {
     try {
       const fd = openSync(lockPath, "wx");
       try {
-        writeFileSync(fd, `${process.pid}\n`);
+        writeFileSync(fd, lockContent);
       } finally {
         closeSync(fd);
       }
@@ -26,7 +44,7 @@ export function acquireAdapterLock(stateDir: string): () => void {
         } catch {
           return;
         }
-        if (current.trim() === String(process.pid)) rmSync(lockPath, { force: true });
+        if (parseAdapterLock(current)?.pid === process.pid) rmSync(lockPath, { force: true });
       };
       process.on("exit", release);
       return release;
@@ -48,12 +66,13 @@ function lockIsStale(lockPath: string): boolean {
   } catch {
     return true;
   }
-  const pid = Number(text.trim());
-  if (!Number.isInteger(pid) || pid <= 0) return true;
-  return !pidAlive(pid);
+  const parsed = parseAdapterLock(text);
+  if (parsed === null) return true;
+  return !pidAlive(parsed.pid);
 }
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;

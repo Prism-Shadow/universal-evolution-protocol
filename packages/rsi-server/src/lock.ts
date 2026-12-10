@@ -8,6 +8,7 @@ export interface ServerLock {
   port: number;
   host: string;
   startedAt: string;
+  parentPid?: number;
 }
 
 const LOCK_NAME = "server.lock";
@@ -49,7 +50,17 @@ export function readServerLock(dataDir: string): ServerLock | null {
     ) {
       return null;
     }
-    return { pid: parsed.pid, port: parsed.port, host: parsed.host, startedAt: parsed.startedAt };
+    return {
+      pid: parsed.pid,
+      port: parsed.port,
+      host: parsed.host,
+      startedAt: parsed.startedAt,
+      ...(typeof parsed.parentPid === "number" &&
+      Number.isInteger(parsed.parentPid) &&
+      parsed.parentPid > 0
+        ? { parentPid: parsed.parentPid }
+        : {}),
+    };
   } catch {
     return null;
   }
@@ -98,7 +109,7 @@ export function acquireServerLock(
 
 export function updateServerLock(
   dataDir: string,
-  patch: Partial<Pick<ServerLock, "port" | "host">>,
+  patch: Partial<Pick<ServerLock, "port" | "host" | "parentPid">>,
 ): void {
   const existing = readServerLock(dataDir);
   if (existing === null || existing.pid !== process.pid) return;

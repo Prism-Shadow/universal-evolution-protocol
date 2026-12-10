@@ -166,6 +166,7 @@ export interface QueueStore {
     sessionId: string,
     byteOffset: number,
     fileIdentity: string | null,
+    updatedAt?: string,
   ): void;
   getSourceState(sourceId: string): QueueSourceStateRow | null;
   setSourcePaused(sourceId: string, reason: string | null, at: string): void;
@@ -357,12 +358,12 @@ export function createQueueStore(
       return rows.map(toSession);
     },
 
-    updateSessionCursor(sourceId, sessionId, byteOffset, fileIdentity) {
+    updateSessionCursor(sourceId, sessionId, byteOffset, fileIdentity, updatedAt) {
       db.prepare(
         `UPDATE queue_sessions
-            SET byte_offset = ?, file_identity = ?
+            SET byte_offset = ?, file_identity = ?, updated_at = COALESCE(?, updated_at)
           WHERE source_id = ? AND session_id = ?`,
-      ).run(byteOffset, fileIdentity, sourceId, sessionId);
+      ).run(byteOffset, fileIdentity, updatedAt ?? null, sourceId, sessionId);
     },
 
     getSourceState(sourceId) {

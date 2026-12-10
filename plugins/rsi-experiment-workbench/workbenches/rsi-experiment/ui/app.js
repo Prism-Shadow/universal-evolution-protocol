@@ -2294,7 +2294,11 @@ if (isBrowser) {
     if (act === "open-exp") return openExpDialog();
     if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
     if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
-    if (act === "refresh-state") return void refresh(true);
+    if (act === "refresh-state") {
+      return void runAction(async () => {
+        await syncLocalSessions(true).catch(() => null);
+      });
+    }
     if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
     if (act === "pick-target") return openExpDialog(btn.dataset.target);
     if (act === "pick-target-from-drawer") {

@@ -215,13 +215,16 @@ export class CaptureQueue {
     ) {
       if (
         existing !== null &&
-        (existing.byteOffset !== input.byteOffset || existing.fileIdentity !== input.fileIdentity)
+        (existing.byteOffset !== input.byteOffset ||
+          existing.fileIdentity !== input.fileIdentity ||
+          existing.updatedAt !== input.updatedAt)
       ) {
         this.queue.updateSessionCursor(
           input.sourceId,
           input.sessionId,
           input.byteOffset,
           input.fileIdentity,
+          input.updatedAt,
         );
       }
       return { status: "unchanged", revision: existingLatest.revision };

@@ -3,9 +3,11 @@ import { fileURLToPath } from "node:url";
 import { resolveConfig } from "./config.js";
 import {
   adminTokenPath,
+  isProcessAlive,
   isServerLockLive,
   loadOrCreateAdminToken,
   readServerLock,
+  updateServerLock,
 } from "./lock.js";
 import { startRsiServer } from "./server.js";
 
@@ -47,7 +49,7 @@ function dataDirOf(flags: Map<string, string>): string | undefined {
 function usage(): string {
   return [
     "usage: penguin-rsi-server <command> [options]",
-    "  serve  [--host <host>] [--port <port>] [--data-dir <dir>] [--experiment-drivers <module>]",
+    "  serve  [--host <host>] [--port <port>] [--data-dir <dir>] [--experiment-drivers <module>] [--watch-parent-pid <pid>]",
     "  status [--data-dir <dir>]",
     "  token  [--data-dir <dir>]",
   ].join("\n");
@@ -64,6 +66,16 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
   }
   const { command, flags } = parsed;
   if (command === "serve") {
+    const watchParentText = flag(flags, "watch-parent-pid");
+    let watchParentPid: number | undefined;
+    if (watchParentText !== undefined) {
+      const parsedPid = Number(watchParentText);
+      if (!Number.isInteger(parsedPid) || parsedPid <= 0) {
+        io.stderr(`invalid --watch-parent-pid ${watchParentText}`);
+        return 1;
+      }
+      watchParentPid = parsedPid;
+    }
     const portText = flag(flags, "port");
     const started = await startRsiServer({
       ...(flag(flags, "host") !== undefined ? { host: flag(flags, "host") } : {}),
@@ -73,17 +85,28 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
         ? { experimentDriversModule: flag(flags, "experiment-drivers") }
         : {}),
     });
+    if (watchParentPid !== undefined) {
+      updateServerLock(started.dataDir, { parentPid: watchParentPid });
+    }
     io.stdout(`listening ${started.url}`);
     io.stdout(`data ${started.dataDir}`);
     io.stdout(`admin-token ${adminTokenPath(started.dataDir)}`);
     await new Promise<void>((resolve) => {
+      let watchdog: ReturnType<typeof setInterval> | undefined;
       const stop = () => {
+        if (watchdog !== undefined) clearInterval(watchdog);
         process.off("SIGINT", stop);
         process.off("SIGTERM", stop);
         resolve();
       };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
+      if (watchParentPid !== undefined) {
+        watchdog = setInterval(() => {
+          if (!isProcessAlive(watchParentPid)) stop();
+        }, 1_000);
+        watchdog.unref();
+      }
     });
     await started.close();
     return 0;

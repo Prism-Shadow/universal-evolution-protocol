@@ -11,9 +11,11 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   rmdir,
+  stat as fsStat,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -121,6 +123,70 @@ const lstatOrNull = (target: string) =>
     throw error;
   });
 
+/**
+ * When `skillsDir` is `<home>/.codex/skills`, Codex CLI also loads cross-agent skills enabled in
+ * `<home>/.agents/skills` (where entries may be directories or junctions to a skill manager vault).
+ * Primary `.codex/skills` always takes precedence and preserves strict non-symlink checks.
+ */
+export function candidateSkillsRoots(skillsDir: string): string[] {
+  const primary = path.resolve(skillsDir);
+  const parent = path.dirname(primary);
+  if (path.basename(primary) === "skills" && path.basename(parent) === ".codex") {
+    const home = path.dirname(parent);
+    return [primary, path.join(home, ".agents", "skills")];
+  }
+  return [primary];
+}
+
+export async function resolveSkillRoot(skillsDir: string, name: string): Promise<string> {
+  const roots = candidateSkillsRoots(skillsDir);
+  const primary = roots[0]!;
+  const primaryStat = await lstatOrNull(path.join(primary, name));
+  if (primaryStat !== null) return primary;
+
+  for (let i = 1; i < roots.length; i++) {
+    const root = roots[i]!;
+    const candidate = path.join(root, name);
+    const stat = await lstatOrNull(candidate);
+    if (stat === null) continue;
+    if (stat.isDirectory() && !stat.isSymbolicLink()) return root;
+    if (stat.isSymbolicLink()) {
+      const resolved = await realpath(candidate).catch(() => null);
+      if (resolved !== null && path.basename(resolved) === name) {
+        const targetStat = await lstatOrNull(resolved);
+        if (targetStat !== null && targetStat.isDirectory() && !targetStat.isSymbolicLink()) {
+          return path.dirname(resolved);
+        }
+      }
+    }
+  }
+  return primary;
+}
+
+export async function listInstalledSkillNames(skillsDir: string): Promise<string[]> {
+  const seen = new Set<string>();
+  const roots = candidateSkillsRoots(skillsDir);
+  for (let i = 0; i < roots.length; i++) {
+    const root = roots[i]!;
+    const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+      if (notFile(error)) return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || !SKILL_NAME.test(entry.name)) continue;
+      if (entry.isDirectory()) {
+        seen.add(entry.name);
+      } else if (i > 0 && entry.isSymbolicLink()) {
+        const targetStat = await fsStat(path.join(root, entry.name)).catch(() => null);
+        if (targetStat !== null && targetStat.isDirectory()) {
+          seen.add(entry.name);
+        }
+      }
+    }
+  }
+  return [...seen].sort();
+}
+
 function textOf(bytes: Uint8Array): string | null {
   if (bytes.includes(0)) return null;
   try {
@@ -160,7 +226,8 @@ export async function readInstalledSkillBundle(
       phase,
       details: { name, reason, ...(relPath !== "" ? { rel_path: relPath } : {}) },
     });
-  const root = path.join(skillsRoot, name);
+  const effectiveRoot = await resolveSkillRoot(skillsRoot, name);
+  const root = path.join(effectiveRoot, name);
   const top = await lstatOrNull(root);
   if (top === null) return null;
   if (top.isSymbolicLink()) throw bad("skill_invalid_format", "symlink");
@@ -282,17 +349,10 @@ async function pullSkills(
     (typeof record.agent_id === "string" && record.agent_id !== ""
       ? record.agent_id
       : "default_agent");
-  const entries = await readdir(skillsDir, { withFileTypes: true }).catch((error: unknown) => {
-    if (notFile(error)) return [];
-    throw error;
-  });
-  const names = entries
-    .filter(
-      (entry) => entry.isDirectory() && !entry.name.startsWith(".") && SKILL_NAME.test(entry.name),
-    )
-    .map((entry) => entry.name)
-    .filter((name) => wanted === undefined || (wanted as string[]).includes(name))
-    .sort();
+  const discoveredNames = await listInstalledSkillNames(skillsDir);
+  const names = discoveredNames.filter(
+    (name) => wanted === undefined || (wanted as string[]).includes(name),
+  );
   const skills: SkillBundle[] = [];
   const pulledAt = ctx.now().toISOString();
   const seenNames = new Set<string>();
@@ -414,11 +474,12 @@ async function pushSkills(
     verification_sha256: (record.verification as VerificationProof).proof_sha256,
     rollout_stage: rolloutStage,
   });
-  const targetDir = path.join(skillsDir, name);
-
   await ensureNoPendingRollbacks(ctx, agentId, phase);
 
-  return withSkillLocks(ctx.stateDir, skillsDir, [name], phase, async () => {
+  const effectiveSkillsDir = await resolveSkillRoot(skillsDir, name);
+  const targetDir = path.join(effectiveSkillsDir, name);
+
+  return withSkillLocks(ctx.stateDir, effectiveSkillsDir, [name], phase, async () => {
     const epoch = ctx.store.epoch(ctx.sourceId, agentId);
     const receipt = ctx.store.receipt(ctx.sourceId, agentId, requestId, epoch);
     if (receipt !== null) {
@@ -437,7 +498,7 @@ async function pushSkills(
         details: { name },
       });
     }
-    const installed = await readInstalledSkillBundle(skillsDir, name, phase);
+    const installed = await readInstalledSkillBundle(effectiveSkillsDir, name, phase);
     const currentHash = installed === null ? "absent" : installed.bundle.content_sha256;
     const bundleHashes = { [name]: candidate };
     if (currentHash === candidate) {
@@ -503,7 +564,7 @@ async function pushSkills(
     }
 
     const backupId = `bak_${randomBytes(12).toString("hex")}`;
-    const stagingRoot = path.join(skillsDir, STAGING, backupId);
+    const stagingRoot = path.join(effectiveSkillsDir, STAGING, backupId);
     const stagingDir = path.join(stagingRoot, name);
     const displacedDir = path.join(stagingRoot, "__displaced__", name);
     const backupDirRel = path.posix.join(BACKUPS_DIR, backupId, name);
@@ -540,7 +601,7 @@ async function pushSkills(
         await rename(backupTmpRoot, backupFinalRoot);
         backupCommitted = true;
       }
-      const again = await currentHashOf(skillsDir, name, phase);
+      const again = await currentHashOf(effectiveSkillsDir, name, phase);
       if (again !== currentHash) {
         throw new RsiError("skill_conflict_detected", "The Skill changed since it was pulled.", {
           phase,
@@ -555,7 +616,7 @@ async function pushSkills(
         requestId,
         epoch,
         payloadSha256: intent,
-        skillsDir,
+        skillsDir: effectiveSkillsDir,
         backupId,
         manifest,
         response,
@@ -566,7 +627,7 @@ async function pushSkills(
         await rename(targetDir, displacedDir);
         movedToDisplaced = true;
       }
-      await mkdir(skillsDir, { recursive: true });
+      await mkdir(effectiveSkillsDir, { recursive: true });
       await rename(stagingDir, targetDir);
       movedIn = true;
       const at = ctx.now().toISOString();
@@ -828,7 +889,11 @@ async function rollbackSkills(
 
   await ensureNoPendingRollbacks(ctx, backup.agentId, phase);
 
-  const skillsDir = await resolveSkillsDir(backup.agentId);
+  const baseSkillsDir = await resolveSkillsDir(backup.agentId);
+  const skillsDir =
+    entries.length === 1
+      ? await resolveSkillRoot(baseSkillsDir, entries[0]!.name)
+      : baseSkillsDir;
   return withSkillLocks(
     ctx.stateDir,
     skillsDir,
