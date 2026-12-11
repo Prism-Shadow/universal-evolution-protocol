@@ -301,18 +301,47 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     });
     expect(benchRes.status).toBe(201);
 
-    // 1. List targets via console route
+    // 1. List targets via console route -> automatically populates L3 v0 baseline replicas
     const listRes = await stack.app.request("/console/v1/sources/src-targets/targets/list", {
       method: "POST",
       headers: bearer(con, true),
       body: JSON.stringify({}),
     });
     expect(listRes.status).toBe(200);
-    const listBody = (await listRes.json()) as TargetsListResponse;
+    const listBody = (await listRes.json()) as TargetsListResponse & {
+      targets: Array<Record<string, unknown>>;
+    };
     expect(listBody.targets.map((t) => t.target_id)).toEqual([
       "prompt:system#rules",
       "loop:max_steps",
     ]);
+    expect(listBody.targets[0]).toMatchObject({
+      target_id: "prompt:system#rules",
+      baseline_version: "v0",
+      live_version: "v0",
+      latest_rsi_version: "v0",
+      live_sync_state: "in_sync",
+      version_count: 1,
+    });
+
+    // Stored L3 replica list (GET /sources/:sourceId/targets) works directly from L3 DB
+    const storedListRes = await stack.app.request("/console/v1/sources/src-targets/targets", {
+      headers: bearer(con),
+    });
+    expect(storedListRes.status).toBe(200);
+    const storedListBody = (await storedListRes.json()) as {
+      targets: Array<Record<string, unknown>>;
+    };
+    expect(storedListBody.targets).toHaveLength(2);
+    expect(
+      storedListBody.targets.find((t) => t.target_id === "prompt:system#rules"),
+    ).toMatchObject({
+      target_id: "prompt:system#rules",
+      baseline_version: "v0",
+      live_version: "v0",
+      latest_rsi_version: "v0",
+      live_sync_state: "in_sync",
+    });
 
     // 2. Create & run prompt replace_text experiment
     const expCreateRes = await stack.app.request("/console/v1/experiments", {
@@ -356,8 +385,76 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       .experiment;
     const round1 = (overview.rounds as Array<Record<string, unknown>>)[0]!;
     expect(round1.gate_status).toBe("approved");
+    expect(round1.base_version_tag).toBe("v0");
+    expect(round1.candidate_version_tag).toBe("v1");
     expect(round1.target_proof_ref).toBeTruthy();
+    expect(overview.target_replica).toMatchObject({
+      target_id: "prompt:system#rules",
+      baseline_version: "v0",
+      live_version: "v0",
+      latest_rsi_version: "v1",
+      latest_verified_version: "v1",
+      live_sync_state: "rsi_ahead",
+      version_count: 2,
+    });
     const candidateHash = String(round1.candidate_hash);
+
+    // Inspect L3 stored versions before deploy: v0 is live, v1 is verified offline in RSI
+    const versBeforeDeployRes = await stack.app.request(
+      `/console/v1/sources/src-targets/targets/${encodeURIComponent("prompt:system#rules")}/versions`,
+      { headers: bearer(con) },
+    );
+    expect(versBeforeDeployRes.status).toBe(200);
+    const versBeforeDeploy = (await versBeforeDeployRes.json()) as {
+      target: Record<string, unknown>;
+      versions: Array<Record<string, unknown>>;
+    };
+    expect(versBeforeDeploy.target).toMatchObject({
+      baseline_version: "v0",
+      live_version: "v0",
+      latest_rsi_version: "v1",
+      live_sync_state: "rsi_ahead",
+    });
+    expect(versBeforeDeploy.versions.map((v) => ({
+      tag: v.version_tag,
+      origin: v.origin,
+      status: v.status,
+      is_live: v.is_live,
+      is_latest_rsi: v.is_latest_rsi,
+    }))).toEqual([
+      {
+        tag: "v0",
+        origin: "harness_baseline",
+        status: "deployed",
+        is_live: true,
+        is_latest_rsi: false,
+      },
+      {
+        tag: "v1",
+        origin: "rsi_experiment",
+        status: "verified",
+        is_live: false,
+        is_latest_rsi: true,
+      },
+    ]);
+
+    // Diff v1 against v0 directly from L3 DB
+    const v1DetailRes = await stack.app.request(
+      `/console/v1/sources/src-targets/targets/${encodeURIComponent("prompt:system#rules")}/versions/v1?compare_to=v0`,
+      { headers: bearer(con) },
+    );
+    expect(v1DetailRes.status).toBe(200);
+    const v1Detail = (await v1DetailRes.json()) as {
+      version: Record<string, unknown>;
+      comparison: Record<string, unknown>;
+    };
+    expect(v1Detail.version.version_tag).toBe("v1");
+    expect(v1Detail.version.parent_version_tag).toBe("v0");
+    expect(v1Detail.comparison).toMatchObject({
+      base_version_tag: "v0",
+      target_version_tag: "v1",
+      changed: true,
+    });
 
     // 3. Deploy prompt candidate -> verifies ProofRef + PublishGrant sent to L2 pushTarget
     const deployRes = await stack.app.request(
@@ -377,6 +474,31 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     expect(deployBody.write_receipt.restore_ref).toBe("trst_0123456789abcdef01234567");
     expect(deployBody.write_receipt.applied_version.generation).toBe(2);
     expect(pushedTargets).toHaveLength(1);
+
+    // After deploy, live_version switches to v1 and live_sync_state is in_sync
+    const versAfterDeployRes = await stack.app.request(
+      `/console/v1/sources/src-targets/target-versions?target_id=${encodeURIComponent("prompt:system#rules")}`,
+      { headers: bearer(con) },
+    );
+    expect(versAfterDeployRes.status).toBe(200);
+    const versAfterDeploy = (await versAfterDeployRes.json()) as {
+      target: Record<string, unknown>;
+      versions: Array<Record<string, unknown>>;
+    };
+    expect(versAfterDeploy.target).toMatchObject({
+      baseline_version: "v0",
+      live_version: "v1",
+      latest_rsi_version: "v1",
+      live_sync_state: "in_sync",
+    });
+    expect(versAfterDeploy.versions.map((v) => ({
+      tag: v.version_tag,
+      status: v.status,
+      is_live: v.is_live,
+    }))).toEqual([
+      { tag: "v0", status: "baseline", is_live: false },
+      { tag: "v1", status: "deployed", is_live: true },
+    ]);
 
     const pushed = pushedTargets[0]!;
     const keysRes = await admin(stack.app, "/admin/v1/proof-keys");
@@ -450,6 +572,31 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       now: NOW,
     });
     expect(rbkGrantVerdict.ok).toBe(true);
+
+    // After rollback, live_version returns to v0 while v1 stays in L3 DB as rolled_back (rsi_ahead)
+    const versAfterRbkRes = await stack.app.request(
+      `/console/v1/sources/src-targets/target-versions?target_id=${encodeURIComponent("prompt:system#rules")}`,
+      { headers: bearer(con) },
+    );
+    expect(versAfterRbkRes.status).toBe(200);
+    const versAfterRbk = (await versAfterRbkRes.json()) as {
+      target: Record<string, unknown>;
+      versions: Array<Record<string, unknown>>;
+    };
+    expect(versAfterRbk.target).toMatchObject({
+      baseline_version: "v0",
+      live_version: "v0",
+      latest_rsi_version: "v1",
+      live_sync_state: "rsi_ahead",
+    });
+    expect(versAfterRbk.versions.map((v) => ({
+      tag: v.version_tag,
+      status: v.status,
+      is_live: v.is_live,
+    }))).toEqual([
+      { tag: "v0", status: "deployed", is_live: true },
+      { tag: "v1", status: "rolled_back", is_live: false },
+    ]);
 
     // 5. Create & run loop set_parameter experiment
     const loopCreateRes = await stack.app.request("/console/v1/experiments", {

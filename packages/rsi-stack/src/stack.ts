@@ -36,6 +36,7 @@ interface RsiServerLock {
   port: number;
   host: string;
   startedAt: string;
+  parentPid?: number;
 }
 
 export interface RsiUpOptions {
@@ -52,6 +53,7 @@ export interface RsiUpOptions {
   handoffFile?: string;
   serverBin?: string;
   adapterBin?: string;
+  watchParentPid?: number;
 }
 
 export interface RsiStackEffects {
@@ -265,16 +267,33 @@ function parseServerLock(text: string): RsiServerLock | null {
       port: parsed.port,
       host: parsed.host,
       startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : "",
+      ...(typeof parsed.parentPid === "number" &&
+      Number.isInteger(parsed.parentPid) &&
+      parsed.parentPid > 0
+        ? { parentPid: parsed.parentPid }
+        : {}),
     };
   } catch {
     return null;
   }
 }
 
-function readAdapterLockPid(text: string): number | null {
-  const pid = Number(text.trim());
+function parseAdapterLock(text: string): { pid: number; parentPid?: number } | null {
+  const lines = text.trim().split(/\r?\n/);
+  const pid = Number(lines[0]?.trim());
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  return pid;
+  const parentRaw = lines[1]?.trim();
+  const parentPid = parentRaw !== undefined && parentRaw !== "" ? Number(parentRaw) : undefined;
+  return {
+    pid,
+    ...(parentPid !== undefined && Number.isInteger(parentPid) && parentPid > 0
+      ? { parentPid }
+      : {}),
+  };
+}
+
+function readAdapterLockPid(text: string): number | null {
+  return parseAdapterLock(text)?.pid ?? null;
 }
 
 type ExpectedServiceHealth =
@@ -397,6 +416,7 @@ async function ensureL3Running(
   l3Port: number,
   l3DataDir: string,
   fx: RsiStackEffects,
+  watchParentPid?: number,
 ): Promise<{
   ok: boolean;
   status: "already_running" | "started" | "not_started";
@@ -404,44 +424,59 @@ async function ensureL3Running(
 }> {
   const healthUrl = `${l3Url}/healthz`;
   const expected = { service: "rsi-server" as const };
+  const lockPath = path.join(l3DataDir, "server.lock");
+  const lockText = await fx.readTextFile(lockPath);
+  const lock = lockText === null ? null : parseServerLock(lockText);
+  const needsParentRebind =
+    watchParentPid !== undefined &&
+    lock !== null &&
+    fx.isPidAlive(lock.pid) &&
+    lock.parentPid !== watchParentPid;
+
   const initial = await probeServiceHealth(healthUrl, expected, fx);
   if (initial === "healthy") {
-    return { ok: true, status: "already_running" };
-  }
-  if (initial === "wrong_service") {
+    if (!needsParentRebind) {
+      return { ok: true, status: "already_running" };
+    }
+    await stopByLockPid(lockPath, fx);
+  } else if (initial === "wrong_service") {
     return {
       ok: false,
       status: "not_started",
       detail: `Port ${l3Port} is in use by another service (expected rsi-server)`,
     };
-  }
-  const lockPath = path.join(l3DataDir, "server.lock");
-  const lockText = await fx.readTextFile(lockPath);
-  const lock = lockText === null ? null : parseServerLock(lockText);
-  if (lock !== null && fx.isPidAlive(lock.pid)) {
-    const ready = await waitForServiceHealth(healthUrl, expected, fx);
-    return ready
-      ? { ok: true, status: "already_running" }
-      : {
-          ok: false,
-          status: "started",
-          detail: "rsi-server lock is live but /healthz did not become ready",
-        };
+  } else if (lock !== null && fx.isPidAlive(lock.pid)) {
+    if (needsParentRebind) {
+      await stopByLockPid(lockPath, fx);
+    } else {
+      const ready = await waitForServiceHealth(healthUrl, expected, fx);
+      return ready
+        ? { ok: true, status: "already_running" }
+        : {
+            ok: false,
+            status: "started",
+            detail: "rsi-server lock is live but /healthz did not become ready",
+          };
+    }
   }
   await fx.mkdir(l3DataDir);
   const binary = fx.resolveBinary("server");
   const logFile = path.join(l3DataDir, "rsi-server.log");
+  const serveArgs = [
+    "serve",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(l3Port),
+    "--data-dir",
+    l3DataDir,
+  ];
+  if (watchParentPid !== undefined && Number.isInteger(watchParentPid) && watchParentPid > 0) {
+    serveArgs.push("--watch-parent-pid", String(watchParentPid));
+  }
   const spawned = await fx.spawnDetached({
     command: binary.command,
-    args: buildSpawnArgs(binary, [
-      "serve",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(l3Port),
-      "--data-dir",
-      l3DataDir,
-    ]),
+    args: buildSpawnArgs(binary, serveArgs),
     env: { ...fx.env },
     logFile,
     shell: binary.prefixArgs.length === 0 && fx.platform === "win32",
@@ -470,6 +505,7 @@ async function ensureL2Running(
     trustedPublisherKeysPath?: string;
     ingestToken: string;
     controlToken: string;
+    watchParentPid?: number;
   },
   fx: RsiStackEffects,
 ): Promise<{
@@ -479,29 +515,41 @@ async function ensureL2Running(
 }> {
   const healthUrl = `${opts.l2Url}/healthz`;
   const expected = { service: "rsi-adapter" as const, harnessType: opts.driver };
+  const lockPath = path.join(opts.l2StateDir, "adapter.lock");
+  const lockText = await fx.readTextFile(lockPath);
+  const adapterLock = lockText === null ? null : parseAdapterLock(lockText);
+  const pid = adapterLock?.pid ?? null;
+  const needsParentRebind =
+    opts.watchParentPid !== undefined &&
+    adapterLock !== null &&
+    fx.isPidAlive(adapterLock.pid) &&
+    adapterLock.parentPid !== opts.watchParentPid;
+
   const initial = await probeServiceHealth(healthUrl, expected, fx);
   if (initial === "healthy") {
-    return { ok: true, status: "already_running" };
-  }
-  if (initial === "wrong_service") {
+    if (!needsParentRebind) {
+      return { ok: true, status: "already_running" };
+    }
+    await stopByLockPid(lockPath, fx);
+  } else if (initial === "wrong_service") {
     return {
       ok: false,
       status: "not_started",
       detail: `Port ${opts.l2Port} is in use by another service (expected rsi-adapter)`,
     };
-  }
-  const lockPath = path.join(opts.l2StateDir, "adapter.lock");
-  const lockText = await fx.readTextFile(lockPath);
-  const pid = lockText === null ? null : readAdapterLockPid(lockText);
-  if (pid !== null && fx.isPidAlive(pid)) {
-    const ready = await waitForServiceHealth(healthUrl, expected, fx);
-    return ready
-      ? { ok: true, status: "already_running" }
-      : {
-          ok: false,
-          status: "started",
-          detail: "rsi-adapter lock is live but /healthz did not become ready",
-        };
+  } else if (pid !== null && fx.isPidAlive(pid)) {
+    if (needsParentRebind) {
+      await stopByLockPid(lockPath, fx);
+    } else {
+      const ready = await waitForServiceHealth(healthUrl, expected, fx);
+      return ready
+        ? { ok: true, status: "already_running" }
+        : {
+            ok: false,
+            status: "started",
+            detail: "rsi-adapter lock is live but /healthz did not become ready",
+          };
+    }
   }
   await fx.mkdir(opts.l2StateDir);
   const binary = fx.resolveBinary("adapter");
@@ -528,6 +576,13 @@ async function ensureL2Running(
   }
   if (opts.trustedKeysPath) {
     serveArgs.push("--trusted-proof-keys-file", opts.trustedKeysPath);
+  }
+  if (
+    opts.watchParentPid !== undefined &&
+    Number.isInteger(opts.watchParentPid) &&
+    opts.watchParentPid > 0
+  ) {
+    serveArgs.push("--watch-parent-pid", String(opts.watchParentPid));
   }
   const logFile = path.join(opts.l2StateDir, "rsi-adapter.log");
   const spawned = await fx.spawnDetached({
@@ -981,6 +1036,7 @@ function resolveUpOptions(
   agentId: string | null;
   codexHome?: string;
   handoffFile: string;
+  watchParentPid?: number;
 } {
   const driver = resolveDriverPreference(options.driver, fx);
   const projectId = options.projectId ?? "default_project";
@@ -1005,6 +1061,7 @@ function resolveUpOptions(
     agentId,
     codexHome: options.codexHome,
     handoffFile,
+    watchParentPid: options.watchParentPid,
   };
 }
 
@@ -1026,7 +1083,13 @@ export async function rsiUp(
     handoff_file: resolved.handoffFile,
   };
 
-  const l3 = await ensureL3Running(l3Url, resolved.l3Port, resolved.l3DataDir, effects);
+  const l3 = await ensureL3Running(
+    l3Url,
+    resolved.l3Port,
+    resolved.l3DataDir,
+    effects,
+    resolved.watchParentPid,
+  );
   if (!l3.ok) {
     return {
       ...base,
@@ -1117,6 +1180,7 @@ export async function rsiUp(
       trustedPublisherKeysPath,
       ingestToken,
       controlToken,
+      watchParentPid: resolved.watchParentPid,
     },
     effects,
   );

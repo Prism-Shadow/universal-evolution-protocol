@@ -164,6 +164,7 @@ function listen(
 
 function closeServer(server: ServerType): Promise<void> {
   return new Promise((resolve, reject) => {
+    (server as ServerType & { closeAllConnections?: () => void }).closeAllConnections?.();
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }

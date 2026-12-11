@@ -13,7 +13,7 @@ import { openAdapterDatabase, type AdapterDatabase } from "./db.js";
 import { PenguinDriver } from "./drivers/penguin/driver.js";
 import { createCodexStack } from "./drivers/codex/setup.js";
 import { runHookShim } from "./drivers/codex/shim.js";
-import { acquireAdapterLock } from "./lock.js";
+import { acquireAdapterLock, pidAlive } from "./lock.js";
 import { pushAllSessions } from "./push/client.js";
 import { ingestSpoolFiles } from "./queue/spool.js";
 import { startRsiAdapter } from "./server.js";
@@ -41,6 +41,7 @@ Options:
   --event                    Event for a single-hook install (Stop|SessionEnd)
   --dry-run                  install-hooks: report the change without writing
   --purge-buffer             uninstall-hooks: drop that hook's unconsumed notifications
+  --watch-parent-pid         serve: exit cleanly when the given parent PID is no longer alive
 `;
 
 /** The hook pair every install targets unless one id is named. */
@@ -198,14 +199,29 @@ async function spoolOnce(flags: Flags): Promise<void> {
 }
 
 async function serve(flags: Flags): Promise<void> {
+  let watchParentPid: number | undefined;
+  if (flags["watch-parent-pid"] !== undefined) {
+    const parsedPid = Number(flags["watch-parent-pid"]);
+    if (!Number.isInteger(parsedPid) || parsedPid <= 0) {
+      throw new Error(
+        `--watch-parent-pid must be a positive integer, got ${flags["watch-parent-pid"]}.`,
+      );
+    }
+    watchParentPid = parsedPid;
+  }
   const options = optionsFrom(flags);
   const config = resolveConfig(options);
-  const release = acquireAdapterLock(config.stateDir);
+  const release = acquireAdapterLock(config.stateDir, watchParentPid);
   try {
     const started = await startRsiAdapter(options);
     process.stdout.write(`${started.url}\n`);
     await new Promise<void>((resolve) => {
+      let stopping = false;
+      let watchdog: ReturnType<typeof setInterval> | undefined;
       const stop = (): void => {
+        if (stopping) return;
+        stopping = true;
+        if (watchdog !== undefined) clearInterval(watchdog);
         process.off("SIGINT", stop);
         process.off("SIGTERM", stop);
         void started.close().then(() => {
@@ -215,7 +231,14 @@ async function serve(flags: Flags): Promise<void> {
       };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
+      if (watchParentPid !== undefined) {
+        watchdog = setInterval(() => {
+          if (!pidAlive(watchParentPid)) stop();
+        }, 1_000);
+        watchdog.unref();
+      }
     });
+    process.exit(0);
   } catch (error) {
     release();
     throw error;

@@ -301,4 +301,134 @@ describe("UI assets contract", () => {
     expect(js).toContain("sessions-select-all");
     expect(js).toContain("tech-details");
   });
+
+  it("defers in-flight refresh rendering while a main DOM select has focus and flushes on focusout", async () => {
+    const appPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../workbenches/rsi-experiment/ui/app.js",
+    );
+    const code = readFileSync(appPath, "utf8");
+
+    const elements = new Map<string, { innerHTML: string; textContent: string; hidden: boolean }>();
+    for (const id of ["environment", "workbench", "header-meta", "notice"]) {
+      elements.set(id, { innerHTML: "", textContent: "", hidden: false });
+    }
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const body = { tagName: "BODY", closest: () => null };
+    const doc = {
+      body,
+      activeElement: body as unknown,
+      getElementById: (id: string) => elements.get(id) ?? null,
+      addEventListener: (name: string, fn: (ev: unknown) => void) => {
+        const list = listeners.get(name) ?? [];
+        list.push(fn);
+        listeners.set(name, list);
+      },
+      querySelectorAll: () => [],
+    };
+
+    const pollCallbacks: Array<() => void> = [];
+    const pendingFetches: Array<(res: unknown) => void> = [];
+    const makeState = (sessionId: string) => ({
+      configured: true,
+      connection: { l3_url: "http://127.0.0.1:7373" },
+      selection: {},
+      session: { project_id: "default_project", features: { experiment_stages: {} } },
+      sources: [{ source_id: "src-1", harness_type: "codex", access_level: "gray_box" }],
+      benchmarks: [],
+      experiments: [],
+      active_experiment: null,
+      active_benchmark: null,
+      active_source_health: { ok: true, mode: "pull", active_skills: ["ast-grep", "research"] },
+      active_source_targets: [],
+      recent_sessions: [
+        { source_id: "src-1", session_id: sessionId, active_skills: ["ast-grep"] },
+      ],
+      recent_sessions_error: null,
+    });
+
+    const sandbox: Record<string, unknown> = {
+      URL,
+      Set,
+      Map,
+      JSON,
+      Math,
+      Number,
+      String,
+      Array,
+      Boolean,
+      Date,
+      Promise,
+      setTimeout,
+      clearTimeout,
+      setInterval: (fn: () => void) => {
+        pollCallbacks.push(fn);
+        return 1;
+      },
+      clearInterval: () => {},
+      document: doc,
+      location: { pathname: "/workbenches/rsi-experiment/ui/index.html" },
+      localStorage: {
+        getItem: () => JSON.stringify({ activeView: "sessions" }),
+        setItem: () => {},
+      },
+      window: { addEventListener: () => {} },
+      fetch: () =>
+        new Promise((resolve) => {
+          pendingFetches.push(resolve);
+        }),
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(code, sandbox, { filename: appPath });
+
+    // Initial refresh resolves and renders sessions view
+    expect(pendingFetches).toHaveLength(1);
+    pendingFetches.shift()?.({
+      ok: true,
+      status: 200,
+      json: async () => makeState("sess-initial"),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const wb = elements.get("workbench")!;
+    expect(wb.innerHTML).toContain("sessions-skill-filter");
+    expect(wb.innerHTML).toContain("sess-initial");
+
+    // Start background poll while user is not focused on select yet
+    expect(pollCallbacks).toHaveLength(1);
+    pollCallbacks[0]!();
+    expect(pendingFetches).toHaveLength(1);
+
+    // User opens the Skill filter <select> while /state fetch is still in flight
+    doc.activeElement = { tagName: "SELECT", closest: () => null };
+    const htmlBeforeResolve = wb.innerHTML;
+
+    // /state resolves with changed recent_sessions; DOM must NOT be overwritten
+    pendingFetches.shift()?.({
+      ok: true,
+      status: 200,
+      json: async () => makeState("sess-updated"),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(wb.innerHTML).toBe(htmlBeforeResolve);
+    expect(wb.innerHTML).not.toContain("sess-updated");
+
+    // User closes/leaves the <select>; focusout triggers deferred refresh
+    doc.activeElement = body;
+    for (const fn of listeners.get("focusout") ?? []) {
+      fn({});
+    }
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(pendingFetches).toHaveLength(1);
+    pendingFetches.shift()?.({
+      ok: true,
+      status: 200,
+      json: async () => makeState("sess-updated"),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(wb.innerHTML).toContain("sess-updated");
+  });
 });

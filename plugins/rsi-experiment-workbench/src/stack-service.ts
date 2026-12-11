@@ -85,6 +85,7 @@ export class RsiStackService implements RsiWorkbenchStack {
       l2Port: s.l2Port,
       serverBin: resolveBundledBinary("server"),
       adapterBin: resolveBundledBinary("adapter"),
+      watchParentPid: process.pid,
     };
   }
 
@@ -129,12 +130,27 @@ export class RsiStackService implements RsiWorkbenchStack {
     return this.status();
   }
 
-  /** Called from plugin boot when `autoStart` is enabled. */
+  /**
+   * Called from plugin boot: starts the stack when `autoStart` is enabled, or adopts any
+   * already-running orphan L3/L2 processes so they bind to this host's `process.pid` lifecycle.
+   */
   startInBackgroundIfNeeded(): void {
-    if (!this.settings().autoStart) return;
-    void this.up().catch(() => {
-      // Status card and CLI surface errors; boot must not fail.
-    });
+    if (this.settings().autoStart) {
+      void this.up().catch(() => {
+        // Status card and CLI surface errors; boot must not fail.
+      });
+      return;
+    }
+    void this.status()
+      .then((live) => {
+        if (live.l3.healthy || live.l2.healthy) {
+          return this.up();
+        }
+        return undefined;
+      })
+      .catch(() => {
+        // Non-fatal on boot.
+      });
   }
 
   /**

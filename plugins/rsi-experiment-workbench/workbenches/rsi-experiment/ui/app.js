@@ -119,6 +119,7 @@ let toastTimer = null;
 let pollTimer = null;
 let actionPending = false;
 let refreshInFlight = false;
+let deferredRefresh = false;
 let activeView = "experiments";
 let sessionsSkillFilter = "";
 const selectedSessionKeys = new Set();
@@ -1532,10 +1533,17 @@ function isUserEditingMainDom() {
 
 async function refresh(force = false) {
   if (refreshInFlight) return;
-  if (!force && isUserEditingMainDom()) return;
+  if (!force && isUserEditingMainDom()) {
+    deferredRefresh = true;
+    return;
+  }
   refreshInFlight = true;
   try {
     const next = await api("/state");
+    if (!force && isUserEditingMainDom()) {
+      deferredRefresh = true;
+      return;
+    }
     const nextSig = JSON.stringify(next);
     if (nextSig !== signature) {
       signature = nextSig;
@@ -1546,7 +1554,12 @@ async function refresh(force = false) {
       }
       render();
     }
+    deferredRefresh = false;
   } catch (err) {
+    if (!force && isUserEditingMainDom()) {
+      deferredRefresh = true;
+      return;
+    }
     workbench.innerHTML = `<div class="panel callout error" role="alert">${esc(err.message)}</div>`;
   } finally {
     refreshInFlight = false;
@@ -2294,7 +2307,11 @@ if (isBrowser) {
     if (act === "open-exp") return openExpDialog();
     if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
     if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
-    if (act === "refresh-state") return void refresh(true);
+    if (act === "refresh-state") {
+      return void runAction(async () => {
+        await syncLocalSessions(true).catch(() => null);
+      });
+    }
     if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
     if (act === "pick-target") return openExpDialog(btn.dataset.target);
     if (act === "pick-target-from-drawer") {
@@ -2486,9 +2503,21 @@ if (isBrowser) {
     }
   });
 
+  document.addEventListener("focusout", () => {
+    if (!deferredRefresh) return;
+    setTimeout(() => {
+      if (deferredRefresh && !isUserEditingMainDom()) {
+        deferredRefresh = false;
+        void refresh();
+      }
+    }, 0);
+  });
+
   loadUiState();
   void refresh();
-  pollTimer = setInterval(refresh, 1500);
+  pollTimer = setInterval(() => {
+    void refresh();
+  }, 1500);
   window.addEventListener("beforeunload", () => {
     if (pollTimer) clearInterval(pollTimer);
     if (activeEventSource) activeEventSource.close();

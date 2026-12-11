@@ -47,7 +47,12 @@ import {
 } from "@prismshadow/rsi-protocol";
 import type { AdapterDatabase } from "../db.js";
 import type { HarnessDriver, TargetRoots } from "../drivers/types.js";
-import { readInstalledSkillBundle, withSkillLocks } from "../skills/engine.js";
+import {
+  listInstalledSkillNames,
+  readInstalledSkillBundle,
+  resolveSkillRoot,
+  withSkillLocks,
+} from "../skills/engine.js";
 import { toWireWriteReceipt } from "./store.js";
 
 const DEFAULT_SCOPE = "default";
@@ -259,14 +264,7 @@ async function discoverSkillBindings(
   scope: string,
   phase: RsiErrorPhase,
 ): Promise<DiscoveredBinding[]> {
-  const entries = await readdir(skillsDir, { withFileTypes: true }).catch((err: unknown) => {
-    if (notFoundErr(err)) return [];
-    throw err;
-  });
-  const names = entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith(".") && SKILL_NAME.test(e.name))
-    .map((e) => e.name)
-    .sort();
+  const names = await listInstalledSkillNames(skillsDir);
 
   const bindings: DiscoveredBinding[] = [];
   for (const name of names) {
@@ -517,22 +515,24 @@ async function applyAssetToDisk(
   asset: TargetAsset | null,
 ): Promise<void> {
   if (asset === null || asset.digest === "absent") {
-    const skillDir = path.join(roots.skillsDir, bindingId);
+    const effectiveSkillsDir = await resolveSkillRoot(roots.skillsDir, bindingId);
+    const skillDir = path.join(effectiveSkillsDir, bindingId);
     await rm(skillDir, { recursive: true, force: true }).catch(() => undefined);
     return;
   }
   if (asset.format === "skill-bundle/1") {
     const bundle = asset.body as SkillBundle;
-    const targetDir = path.join(roots.skillsDir, bindingId);
+    const effectiveSkillsDir = await resolveSkillRoot(roots.skillsDir, bindingId);
+    const targetDir = path.join(effectiveSkillsDir, bindingId);
     const stagingDir = path.join(
-      roots.skillsDir,
+      effectiveSkillsDir,
       STAGING_DIR,
       `tgt-${randomBytes(8).toString("hex")}`,
       bindingId,
     );
     await writeSkillBundleToDir(stagingDir, bundle);
     await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
-    await mkdir(roots.skillsDir, { recursive: true });
+    await mkdir(effectiveSkillsDir, { recursive: true });
     await rename(stagingDir, targetDir);
     await rm(path.dirname(stagingDir), { recursive: true, force: true }).catch(() => undefined);
     return;

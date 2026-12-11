@@ -47,6 +47,8 @@ import {
   sessionView,
   sourceIdValue,
   sourceView,
+  targetReplicaView,
+  targetVersionView,
   upsertValidatedSource,
 } from "./shared.js";
 
@@ -365,8 +367,139 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         result: "rolled_back",
         details: { restored: res.restored, removed: res.removed },
       });
+      const rbAt = deps.now().toISOString();
+      for (const skillName of res.restored) {
+        const appliedDigest = res.current_hashes?.[skillName];
+        if (typeof appliedDigest === "string") {
+          const existing = repo.getTarget(source.sourceId, "default", `skill:${skillName}`);
+          repo.markTargetRolledBack({
+            sourceId: source.sourceId,
+            scope: "default",
+            bindingId: skillName,
+            restoreRef: backupId,
+            appliedDigest,
+            harnessGeneration: (existing?.liveGeneration ?? 1) + 1,
+            at: rbAt,
+          });
+        }
+      }
       return c.json(res);
     },
+  );
+
+  app.get(
+    "/sources/:sourceId/targets",
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    (c) => {
+      const auth = c.get("consoleAuth");
+      const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+      assertConsoleSourceAccess(auth, source);
+      const kindRaw = c.req.query("kind");
+      const kind =
+        kindRaw === undefined || kindRaw === ""
+          ? undefined
+          : (TARGET_KINDS as readonly string[]).includes(kindRaw)
+            ? (kindRaw as TargetKind)
+            : fail(400, "invalid_request", `kind must be one of ${TARGET_KINDS.join(", ")}.`);
+      const scopeRaw = c.req.query("scope");
+      const scope = scopeRaw !== undefined && scopeRaw !== "" ? scopeRaw : undefined;
+      const storedTargets = repo.listTargets({
+        projectId: auth.projectId,
+        sourceId: source.sourceId,
+        ...(kind !== undefined ? { kind } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+      });
+      const targets = storedTargets.map((t) => {
+        const versions = repo.listTargetVersions(t.sourceId, t.scope, t.targetId);
+        return {
+          ...targetReplicaView(t, versions),
+          versions: versions.map((v) => targetVersionView(v, t)),
+        };
+      });
+      return c.json({ targets });
+    },
+  );
+
+  const handleTargetVersions = (c: {
+    get: (key: "consoleAuth") => ConsoleEnv["Variables"]["consoleAuth"];
+    req: { param: (k: string) => string | undefined; query: (k: string) => string | undefined };
+    json: (body: unknown) => Response;
+  }) => {
+    const auth = c.get("consoleAuth");
+    const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+    assertConsoleSourceAccess(auth, source);
+    const rawTargetId = c.req.param("targetId") ?? c.req.query("target_id") ?? "";
+    let targetId = rawTargetId;
+    try {
+      targetId = decodeURIComponent(rawTargetId);
+    } catch {
+      targetId = rawTargetId;
+    }
+    if (!TARGET_ID_PATTERN.test(targetId)) {
+      fail(400, "invalid_request", "target_id has an invalid format.");
+    }
+    const scope = c.req.query("scope") || "default";
+    const target = repo.getTarget(source.sourceId, scope, targetId);
+    if (target === null) {
+      fail(404, "target_not_found", `No stored target replica for ${targetId}.`);
+    }
+    const versions = repo.listTargetVersions(source.sourceId, scope, targetId);
+    const versionTag = c.req.param("versionTag") ?? c.req.query("version_tag");
+    if (versionTag === undefined || versionTag === "") {
+      return c.json({
+        target: targetReplicaView(target, versions),
+        versions: versions.map((v) => targetVersionView(v, target)),
+      });
+    }
+    const version = repo.getTargetVersion(source.sourceId, scope, targetId, versionTag);
+    if (version === null) {
+      fail(404, "version_not_found", `No stored version ${versionTag} for ${targetId}.`);
+    }
+    const compareTo = c.req.query("compare_to");
+    let comparison: Record<string, unknown> | undefined;
+    if (compareTo !== undefined && compareTo !== "") {
+      const baseVer = repo.getTargetVersion(source.sourceId, scope, targetId, compareTo);
+      if (baseVer === null) {
+        fail(404, "version_not_found", `No stored compare_to version ${compareTo}.`);
+      }
+      comparison = {
+        base_version_num: baseVer.versionNum,
+        base_version_tag: baseVer.versionTag,
+        target_version_num: version.versionNum,
+        target_version_tag: version.versionTag,
+        base_digest: baseVer.assetDigest,
+        target_digest: version.assetDigest,
+        changed: baseVer.assetDigest !== version.assetDigest,
+        base_value: baseVer.targetValue,
+        target_value: version.targetValue,
+        change: version.change,
+        rationale: version.rationale,
+        delta_score: version.deltaScore,
+      };
+    }
+    return c.json({
+      target: targetReplicaView(target, versions),
+      version: targetVersionView(version, target, { includeAsset: true }),
+      ...(comparison !== undefined ? { comparison } : {}),
+    });
+  };
+
+  app.get(
+    "/sources/:sourceId/target-versions",
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    (c) => handleTargetVersions(c),
+  );
+
+  app.get(
+    "/sources/:sourceId/targets/:targetId/versions",
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    (c) => handleTargetVersions(c),
+  );
+
+  app.get(
+    "/sources/:sourceId/targets/:targetId/versions/:versionTag",
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    (c) => handleTargetVersions(c),
   );
 
   app.post(
@@ -406,7 +539,52 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(cursor !== undefined ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
       });
-      return c.json(res);
+      const nowIso = deps.now().toISOString();
+      const canPull = typeof deps.adapterClient.pullTarget === "function";
+      const enrichedTargets = [];
+      for (const descriptor of res.targets) {
+        const effScope = descriptor.scope || "default";
+        const existingLive = repo.getTargetVersion(
+          source.sourceId,
+          effScope,
+          descriptor.target_id,
+          "live",
+        );
+        let pulledAsset: Awaited<ReturnType<AdapterClient["pullTarget"]>> | null = null;
+        if (
+          canPull &&
+          (existingLive === null ||
+            existingLive.asset === null ||
+            existingLive.assetDigest !== descriptor.current_version.digest)
+        ) {
+          pulledAsset = await deps.adapterClient
+            .pullTarget(source, {
+              ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+              target_id: descriptor.target_id,
+              scope: effScope,
+            })
+            .catch(() => null);
+        }
+        const synced = repo.syncTargetFromHarness({
+          sourceId: source.sourceId,
+          projectId: auth.projectId,
+          agentId: source.agentId,
+          descriptor,
+          ...(pulledAsset !== null
+            ? { asset: pulledAsset.asset, targetValue: pulledAsset.target_value }
+            : {}),
+          at: nowIso,
+        });
+        const versions = repo.listTargetVersions(source.sourceId, effScope, descriptor.target_id);
+        enrichedTargets.push({
+          ...descriptor,
+          ...targetReplicaView(synced.target, versions),
+        });
+      }
+      return c.json({
+        ...res,
+        targets: enrichedTargets,
+      });
     },
   );
 
@@ -437,7 +615,31 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         target_id: targetId,
         ...(scope !== undefined ? { scope } : {}),
       });
-      return c.json(res);
+      const synced = repo.syncTargetFromHarness({
+        sourceId: source.sourceId,
+        projectId: auth.projectId,
+        agentId: source.agentId,
+        descriptor: res.target,
+        asset: res.asset,
+        targetValue: res.target_value,
+        at: deps.now().toISOString(),
+      });
+      const versions = repo.listTargetVersions(
+        source.sourceId,
+        synced.target.scope,
+        synced.target.targetId,
+      );
+      return c.json({
+        ...res,
+        target: {
+          ...res.target,
+          ...targetReplicaView(synced.target, versions),
+        },
+        replica: {
+          ...targetReplicaView(synced.target, versions),
+          versions: versions.map((v) => targetVersionView(v, synced.target)),
+        },
+      });
     },
   );
 
@@ -615,6 +817,15 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           applied_version: receipt.applied_version,
           grant_id: grant.grant_id,
         },
+      });
+      repo.markTargetRolledBack({
+        sourceId: source.sourceId,
+        scope,
+        bindingId,
+        restoreRef,
+        appliedDigest: receipt.applied_version.digest,
+        harnessGeneration: receipt.applied_version.generation,
+        at: deps.now().toISOString(),
       });
       return c.json(receipt);
     },

@@ -59,6 +59,7 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SAFE_TARGET_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:#-]{0,191}$/;
 const STAGES = new Set(["diagnose_eval", "diagnose", "propose", "holdout_eval", "auto"]);
 const HARNESS_TYPES = new Set(["codex", "penguin", "claude_code", "opencode", "custom"]);
 
@@ -405,6 +406,11 @@ function normalizeRoute(rawPath: string): string {
 
 function encodeSeg(raw: string): string | null {
   if (!SAFE_SEGMENT.test(raw)) return null;
+  return encodeURIComponent(raw);
+}
+
+function encodeTargetSeg(raw: string): string | null {
+  if (!SAFE_TARGET_SEGMENT.test(raw)) return null;
   return encodeURIComponent(raw);
 }
 
@@ -810,13 +816,35 @@ export default {
 
                     const activeSourceHealth =
                       healthRes && healthRes.status === 200 ? healthRes.payload : null;
-                    const activeSourceTargets =
+                    let activeSourceTargets =
                       targetsRes &&
                       targetsRes.status === 200 &&
                       isPlainObject(targetsRes.payload) &&
                       Array.isArray(targetsRes.payload.targets)
                         ? (targetsRes.payload.targets as Array<Record<string, unknown>>)
                         : [];
+                    if (
+                      activeSourceTargets.length === 0 &&
+                      requestedSourceId &&
+                      encodeSeg(requestedSourceId)
+                    ) {
+                      const storedTargetsRes = await callL3Json(
+                        cfg,
+                        "GET",
+                        `/sources/${encodeURIComponent(requestedSourceId)}/targets`,
+                        { timeoutMs: STATE_TIMEOUT_MS },
+                      ).catch(() => null);
+                      if (
+                        storedTargetsRes &&
+                        storedTargetsRes.status === 200 &&
+                        isPlainObject(storedTargetsRes.payload) &&
+                        Array.isArray(storedTargetsRes.payload.targets)
+                      ) {
+                        activeSourceTargets = storedTargetsRes.payload.targets as Array<
+                          Record<string, unknown>
+                        >;
+                      }
+                    }
                     const activeBenchmark =
                       benchRes &&
                       benchRes.status === 200 &&
@@ -942,6 +970,62 @@ export default {
                   return forwardL3(cfg, "POST", `/sources/${id}/targets/${action}`, {
                     body: request.body,
                   });
+                }
+
+                if (
+                  request.method === "GET" &&
+                  (match = route.match(/^\/sources\/([^/]+)\/targets$/)) !== null
+                ) {
+                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
+                  return forwardL3(cfg, "GET", `/sources/${id}/targets`, {
+                    query: request.query,
+                  });
+                }
+
+                if (
+                  request.method === "GET" &&
+                  (match = route.match(/^\/sources\/([^/]+)\/target-versions$/)) !== null
+                ) {
+                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
+                  return forwardL3(cfg, "GET", `/sources/${id}/target-versions`, {
+                    query: request.query,
+                  });
+                }
+
+                if (
+                  request.method === "GET" &&
+                  (match = route.match(/^\/sources\/([^/]+)\/targets\/([^/]+)\/versions$/)) !== null
+                ) {
+                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const targetId = encodeTargetSeg(decodeURIComponent(match[2]!));
+                  if (!id || !targetId) {
+                    return errorResponse(400, "invalid_request", "Invalid target versions path.");
+                  }
+                  return forwardL3(cfg, "GET", `/sources/${id}/targets/${targetId}/versions`, {
+                    query: request.query,
+                  });
+                }
+
+                if (
+                  request.method === "GET" &&
+                  (match = route.match(
+                    /^\/sources\/([^/]+)\/targets\/([^/]+)\/versions\/([^/]+)$/,
+                  )) !== null
+                ) {
+                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const targetId = encodeTargetSeg(decodeURIComponent(match[2]!));
+                  const versionTag = encodeSeg(decodeURIComponent(match[3]!));
+                  if (!id || !targetId || !versionTag) {
+                    return errorResponse(400, "invalid_request", "Invalid target version path.");
+                  }
+                  return forwardL3(
+                    cfg,
+                    "GET",
+                    `/sources/${id}/targets/${targetId}/versions/${versionTag}`,
+                    { query: request.query },
+                  );
                 }
 
                 // Sessions
@@ -1249,6 +1333,18 @@ export default {
                     return errorResponse(400, "invalid_request", "Invalid session path.");
                   }
                   return forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
+                }
+
+                if (
+                  request.method === "GET" &&
+                  (match = route.match(/^\/sessions\/([^/]+)\/([^/]+)\/revisions$/)) !== null
+                ) {
+                  const sourceId = encodeSeg(decodeURIComponent(match[1]!));
+                  const sessionId = encodeSeg(decodeURIComponent(match[2]!));
+                  if (!sourceId || !sessionId) {
+                    return errorResponse(400, "invalid_request", "Invalid session revisions path.");
+                  }
+                  return forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}/revisions`);
                 }
 
                 // Benchmarks

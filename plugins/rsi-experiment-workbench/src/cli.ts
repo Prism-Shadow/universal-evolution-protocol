@@ -115,7 +115,7 @@ export function createRsiUpCommand(getStack: StackGetter, hooks?: RsiCliTestHook
             return;
           }
           const stack = hooks?.stack ?? getStack();
-          const result = await stack.up(partial);
+          const result = await stack.up({ watchParentPid: undefined, ...partial });
           if (opts.json === true) {
             ctx.stdout.write(`${JSON.stringify(result)}\n`);
           } else if (!result.ok) {
