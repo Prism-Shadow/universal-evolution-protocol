@@ -506,10 +506,10 @@ code, pre, .mono {
    2. Main Canvas — L1 -> L2 -> L3 Stage Map & Dual SVG Pipelines
    ========================================================================== */
 .canvas-main {
-  padding: 10px var(--space-4);
+  padding: var(--space-3) var(--space-4);
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
   min-height: 0;
   overflow: hidden;
   position: relative;
@@ -958,34 +958,150 @@ code, pre, .mono {
 }
 
 /* ==========================================================================
-   Penguin Agent Interactive Copilot & Live Tool Stream Dock (#agentConsoleDock)
+   Penguin Agent Bottom-Left Pill Trigger & Silky Popover Dialog (#agentConsoleDock)
    ========================================================================== */
-.agent-console-dock {
-  background: var(--card);
+.agent-orb-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
   border: 1px solid var(--border);
-  box-shadow: 0 0 0 1px var(--ring-card), var(--shadow-sm);
+  max-width: 390px;
+  font-size: 12px;
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  transition: transform var(--duration-press) var(--ease-out),
+              background-color var(--duration-state) ease,
+              border-color var(--duration-state) ease,
+              box-shadow var(--duration-state) ease;
+}
+
+.agent-orb-btn:active {
+  transform: scale(0.975);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-orb-btn:hover {
+    background: var(--muted);
+    border-color: var(--wb-border-strong);
+  }
+}
+
+.agent-orb-btn[aria-expanded="true"] {
+  background: var(--card);
+  border-color: var(--info);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--info) 22%, transparent);
+}
+
+.agent-orb-btn[data-busy="true"] {
+  border-color: var(--info);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--info) 26%, transparent);
+}
+
+.agent-orb-tag {
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
+  border: 1px solid var(--status-info-border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.agent-orb-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--muted);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.agent-orb-chevron,
+.sse-orb-chevron {
+  transition: transform 260ms var(--ease-spring);
+  flex-shrink: 0;
+}
+
+.agent-orb-btn[aria-expanded="true"] .agent-orb-chevron,
+.sse-ticker-btn[aria-expanded="true"] .sse-orb-chevron {
+  transform: rotate(180deg);
+}
+
+@keyframes bottomLeftPopoverOpen {
+  0% {
+    opacity: 0;
+    transform: translate3d(-10px, 18px, 0) scale(0.80);
+    filter: blur(3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0px);
+  }
+}
+
+@keyframes bottomLeftPopoverClose {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-12px, 20px, 0) scale(0.76);
+    filter: blur(3px);
+  }
+}
+
+.agent-console-dock {
+  position: fixed;
+  left: var(--space-4);
+  bottom: 56px;
+  width: min(760px, calc(100vw - 32px));
+  height: min(440px, calc(100dvh - 120px));
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: 0 0 0 1px var(--ring-card), var(--shadow-lg);
   border-radius: var(--radius-xl);
+  z-index: 42;
   display: grid;
-  grid-template-rows: 38px minmax(0, 1fr);
-  height: 222px;
+  grid-template-rows: 42px auto minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
-  position: relative;
-  transition: height 280ms var(--ease-spring), border-color 220ms ease, box-shadow 240ms ease;
+  transform-origin: 90px calc(100% + 22px);
+  will-change: transform, opacity, filter;
+  animation: bottomLeftPopoverOpen 310ms var(--ease-spring) forwards;
 }
 
-.agent-console-dock[data-dock-mode="expanded"] {
-  height: 356px;
+.agent-console-dock[hidden] {
+  display: none !important;
 }
 
-.agent-console-dock[data-dock-mode="compact"] {
-  height: 44px;
-  grid-template-rows: 44px 0fr;
+.agent-console-dock[data-closing="true"] {
+  pointer-events: none;
+  animation: bottomLeftPopoverClose 210ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
 }
 
 .agent-console-dock[data-agent-busy="true"] {
   border-color: var(--info);
-  box-shadow: 0 0 0 1px var(--info), 0 8px 24px -8px color-mix(in oklch, var(--info) 25%, transparent);
+  box-shadow: 0 0 0 1px var(--info), var(--shadow-lg);
 }
 
 .agent-console-header {
@@ -999,8 +1115,15 @@ code, pre, .mono {
   min-width: 0;
 }
 
-.agent-console-dock[data-dock-mode="compact"] .agent-console-header {
-  border-bottom: none;
+.agent-console-subbar {
+  padding: 6px 12px;
+  background: color-mix(in oklch, var(--surface) 60%, var(--card));
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .agent-prompt-chips {
@@ -1041,7 +1164,7 @@ code, pre, .mono {
 
 .agent-console-body {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(290px, 0.95fr);
+  grid-template-columns: minmax(0, 1.5fr) minmax(250px, 0.95fr);
   min-height: 0;
   overflow: hidden;
 }
@@ -1567,10 +1690,16 @@ code, pre, .mono {
   border-radius: var(--radius-lg);
   background: var(--surface);
   border: 1px solid var(--border);
-  max-width: 560px;
+  max-width: 360px;
   font-size: 12px;
   color: var(--muted-foreground);
-  transition: transform var(--duration-press) var(--ease-out), background-color var(--duration-state) ease;
+  transition: transform var(--duration-press) var(--ease-out), background-color var(--duration-state) ease, border-color var(--duration-state) ease, box-shadow var(--duration-state) ease;
+}
+
+.sse-ticker-btn[aria-expanded="true"] {
+  background: var(--card);
+  border-color: var(--wb-border-strong);
+  box-shadow: var(--shadow-xs);
 }
 
 .sse-ticker-btn:active {
@@ -2061,12 +2190,22 @@ code, pre, .mono {
   border: 1px solid var(--border);
   box-shadow: 0 0 0 1px var(--ring-card), var(--shadow-lg);
   border-radius: var(--radius-xl);
-  z-index: 35;
+  z-index: 41;
   display: grid;
   grid-template-rows: 40px minmax(0, 1fr);
   overflow: hidden;
-  transform: translateY(0);
-  opacity: 1;
+  transform-origin: 420px calc(100% + 22px);
+  will-change: transform, opacity, filter;
+  animation: bottomLeftPopoverOpen 300ms var(--ease-spring) forwards;
+}
+
+.sse-drawer[hidden] {
+  display: none !important;
+}
+
+.sse-drawer[data-closing="true"] {
+  pointer-events: none;
+  animation: bottomLeftPopoverClose 200ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
 }
 
 .sse-drawer-header {
@@ -2835,79 +2974,30 @@ code, pre, .mono {
           </footer>
         </article>
       </section>
-
-      <!-- ==================== Penguin Agent 实时对话与工具流交互舱 ==================== -->
-      <section class="agent-console-dock" id="agentConsoleDock" data-dock-mode="split" data-agent-busy="false" aria-label="Penguin Agent 实时对话与自治控制台">
-        <header class="agent-console-header">
-          <div class="od-row" style="--od-gap: 8px; min-width: 0; flex-shrink: 0;">
-            <span class="status-dot is-pulsing" id="agentDockStatusDot" style="color: var(--info);"></span>
-            <span class="badge badge-accent mono" style="font-size: 11px;">PENGUIN AGENT 对话舱</span>
-            <code class="mono" style="font-size: 11px; color: var(--wb-text-tertiary);" id="agentDockSessionTag">sess_wb_autopilot_042 · allow-all</code>
-            <span style="font-size: 12px; color: var(--wb-text-secondary);" class="od-truncate" id="agentDockStateText">在线待命 · 可直接输入自然语言或点击右侧快捷指令驱动 L1→L2→L3</span>
-          </div>
-
-          <div class="od-row" style="--od-gap: 8px; min-width: 0;">
-            <div class="agent-prompt-chips" role="group" aria-label="快捷对话指令">
-              <button type="button" class="agent-chip-btn" data-agent-prompt="帮我从 L1 同步失败会话并跑完 L3 四阶段，遇到报错自动修复">🚀 全流程自愈推演</button>
-              <button type="button" class="agent-chip-btn" data-agent-prompt="为什么诊断集 TC-02 会报错？帮我定位原因、原地重写补丁并复测">🔧 诊断并修复 TC-02</button>
-              <button type="button" class="agent-chip-btn" data-agent-prompt="把当前题库的盲测比例调成 50%，并重新锁定防泄漏">⚖️ 盲测比例调为 50%</button>
-              <button type="button" class="agent-chip-btn" data-agent-prompt="帮我解读本轮进化的得分变化、自愈原因和盲测结论">📊 解读进化报告</button>
-              <button type="button" class="agent-chip-btn" data-agent-prompt="校验双凭证并把候选版本原子写回 L2/L1，生效到下一轮">✍️ 原子写回上线</button>
-            </div>
-
-            <div class="od-row" style="--od-gap: 4px; flex-shrink: 0;">
-              <button type="button" class="icon-btn" id="agentDockSizeBtn" style="height: 24px; padding: 0 8px; font-size: 11.5px;" title="在标准分屏与大窗对话模式之间切换">放大对话</button>
-              <button type="button" class="icon-btn" id="agentDockCollapseBtn" style="height: 24px; padding: 0 8px; font-size: 11.5px;" title="收起或展开对话面板">收起</button>
-            </div>
-          </div>
-        </header>
-
-        <div class="agent-console-body">
-          <!-- 左栏：实时多轮对话与自然语言输入 -->
-          <div class="agent-chat-column">
-            <div class="agent-chat-messages" id="agentChatMessages" role="log" aria-live="polite">
-              <!-- 由 app.js 动态渲染多轮对话气泡、工具调用标签与内联操作按钮 -->
-            </div>
-
-            <form class="agent-chat-input-bar" id="agentChatForm" autocomplete="off">
-              <input
-                type="text"
-                class="agent-chat-input"
-                id="agentChatInput"
-                placeholder="直接和 Penguin Agent 对话（例如：帮我跑一轮自愈进化 / 为什么 TC-02 失败 / 把盲测改成 50% / 原子写回）..."
-                aria-label="向宿主 Penguin Agent 发送对话指令"
-              />
-              <button type="submit" class="btn-agent od-row" id="agentChatSendBtn" style="height: 30px; padding: 0 12px; --od-gap: 5px;">
-                <span>发送指令</span>
-                <span class="mono" style="font-size: 11px; opacity: 0.85;">↵</span>
-              </button>
-            </form>
-          </div>
-
-          <!-- 右栏：WorkbenchHost (ctx.use.host) 实时工具调用栈与自愈轨迹 -->
-          <aside class="agent-trace-column" aria-label="宿主 Agent 实时工具调用栈">
-            <div class="agent-trace-header">
-              <span>WorkbenchHost 实时工具栈 (`host.subscribe`)</span>
-              <button type="button" class="agent-inline-btn" id="openFullReportFromDockBtn" style="height: 21px; font-size: 11px;">完整进化报告 ↗</button>
-            </div>
-            <div class="agent-trace-list" id="agentLiveTraceList">
-              <!-- 由 app.js 动态渲染实时 host.run / tool_call 轨迹，点击可定位对应 L1/L2/L3 卡片 -->
-            </div>
-          </aside>
-        </div>
-      </section>
     </main>
 
     <!-- ====================================================================
-         3. 底部全局推进条 (Bottom Global Progression Bar)
+         3. 底部全局推进条 (Bottom Global Progression Bar — 左下角双胶囊收纳框)
          ==================================================================== -->
     <footer class="bottombar od-row" role="contentinfo">
-      <!-- 左侧：单行实时 SSE 事件 Ticker -->
-      <div class="od-row" style="--od-gap: 10px; min-width: 0;">
-        <button type="button" class="sse-ticker-btn od-row" id="sseTickerBtn" style="--od-gap: 8px;" aria-expanded="false" aria-controls="sseDrawer">
+      <!-- 左下角：Penguin Agent 对话与状态框 + SSE LIVE 事件框（点击展开/丝滑收回） -->
+      <div class="od-row" style="--od-gap: 8px; min-width: 0;">
+        <button type="button" class="agent-orb-btn" id="agentOrbBtn" aria-expanded="false" aria-controls="agentConsoleDock" title="点击展开或收回 Penguin Agent 对话与实时状态框">
+          <span class="agent-orb-tag">
+            <span class="status-dot is-pulsing" id="agentDockStatusDot" style="color: var(--info);"></span>
+            <span>PENGUIN AGENT</span>
+          </span>
+          <span class="od-truncate" id="agentOrbText">在线待命 · 已自愈修复 TC-02 (+12.5%) · 点击对话</span>
+          <span class="agent-orb-count" id="agentOrbCount">3</span>
+          <svg class="od-icon agent-orb-chevron" style="--od-icon-size: 13px; color: var(--wb-text-tertiary);" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+
+        <button type="button" class="sse-ticker-btn od-row" id="sseTickerBtn" style="--od-gap: 8px;" aria-expanded="false" aria-controls="sseDrawer" title="点击展开或收回 SSE 实时事件流">
           <span class="sse-tag">SSE LIVE</span>
           <span class="od-truncate mono" id="sseTickerText">[14:32:08] l3.gate.approved · 候选版本 #cand-042 盲测无退步 (+12.5%)，签发 VerificationProof</span>
-          <svg class="od-icon" style="--od-icon-size: 13px; color: var(--wb-text-tertiary);" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <svg class="od-icon sse-orb-chevron" style="--od-icon-size: 13px; color: var(--wb-text-tertiary);" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
             <path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
@@ -2995,8 +3085,73 @@ code, pre, .mono {
     </div>
 
     <!-- ====================================================================
-         5. 实时 SSE 事件流抽屉与全局 Toast 通知
+         5. 左下角展开对话框：Penguin Agent 对话与状态框 + SSE 实时事件流抽屉
          ==================================================================== -->
+    <aside class="agent-console-dock" id="agentConsoleDock" data-agent-busy="false" aria-label="Penguin Agent 实时对话与状态框" hidden>
+      <header class="agent-console-header">
+        <div class="od-row" style="--od-gap: 8px; min-width: 0;">
+          <span class="status-dot is-pulsing" id="agentHeaderStatusDot" style="color: var(--info);"></span>
+          <span class="badge badge-accent mono" style="font-size: 11px;">PENGUIN AGENT</span>
+          <code class="mono" style="font-size: 11px; color: var(--wb-text-tertiary);" id="agentDockSessionTag">sess_wb_autopilot_042 · allow-all</code>
+          <span style="font-size: 12px; color: var(--wb-text-secondary);" class="od-truncate" id="agentDockStateText">在线待命 · 可直接对话驱动 L1→L2→L3</span>
+        </div>
+
+        <div class="od-row" style="--od-gap: 6px; flex-shrink: 0;">
+          <button type="button" class="icon-btn" id="openFullReportFromDockBtn" style="height: 26px; padding: 0 9px; font-size: 11.5px;">进化报告 ↗</button>
+          <button type="button" class="icon-btn od-row" id="agentDockCollapseBtn" style="height: 26px; padding: 0 9px; font-size: 11.5px; --od-gap: 4px;" title="丝滑收回至左下角胶囊框">
+            <span>收回左下角</span>
+            <svg class="od-icon" style="--od-icon-size: 12px;" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="agent-console-subbar">
+        <div class="agent-prompt-chips" role="group" aria-label="快捷对话指令">
+          <button type="button" class="agent-chip-btn" data-agent-prompt="帮我从 L1 同步失败会话并跑完 L3 四阶段，遇到报错自动修复">🚀 全流程自愈推演</button>
+          <button type="button" class="agent-chip-btn" data-agent-prompt="为什么诊断集 TC-02 会报错？帮我定位原因、原地重写补丁并复测">🔧 诊断并修复 TC-02</button>
+          <button type="button" class="agent-chip-btn" data-agent-prompt="把当前题库的盲测比例调成 50%，并重新锁定防泄漏">⚖️ 盲测比例调为 50%</button>
+          <button type="button" class="agent-chip-btn" data-agent-prompt="帮我解读本轮进化的得分变化、自愈原因和盲测结论">📊 解读进化报告</button>
+          <button type="button" class="agent-chip-btn" data-agent-prompt="校验双凭证并把候选版本原子写回 L2/L1，生效到下一轮">✍️ 原子写回上线</button>
+        </div>
+      </div>
+
+      <div class="agent-console-body">
+        <!-- 左栏：实时多轮对话与自然语言输入 -->
+        <div class="agent-chat-column">
+          <div class="agent-chat-messages" id="agentChatMessages" role="log" aria-live="polite">
+            <!-- 由 app.js 动态渲染多轮对话气泡、工具调用标签与内联操作按钮 -->
+          </div>
+
+          <form class="agent-chat-input-bar" id="agentChatForm" autocomplete="off">
+            <input
+              type="text"
+              class="agent-chat-input"
+              id="agentChatInput"
+              placeholder="直接和 Penguin Agent 对话（如：跑一轮自愈进化 / 为什么 TC-02 失败 / 盲测改成 50% / 原子写回）..."
+              aria-label="向宿主 Penguin Agent 发送对话指令"
+            />
+            <button type="submit" class="btn-agent od-row" id="agentChatSendBtn" style="height: 30px; padding: 0 12px; --od-gap: 5px;">
+              <span>发送</span>
+              <span class="mono" style="font-size: 11px; opacity: 0.85;">↵</span>
+            </button>
+          </form>
+        </div>
+
+        <!-- 右栏：WorkbenchHost (ctx.use.host) 实时状态与工具调用栈 -->
+        <aside class="agent-trace-column" aria-label="宿主 Agent 实时状态与工具栈">
+          <div class="agent-trace-header">
+            <span>实时状态与工具栈 (`host.subscribe`)</span>
+            <span class="mono" style="font-size: 10.5px; color: var(--status-success-fg);">AMSP LIVE</span>
+          </div>
+          <div class="agent-trace-list" id="agentLiveTraceList">
+            <!-- 由 app.js 动态渲染实时 host.run / tool_call 轨迹，点击可定位对应 L1/L2/L3 卡片 -->
+          </div>
+        </aside>
+      </div>
+    </aside>
+
     <aside class="sse-drawer" id="sseDrawer" aria-label="实时 SSE 事件日志" hidden>
       <header class="sse-drawer-header od-row">
         <div class="od-row" style="--od-gap: 8px;">
@@ -3435,7 +3590,7 @@ code, pre, .mono {
       tagText: '',
       summaryOverride: '',
     },
-    agentDockMode: 'split',
+    agentOpen: false,
     agentChatMessages: [
       {
         id: 'msg-1',
@@ -4392,38 +4547,60 @@ code, pre, .mono {
 
   const renderAgentConsoleDock = (round, view) => {
     const dock = document.getElementById('agentConsoleDock');
-    if (!dock) return;
-
-    dock.dataset.dockMode = state.agentDockMode || 'split';
-    dock.dataset.agentBusy = state.agentAutopilot.running ? 'true' : 'false';
+    const orbBtn = document.getElementById('agentOrbBtn');
+    const orbText = document.getElementById('agentOrbText');
+    const orbCount = document.getElementById('agentOrbCount');
+    const orbDot = document.getElementById('agentDockStatusDot');
+    const headerDot = document.getElementById('agentHeaderStatusDot');
 
     const rep = round.l3.agentReport;
+    const isBusy = Boolean(state.agentAutopilot.running);
+    const dotColor = isBusy
+      ? state.agentAutopilot.focusMode === 'healing'
+        ? 'var(--warning)'
+        : 'var(--info)'
+      : 'var(--success)';
+
+    if (orbDot) orbDot.style.color = dotColor;
+    if (headerDot) headerDot.style.color = dotColor;
+
+    if (orbBtn) {
+      orbBtn.setAttribute('aria-expanded', state.agentOpen ? 'true' : 'false');
+      orbBtn.dataset.busy = isBusy ? 'true' : 'false';
+    }
+    if (orbCount) {
+      orbCount.textContent = String(state.agentChatMessages.length);
+    }
+    if (orbText) {
+      if (isBusy) {
+        orbText.textContent = `${state.agentAutopilot.tagText || 'Agent 推动中'} · 联动 ${
+          state.agentAutopilot.activeLayer || 'L3'
+        } 卡片`;
+      } else {
+        const sign = round.l3.delta >= 0 ? '+' : '';
+        orbText.textContent = state.agentOpen
+          ? `对话已展开 · 点击收回左下角 (${round.l3.candScore.toFixed(1)}%, ${sign}${round.l3.delta.toFixed(1)}%)`
+          : `在线待命 · 已自愈修复 TC-02 (${sign}${round.l3.delta.toFixed(1)}%) · 点击对话`;
+      }
+    }
+
+    if (!dock) return;
+    dock.dataset.agentBusy = isBusy ? 'true' : 'false';
+
     const sessTag = document.getElementById('agentDockSessionTag');
     if (sessTag && rep) {
       sessTag.textContent = `${rep.sessionId} · ${rep.approvalMode}`;
     }
 
     const stateText = document.getElementById('agentDockStateText');
-    const dot = document.getElementById('agentDockStatusDot');
-    if (stateText && dot) {
-      if (state.agentAutopilot.running) {
-        dot.style.color = state.agentAutopilot.focusMode === 'healing' ? 'var(--warning)' : 'var(--info)';
+    if (stateText) {
+      if (isBusy) {
         stateText.textContent = `${state.agentAutopilot.tagText || '正在推动流水线'} · 实时联动 ${
           state.agentAutopilot.activeLayer || 'L3'
         } 卡片`;
       } else {
-        dot.style.color = 'var(--success)';
-        stateText.textContent = `在线待命 · 可直接输入自然语言或点击快捷指令，实时驱动 L1→L2→L3、自愈报错或调整参数`;
+        stateText.textContent = `在线待命 · 可直接输入自然语言或点击下方快捷指令驱动 L1→L2→L3`;
       }
-    }
-
-    const sizeBtn = document.getElementById('agentDockSizeBtn');
-    const collapseBtn = document.getElementById('agentDockCollapseBtn');
-    if (sizeBtn) {
-      sizeBtn.textContent = state.agentDockMode === 'expanded' ? '标准分屏' : '放大对话';
-    }
-    if (collapseBtn) {
-      collapseBtn.textContent = state.agentDockMode === 'compact' ? '展开对话' : '收起';
     }
 
     const msgContainer = document.getElementById('agentChatMessages');
@@ -5968,12 +6145,173 @@ code, pre, .mono {
     }, duration);
   };
 
+  let agentDrawerAnimating = false;
+  let sseAnimating = false;
+
+  const toggleSseDrawer = (open) => {
+    const nextOpen = typeof open === 'boolean' ? open : !state.sseOpen;
+    if (nextOpen === state.sseOpen || sseAnimating) return;
+    if (nextOpen && state.agentOpen) {
+      toggleAgentDrawer(false);
+    }
+    const drawer = document.getElementById('sseDrawer');
+    const btn = document.getElementById('sseTickerBtn');
+    if (!drawer) return;
+
+    state.sseOpen = nextOpen;
+    if (btn) btn.setAttribute('aria-expanded', state.sseOpen ? 'true' : 'false');
+
+    const reduced = prefersReducedMotion();
+    if (state.sseOpen) {
+      delete drawer.dataset.closing;
+      drawer.hidden = false;
+      const anim = drawer.animate(
+        reduced
+          ? [{ opacity: 0 }, { opacity: 1 }]
+          : [
+              { opacity: 0, transform: 'translate3d(-10px, 18px, 0) scale(0.80)' },
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+        {
+          duration: reduced ? 140 : 280,
+          easing: reduced ? 'ease' : 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'both',
+        }
+      );
+      sseAnimating = true;
+      anim.finished
+        .then(() => {
+          anim.cancel();
+          sseAnimating = false;
+          document.getElementById('closeSseDrawerBtn')?.focus();
+        })
+        .catch(() => {
+          sseAnimating = false;
+        });
+    } else {
+      drawer.dataset.closing = 'true';
+      const anim = drawer.animate(
+        reduced
+          ? [{ opacity: 1 }, { opacity: 0 }]
+          : [
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+              { opacity: 0, transform: 'translate3d(-12px, 20px, 0) scale(0.76)' },
+            ],
+        {
+          duration: reduced ? 130 : 200,
+          easing: reduced ? 'ease' : 'cubic-bezier(0.32, 0, 0.67, 0)',
+          fill: 'forwards',
+        }
+      );
+      sseAnimating = true;
+      anim.finished
+        .then(() => {
+          anim.cancel();
+          delete drawer.dataset.closing;
+          drawer.hidden = true;
+          sseAnimating = false;
+          btn?.focus();
+        })
+        .catch(() => {
+          delete drawer.dataset.closing;
+          drawer.hidden = true;
+          sseAnimating = false;
+        });
+    }
+  };
+
+  const toggleAgentDrawer = (open) => {
+    const nextOpen = typeof open === 'boolean' ? open : !state.agentOpen;
+    if (nextOpen === state.agentOpen || agentDrawerAnimating) return;
+    if (nextOpen && state.sseOpen) {
+      toggleSseDrawer(false);
+    }
+
+    const dock = document.getElementById('agentConsoleDock');
+    const orbBtn = document.getElementById('agentOrbBtn');
+    if (!dock) return;
+
+    state.agentOpen = nextOpen;
+    renderAll();
+
+    const reduced = prefersReducedMotion();
+    if (state.agentOpen) {
+      delete dock.dataset.closing;
+      dock.hidden = false;
+      const msgContainer = document.getElementById('agentChatMessages');
+      if (msgContainer) {
+        msgContainer.scrollTop = msgContainer.scrollHeight;
+      }
+      const anim = dock.animate(
+        reduced
+          ? [{ opacity: 0 }, { opacity: 1 }]
+          : [
+              { opacity: 0, transform: 'translate3d(-14px, 22px, 0) scale(0.74)', filter: 'blur(3px)' },
+              { opacity: 1, transform: 'translate3d(1px, -2px, 0) scale(1.01)', filter: 'blur(0px)', offset: 0.72 },
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)', filter: 'blur(0px)' },
+            ],
+        {
+          duration: reduced ? 140 : 320,
+          easing: reduced ? 'ease' : 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'both',
+        }
+      );
+      agentDrawerAnimating = true;
+      anim.finished
+        .then(() => {
+          anim.cancel();
+          agentDrawerAnimating = false;
+          document.getElementById('agentChatInput')?.focus();
+        })
+        .catch(() => {
+          agentDrawerAnimating = false;
+        });
+    } else {
+      dock.dataset.closing = 'true';
+      const anim = dock.animate(
+        reduced
+          ? [{ opacity: 1 }, { opacity: 0 }]
+          : [
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)', filter: 'blur(0px)' },
+              { opacity: 0, transform: 'translate3d(-16px, 24px, 0) scale(0.72)', filter: 'blur(3px)' },
+            ],
+        {
+          duration: reduced ? 130 : 220,
+          easing: reduced ? 'ease' : 'cubic-bezier(0.32, 0, 0.67, 0)',
+          fill: 'forwards',
+        }
+      );
+      agentDrawerAnimating = true;
+      anim.finished
+        .then(() => {
+          anim.cancel();
+          delete dock.dataset.closing;
+          dock.hidden = true;
+          agentDrawerAnimating = false;
+          if (orbBtn && !reduced) {
+            orbBtn.animate(
+              [
+                { transform: 'scale(1)' },
+                { transform: 'scale(0.955)', offset: 0.4 },
+                { transform: 'scale(1.018)', offset: 0.78 },
+                { transform: 'scale(1)' },
+              ],
+              { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+            );
+          }
+          orbBtn?.focus();
+        })
+        .catch(() => {
+          delete dock.dataset.closing;
+          dock.hidden = true;
+          agentDrawerAnimating = false;
+        });
+    }
+  };
+
   const runPenguinAgentAutopilot = (fromChat = false) => {
     clearTimeout(state.runningTimer);
     if (state.expandedLayer) closeLayerPanel();
-    if (state.agentDockMode === 'compact') {
-      state.agentDockMode = 'split';
-    }
 
     const round = getActiveRound();
     const target = round.l2.targets.find((t) => t.id === round.l2.activeTargetId) || round.l2.targets[0];
@@ -6166,8 +6504,8 @@ code, pre, .mono {
     const text = String(rawText || '').trim();
     if (!text) return;
 
-    if (state.agentDockMode === 'compact') {
-      state.agentDockMode = 'split';
+    if (!state.agentOpen) {
+      toggleAgentDrawer(true);
     }
 
     pushAgentChatMessage({
@@ -6488,7 +6826,15 @@ code, pre, .mono {
       applyPreset(e.target.value);
     });
 
-    // Penguin Agent Interactive Console Dock bindings
+    // Penguin Agent Bottom-Left Pill & Silky Popover bindings
+    document.getElementById('agentOrbBtn')?.addEventListener('click', () => {
+      toggleAgentDrawer();
+    });
+
+    document.getElementById('agentDockCollapseBtn')?.addEventListener('click', () => {
+      toggleAgentDrawer(false);
+    });
+
     document.getElementById('agentChatForm')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const input = document.getElementById('agentChatInput');
@@ -6505,23 +6851,15 @@ code, pre, .mono {
       });
     });
 
-    document.getElementById('agentDockSizeBtn')?.addEventListener('click', () => {
-      state.agentDockMode = state.agentDockMode === 'expanded' ? 'split' : 'expanded';
-      renderAll();
-    });
-
-    document.getElementById('agentDockCollapseBtn')?.addEventListener('click', () => {
-      state.agentDockMode = state.agentDockMode === 'compact' ? 'split' : 'compact';
-      renderAll();
-    });
-
     document.getElementById('openFullReportFromDockBtn')?.addEventListener('click', () => {
+      toggleAgentDrawer(false);
       openLayerPanel('L3', 'report');
     });
 
     document.getElementById('agentChatMessages')?.addEventListener('click', (e) => {
       const jumpBtn = e.target.closest('[data-chat-jump-layer]');
       if (jumpBtn) {
+        toggleAgentDrawer(false);
         openLayerPanel(jumpBtn.dataset.chatJumpLayer, jumpBtn.dataset.chatJumpSub || null);
         return;
       }
@@ -6690,6 +7028,7 @@ code, pre, .mono {
 
       if (e.key === 'Escape') {
         if (state.expandedLayer) closeLayerPanel();
+        else if (state.agentOpen) toggleAgentDrawer(false);
         else if (state.sseOpen) toggleSseDrawer(false);
       }
     });
@@ -6935,73 +7274,6 @@ code, pre, .mono {
 
     pane?.addEventListener('input', handleSessionSearchInput);
     pane?.addEventListener('compositionend', handleSessionSearchInput);
-
-    // SSE Drawer controls (with WAAPI entrance/exit so hidden never skips animation)
-    let sseAnimating = false;
-    const toggleSseDrawer = (open) => {
-      const nextOpen = typeof open === 'boolean' ? open : !state.sseOpen;
-      if (nextOpen === state.sseOpen || sseAnimating) return;
-      const drawer = document.getElementById('sseDrawer');
-      const btn = document.getElementById('sseTickerBtn');
-      if (!drawer) return;
-
-      state.sseOpen = nextOpen;
-      if (btn) btn.setAttribute('aria-expanded', state.sseOpen ? 'true' : 'false');
-
-      const reduced = prefersReducedMotion();
-      if (state.sseOpen) {
-        drawer.hidden = false;
-        const anim = drawer.animate(
-          reduced
-            ? [{ opacity: 0 }, { opacity: 1 }]
-            : [
-                { opacity: 0, transform: 'translateY(14px)' },
-                { opacity: 1, transform: 'translateY(0)' },
-              ],
-          {
-            duration: reduced ? 140 : 240,
-            easing: reduced ? 'ease' : 'cubic-bezier(0.32, 0.72, 0, 1)',
-            fill: 'both',
-          }
-        );
-        sseAnimating = true;
-        anim.finished
-          .then(() => {
-            anim.cancel();
-            sseAnimating = false;
-            document.getElementById('closeSseDrawerBtn')?.focus();
-          })
-          .catch(() => {
-            sseAnimating = false;
-          });
-      } else {
-        const anim = drawer.animate(
-          reduced
-            ? [{ opacity: 1 }, { opacity: 0 }]
-            : [
-                { opacity: 1, transform: 'translateY(0)' },
-                { opacity: 0, transform: 'translateY(14px)' },
-              ],
-          {
-            duration: reduced ? 130 : 180,
-            easing: reduced ? 'ease' : 'cubic-bezier(0.23, 1, 0.32, 1)',
-            fill: 'forwards',
-          }
-        );
-        sseAnimating = true;
-        anim.finished
-          .then(() => {
-            anim.cancel();
-            drawer.hidden = true;
-            sseAnimating = false;
-            btn?.focus();
-          })
-          .catch(() => {
-            drawer.hidden = true;
-            sseAnimating = false;
-          });
-      }
-    };
 
     document.getElementById('sseTickerBtn')?.addEventListener('click', () => toggleSseDrawer());
     document.getElementById('closeSseDrawerBtn')?.addEventListener('click', () => toggleSseDrawer(false));
