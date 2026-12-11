@@ -433,6 +433,9 @@ describe("real-process adapter → server delivery", () => {
       path.join(process.env.APPDATA ?? "", "npm/node_modules/@openai/codex/bin/codex.js"),
     ];
     const codexJs = codexJsCandidates.find((p) => existsSync(p));
+    const canRunLiveCodex =
+      !process.env.CI && codexJs !== undefined && existsSync(path.join(codexHome, "auth.json"));
+    let evalCommandInvocations = 0;
     let realCodexInvocations = 0;
 
     const stateDir = path.join(root, "adapter-state");
@@ -469,11 +472,11 @@ describe("real-process adapter → server delivery", () => {
       evalBackend: {
         kind: "docker",
         command({ work, home }: { work: string; home: string }) {
+          evalCommandInvocations += 1;
           if (cleanProviderToml !== "") {
             writeFileSync(path.join(home, "config.toml"), cleanProviderToml, "utf8");
           }
-          // Run the real local codex-cli binary on the first live evaluation probe
-          if (codexJs !== undefined && realCodexInvocations === 0) {
+          if (canRunLiveCodex && codexJs !== undefined && realCodexInvocations === 0) {
             realCodexInvocations += 1;
             return {
               command: process.execPath,
@@ -624,7 +627,10 @@ describe("real-process adapter → server delivery", () => {
       expect(evalRes2.status).toBe(200);
       const evalOut2 = (await evalRes2.json()) as EvalRunResult;
       expect(evalOut2.session_id).toBe(evalOut1.session_id);
-      expect(realCodexInvocations).toBe(1);
+      expect(evalCommandInvocations).toBe(1);
+      if (canRunLiveCodex) {
+        expect(realCodexInvocations).toBe(1);
+      }
 
       // Conflicting payload with same run_id returns 409 request_id_conflict
       const evalResConflict = await fetch(`${adapter.url}/v1/eval/run`, {

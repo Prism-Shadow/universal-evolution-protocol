@@ -3,23 +3,28 @@ name: Landing CI & Deploy to GitHub Pages
 on:
   push:
     branches: ["main"]
+    paths:
+      - "landing/**"
+      - ".github/workflows/deploy-pages.yml"
   pull_request:
     branches: ["main"]
+    paths:
+      - "landing/**"
+      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: landing-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Typecheck, Test & Build Landing
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: landing
@@ -48,16 +53,9 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Configure Pages
-        if: github.event_name != 'pull_request'
-        id: pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
       - name: Build landing
         env:
-          BASE_PATH: ${{ github.event_name != 'pull_request' && format('{0}/', steps.pages.outputs.base_path) || '/' }}
+          BASE_PATH: ${{ github.event_name != 'pull_request' && format('/{0}/', github.event.repository.name) || '/' }}
         run: |
           pnpm build
           cp dist/index.html dist/404.html
@@ -73,6 +71,13 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages-deploy
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
