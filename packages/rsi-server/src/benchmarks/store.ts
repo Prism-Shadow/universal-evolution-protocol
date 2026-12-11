@@ -10,6 +10,13 @@ import {
   type Pr48LegacyPayload,
 } from "./converter.js";
 import {
+  convertHarborRefToOfficial,
+  HARBOR_SIDECAR_FILE,
+  validateHarborBenchmarkConfig,
+  type HarborBenchmarkConfig,
+  type HarborRefBenchmarkPayload,
+} from "./harbor.js";
+import {
   appendScoreboardYaml,
   assertNoExecutableEvaluator,
   BENCHMARK_MANIFEST,
@@ -73,7 +80,12 @@ export interface Pr48BenchmarkImportPayload extends Pr48LegacyPayload {
   format: "pr48_legacy";
 }
 
-export type BenchmarkImportPayload = OfficialBenchmarkImportPayload | Pr48BenchmarkImportPayload;
+export type HarborRefBenchmarkImportPayload = HarborRefBenchmarkPayload;
+
+export type BenchmarkImportPayload =
+  | OfficialBenchmarkImportPayload
+  | Pr48BenchmarkImportPayload
+  | HarborRefBenchmarkImportPayload;
 
 const SPLIT_FILE = "split.json";
 const EXPERIMENTS_SIDECAR_DIR = "experiments";
@@ -201,11 +213,22 @@ export class BenchmarkStore {
     const obj = payload as Record<string, unknown>;
     let benchmarkId: string;
     let decodedFiles: DecodedBenchmarkFile[];
+    let harborConfig: HarborBenchmarkConfig | undefined;
+    let harborSplit: { diagnostic: string[]; holdout: string[] } | undefined;
 
     if (obj.format === "pr48_legacy") {
       const converted = convertPr48BenchmarkToOfficial(obj as Pr48LegacyPayload, nowIso);
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
+    } else if (obj.format === "harbor_ref") {
+      const converted = convertHarborRefToOfficial(
+        obj as unknown as HarborRefBenchmarkPayload,
+        nowIso,
+      );
+      benchmarkId = converted.benchmarkId;
+      decodedFiles = converted.files;
+      harborConfig = converted.harborConfig;
+      harborSplit = converted.split;
     } else if (obj.format === "official") {
       const rawId = typeof obj.benchmark_id === "string" ? obj.benchmark_id.trim() : "";
       if (!isValidBenchmarkId(rawId)) {
@@ -244,7 +267,7 @@ export class BenchmarkStore {
       throw new BenchmarkError(
         400,
         "invalid_request",
-        'format must be "official" or "pr48_legacy".',
+        'format must be "official", "pr48_legacy", or "harbor_ref".',
       );
     }
 
@@ -292,12 +315,22 @@ export class BenchmarkStore {
 
       const sidecarDir = path.join(stageDir, RSI_SIDECAR_DIR);
       await mkdir(sidecarDir, { recursive: true });
-      const initialSplit = defaultSplit(caseIds, nowIso);
+      const initialSplit =
+        harborSplit !== undefined
+          ? { ...validateSplit(harborSplit, caseIds), updated_at: nowIso }
+          : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),
         `${JSON.stringify(initialSplit, null, 2)}\n`,
         "utf8",
       );
+      if (harborConfig !== undefined) {
+        await writeFile(
+          path.join(sidecarDir, HARBOR_SIDECAR_FILE),
+          `${JSON.stringify(harborConfig, null, 2)}\n`,
+          "utf8",
+        );
+      }
 
       if (fs.existsSync(targetDir)) {
         if (isReferenced(projectId, benchmarkId)) {
@@ -501,6 +534,20 @@ export class BenchmarkStore {
     );
     if (!fs.existsSync(file)) return null;
     return JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  }
+
+  async readHarborConfig(
+    projectId: string,
+    benchmarkId: string,
+  ): Promise<HarborBenchmarkConfig | null> {
+    const file = path.join(
+      this.benchDir(projectId, benchmarkId),
+      RSI_SIDECAR_DIR,
+      HARBOR_SIDECAR_FILE,
+    );
+    if (!fs.existsSync(file)) return null;
+    const raw = JSON.parse(await readFile(file, "utf8")) as unknown;
+    return validateHarborBenchmarkConfig(raw);
   }
 
   private async readOrInitSplit(

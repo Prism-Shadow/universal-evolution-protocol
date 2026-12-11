@@ -16,6 +16,7 @@ import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
 import { RunEventBus } from "./experiments/events.js";
 import { loadExperimentDrivers } from "./experiments/drivers/loader.js";
+import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
 import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
 import { createExperimentModelClient } from "./experiments/model/client.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
@@ -108,6 +109,11 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const benchmarks = new BenchmarkStore(config.dataDir);
     eventBus = new RunEventBus();
     const repo = new RsiRepo(db);
+    const ingest = new RsiIngestService({
+      repo,
+      blobs: new RsiBlobStore(config.dataDir),
+      now,
+    });
     const experimentDrivers =
       opts.experimentDrivers ??
       (config.experimentDriversModule !== undefined
@@ -121,7 +127,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
           })
         : createDefaultExperimentDrivers(
             config,
-            { adapterClient, benchmarks },
+            { adapterClient, benchmarks, ingest, now },
             opts.experimentEvalIsolation,
           ));
     await backfillExperimentSplits(repo, benchmarks, now().toISOString());
@@ -139,11 +145,6 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       eventBus,
       now,
       drivers: experimentDrivers,
-    });
-    const ingest = new RsiIngestService({
-      repo,
-      blobs: new RsiBlobStore(config.dataDir),
-      now,
     });
     const app = createRsiApp({
       repo,
@@ -226,7 +227,12 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
 
 function createDefaultExperimentDrivers(
   config: RsiServerConfig,
-  deps: { adapterClient: AdapterClient; benchmarks: BenchmarkStore },
+  deps: {
+    adapterClient: AdapterClient;
+    benchmarks: BenchmarkStore;
+    ingest: RsiIngestService;
+    now: () => Date;
+  },
   isolationOverride?: IsolationReport,
 ): Partial<ExperimentDrivers> | undefined {
   if (config.experimentModelUrl === undefined || config.experimentModel === undefined) {
@@ -242,21 +248,31 @@ function createDefaultExperimentDrivers(
     fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json"))
       ? config.experimentEvalCodexHome
       : undefined;
-  return createReferenceExperimentDrivers({
+  const model = createExperimentModelClient({
+    url: config.experimentModelUrl,
+    model: config.experimentModel,
+    ...(config.experimentModelApiKey !== undefined
+      ? { apiKey: config.experimentModelApiKey }
+      : {}),
+    timeoutMs: config.experimentModelTimeoutMs,
+  });
+  const reference = createReferenceExperimentDrivers({
     adapterClient: deps.adapterClient,
     benchmarks: deps.benchmarks,
-    model: createExperimentModelClient({
-      url: config.experimentModelUrl,
-      model: config.experimentModel,
-      ...(config.experimentModelApiKey !== undefined
-        ? { apiKey: config.experimentModelApiKey }
-        : {}),
-      timeoutMs: config.experimentModelTimeoutMs,
-    }),
+    model,
     platformMirror: {
       stateDir: config.dataDir,
       backend: isolation.backend === "docker" ? dockerBackend(image) : null,
       ...(codexHomeSource !== undefined ? { codexHomeSource } : {}),
     },
+  });
+  return createHarborExperimentDrivers({
+    dataDir: config.dataDir,
+    benchmarks: deps.benchmarks,
+    adapterClient: deps.adapterClient,
+    model,
+    ingest: deps.ingest,
+    now: deps.now,
+    fallback: reference,
   });
 }
