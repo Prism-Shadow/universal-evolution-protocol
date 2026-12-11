@@ -7,8 +7,12 @@ import {
   type ListExperimentsOptions,
   type ListSessionsOptions,
   type ListSourcesOptions,
+  type ListTargetsOptions,
+  type MarkTargetRolledBackInput,
+  type MarkTargetVersionDeployedInput,
   type PurgeExpiredResult,
   type PurgeRevisionResult,
+  type RecordExperimentCandidateInput,
   type RsiAuditLogRow,
   type RsiExperimentRow,
   type RsiExperimentRunRow,
@@ -16,9 +20,16 @@ import {
   type RsiRevisionRow,
   type RsiSessionRow,
   type RsiSourceRow,
+  type RsiTargetLiveSyncState,
+  type RsiTargetRow,
+  type RsiTargetVersionOrigin,
+  type RsiTargetVersionRow,
+  type RsiTargetVersionStatus,
   type RsiTokenInsert,
   type RsiTokenRow,
+  type SyncTargetFromHarnessInput,
   type UpdateSourceConnectionInput,
+  type UpdateTargetVersionVerificationInput,
 } from "./types.js";
 
 type Row = Record<string, SQLInputValue | undefined>;
@@ -197,7 +208,89 @@ function experimentRunOf(r: Row): RsiExperimentRunRow {
   };
 }
 
+function targetOf(r: Row): RsiTargetRow {
+  return {
+    sourceId: r.source_id as string,
+    scope: r.scope as string,
+    targetId: r.target_id as string,
+    projectId: r.project_id as string,
+    agentId: (r.agent_id as string | null) ?? null,
+    bindingId: r.binding_id as string,
+    kind: r.kind as RsiTargetRow["kind"],
+    locator: r.locator as string,
+    operations: JSON.parse(r.operations_json as string),
+    capabilities: JSON.parse(r.capabilities_json as string),
+    baselineVersionNum: Number(r.baseline_version_num),
+    liveVersionNum:
+      r.live_version_num === null || r.live_version_num === undefined
+        ? null
+        : Number(r.live_version_num),
+    latestRsiVersionNum: Number(r.latest_rsi_version_num),
+    liveAssetDigest: r.live_asset_digest as string,
+    liveGeneration: Number(r.live_generation),
+    liveSyncState: r.live_sync_state as RsiTargetLiveSyncState,
+    lastSyncedAt: r.last_synced_at as string,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+function targetVersionOf(r: Row): RsiTargetVersionRow {
+  return {
+    sourceId: r.source_id as string,
+    scope: r.scope as string,
+    targetId: r.target_id as string,
+    versionNum: Number(r.version_num),
+    versionTag: r.version_tag as string,
+    parentVersionNum:
+      r.parent_version_num === null || r.parent_version_num === undefined
+        ? null
+        : Number(r.parent_version_num),
+    origin: r.origin as RsiTargetVersionOrigin,
+    status: r.status as RsiTargetVersionStatus,
+    bindingId: r.binding_id as string,
+    assetDigest: r.asset_digest as string,
+    asset: fromJson<RsiTargetVersionRow["asset"]>(r.asset_json),
+    targetValue: fromJson<unknown>(r.target_value_json),
+    change: fromJson<RsiTargetVersionRow["change"]>(r.change_json),
+    rationale: (r.rationale as string | null) ?? null,
+    expId: (r.exp_id as string | null) ?? null,
+    round: r.round === null || r.round === undefined ? null : Number(r.round),
+    baselineScore:
+      r.baseline_score === null || r.baseline_score === undefined ? null : Number(r.baseline_score),
+    candidateScore:
+      r.candidate_score === null || r.candidate_score === undefined
+        ? null
+        : Number(r.candidate_score),
+    deltaScore:
+      r.delta_score === null || r.delta_score === undefined ? null : Number(r.delta_score),
+    proofSha256: (r.proof_sha256 as string | null) ?? null,
+    restoreRef: (r.restore_ref as string | null) ?? null,
+    harnessGeneration:
+      r.harness_generation === null || r.harness_generation === undefined
+        ? null
+        : Number(r.harness_generation),
+    createdAt: r.created_at as string,
+    deployedAt: (r.deployed_at as string | null) ?? null,
+  };
+}
+
+function parseVersionRef(raw: number | string): number | "live" | "baseline" | "latest" | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "live" || trimmed === "baseline" || trimmed === "latest") return trimmed;
+  const match = /^v?(\d+)$/.exec(trimmed);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
 export class RsiRepo {
+  private txDepth = 0;
+  private savepointSeq = 0;
+
   constructor(private readonly db: DatabaseSync) {}
 
   upsertSource(row: RsiSourceRow): RsiSourceRow {
@@ -773,6 +866,623 @@ export class RsiRepo {
     ).map(experimentRunOf);
   }
 
+  getTarget(sourceId: string, scope: string, targetId: string): RsiTargetRow | null {
+    const r = this.get(
+      "SELECT * FROM rsi_targets WHERE source_id = ? AND scope = ? AND target_id = ?",
+      sourceId,
+      scope,
+      targetId,
+    );
+    return r ? targetOf(r) : null;
+  }
+
+  listTargets(opts: ListTargetsOptions = {}): RsiTargetRow[] {
+    const clauses: string[] = [];
+    const args: SQLInputValue[] = [];
+    if (opts.projectId !== undefined) {
+      clauses.push("project_id = ?");
+      args.push(opts.projectId);
+    }
+    if (opts.sourceId !== undefined) {
+      clauses.push("source_id = ?");
+      args.push(opts.sourceId);
+    }
+    if (opts.agentId !== undefined) {
+      clauses.push("agent_id = ?");
+      args.push(opts.agentId);
+    }
+    if (opts.scope !== undefined) {
+      clauses.push("scope = ?");
+      args.push(opts.scope);
+    }
+    if (opts.kind !== undefined) {
+      clauses.push("kind = ?");
+      args.push(opts.kind);
+    }
+    const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`;
+    return this.all(
+      `SELECT * FROM rsi_targets ${where} ORDER BY source_id, scope, target_id`,
+      ...args,
+    ).map(targetOf);
+  }
+
+  listTargetVersions(sourceId: string, scope: string, targetId: string): RsiTargetVersionRow[] {
+    return this.all(
+      `SELECT * FROM rsi_target_versions
+        WHERE source_id = ? AND scope = ? AND target_id = ?
+        ORDER BY version_num ASC`,
+      sourceId,
+      scope,
+      targetId,
+    ).map(targetVersionOf);
+  }
+
+  getTargetVersion(
+    sourceId: string,
+    scope: string,
+    targetId: string,
+    versionRef: number | string,
+  ): RsiTargetVersionRow | null {
+    const parsed = parseVersionRef(versionRef);
+    if (parsed === null) return null;
+    let versionNum: number;
+    if (typeof parsed === "number") {
+      versionNum = parsed;
+    } else {
+      const target = this.getTarget(sourceId, scope, targetId);
+      if (target === null) return null;
+      if (parsed === "baseline") {
+        versionNum = target.baselineVersionNum;
+      } else if (parsed === "live") {
+        if (target.liveVersionNum === null) return null;
+        versionNum = target.liveVersionNum;
+      } else {
+        versionNum = target.latestRsiVersionNum;
+      }
+    }
+    const r = this.get(
+      `SELECT * FROM rsi_target_versions
+        WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+      sourceId,
+      scope,
+      targetId,
+      versionNum,
+    );
+    return r ? targetVersionOf(r) : null;
+  }
+
+  /**
+   * Synchronizes a target's live state observed on the external Harness into L3's internal
+   * target replica store. Creates `v0` (`origin: "harness_baseline"`) on first discovery,
+   * enriches `v0` with full `asset` / `targetValue` when pulled, and records an external
+   * drift version (`origin: "harness_external"`) if the Harness digest changed outside RSI.
+   */
+  syncTargetFromHarness(input: SyncTargetFromHarnessInput): {
+    target: RsiTargetRow;
+    liveVersion: RsiTargetVersionRow;
+  } {
+    const { sourceId, projectId, agentId, descriptor, at } = input;
+    const scope = descriptor.scope || "default";
+    const targetId = descriptor.target_id;
+    const actualDigest = descriptor.current_version.digest;
+    const actualGen = descriptor.current_version.generation;
+
+    return this.atomically(() => {
+      const existing = this.getTarget(sourceId, scope, targetId);
+      if (existing === null) {
+        this.run(
+          `INSERT INTO rsi_targets
+             (source_id, scope, target_id, project_id, agent_id, binding_id, kind, locator,
+              operations_json, capabilities_json, baseline_version_num, live_version_num,
+              latest_rsi_version_num, live_asset_digest, live_generation, live_sync_state,
+              last_synced_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, 'in_sync', ?, ?, ?)`,
+          sourceId,
+          scope,
+          targetId,
+          projectId,
+          agentId,
+          descriptor.binding_id,
+          descriptor.kind,
+          descriptor.locator,
+          JSON.stringify(descriptor.operations),
+          JSON.stringify(descriptor.capabilities),
+          actualDigest,
+          actualGen,
+          at,
+          at,
+          at,
+        );
+        this.run(
+          `INSERT INTO rsi_target_versions
+             (source_id, scope, target_id, version_num, version_tag, parent_version_num,
+              origin, status, binding_id, asset_digest, asset_json, target_value_json,
+              change_json, rationale, exp_id, round, baseline_score, candidate_score,
+              delta_score, proof_sha256, restore_ref, harness_generation, created_at, deployed_at)
+           VALUES (?, ?, ?, 0, 'v0', NULL, 'harness_baseline', 'deployed', ?, ?, ?, ?, NULL, NULL,
+                   NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          sourceId,
+          scope,
+          targetId,
+          descriptor.binding_id,
+          actualDigest,
+          toJson(input.asset ?? null),
+          toJson(input.targetValue),
+          actualGen,
+          at,
+          at,
+        );
+        return {
+          target: this.getTarget(sourceId, scope, targetId)!,
+          liveVersion: this.getTargetVersion(sourceId, scope, targetId, 0)!,
+        };
+      }
+
+      const versions = this.listTargetVersions(sourceId, scope, targetId);
+      const currentLive =
+        existing.liveVersionNum !== null
+          ? versions.find((v) => v.versionNum === existing.liveVersionNum)
+          : undefined;
+      const matched =
+        currentLive !== undefined && currentLive.assetDigest === actualDigest
+          ? currentLive
+          : [...versions].reverse().find((v) => v.assetDigest === actualDigest);
+
+      let liveVersionNum: number;
+      let syncState: RsiTargetLiveSyncState;
+
+      if (matched !== undefined) {
+        liveVersionNum = matched.versionNum;
+        const nextAssetJson =
+          input.asset !== undefined && input.asset !== null
+            ? JSON.stringify(input.asset)
+            : matched.asset !== null
+              ? JSON.stringify(matched.asset)
+              : null;
+        const nextValJson =
+          input.targetValue !== undefined
+            ? JSON.stringify(input.targetValue)
+            : matched.targetValue !== null && matched.targetValue !== undefined
+              ? JSON.stringify(matched.targetValue)
+              : null;
+        this.run(
+          `UPDATE rsi_target_versions
+              SET asset_json = ?, target_value_json = ?, harness_generation = ?
+            WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+          nextAssetJson,
+          nextValJson,
+          actualGen,
+          sourceId,
+          scope,
+          targetId,
+          liveVersionNum,
+        );
+        const hasNewerRsi = versions.some(
+          (v) =>
+            v.versionNum > liveVersionNum &&
+            v.origin === "rsi_experiment" &&
+            (v.status === "candidate" || v.status === "verified"),
+        );
+        syncState =
+          matched.origin === "harness_external" && !hasNewerRsi
+            ? "external_drift"
+            : hasNewerRsi
+              ? "rsi_ahead"
+              : "in_sync";
+      } else if (
+        versions.length === 1 &&
+        versions[0]!.versionNum === 0 &&
+        versions[0]!.assetDigest === "absent"
+      ) {
+        // v0 was created as an absent placeholder before the file existed on disk; hydrate v0.
+        liveVersionNum = 0;
+        syncState = "in_sync";
+        this.run(
+          `UPDATE rsi_target_versions
+              SET asset_digest = ?, asset_json = ?, target_value_json = ?,
+                  harness_generation = ?, deployed_at = ?
+            WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = 0`,
+          actualDigest,
+          toJson(input.asset ?? null),
+          toJson(input.targetValue),
+          actualGen,
+          at,
+          sourceId,
+          scope,
+          targetId,
+        );
+      } else {
+        // External modification on the Harness outside RSI -> snapshot as harness_external version.
+        const maxNum = versions.reduce((acc, v) => Math.max(acc, v.versionNum), 0);
+        liveVersionNum = maxNum + 1;
+        const versionTag = `v${liveVersionNum}`;
+        this.run(
+          `UPDATE rsi_target_versions
+              SET status = CASE WHEN version_num = 0 THEN 'baseline' ELSE 'superseded' END
+            WHERE source_id = ? AND scope = ? AND target_id = ? AND status = 'deployed'`,
+          sourceId,
+          scope,
+          targetId,
+        );
+        this.run(
+          `INSERT INTO rsi_target_versions
+             (source_id, scope, target_id, version_num, version_tag, parent_version_num,
+              origin, status, binding_id, asset_digest, asset_json, target_value_json,
+              change_json, rationale, exp_id, round, baseline_score, candidate_score,
+              delta_score, proof_sha256, restore_ref, harness_generation, created_at, deployed_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'harness_external', 'deployed', ?, ?, ?, ?, NULL, NULL,
+                   NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
+          sourceId,
+          scope,
+          targetId,
+          liveVersionNum,
+          versionTag,
+          existing.liveVersionNum ?? 0,
+          descriptor.binding_id,
+          actualDigest,
+          toJson(input.asset ?? null),
+          toJson(input.targetValue),
+          actualGen,
+          at,
+          at,
+        );
+        syncState = "external_drift";
+      }
+
+      this.run(
+        `UPDATE rsi_targets
+            SET agent_id = ?, binding_id = ?, kind = ?, locator = ?,
+                operations_json = ?, capabilities_json = ?,
+                live_version_num = ?, live_asset_digest = ?, live_generation = ?,
+                live_sync_state = ?, last_synced_at = ?, updated_at = ?
+          WHERE source_id = ? AND scope = ? AND target_id = ?`,
+        agentId,
+        descriptor.binding_id,
+        descriptor.kind,
+        descriptor.locator,
+        JSON.stringify(descriptor.operations),
+        JSON.stringify(descriptor.capabilities),
+        liveVersionNum,
+        actualDigest,
+        actualGen,
+        syncState,
+        at,
+        at,
+        sourceId,
+        scope,
+        targetId,
+      );
+
+      return {
+        target: this.getTarget(sourceId, scope, targetId)!,
+        liveVersion: this.getTargetVersion(sourceId, scope, targetId, liveVersionNum)!,
+      };
+    });
+  }
+
+  /**
+   * Records or updates an offline RSI candidate version (`v1`, `v2`, ...) produced in Stage 3
+   * (`propose`), ensuring `v0` baseline exists first and keeping `live_version_num` untouched
+   * on the external Harness version (`live_sync_state = "rsi_ahead"`).
+   */
+  recordExperimentCandidateVersion(input: RecordExperimentCandidateInput): {
+    target: RsiTargetRow;
+    baseVersion: RsiTargetVersionRow;
+    candidateVersion: RsiTargetVersionRow;
+  } {
+    const {
+      sourceId,
+      projectId,
+      agentId,
+      scope,
+      targetId,
+      bindingId,
+      kind,
+      locator,
+      operations,
+      capabilities,
+      baseDigest,
+      baseGeneration,
+      baseAsset,
+      baseValue,
+      candidateAsset,
+      candidateValue,
+      change,
+      rationale,
+      expId,
+      round,
+      at,
+    } = input;
+
+    return this.atomically(() => {
+      // 1. Ensure target + v0 baseline exist.
+      const synced = this.syncTargetFromHarness({
+        sourceId,
+        projectId,
+        agentId,
+        descriptor: {
+          target_id: targetId,
+          kind,
+          scope,
+          binding_id: bindingId,
+          locator,
+          contract_version: "1",
+          operations,
+          capabilities,
+          current_version: {
+            binding_id: bindingId,
+            digest: baseDigest,
+            generation: baseGeneration,
+          },
+        },
+        asset: baseAsset,
+        targetValue: baseValue,
+        at,
+      });
+
+      const versions = this.listTargetVersions(sourceId, scope, targetId);
+      const existingForRound = versions.find(
+        (v) => v.expId === expId && v.round === round && v.origin === "rsi_experiment",
+      );
+
+      let candidateVersionNum: number;
+      if (existingForRound !== undefined) {
+        candidateVersionNum = existingForRound.versionNum;
+        this.run(
+          `UPDATE rsi_target_versions
+              SET asset_digest = ?, asset_json = ?, target_value_json = ?,
+                  change_json = ?, rationale = ?, baseline_score = ?, candidate_score = ?,
+                  status = 'candidate'
+            WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+          candidateAsset.digest,
+          JSON.stringify(candidateAsset),
+          JSON.stringify(candidateValue),
+          JSON.stringify(change),
+          rationale,
+          input.baselineScore ?? existingForRound.baselineScore,
+          input.candidateScore ?? existingForRound.candidateScore,
+          sourceId,
+          scope,
+          targetId,
+          candidateVersionNum,
+        );
+      } else {
+        const maxNum = versions.reduce((acc, v) => Math.max(acc, v.versionNum), 0);
+        candidateVersionNum = maxNum + 1;
+        const versionTag = `v${candidateVersionNum}`;
+        this.run(
+          `INSERT INTO rsi_target_versions
+             (source_id, scope, target_id, version_num, version_tag, parent_version_num,
+              origin, status, binding_id, asset_digest, asset_json, target_value_json,
+              change_json, rationale, exp_id, round, baseline_score, candidate_score,
+              delta_score, proof_sha256, restore_ref, harness_generation, created_at, deployed_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'rsi_experiment', 'candidate', ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, NULL, NULL, NULL, NULL, ?, NULL)`,
+          sourceId,
+          scope,
+          targetId,
+          candidateVersionNum,
+          versionTag,
+          synced.liveVersion.versionNum,
+          bindingId,
+          candidateAsset.digest,
+          JSON.stringify(candidateAsset),
+          JSON.stringify(candidateValue),
+          JSON.stringify(change),
+          rationale,
+          expId,
+          round,
+          input.baselineScore ?? null,
+          input.candidateScore ?? null,
+          at,
+        );
+      }
+
+      const nextLatestRsi = Math.max(synced.target.latestRsiVersionNum, candidateVersionNum);
+      this.run(
+        `UPDATE rsi_targets
+            SET latest_rsi_version_num = ?, live_sync_state = 'rsi_ahead', updated_at = ?
+          WHERE source_id = ? AND scope = ? AND target_id = ?`,
+        nextLatestRsi,
+        at,
+        sourceId,
+        scope,
+        targetId,
+      );
+
+      return {
+        target: this.getTarget(sourceId, scope, targetId)!,
+        baseVersion: synced.liveVersion,
+        candidateVersion: this.getTargetVersion(sourceId, scope, targetId, candidateVersionNum)!,
+      };
+    });
+  }
+
+  updateTargetVersionVerification(
+    input: UpdateTargetVersionVerificationInput,
+  ): RsiTargetVersionRow | null {
+    const { sourceId, scope, targetId, expId, round, approved, at } = input;
+    return this.atomically(() => {
+      const target = this.getTarget(sourceId, scope, targetId);
+      if (target === null) return null;
+      const versions = this.listTargetVersions(sourceId, scope, targetId);
+      const found = versions.find(
+        (v) => v.expId === expId && v.round === round && v.origin === "rsi_experiment",
+      );
+      if (found === undefined) return null;
+      const nextStatus: RsiTargetVersionStatus =
+        found.status === "deployed" ? "deployed" : approved ? "verified" : "rejected";
+      this.run(
+        `UPDATE rsi_target_versions
+            SET status = ?, baseline_score = ?, candidate_score = ?,
+                delta_score = ?, proof_sha256 = ?
+          WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+        nextStatus,
+        input.baselineScore,
+        input.candidateScore,
+        input.deltaScore,
+        input.proofSha256,
+        sourceId,
+        scope,
+        targetId,
+        found.versionNum,
+      );
+
+      const refreshed = this.listTargetVersions(sourceId, scope, targetId);
+      const liveNum = target.liveVersionNum ?? 0;
+      const hasPendingOrVerified = refreshed.some(
+        (v) =>
+          v.versionNum > liveNum &&
+          v.origin === "rsi_experiment" &&
+          (v.status === "candidate" || v.status === "verified"),
+      );
+      const nextSyncState: RsiTargetLiveSyncState = hasPendingOrVerified
+        ? "rsi_ahead"
+        : target.liveSyncState === "external_drift"
+          ? "external_drift"
+          : "in_sync";
+      this.run(
+        `UPDATE rsi_targets SET live_sync_state = ?, updated_at = ?
+          WHERE source_id = ? AND scope = ? AND target_id = ?`,
+        nextSyncState,
+        at,
+        sourceId,
+        scope,
+        targetId,
+      );
+      return this.getTargetVersion(sourceId, scope, targetId, found.versionNum);
+    });
+  }
+
+  markTargetVersionDeployed(input: MarkTargetVersionDeployedInput): RsiTargetVersionRow | null {
+    const { sourceId, scope, targetId, at } = input;
+    return this.atomically(() => {
+      const target = this.getTarget(sourceId, scope, targetId);
+      if (target === null) return null;
+      const versions = this.listTargetVersions(sourceId, scope, targetId);
+      const matched =
+        (input.expId !== undefined && input.round !== undefined
+          ? versions.find((v) => v.expId === input.expId && v.round === input.round)
+          : undefined) ??
+        [...versions].reverse().find((v) => v.assetDigest === input.candidateDigest);
+      if (matched === undefined) return null;
+
+      this.run(
+        `UPDATE rsi_target_versions
+            SET status = CASE WHEN version_num = 0 THEN 'baseline' ELSE 'superseded' END
+          WHERE source_id = ? AND scope = ? AND target_id = ? AND status = 'deployed' AND version_num <> ?`,
+        sourceId,
+        scope,
+        targetId,
+        matched.versionNum,
+      );
+      this.run(
+        `UPDATE rsi_target_versions
+            SET status = 'deployed', restore_ref = ?, harness_generation = ?,
+                proof_sha256 = COALESCE(?, proof_sha256), deployed_at = ?
+          WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+        input.restoreRef,
+        input.harnessGeneration,
+        input.proofSha256,
+        at,
+        sourceId,
+        scope,
+        targetId,
+        matched.versionNum,
+      );
+
+      const refreshed = this.listTargetVersions(sourceId, scope, targetId);
+      const hasNewerRsi = refreshed.some(
+        (v) =>
+          v.versionNum > matched.versionNum &&
+          v.origin === "rsi_experiment" &&
+          (v.status === "candidate" || v.status === "verified"),
+      );
+      const nextSyncState: RsiTargetLiveSyncState = hasNewerRsi ? "rsi_ahead" : "in_sync";
+      this.run(
+        `UPDATE rsi_targets
+            SET live_version_num = ?, live_asset_digest = ?, live_generation = ?,
+                live_sync_state = ?, last_synced_at = ?, updated_at = ?
+          WHERE source_id = ? AND scope = ? AND target_id = ?`,
+        matched.versionNum,
+        input.appliedDigest,
+        input.harnessGeneration,
+        nextSyncState,
+        at,
+        at,
+        sourceId,
+        scope,
+        targetId,
+      );
+      return this.getTargetVersion(sourceId, scope, targetId, matched.versionNum);
+    });
+  }
+
+  markTargetRolledBack(input: MarkTargetRolledBackInput): RsiTargetRow[] {
+    const { sourceId, scope, bindingId, restoreRef, appliedDigest, harnessGeneration, at } = input;
+    return this.atomically(() => {
+      const targets = this.all(
+        `SELECT * FROM rsi_targets WHERE source_id = ? AND scope = ? AND binding_id = ?`,
+        sourceId,
+        scope,
+        bindingId,
+      ).map(targetOf);
+      const updatedTargets: RsiTargetRow[] = [];
+
+      for (const target of targets) {
+        const versions = this.listTargetVersions(sourceId, scope, target.targetId);
+        for (const v of versions) {
+          if (v.restoreRef === restoreRef || v.versionNum === target.liveVersionNum) {
+            if (v.versionNum > 0) {
+              this.run(
+                `UPDATE rsi_target_versions SET status = 'rolled_back'
+                  WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+                sourceId,
+                scope,
+                target.targetId,
+                v.versionNum,
+              );
+            }
+          }
+        }
+        const restored = versions.find((v) => v.assetDigest === appliedDigest) ?? versions[0];
+        const liveVersionNum = restored !== undefined ? restored.versionNum : 0;
+        if (restored !== undefined) {
+          this.run(
+            `UPDATE rsi_target_versions
+                SET status = 'deployed', harness_generation = ?, deployed_at = ?
+              WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+            harnessGeneration,
+            at,
+            sourceId,
+            scope,
+            target.targetId,
+            liveVersionNum,
+          );
+        }
+        const nextSyncState: RsiTargetLiveSyncState =
+          target.latestRsiVersionNum > liveVersionNum ? "rsi_ahead" : "in_sync";
+        this.run(
+          `UPDATE rsi_targets
+              SET live_version_num = ?, live_asset_digest = ?, live_generation = ?,
+                  live_sync_state = ?, last_synced_at = ?, updated_at = ?
+            WHERE source_id = ? AND scope = ? AND target_id = ?`,
+          liveVersionNum,
+          appliedDigest,
+          harnessGeneration,
+          nextSyncState,
+          at,
+          at,
+          sourceId,
+          scope,
+          target.targetId,
+        );
+        updatedTargets.push(this.getTarget(sourceId, scope, target.targetId)!);
+      }
+      return updatedTargets;
+    });
+  }
+
   /** Drops every source and project-scoped console token of the project, naming unused blobs. */
   deleteByProject(projectId: string): string[] {
     return this.atomically(() => {
@@ -804,18 +1514,41 @@ export class RsiRepo {
   }
 
   private atomically<T>(work: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
+    if (this.txDepth === 0) {
+      this.db.exec("BEGIN IMMEDIATE");
+      this.txDepth = 1;
+      try {
+        const result = work();
+        this.db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // RAISE(ABORT) may already have ended the transaction.
+        }
+        throw err;
+      } finally {
+        this.txDepth = 0;
+      }
+    }
+    const sp = `sp_${++this.savepointSeq}`;
+    this.db.exec(`SAVEPOINT ${sp}`);
+    this.txDepth += 1;
     try {
       const result = work();
-      this.db.exec("COMMIT");
+      this.db.exec(`RELEASE SAVEPOINT ${sp}`);
       return result;
     } catch (err) {
       try {
-        this.db.exec("ROLLBACK");
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
       } catch {
-        // RAISE(ABORT) may already have ended the transaction.
+        // Ignore savepoint cleanup error so original error surfaces.
       }
       throw err;
+    } finally {
+      this.txDepth -= 1;
     }
   }
 

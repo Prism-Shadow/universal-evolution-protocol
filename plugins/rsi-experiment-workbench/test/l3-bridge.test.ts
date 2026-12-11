@@ -514,6 +514,11 @@ describe("RSI Experiment Workbench L3 bridge", () => {
       }
       if (target.endsWith("/console/v1/benchmarks")) return Response.json({ benchmarks: [] });
       if (target.endsWith("/console/v1/experiments")) return Response.json({ experiments: [] });
+      if (target.endsWith("/console/v1/sessions/src-targets/sess-1/revisions")) {
+        return Response.json({
+          revisions: [{ revision: 1, content_sha256: "abc", pins: [] }],
+        });
+      }
       if (target.includes("/console/v1/sessions")) {
         return Response.json({ sessions: [], total: 0 });
       }
@@ -545,6 +550,50 @@ describe("RSI Experiment Workbench L3 bridge", () => {
         return Response.json({
           restore_ref: parsed.restore_ref,
           applied_version: { binding_id: "system", digest: "abc", generation: 2 },
+        });
+      }
+      if (target.endsWith("/console/v1/sources/src-targets/targets")) {
+        return Response.json({
+          targets: [
+            {
+              target_id: "prompt:system#rules",
+              baseline_version: "v0",
+              live_version: "v0",
+              latest_rsi_version: "v1",
+              live_sync_state: "rsi_ahead",
+            },
+          ],
+        });
+      }
+      if (
+        target.includes("/console/v1/sources/src-targets/targets/prompt%3Asystem%23rules/versions/v1")
+      ) {
+        return Response.json({
+          version: { version_tag: "v1", status: "verified", is_live: false, is_latest_rsi: true },
+          comparison: { base_version_tag: "v0", target_version_tag: "v1", changed: true },
+        });
+      }
+      if (
+        target.includes("/console/v1/sources/src-targets/targets/prompt%3Asystem%23rules/versions") ||
+        target.includes("/console/v1/sources/src-targets/target-versions")
+      ) {
+        return Response.json({
+          target: {
+            target_id: "prompt:system#rules",
+            baseline_version: "v0",
+            live_version: "v0",
+            latest_rsi_version: "v1",
+            live_sync_state: "rsi_ahead",
+          },
+          versions: [
+            { version_tag: "v0", status: "deployed", is_live: true },
+            { version_tag: "v1", status: "verified", is_live: false },
+          ],
+        });
+      }
+      if (target.endsWith("/console/v1/sessions/src-targets/sess-1/revisions")) {
+        return Response.json({
+          revisions: [{ revision: 1, content_sha256: "abc", pins: [] }],
         });
       }
       return Response.json({});
@@ -586,6 +635,64 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(rbkRes.status).toBe(200);
     expect(rbkRes.body).toMatchObject({
       restore_ref: "trst_0123456789abcdef01234567",
+    });
+
+    const storedTargetsRes = await main.handle(
+      req({
+        method: "GET",
+        path: "/workbench/sources/src-targets/targets",
+      }),
+    );
+    expect(storedTargetsRes.status).toBe(200);
+    expect(storedTargetsRes.body).toMatchObject({
+      targets: [
+        {
+          target_id: "prompt:system#rules",
+          baseline_version: "v0",
+          live_version: "v0",
+          latest_rsi_version: "v1",
+          live_sync_state: "rsi_ahead",
+        },
+      ],
+    });
+
+    const versRes = await main.handle(
+      req({
+        method: "GET",
+        path: `/workbench/sources/src-targets/targets/${encodeURIComponent("prompt:system#rules")}/versions`,
+      }),
+    );
+    expect(versRes.status).toBe(200);
+    expect(versRes.body).toMatchObject({
+      target: { baseline_version: "v0", live_version: "v0", latest_rsi_version: "v1" },
+      versions: [
+        { version_tag: "v0", is_live: true },
+        { version_tag: "v1", is_live: false },
+      ],
+    });
+
+    const v1DiffRes = await main.handle(
+      req({
+        method: "GET",
+        path: `/workbench/sources/src-targets/targets/${encodeURIComponent("prompt:system#rules")}/versions/v1`,
+        query: { compare_to: "v0" },
+      }),
+    );
+    expect(v1DiffRes.status).toBe(200);
+    expect(v1DiffRes.body).toMatchObject({
+      version: { version_tag: "v1", status: "verified" },
+      comparison: { base_version_tag: "v0", target_version_tag: "v1", changed: true },
+    });
+
+    const revRes = await main.handle(
+      req({
+        method: "GET",
+        path: "/workbench/sessions/src-targets/sess-1/revisions",
+      }),
+    );
+    expect(revRes.status).toBe(200);
+    expect(revRes.body).toMatchObject({
+      revisions: [{ revision: 1, content_sha256: "abc" }],
     });
   });
 

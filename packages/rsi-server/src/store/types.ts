@@ -13,8 +13,13 @@ import type {
   SkillEvidenceEntry,
   SnapshotHeader,
   SyncStateValue,
+  TargetAsset,
+  TargetCapabilities,
+  TargetChange,
+  TargetDescriptor,
   TargetEvidenceEntry,
   TargetKind,
+  TargetOperationSpec,
   TargetOperationType,
   VisibilityGap,
   VisibilityMap,
@@ -232,4 +237,152 @@ export interface RsiExperimentRunRow {
   error: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type RsiTargetLiveSyncState = "in_sync" | "rsi_ahead" | "external_drift";
+
+export type RsiTargetVersionOrigin =
+  | "harness_baseline"
+  | "rsi_experiment"
+  | "harness_external"
+  | "rollback";
+
+export type RsiTargetVersionStatus =
+  | "baseline"
+  | "candidate"
+  | "verified"
+  | "rejected"
+  | "deployed"
+  | "superseded"
+  | "rolled_back";
+
+export interface RsiTargetRow {
+  sourceId: string;
+  scope: string;
+  targetId: string;
+  projectId: string;
+  agentId: string | null;
+  bindingId: string;
+  kind: TargetKind;
+  locator: string;
+  operations: TargetOperationSpec[];
+  capabilities: TargetCapabilities;
+  baselineVersionNum: number;
+  liveVersionNum: number | null;
+  latestRsiVersionNum: number;
+  liveAssetDigest: string;
+  liveGeneration: number;
+  liveSyncState: RsiTargetLiveSyncState;
+  lastSyncedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RsiTargetVersionRow {
+  sourceId: string;
+  scope: string;
+  targetId: string;
+  versionNum: number;
+  versionTag: string;
+  parentVersionNum: number | null;
+  origin: RsiTargetVersionOrigin;
+  status: RsiTargetVersionStatus;
+  bindingId: string;
+  assetDigest: string;
+  asset: TargetAsset | null;
+  targetValue: unknown;
+  change: TargetChange | null;
+  rationale: string | null;
+  expId: string | null;
+  round: number | null;
+  baselineScore: number | null;
+  candidateScore: number | null;
+  deltaScore: number | null;
+  proofSha256: string | null;
+  restoreRef: string | null;
+  harnessGeneration: number | null;
+  createdAt: string;
+  deployedAt: string | null;
+}
+
+export interface ListTargetsOptions {
+  projectId?: string;
+  sourceId?: string;
+  agentId?: string;
+  scope?: string;
+  kind?: TargetKind;
+}
+
+export interface SyncTargetFromHarnessInput {
+  sourceId: string;
+  projectId: string;
+  agentId: string | null;
+  descriptor: TargetDescriptor;
+  asset?: TargetAsset | null;
+  targetValue?: unknown;
+  at: string;
+}
+
+export interface RecordExperimentCandidateInput {
+  sourceId: string;
+  projectId: string;
+  agentId: string | null;
+  scope: string;
+  targetId: string;
+  bindingId: string;
+  kind: TargetKind;
+  locator: string;
+  operations: TargetOperationSpec[];
+  capabilities: TargetCapabilities;
+  baseDigest: string;
+  baseGeneration: number;
+  baseAsset: TargetAsset;
+  baseValue: unknown;
+  candidateAsset: TargetAsset;
+  candidateValue: unknown;
+  change: TargetChange;
+  rationale: string;
+  expId: string;
+  round: number;
+  baselineScore?: number | null;
+  candidateScore?: number | null;
+  at: string;
+}
+
+export interface UpdateTargetVersionVerificationInput {
+  sourceId: string;
+  scope: string;
+  targetId: string;
+  expId: string;
+  round: number;
+  approved: boolean;
+  baselineScore: number | null;
+  candidateScore: number | null;
+  deltaScore: number | null;
+  proofSha256: string | null;
+  at: string;
+}
+
+export interface MarkTargetVersionDeployedInput {
+  sourceId: string;
+  scope: string;
+  targetId: string;
+  expId?: string;
+  round?: number;
+  candidateDigest: string;
+  appliedDigest: string;
+  harnessGeneration: number;
+  restoreRef: string | null;
+  proofSha256: string | null;
+  at: string;
+}
+
+export interface MarkTargetRolledBackInput {
+  sourceId: string;
+  scope: string;
+  bindingId: string;
+  restoreRef: string;
+  appliedDigest: string;
+  harnessGeneration: number;
+  at: string;
 }

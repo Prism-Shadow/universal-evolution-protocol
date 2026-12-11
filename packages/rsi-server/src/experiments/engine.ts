@@ -43,7 +43,7 @@ import type {
 import type { AdapterClient } from "../client/adapter-client.js";
 import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
-import { errorCodeOf, recordAudit } from "../http/shared.js";
+import { errorCodeOf, recordAudit, targetReplicaView } from "../http/shared.js";
 import {
   issuePublishGrant,
   issueTargetProof,
@@ -131,11 +131,15 @@ export interface ExperimentRoundState {
   diagnostic_baseline?: SideEvalOutput;
   clusters?: DiagnosticCluster[];
   diagnosis_summary?: string;
+  base_version_num?: number;
+  base_version_tag?: string;
   base_hash?: string;
   base_binding?: BindingVersion;
   base_asset?: TargetAsset;
   base_value?: unknown;
   base_bundle?: SkillBundle | null;
+  candidate_version_num?: number;
+  candidate_version_tag?: string;
   candidate_bundle?: SkillBundle;
   candidate_binding?: CandidateBinding;
   candidate_asset?: TargetAsset;
@@ -352,6 +356,36 @@ function experimentTargetOf(exp: RsiExperimentRow): {
 function isUnifiedTargetExperiment(exp: RsiExperimentRow): boolean {
   const t = experimentTargetOf(exp);
   return t.targetKind !== "skill" || t.operation !== "bind_artifact";
+}
+
+function defaultTargetMeta(t: ReturnType<typeof experimentTargetOf>) {
+  if (t.targetKind === "loop") {
+    const param = t.targetId.startsWith("loop:") ? t.targetId.slice("loop:".length) : t.targetId;
+    return {
+      locator: `loop.json#${param}`,
+      operations: [{ type: "set_parameter" as const, schema: { type: "integer" } }],
+    };
+  }
+  if (t.targetKind === "prompt") {
+    const sec = t.targetId.split("#")[1] ?? "body";
+    return {
+      locator: `prompts/${t.bindingId}.md#${sec}`,
+      operations: [{ type: "replace_text" as const, schema: { type: "string" } }],
+    };
+  }
+  if (t.operation === "replace_text") {
+    const sec = t.targetId.split("#")[1] ?? "body";
+    return {
+      locator: `skills/${t.bindingId}/SKILL.md#${sec}`,
+      operations: [{ type: "replace_text" as const, schema: { type: "string" } }],
+    };
+  }
+  return {
+    locator: `skills/${t.bindingId}`,
+    operations: [
+      { type: "bind_artifact" as const, schema: { type: "object", format: "skill-bundle/1" } },
+    ],
+  };
 }
 
 function defaultBaseAsset(exp: RsiExperimentRow): TargetAsset {
@@ -1196,6 +1230,34 @@ export class ExperimentEngine {
       };
       roundState.status = "deployed";
       row.status = "deployed";
+      if (isOverride) {
+        this.deps.repo.updateTargetVersionVerification({
+          sourceId: source.sourceId,
+          scope: targetInfo.scope,
+          targetId: targetInfo.targetId,
+          expId: row.expId,
+          round,
+          approved: true,
+          baselineScore: roundState.holdout_baseline?.metrics.score ?? null,
+          candidateScore: roundState.holdout_candidate?.metrics.score ?? null,
+          deltaScore: roundState.delta?.score ?? null,
+          proofSha256: proof.proof_sha256,
+          at: nowIso,
+        });
+      }
+      this.deps.repo.markTargetVersionDeployed({
+        sourceId: source.sourceId,
+        scope: targetInfo.scope,
+        targetId: targetInfo.targetId,
+        expId: row.expId,
+        round,
+        candidateDigest: roundState.candidate_hash,
+        appliedDigest: receipt.applied_version.digest,
+        harnessGeneration: receipt.applied_version.generation,
+        restoreRef: receipt.restore_ref,
+        proofSha256: proof.proof_sha256,
+        at: nowIso,
+      });
       await this.saveExperiment(row, nowIso);
 
       recordAudit(this.deps.repo, this.deps.now, {
@@ -1252,6 +1314,39 @@ export class ExperimentEngine {
     };
     roundState.status = "deployed";
     row.status = "deployed";
+    if (isOverride) {
+      this.deps.repo.updateTargetVersionVerification({
+        sourceId: source.sourceId,
+        scope: targetInfo.scope,
+        targetId: targetInfo.targetId,
+        expId: row.expId,
+        round,
+        approved: true,
+        baselineScore: roundState.holdout_baseline?.metrics.score ?? null,
+        candidateScore: roundState.holdout_candidate?.metrics.score ?? null,
+        deltaScore: roundState.delta?.score ?? null,
+        proofSha256: proof.proof_sha256,
+        at: nowIso,
+      });
+    }
+    const existingTarget = this.deps.repo.getTarget(
+      source.sourceId,
+      targetInfo.scope,
+      targetInfo.targetId,
+    );
+    this.deps.repo.markTargetVersionDeployed({
+      sourceId: source.sourceId,
+      scope: targetInfo.scope,
+      targetId: targetInfo.targetId,
+      expId: row.expId,
+      round,
+      candidateDigest: roundState.candidate_hash,
+      appliedDigest: pushRes.bundle_hashes?.[row.skillName] ?? roundState.candidate_hash,
+      harnessGeneration: (existingTarget?.liveGeneration ?? 0) + 1,
+      restoreRef: pushRes.backup_id ?? null,
+      proofSha256: proof.proof_sha256,
+      at: nowIso,
+    });
     await this.saveExperiment(row, nowIso);
 
     recordAudit(this.deps.repo, this.deps.now, {
@@ -1484,6 +1579,33 @@ export class ExperimentEngine {
         "The diagnostic split has no cases.",
       );
     }
+    if (roundState.base_version_tag === undefined) {
+      const targetInfo = experimentTargetOf(exp);
+      const storedLive = this.deps.repo.getTargetVersion(
+        source.sourceId,
+        targetInfo.scope,
+        targetInfo.targetId,
+        "live",
+      );
+      if (storedLive !== null) {
+        roundState.base_version_num = storedLive.versionNum;
+        roundState.base_version_tag = storedLive.versionTag;
+        roundState.base_hash = storedLive.assetDigest;
+        roundState.base_binding = {
+          binding_id: storedLive.bindingId,
+          digest: storedLive.assetDigest,
+          generation: storedLive.harnessGeneration ?? 1,
+        };
+        if (storedLive.asset !== null) {
+          roundState.base_asset = storedLive.asset;
+          roundState.base_value =
+            storedLive.targetValue ?? extractTargetValue(storedLive.asset, targetInfo.targetId);
+        }
+      } else {
+        roundState.base_version_num = 0;
+        roundState.base_version_tag = "v0";
+      }
+    }
     const baseEval = await this.requireDriver("evaluateSide")({
       experiment: exp,
       source,
@@ -1660,11 +1782,46 @@ export class ExperimentEngine {
           ? (nextAsset.body as SkillBundle)
           : undefined;
 
+      const fallbackMeta = defaultTargetMeta(targetInfo);
+      const recorded = this.deps.repo.recordExperimentCandidateVersion({
+        sourceId: source.sourceId,
+        projectId: exp.projectId,
+        agentId: source.agentId,
+        scope: targetInfo.scope,
+        targetId: targetInfo.targetId,
+        bindingId: targetInfo.bindingId,
+        kind: targetInfo.targetKind,
+        locator: baseTarget?.locator ?? fallbackMeta.locator,
+        operations: baseTarget?.operations ?? fallbackMeta.operations,
+        capabilities: baseTarget?.capabilities ?? {
+          observe: true,
+          experiment: true,
+          publish: source.connectionModes.includes("pull"),
+          rollback: source.connectionModes.includes("pull"),
+        },
+        baseDigest: baseBinding.digest,
+        baseGeneration: baseBinding.generation,
+        baseAsset: effectiveBaseAsset,
+        baseValue,
+        candidateAsset: nextAsset,
+        candidateValue: nextValue,
+        change: targetChange,
+        rationale: proposed.rationale,
+        expId: exp.expId,
+        round: roundState.round,
+        baselineScore: roundState.diagnostic_baseline?.metrics.score ?? null,
+        at: this.deps.now().toISOString(),
+      });
+
+      roundState.base_version_num = recorded.baseVersion.versionNum;
+      roundState.base_version_tag = recorded.baseVersion.versionTag;
       roundState.base_bundle = baseBundle;
       roundState.base_hash = baseBinding.digest;
       roundState.base_binding = baseBinding;
       roundState.base_asset = effectiveBaseAsset;
       roundState.base_value = baseValue;
+      roundState.candidate_version_num = recorded.candidateVersion.versionNum;
+      roundState.candidate_version_tag = recorded.candidateVersion.versionTag;
       if (candidateBundle !== undefined) {
         roundState.candidate_bundle = candidateBundle;
       }
@@ -1752,11 +1909,82 @@ export class ExperimentEngine {
       candidate_digest: decoded.content_sha256,
     };
 
+    const baseSkillMd = baseBundle?.files.find(
+      (f) => f.rel_path === "SKILL.md" && f.encoding === "utf8",
+    );
+    const effectiveBaseAsset: TargetAsset =
+      baseBundle !== null
+        ? {
+            kind: "skill",
+            format: "skill-bundle/1",
+            digest: baseHash,
+            body: baseBundle,
+            ...(baseSkillMd !== undefined
+              ? { sections: extractMarkdownSections(baseSkillMd.content, "SKILL.md") }
+              : {}),
+          }
+        : {
+            kind: "skill",
+            format: "skill-bundle/1",
+            digest: "absent",
+            body: null,
+          };
+    const candSkillMd = proposed.skill_bundle.files.find(
+      (f) => f.rel_path === "SKILL.md" && f.encoding === "utf8",
+    );
+    const nextAsset: TargetAsset = {
+      kind: "skill",
+      format: "skill-bundle/1",
+      digest: decoded.content_sha256,
+      body: proposed.skill_bundle,
+      ...(candSkillMd !== undefined
+        ? { sections: extractMarkdownSections(candSkillMd.content, "SKILL.md") }
+        : {}),
+    };
+    const fallbackMeta = defaultTargetMeta(targetInfo);
+    const recorded = this.deps.repo.recordExperimentCandidateVersion({
+      sourceId: source.sourceId,
+      projectId: exp.projectId,
+      agentId: source.agentId,
+      scope: targetInfo.scope,
+      targetId: targetInfo.targetId,
+      bindingId: targetInfo.bindingId,
+      kind: targetInfo.targetKind,
+      locator: fallbackMeta.locator,
+      operations: fallbackMeta.operations,
+      capabilities: {
+        observe: true,
+        experiment: true,
+        publish: source.connectionModes.includes("pull"),
+        rollback: source.connectionModes.includes("pull"),
+      },
+      baseDigest: baseHash,
+      baseGeneration: baseBinding.generation,
+      baseAsset: effectiveBaseAsset,
+      baseValue: baseSkillMd?.content ?? null,
+      candidateAsset: nextAsset,
+      candidateValue: candSkillMd?.content ?? proposed.skill_bundle,
+      change: candidateBinding.change,
+      rationale: proposed.rationale,
+      expId: exp.expId,
+      round: roundState.round,
+      baselineScore: roundState.diagnostic_baseline?.metrics.score ?? null,
+      at: this.deps.now().toISOString(),
+    });
+
+    roundState.base_version_num = recorded.baseVersion.versionNum;
+    roundState.base_version_tag = recorded.baseVersion.versionTag;
     roundState.base_bundle = baseBundle;
     roundState.base_hash = baseHash;
     roundState.base_binding = baseBinding;
+    roundState.base_asset = effectiveBaseAsset;
+    roundState.base_value = baseSkillMd?.content ?? null;
+    roundState.candidate_version_num = recorded.candidateVersion.versionNum;
+    roundState.candidate_version_tag = recorded.candidateVersion.versionTag;
     roundState.candidate_bundle = proposed.skill_bundle;
     roundState.candidate_binding = candidateBinding;
+    roundState.candidate_asset = nextAsset;
+    roundState.candidate_value = candSkillMd?.content ?? proposed.skill_bundle;
     roundState.candidate_hash = decoded.content_sha256;
     roundState.candidate_diff = diffBundlePaths(baseBundle, proposed.skill_bundle);
     roundState.propose_rationale = proposed.rationale;
@@ -2000,6 +2228,20 @@ export class ExperimentEngine {
       delete roundState.verification_proof;
       delete roundState.target_proof_ref;
     }
+
+    this.deps.repo.updateTargetVersionVerification({
+      sourceId: source.sourceId,
+      scope: targetInfo.scope,
+      targetId: targetInfo.targetId,
+      expId: exp.expId,
+      round: roundState.round,
+      approved: issued.ok,
+      baselineScore: baseOut.metrics.score,
+      candidateScore: candOut.metrics.score,
+      deltaScore: issued.delta.score,
+      proofSha256: issued.ok ? issued.proof.proof_sha256 : null,
+      at: nowIso,
+    });
   }
 
   /**
@@ -2173,6 +2415,8 @@ export class ExperimentEngine {
         gate_status: r.gate_status ?? "pending",
         gate_reasons: r.gate_reasons ?? [],
         comparability_warnings: r.comparability_warnings ?? [],
+        base_version_tag: r.base_version_tag ?? "v0",
+        candidate_version_tag: r.candidate_version_tag ?? null,
         base_binding: r.base_binding ?? null,
         candidate_binding: r.candidate_binding ?? null,
         base_value: r.base_value ?? null,
@@ -2190,6 +2434,15 @@ export class ExperimentEngine {
         deployed: r.deployed ?? null,
       }));
     const activeRun = runs.find((r) => r.status === "queued" || r.status === "running") ?? null;
+    const storedTarget = this.deps.repo.getTarget(
+      row.sourceId,
+      targetInfo.scope,
+      targetInfo.targetId,
+    );
+    const storedVersions =
+      storedTarget !== null
+        ? this.deps.repo.listTargetVersions(row.sourceId, targetInfo.scope, targetInfo.targetId)
+        : undefined;
     return {
       exp_id: row.expId,
       project_id: row.projectId,
@@ -2205,6 +2458,9 @@ export class ExperimentEngine {
       binding_id: targetInfo.bindingId,
       scope: targetInfo.scope,
       operation: targetInfo.operation,
+      ...(storedTarget !== null
+        ? { target_replica: targetReplicaView(storedTarget, storedVersions) }
+        : {}),
       eval_environment: row.evalEnvironment,
       runs_per_case: row.runsPerCase,
       runtime: row.runtime,

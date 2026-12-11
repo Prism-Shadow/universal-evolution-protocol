@@ -24,6 +24,8 @@ import type {
   RsiRevisionRow,
   RsiSessionRow,
   RsiSourceRow,
+  RsiTargetRow,
+  RsiTargetVersionRow,
   RsiTokenRow,
 } from "../store/types.js";
 import { ConsoleError } from "./console-auth.js";
@@ -131,6 +133,79 @@ export const auditLogView = (a: RsiAuditLogRow) => ({
   result: a.result,
   details: a.details,
   created_at: a.createdAt,
+});
+
+export const targetReplicaView = (
+  t: RsiTargetRow,
+  versions?: readonly RsiTargetVersionRow[],
+) => {
+  const baselineTag = `v${t.baselineVersionNum}`;
+  const liveTag = t.liveVersionNum !== null ? `v${t.liveVersionNum}` : null;
+  const latestRsiTag = `v${t.latestRsiVersionNum}`;
+  const latestVerified =
+    versions !== undefined
+      ? ([...versions]
+          .reverse()
+          .find((v) => v.status === "verified" || v.status === "deployed")?.versionTag ?? null)
+      : null;
+  return {
+    target_id: t.targetId,
+    kind: t.kind,
+    scope: t.scope,
+    binding_id: t.bindingId,
+    locator: t.locator,
+    contract_version: "1" as const,
+    operations: t.operations,
+    capabilities: t.capabilities,
+    current_version: {
+      binding_id: t.bindingId,
+      digest: t.liveAssetDigest,
+      generation: t.liveGeneration,
+    },
+    baseline_version: baselineTag,
+    live_version: liveTag,
+    latest_rsi_version: latestRsiTag,
+    latest_verified_version: latestVerified,
+    live_sync_state: t.liveSyncState,
+    version_count: versions !== undefined ? versions.length : t.latestRsiVersionNum + 1,
+    last_synced_at: t.lastSyncedAt,
+    updated_at: t.updatedAt,
+  };
+};
+
+export const targetVersionView = (
+  v: RsiTargetVersionRow,
+  target: RsiTargetRow,
+  opts?: { includeAsset?: boolean },
+) => ({
+  source_id: v.sourceId,
+  scope: v.scope,
+  target_id: v.targetId,
+  binding_id: v.bindingId,
+  version_num: v.versionNum,
+  version_tag: v.versionTag,
+  parent_version_num: v.parentVersionNum,
+  parent_version_tag: v.parentVersionNum !== null ? `v${v.parentVersionNum}` : null,
+  origin: v.origin,
+  status: v.status,
+  is_baseline: v.versionNum === target.baselineVersionNum,
+  is_live: v.versionNum === target.liveVersionNum,
+  is_latest_rsi: v.versionNum === target.latestRsiVersionNum,
+  asset_digest: v.assetDigest,
+  target_value: v.targetValue,
+  ...(opts?.includeAsset ? { asset: v.asset } : {}),
+  change: v.change,
+  rationale: v.rationale,
+  exp_id: v.expId,
+  round: v.round,
+  baseline_score: v.baselineScore,
+  candidate_score: v.candidateScore,
+  delta_score: v.deltaScore,
+  proof_sha256: v.proofSha256,
+  restore_ref: v.restoreRef,
+  harness_generation: v.harnessGeneration,
+  created_at: v.createdAt,
+  deployed_at: v.deployedAt,
 });
 
 export function defaultVisibility(): VisibilityMap {

@@ -201,11 +201,71 @@ ALTER TABLE rsi_experiments ADD COLUMN scope TEXT NOT NULL DEFAULT 'default';
 ALTER TABLE rsi_experiments ADD COLUMN operation TEXT NOT NULL DEFAULT 'bind_artifact';
 `;
 
+const M5_TARGET_REPLICAS_DDL = `
+CREATE TABLE IF NOT EXISTS rsi_targets (
+  source_id              TEXT NOT NULL REFERENCES rsi_sources(source_id) ON DELETE CASCADE,
+  scope                  TEXT NOT NULL DEFAULT 'default',
+  target_id              TEXT NOT NULL,
+  project_id             TEXT NOT NULL,
+  agent_id               TEXT,
+  binding_id             TEXT NOT NULL,
+  kind                   TEXT NOT NULL,
+  locator                TEXT NOT NULL,
+  operations_json        TEXT NOT NULL,
+  capabilities_json      TEXT NOT NULL,
+  baseline_version_num   INTEGER NOT NULL DEFAULT 0,
+  live_version_num       INTEGER,
+  latest_rsi_version_num INTEGER NOT NULL DEFAULT 0,
+  live_asset_digest      TEXT NOT NULL,
+  live_generation        INTEGER NOT NULL DEFAULT 0,
+  live_sync_state        TEXT NOT NULL DEFAULT 'in_sync',
+  last_synced_at         TEXT NOT NULL,
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL,
+  PRIMARY KEY (source_id, scope, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_rsi_targets_project
+  ON rsi_targets(project_id, source_id, kind);
+
+CREATE TABLE IF NOT EXISTS rsi_target_versions (
+  source_id          TEXT NOT NULL,
+  scope              TEXT NOT NULL DEFAULT 'default',
+  target_id          TEXT NOT NULL,
+  version_num        INTEGER NOT NULL,
+  version_tag        TEXT NOT NULL,
+  parent_version_num INTEGER,
+  origin             TEXT NOT NULL,
+  status             TEXT NOT NULL,
+  binding_id         TEXT NOT NULL,
+  asset_digest       TEXT NOT NULL,
+  asset_json         TEXT,
+  target_value_json  TEXT,
+  change_json        TEXT,
+  rationale          TEXT,
+  exp_id             TEXT,
+  round              INTEGER,
+  baseline_score     REAL,
+  candidate_score    REAL,
+  delta_score        REAL,
+  proof_sha256       TEXT,
+  restore_ref        TEXT,
+  harness_generation INTEGER,
+  created_at         TEXT NOT NULL,
+  deployed_at        TEXT,
+  PRIMARY KEY (source_id, scope, target_id, version_num),
+  FOREIGN KEY (source_id, scope, target_id)
+    REFERENCES rsi_targets(source_id, scope, target_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_rsi_target_versions_digest
+  ON rsi_target_versions(source_id, scope, target_id, asset_digest);
+`;
+
 const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }> = [
   { name: "2026-11-30-rsi-l3-tables", sql: L3_DDL },
   { name: "2026-12-02-m3-enterprise-base", sql: M3_ENTERPRISE_BASE_DDL },
   { name: "2026-12-02-m3-experiments", sql: M3_EXPERIMENTS_DDL },
   { name: "2026-12-08-m4-targets", sql: M4_TARGETS_DDL },
+  { name: "2026-12-11-m5-target-replicas", sql: M5_TARGET_REPLICAS_DDL },
 ];
 
 function migrate(db: DatabaseSync): void {

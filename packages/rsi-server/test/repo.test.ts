@@ -74,6 +74,8 @@ describe("schema", () => {
           "rsi_audit_log",
           "rsi_experiments",
           "rsi_experiment_runs",
+          "rsi_targets",
+          "rsi_target_versions",
         ]),
       );
       expect(db.prepare("PRAGMA foreign_keys").get()).toMatchObject({ foreign_keys: 1 });
@@ -85,7 +87,7 @@ describe("schema", () => {
     const again = openRsiDatabase(dbPath);
     try {
       expect(again.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toMatchObject({
-        n: 4,
+        n: 5,
       });
     } finally {
       again.close();
