@@ -2,7 +2,7 @@
 
 > 状态（2026-12-03）：PR [#1985](https://github.com/Prism-Shadow/penguin-harness/pull/1985) 在独立进程架构上交付 PRFC-0028 的 M1 运行时、M2 的 Codex / Hook / Eval 生命周期，以及 M3 后端控制面与独立 App Center 工作台插件 `@penguinharness/rsi-experiment-workbench`（`plugins/rsi-experiment-workbench/`）。PR-H1（`WorkbenchRequest.caller`）仍保持独立上游 PR，不改动 Penguin 核心包。
 >
-> 架构、进程边界与存储设计见 [rsi-api-standalone-design.md](rsi-api-standalone-design.md)。
+> 架构、进程边界与存储设计见 [rsi-api-standalone-design.md](rsi-api-standalone-design.md)。Harbor 基准集最小闭环实验（门禁拦截与门禁放行落盘双路径）见 [harbor-closed-loop-experiments.md](harbor-closed-loop-experiments.md)。
 
 ## 1. 交付范围
 
