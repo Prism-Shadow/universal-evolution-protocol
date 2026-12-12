@@ -12,6 +12,7 @@ import {
   type EvalEnvironment,
   type GatePolicy,
   type ProofDataCoverage,
+  type ProofDelta,
   type ProofEvaluation,
   type ProofEvaluator,
   type ProofMetrics,
@@ -62,21 +63,15 @@ export interface IssueProofInput {
   override?: ProofOverride | null;
 }
 
-export type IssueProofResult =
-  | {
-      ok: true;
-      proof: VerificationProof;
-      delta: { score: number; cost_usd?: number | null; duration_ms?: number | null };
-      regressions: ProofRegression[];
-      pareto_improved: boolean;
-    }
-  | {
-      ok: false;
-      reasons: string[];
-      delta: { score: number; cost_usd?: number | null; duration_ms?: number | null };
-      regressions: ProofRegression[];
-      pareto_improved: boolean;
-    };
+interface GateSummary {
+  delta: ProofDelta;
+  regressions: ProofRegression[];
+  pareto_improved: boolean;
+}
+
+type Rejection = GateSummary & { ok: false; reasons: string[] };
+type Approval = GateSummary & { ok: true; gate_decision: "approved" | "override_by_user" };
+export type IssueProofResult = Rejection | (GateSummary & { ok: true; proof: VerificationProof });
 
 function roundDelta(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
@@ -198,10 +193,9 @@ function overrideCoversAll(
   return regressions.every((r) => acked.has(r.case_id));
 }
 
-export function issueVerificationProof(
-  input: IssueProofInput,
-  keyStore: ProofKeyStore,
-): IssueProofResult {
+function evaluateGate(input: IssueProofInput | IssueTargetProofInput): Approval | Rejection {
+  const candidateDigest = "candidate_digest" in input ? input.candidate_digest : input.candidate_bundle_sha256;
+  const baseDigest = "base" in input ? input.base.digest : input.base_hash;
   const delta = {
     score: roundDelta(input.candidate.metrics.score - input.baseline.metrics.score),
     cost_usd: nullableDelta(input.baseline.metrics.cost_usd, input.candidate.metrics.cost_usd),
@@ -233,10 +227,10 @@ export function issueVerificationProof(
   if (input.benchmark_status !== "published") {
     reasons.push(`benchmark_not_published:${input.benchmark_status}`);
   }
-  if (input.candidate.bundle_sha256 !== input.candidate_bundle_sha256) {
+  if (input.candidate.bundle_sha256 !== candidateDigest) {
     reasons.push("candidate_bundle_mismatch");
   }
-  if ((input.baseline.bundle_sha256 ?? "absent") !== input.base_hash) {
+  if ((input.baseline.bundle_sha256 ?? "absent") !== baseDigest) {
     reasons.push("baseline_bundle_mismatch");
   }
   if (
@@ -247,8 +241,16 @@ export function issueVerificationProof(
     reasons.push("runtime_incomplete");
   }
 
-  const coverageReasons = validateCoverageAndSymmetry(input.baseline, input.candidate, caseIds);
-  reasons.push(...coverageReasons);
+  reasons.push(...validateCoverageAndSymmetry(input.baseline, input.candidate, caseIds));
+  const summary = { delta, regressions, pareto_improved: paretoImproved };
+  // Only performance decisions can be overridden. Evidence errors always block issuance.
+  if (input.override != null) {
+    if (reasons.length) return { ...summary, ok: false, reasons };
+    if (!overrideCoversAll(input.override, regressions)) {
+      return { ...summary, ok: false, reasons: ["override_incomplete_or_unacknowledged_regression"] };
+    }
+    return { ...summary, ok: true, gate_decision: "override_by_user" };
+  }
 
   if (regressions.length > 0) {
     reasons.push(`regressions_present:${regressions.length}`);
@@ -259,47 +261,18 @@ export function issueVerificationProof(
     reasons.push("pareto_not_improved");
   }
 
-  const hasOverride = input.override !== undefined && input.override !== null;
-  let gateDecision: "approved" | "override_by_user";
-  let effectiveOverride: ProofOverride | null = null;
+  return reasons.length
+    ? { ...summary, ok: false, reasons }
+    : { ...summary, ok: true, gate_decision: "approved" };
+}
 
-  if (reasons.length === 0 && !hasOverride) {
-    gateDecision = "approved";
-  } else if (hasOverride) {
-    const hardBlockers = reasons.filter(
-      (r) =>
-        r.startsWith("benchmark_not_published") ||
-        r === "candidate_bundle_mismatch" ||
-        r === "baseline_bundle_mismatch" ||
-        r === "runtime_incomplete" ||
-        r === "case_scores_empty" ||
-        coverageReasons.includes(r) ||
-        r === "case_scores_duplicate",
-    );
-    if (hardBlockers.length > 0) {
-      return {
-        ok: false,
-        reasons: hardBlockers,
-        delta,
-        regressions,
-        pareto_improved: paretoImproved,
-      };
-    }
-    if (!overrideCoversAll(input.override, regressions)) {
-      return {
-        ok: false,
-        reasons: ["override_incomplete_or_unacknowledged_regression"],
-        delta,
-        regressions,
-        pareto_improved: paretoImproved,
-      };
-    }
-    gateDecision = "override_by_user";
-    effectiveOverride = input.override;
-  } else {
-    return { ok: false, reasons, delta, regressions, pareto_improved: paretoImproved };
-  }
-
+export function issueVerificationProof(
+  input: IssueProofInput,
+  keyStore: ProofKeyStore,
+): IssueProofResult {
+  const gate = evaluateGate(input);
+  if (!gate.ok) return gate;
+  const { delta, regressions, pareto_improved: paretoImproved } = gate;
   const unsigned = {
     proof_version: "1" as const,
     target: input.target,
@@ -316,8 +289,8 @@ export function issueVerificationProof(
     gate_policy: input.gate_policy,
     pareto_improved: paretoImproved,
     regressions,
-    gate_decision: gateDecision,
-    override: effectiveOverride,
+    gate_decision: gate.gate_decision,
+    override: input.override ?? null,
     candidate_hashes: { [input.skill_name]: input.candidate_bundle_sha256 },
   };
   const withDigest: VerificationProof = {
@@ -379,123 +352,18 @@ export interface IssueTargetProofInput {
   ttl_seconds?: number;
 }
 
-export type IssueTargetProofResult =
-  | {
-      ok: true;
-      proof_ref: ProofRef;
-      delta: { score: number; cost_usd?: number | null; duration_ms?: number | null };
-      regressions: ProofRegression[];
-      pareto_improved: boolean;
-      gate_decision: "approved" | "override_by_user";
-    }
-  | {
-      ok: false;
-      reasons: string[];
-      delta: { score: number; cost_usd?: number | null; duration_ms?: number | null };
-      regressions: ProofRegression[];
-      pareto_improved: boolean;
-    };
+export type IssueTargetProofResult = Rejection | (Approval & { proof_ref: ProofRef });
 
 export function issueTargetProof(
   input: IssueTargetProofInput,
   keyStore: ProofKeyStore,
 ): IssueTargetProofResult {
-  const delta = {
-    score: roundDelta(input.candidate.metrics.score - input.baseline.metrics.score),
-    cost_usd: nullableDelta(input.baseline.metrics.cost_usd, input.candidate.metrics.cost_usd),
-    duration_ms: nullableDelta(
-      input.baseline.metrics.duration_ms,
-      input.candidate.metrics.duration_ms,
-    ),
-  };
-  const regressions: ProofRegression[] = input.case_scores
-    .filter((entry) => entry.candidate_score < entry.baseline_score)
-    .map((entry) => ({
-      case_id: entry.case_id,
-      baseline_score: entry.baseline_score,
-      candidate_score: entry.candidate_score,
-      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
-    }));
-  const paretoImproved = isParetoImproved(
-    input.baseline.metrics,
-    input.candidate.metrics,
-    regressions,
-  );
-
-  const reasons: string[] = [];
-  const caseIds = input.case_scores.map((entry) => entry.case_id);
-  if (caseIds.length === 0) reasons.push("case_scores_empty");
-  if (new Set(caseIds).size !== caseIds.length) {
-    reasons.push("case_scores_duplicate");
+  const gate = evaluateGate(input);
+  if (!gate.ok) return gate;
+  if (!input.baseline_run_ids.length || !input.candidate_run_ids.length) {
+    const { delta, regressions, pareto_improved } = gate;
+    return { ok: false, reasons: ["run_ids_missing"], delta, regressions, pareto_improved };
   }
-  if (input.benchmark_status !== "published") {
-    reasons.push(`benchmark_not_published:${input.benchmark_status}`);
-  }
-  if (input.candidate.bundle_sha256 !== input.candidate_digest) {
-    reasons.push("candidate_bundle_mismatch");
-  }
-  if ((input.baseline.bundle_sha256 ?? "absent") !== input.base.digest) {
-    reasons.push("baseline_bundle_mismatch");
-  }
-  if (
-    [input.runtime.provider, input.runtime.model_id, input.runtime.thinking].some(
-      (value) => value.trim() === "",
-    )
-  ) {
-    reasons.push("runtime_incomplete");
-  }
-
-  const coverageReasons = validateCoverageAndSymmetry(input.baseline, input.candidate, caseIds);
-  reasons.push(...coverageReasons);
-
-  if (regressions.length > 0) {
-    reasons.push(`regressions_present:${regressions.length}`);
-  }
-  if (input.gate_policy === "score_strict") {
-    if (!(delta.score > 0)) reasons.push("score_not_improved");
-  } else if (!paretoImproved) {
-    reasons.push("pareto_not_improved");
-  }
-
-  const hasOverride = input.override !== undefined && input.override !== null;
-  let gateDecision: "approved" | "override_by_user";
-
-  if (reasons.length === 0 && !hasOverride) {
-    gateDecision = "approved";
-  } else if (hasOverride) {
-    const hardBlockers = reasons.filter(
-      (r) =>
-        r.startsWith("benchmark_not_published") ||
-        r === "candidate_bundle_mismatch" ||
-        r === "baseline_bundle_mismatch" ||
-        r === "runtime_incomplete" ||
-        r === "case_scores_empty" ||
-        coverageReasons.includes(r) ||
-        r === "case_scores_duplicate",
-    );
-    if (hardBlockers.length > 0) {
-      return {
-        ok: false,
-        reasons: hardBlockers,
-        delta,
-        regressions,
-        pareto_improved: paretoImproved,
-      };
-    }
-    if (!overrideCoversAll(input.override, regressions)) {
-      return {
-        ok: false,
-        reasons: ["override_incomplete_or_unacknowledged_regression"],
-        delta,
-        regressions,
-        pareto_improved: paretoImproved,
-      };
-    }
-    gateDecision = "override_by_user";
-  } else {
-    return { ok: false, reasons, delta, regressions, pareto_improved: paretoImproved };
-  }
-
   const now = input.now ?? new Date();
   const ttlSeconds = input.ttl_seconds ?? 86_400;
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
@@ -515,8 +383,8 @@ export function issueTargetProof(
     .update(
       canonicalize({
         gate_policy: input.gate_policy,
-        gate_decision: gateDecision,
-        delta,
+        gate_decision: gate.gate_decision,
+        delta: gate.delta,
       }),
     )
     .digest("hex");
@@ -534,10 +402,8 @@ export function issueTargetProof(
     benchmark_digest: benchmarkDigest,
     environment_digest: environmentDigest,
     gate_digest: gateDigest,
-    baseline_run_ids:
-      input.baseline_run_ids.length > 0 ? [...input.baseline_run_ids] : ["run-base-default"],
-    candidate_run_ids:
-      input.candidate_run_ids.length > 0 ? [...input.candidate_run_ids] : ["run-cand-default"],
+    baseline_run_ids: [...input.baseline_run_ids],
+    candidate_run_ids: [...input.candidate_run_ids],
     verdict: "pass",
     expires_at: expiresAt,
   };
@@ -548,14 +414,7 @@ export function issueTargetProof(
     privateKey: signingKey.privateKeyPem,
   });
 
-  return {
-    ok: true,
-    proof_ref: proofRef,
-    delta,
-    regressions,
-    pareto_improved: paretoImproved,
-    gate_decision: gateDecision,
-  };
+  return { ...gate, proof_ref: proofRef };
 }
 
 export interface IssuePublishGrantInput {

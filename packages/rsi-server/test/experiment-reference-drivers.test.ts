@@ -171,6 +171,9 @@ describe("reference experiment drivers", () => {
     })) as SideEvalOutput;
 
     expect(runEval).toHaveBeenCalledTimes(2);
+    expect(runEval).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
+      run_id: result.case_scores[0]!.runs[0]!.run_id,
+    }));
     expect(pullSkills).toHaveBeenCalledTimes(1);
     expect(result.case_scores[0]?.runs).toHaveLength(2);
     expect(result.case_scores[0]?.score).toBe(80);
@@ -354,6 +357,7 @@ describe("reference experiment drivers", () => {
       backend: platformBackend,
       codexHomeSource: "C:/codex",
       request: {
+        run_id: result.case_scores[0]!.runs[0]!.run_id,
         case_id: "CASE-1",
         prompt: "Do the task",
         timeout_s: EVAL_LIMITS.defaultTimeoutS,

@@ -148,6 +148,7 @@ export interface ExperimentRoundState {
   candidate_diff?: { added: string[]; modified: string[]; removed: string[] };
   propose_rationale?: string;
   diagnostic_candidate?: SideEvalOutput;
+  holdout_binding?: string;
   holdout_baseline?: SideEvalOutput;
   holdout_candidate?: SideEvalOutput;
   case_comparisons?: CaseScoreComparison[];
@@ -345,10 +346,16 @@ function prepareStage(
   const key = String(round);
   const prior = state.rounds[key] ?? emptyRoundState(round);
   if (prior.candidate_hash !== undefined && (stage !== "holdout_eval" || prior.holdout_candidate)) {
-    (state.superseded ??= {})[runId] = structuredClone(prior);
+    (state.superseded ??= {})[runId] = prior;
   }
   const next = emptyRoundState(round);
+  // Copy only completed upstream stages. Never share mutable stage slots with the archive.
+  for (const slot of AUTO_STAGE_ORDER) {
+    if (slot === stage) break;
+    next.stages[slot] = { ...prior.stages[slot] };
+  }
   if (stage !== "diagnose_eval") {
+    next.diagnostic_baseline = prior.diagnostic_baseline;
     next.base_version_num = prior.base_version_num;
     next.base_version_tag = prior.base_version_tag;
     next.base_binding = prior.base_binding;
@@ -356,45 +363,79 @@ function prepareStage(
     next.base_bundle = prior.base_bundle;
     next.base_asset = prior.base_asset;
     next.base_value = prior.base_value;
-    next.diagnostic_baseline = prior.diagnostic_baseline;
-    next.stages.diagnose_eval = prior.stages.diagnose_eval;
   }
   if (stage === "propose" || stage === "holdout_eval") {
     next.clusters = prior.clusters;
     next.diagnosis_summary = prior.diagnosis_summary;
-    next.stages.diagnose = prior.stages.diagnose;
   }
   if (stage === "holdout_eval") {
-    const {
-      holdout_baseline, holdout_candidate, case_comparisons, delta, regressions, pareto_improved,
-      gate_status, gate_reasons, comparability_warnings, verification_proof, target_proof_ref,
-      publish_grant, write_receipt, deployed, ...proposal
-    } = prior;
-    Object.assign(next, proposal);
+    next.candidate_version_num = prior.candidate_version_num;
+    next.candidate_version_tag = prior.candidate_version_tag;
+    next.candidate_bundle = prior.candidate_bundle;
+    next.candidate_binding = prior.candidate_binding;
+    next.candidate_asset = prior.candidate_asset;
+    next.candidate_value = prior.candidate_value;
+    next.candidate_hash = prior.candidate_hash;
+    next.candidate_diff = prior.candidate_diff;
+    next.propose_rationale = prior.propose_rationale;
+    next.diagnostic_candidate = prior.diagnostic_candidate;
   }
   next.status = "running";
   state.rounds[key] = next;
   return next;
 }
 
-function validateHoldout(side: SideEvalOutput, ids: readonly string[], repeats: number): void {
-  const remaining = new Set(ids);
+function compareHoldout(
+  baseline: SideEvalOutput,
+  candidate: SideEvalOutput,
+  ids: readonly string[],
+  repeats: number,
+): CaseScoreComparison[] {
+  const sessions = new Set<string>();
+  const runs = new Set<string>();
   const fail = (): never => {
     throw new ConsoleError(409, "stage_precondition_failed", "Incomplete or inconsistent holdout evidence.");
   };
   const mean = (scores: number[]) =>
     Math.round((scores.reduce((sum, score) => sum + score, 0) / scores.length) * 100) / 100;
-  for (const item of side.case_scores) {
-    if (!remaining.delete(item.case_id) || item.runs.length !== repeats) fail();
-    const sessions = new Set<string>();
-    for (const run of item.runs) {
-      if (!run.session_id?.trim() || sessions.has(run.session_id) ||
-          !Number.isFinite(run.score) || run.score < 0 || run.score > 100) fail();
-      sessions.add(run.session_id);
+  function scores(side: SideEvalOutput) {
+    const remaining = new Set(ids);
+    for (const item of side.case_scores) {
+      if (!remaining.delete(item.case_id) || item.runs.length !== repeats) fail();
+      for (const run of item.runs) {
+        const id = run.run_id ?? run.session_id;
+        if (!id?.trim() || runs.has(id) || !run.session_id?.trim() || sessions.has(run.session_id)) fail();
+        if (!Number.isFinite(run.score) || run.score < 0 || run.score > 100) fail();
+        sessions.add(run.session_id);
+        runs.add(id);
+      }
+      if (mean(item.runs.map((run) => run.score)) !== item.score) fail();
     }
-    if (mean(item.runs.map((run) => run.score)) !== item.score) fail();
+    if (remaining.size || mean(side.case_scores.map((item) => item.score)) !== side.metrics.score) fail();
+    return new Map(side.case_scores.map((item) => [item.case_id, item.score]));
   }
-  if (remaining.size || mean(side.case_scores.map((item) => item.score)) !== side.metrics.score) fail();
+  const before = scores(baseline);
+  const after = scores(candidate);
+  return ids.map((case_id) => ({
+    case_id,
+    baseline_score: before.get(case_id)!,
+    candidate_score: after.get(case_id)!,
+  }));
+}
+
+// Local provenance for re-issuance. Historical v1 signatures keep their original wire format.
+function holdoutBinding(
+  exp: RsiExperimentRow,
+  source: RsiSourceRow,
+  round: ExperimentRoundState,
+  ids: readonly string[],
+) {
+  return createHash("sha256").update(JSON.stringify([
+    source.sourceId, source.agentId, source.harnessType,
+    exp.expId, round.round, exp.benchmarkContentSha256, ids, exp.runsPerCase,
+    round.base_binding, round.base_hash, round.candidate_hash,
+    round.holdout_baseline, round.holdout_candidate,
+  ])).digest("hex");
 }
 
 function computeEtag(payload: unknown): string {
@@ -568,14 +609,6 @@ function toScoreboardCases(caseScores: SideEvalOutput["case_scores"]) {
       sessionId: r.session_id,
     })),
   }));
-}
-
-function caseRunsOf(
-  side: SideEvalOutput,
-  expectedCaseIds: readonly string[],
-): Record<string, number> {
-  const actual = new Map(side.case_scores.map((entry) => [entry.case_id, entry.runs.length]));
-  return Object.fromEntries(expectedCaseIds.map((caseId) => [caseId, actual.get(caseId) ?? 0]));
 }
 
 function coverageWarningsOf(source: RsiSourceRow, coverage?: ProofDataCoverage): string[] {
@@ -854,7 +887,7 @@ export class ExperimentEngine {
     expId: string,
   ): Promise<{ etag: string; overview: Record<string, unknown> }> {
     const row = this.assertExperimentOwned(auth, expId);
-    const source = this.assertSourceOwned(auth, row.sourceId);
+    const source = this.experimentSource(auth, row);
     const split =
       this.stateOf(row).split ??
       (await this.deps.benchmarks.readSplit(row.projectId, row.benchmarkId));
@@ -1016,11 +1049,11 @@ export class ExperimentEngine {
     proof_sha256: string;
     gate_decision: string;
   }> {
-    const source = this.assertSourceOwned(auth, row.sourceId);
+    const source = this.experimentSource(auth, row);
     const benchmark = await this.loadCurrentBenchmark(row);
     const state = this.stateOf(row);
     const split = state.split ?? benchmark.split;
-    const holdoutIds = benchmark.case_ids.filter((caseId) => split.holdout.includes(caseId));
+    const holdoutIds = split.holdout;
     const roundState = state.rounds[String(round)];
     const unified = isUnifiedTargetExperiment(row);
     const targetInfo = experimentTargetOf(row);
@@ -1071,7 +1104,7 @@ export class ExperimentEngine {
         roundState.stages.holdout_eval.status !== "completed" ||
         roundState.holdout_baseline === undefined ||
         roundState.holdout_candidate === undefined ||
-        roundState.case_comparisons === undefined
+        roundState.holdout_binding !== holdoutBinding(row, source, roundState, holdoutIds)
       ) {
         throw new ConsoleError(
           409,
@@ -1079,53 +1112,18 @@ export class ExperimentEngine {
           "Holdout evaluation is required before override.",
         );
       }
-      validateHoldout(roundState.holdout_baseline, holdoutIds, row.runsPerCase);
-      validateHoldout(roundState.holdout_candidate, holdoutIds, row.runsPerCase);
+      const comparisons = compareHoldout(
+        roundState.holdout_baseline, roundState.holdout_candidate, holdoutIds, row.runsPerCase,
+      );
       const overrideObj: ProofOverride = {
         approved_by: auth.actor,
         approved_at: this.deps.now().toISOString(),
         reason: body.override.reason,
         acknowledged_regressions: body.override.acknowledged_regressions ?? [],
       };
-      const issued = issueVerificationProof(
-        {
-          target: {
-            agent_id: source.agentId ?? "default_agent",
-            source_id: source.sourceId,
-            harness_type: source.harnessType,
-          },
-          benchmark_id: row.benchmarkId,
-          benchmark_content_sha256: row.benchmarkContentSha256,
-          benchmark_status: benchmark.manifest.status,
-          runtime: row.runtime,
-          eval_environment: row.evalEnvironment,
-          evaluator: { kind: "rsi_server", version: "1", isolation: "temporary_agent_state" },
-          skill_name: row.skillName,
-          candidate_bundle_sha256: roundState.candidate_hash,
-          base_hash: baseHash,
-          baseline: {
-            time: this.deps.now().toISOString(),
-            agent_state_version: roundState.holdout_baseline.agent_state_version,
-            bundle_sha256: baseHash === "absent" ? null : baseHash,
-            metrics: roundState.holdout_baseline.metrics,
-            runs_per_case: row.runsPerCase,
-            data_coverage: roundState.holdout_baseline.data_coverage,
-            case_runs: caseRunsOf(roundState.holdout_baseline, holdoutIds),
-          },
-          candidate: {
-            time: this.deps.now().toISOString(),
-            agent_state_version: roundState.holdout_candidate.agent_state_version,
-            bundle_sha256: roundState.candidate_hash,
-            metrics: roundState.holdout_candidate.metrics,
-            runs_per_case: row.runsPerCase,
-            data_coverage: roundState.holdout_candidate.data_coverage,
-            case_runs: caseRunsOf(roundState.holdout_candidate, holdoutIds),
-          },
-          case_scores: roundState.case_comparisons,
-          gate_policy: row.gatePolicy,
-          override: overrideObj,
-        },
-        this.deps.proofKeys,
+      const { issued, targetIssued } = this.issueRoundProofs(
+        row, source, benchmark, baseBinding, roundState.candidate_hash,
+        roundState.holdout_baseline, roundState.holdout_candidate, comparisons, overrideObj,
       );
       if (!issued.ok) {
         throw new RsiError("verification_gate_failed", "Override proof could not be issued.", {
@@ -1133,52 +1131,9 @@ export class ExperimentEngine {
           details: { reasons: issued.reasons.join(",") },
         });
       }
-      const targetIssued = issueTargetProof(
-        {
-          source_id: source.sourceId,
-          agent_id: source.agentId ?? "default_agent",
-          target_id: targetInfo.targetId,
-          binding_id: targetInfo.bindingId,
-          scope: targetInfo.scope,
-          base: baseBinding,
-          candidate_digest: roundState.candidate_hash,
-          benchmark_id: row.benchmarkId,
-          benchmark_content_sha256: row.benchmarkContentSha256,
-          benchmark_status: benchmark.manifest.status,
-          runtime: row.runtime,
-          eval_environment: row.evalEnvironment,
-          baseline: {
-            time: this.deps.now().toISOString(),
-            agent_state_version: roundState.holdout_baseline.agent_state_version,
-            bundle_sha256: baseHash === "absent" ? null : baseHash,
-            metrics: roundState.holdout_baseline.metrics,
-            runs_per_case: row.runsPerCase,
-            data_coverage: roundState.holdout_baseline.data_coverage,
-            case_runs: caseRunsOf(roundState.holdout_baseline, holdoutIds),
-          },
-          candidate: {
-            time: this.deps.now().toISOString(),
-            agent_state_version: roundState.holdout_candidate.agent_state_version,
-            bundle_sha256: roundState.candidate_hash,
-            metrics: roundState.holdout_candidate.metrics,
-            runs_per_case: row.runsPerCase,
-            data_coverage: roundState.holdout_candidate.data_coverage,
-            case_runs: caseRunsOf(roundState.holdout_candidate, holdoutIds),
-          },
-          baseline_run_ids: runIdsOf(roundState.holdout_baseline),
-          candidate_run_ids: runIdsOf(roundState.holdout_candidate),
-          case_scores: roundState.case_comparisons,
-          gate_policy: row.gatePolicy,
-          override: overrideObj,
-          now: this.deps.now(),
-        },
-        this.deps.proofKeys,
-      );
       proof = issued.proof;
-      if (targetIssued.ok) {
-        targetProofRef = targetIssued.proof_ref;
-        roundState.target_proof_ref = targetProofRef;
-      }
+      targetProofRef = targetIssued?.ok ? targetIssued.proof_ref : undefined;
+      roundState.target_proof_ref = targetProofRef;
       isOverride = true;
       roundState.verification_proof = proof;
       roundState.gate_status = "overridden";
@@ -1456,9 +1411,9 @@ export class ExperimentEngine {
     expId: string,
     round: number,
   ): Promise<Record<string, unknown>> {
-    const row = this.assertExperimentOwned(auth, expId);
+    await this.loadCurrentBenchmark(this.assertExperimentOwned(auth, expId));
     this.assertNoActiveRun(expId);
-    await this.loadCurrentBenchmark(row);
+    const row = this.assertExperimentOwned(auth, expId);
     const roundState = this.stateOf(row).rounds[String(round)];
     if (
       roundState === undefined ||
@@ -1538,7 +1493,7 @@ export class ExperimentEngine {
 
       for (const stage of stagesToRun) {
         const exp = this.assertExperimentOwned(auth, runRow.expId);
-        const source = this.assertSourceOwned(auth, exp.sourceId);
+        const source = this.experimentSource(auth, exp);
         const benchmark = await this.deps.benchmarks.getBenchmarkDetail(
           exp.projectId,
           exp.benchmarkId,
@@ -2147,18 +2102,10 @@ export class ExperimentEngine {
         }),
     });
 
-    const holdoutIds = split.holdout;
-    validateHoldout(baseOut, holdoutIds, exp.runsPerCase);
-    validateHoldout(candOut, holdoutIds, exp.runsPerCase);
+    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase);
     roundState.holdout_baseline = baseOut;
     roundState.holdout_candidate = candOut;
-
-    const candMap = new Map(candOut.case_scores.map((c) => [c.case_id, c.score]));
-    const comparisons: CaseScoreComparison[] = baseOut.case_scores.map((b) => ({
-      case_id: b.case_id,
-      baseline_score: b.score,
-      candidate_score: candMap.get(b.case_id)!,
-    }));
+    roundState.holdout_binding = holdoutBinding(exp, source, roundState, split.holdout);
     roundState.case_comparisons = comparisons;
 
     const nowIso = this.deps.now().toISOString();
@@ -2184,84 +2131,8 @@ export class ExperimentEngine {
       digest: baseHash,
       generation: 0,
     };
-    const issued = issueVerificationProof(
-      {
-        target: {
-          agent_id: source.agentId ?? "default_agent",
-          source_id: source.sourceId,
-          harness_type: source.harnessType,
-        },
-        benchmark_id: exp.benchmarkId,
-        benchmark_content_sha256: exp.benchmarkContentSha256,
-        benchmark_status: benchmark.manifest.status,
-        runtime: exp.runtime,
-        eval_environment: exp.evalEnvironment,
-        evaluator: { kind: "rsi_server", version: "1", isolation: "temporary_agent_state" },
-        skill_name: exp.skillName,
-        candidate_bundle_sha256: roundState.candidate_hash,
-        base_hash: baseHash,
-        baseline: {
-          time: nowIso,
-          agent_state_version: baseOut.agent_state_version,
-          bundle_sha256: baseHash === "absent" ? null : baseHash,
-          metrics: baseOut.metrics,
-          runs_per_case: exp.runsPerCase,
-          data_coverage: baseOut.data_coverage,
-          case_runs: caseRunsOf(baseOut, holdoutIds),
-        },
-        candidate: {
-          time: nowIso,
-          agent_state_version: candOut.agent_state_version,
-          bundle_sha256: roundState.candidate_hash,
-          metrics: candOut.metrics,
-          runs_per_case: exp.runsPerCase,
-          data_coverage: candOut.data_coverage,
-          case_runs: caseRunsOf(candOut, holdoutIds),
-        },
-        case_scores: comparisons,
-        gate_policy: exp.gatePolicy,
-      },
-      this.deps.proofKeys,
-    );
-    const targetIssued = issueTargetProof(
-      {
-        source_id: source.sourceId,
-        agent_id: source.agentId ?? "default_agent",
-        target_id: targetInfo.targetId,
-        binding_id: targetInfo.bindingId,
-        scope: targetInfo.scope,
-        base: baseBinding,
-        candidate_digest: roundState.candidate_hash,
-        benchmark_id: exp.benchmarkId,
-        benchmark_content_sha256: exp.benchmarkContentSha256,
-        benchmark_status: benchmark.manifest.status,
-        runtime: exp.runtime,
-        eval_environment: exp.evalEnvironment,
-        baseline: {
-          time: nowIso,
-          agent_state_version: baseOut.agent_state_version,
-          bundle_sha256: baseHash === "absent" ? null : baseHash,
-          metrics: baseOut.metrics,
-          runs_per_case: exp.runsPerCase,
-          data_coverage: baseOut.data_coverage,
-          case_runs: caseRunsOf(baseOut, holdoutIds),
-        },
-        candidate: {
-          time: nowIso,
-          agent_state_version: candOut.agent_state_version,
-          bundle_sha256: roundState.candidate_hash,
-          metrics: candOut.metrics,
-          runs_per_case: exp.runsPerCase,
-          data_coverage: candOut.data_coverage,
-          case_runs: caseRunsOf(candOut, holdoutIds),
-        },
-        baseline_run_ids: runIdsOf(baseOut),
-        candidate_run_ids: runIdsOf(candOut),
-        case_scores: comparisons,
-        gate_policy: exp.gatePolicy,
-        now: this.deps.now(),
-      },
-      this.deps.proofKeys,
+    const { issued, targetIssued } = this.issueRoundProofs(
+      exp, source, benchmark, baseBinding, roundState.candidate_hash, baseOut, candOut, comparisons,
     );
 
     roundState.delta = issued.delta;
@@ -2276,7 +2147,7 @@ export class ExperimentEngine {
       roundState.gate_status = "approved";
       roundState.gate_reasons = [];
       roundState.verification_proof = issued.proof;
-      if (targetIssued.ok) {
+      if (targetIssued?.ok) {
         roundState.target_proof_ref = targetIssued.proof_ref;
       }
       emit("proof.issued", {
@@ -2305,6 +2176,65 @@ export class ExperimentEngine {
       proofSha256: issued.ok ? issued.proof.proof_sha256 : null,
       at: nowIso,
     });
+  }
+
+  private issueRoundProofs(
+    exp: RsiExperimentRow,
+    source: RsiSourceRow,
+    benchmark: BenchmarkSummary,
+    base: BindingVersion,
+    candidateDigest: string,
+    baseline: SideEvalOutput,
+    candidate: SideEvalOutput,
+    comparisons: CaseScoreComparison[],
+    override?: ProofOverride,
+  ) {
+    const now = this.deps.now();
+    const target = experimentTargetOf(exp);
+    const side = (out: SideEvalOutput, digest: string) => ({
+      time: now.toISOString(),
+      agent_state_version: out.agent_state_version,
+      bundle_sha256: digest === "absent" ? null : digest,
+      metrics: out.metrics,
+      runs_per_case: exp.runsPerCase,
+      data_coverage: out.data_coverage,
+      case_runs: Object.fromEntries(out.case_scores.map((item) => [item.case_id, item.runs.length])),
+    });
+    const common = {
+      benchmark_id: exp.benchmarkId,
+      benchmark_content_sha256: exp.benchmarkContentSha256,
+      benchmark_status: benchmark.manifest.status,
+      runtime: exp.runtime,
+      eval_environment: exp.evalEnvironment,
+      baseline: side(baseline, base.digest),
+      candidate: side(candidate, candidateDigest),
+      case_scores: comparisons,
+      gate_policy: exp.gatePolicy,
+      override,
+    };
+    const identity = { source_id: source.sourceId, agent_id: source.agentId ?? "default_agent" };
+    const issued = issueVerificationProof({
+      ...common,
+      target: { ...identity, harness_type: source.harnessType },
+      evaluator: { kind: "rsi_server", version: "1", isolation: "temporary_agent_state" },
+      skill_name: exp.skillName,
+      candidate_bundle_sha256: candidateDigest,
+      base_hash: base.digest,
+    }, this.deps.proofKeys);
+    if (!issued.ok) return { issued };
+    const targetIssued = issueTargetProof({
+      ...common,
+      ...identity,
+      target_id: target.targetId,
+      binding_id: target.bindingId,
+      scope: target.scope,
+      base,
+      candidate_digest: candidateDigest,
+      baseline_run_ids: runIdsOf(baseline),
+      candidate_run_ids: runIdsOf(candidate),
+      now,
+    }, this.deps.proofKeys);
+    return { issued, targetIssued };
   }
 
   /**
@@ -2338,6 +2268,14 @@ export class ExperimentEngine {
         `Experiment already has an active run (${active.runId}); wait for it to finish.`,
       );
     }
+  }
+
+  private experimentSource(auth: ConsoleAuthContext, exp: RsiExperimentRow): RsiSourceRow {
+    const source = this.assertSourceOwned(auth, exp.sourceId);
+    if (source.agentId !== exp.agentId) {
+      throw new ConsoleError(409, "binding_conflict", "The experiment source changed agents.");
+    }
+    return source;
   }
 
   private assertSourceOwned(auth: ConsoleAuthContext, sourceId: string): RsiSourceRow {

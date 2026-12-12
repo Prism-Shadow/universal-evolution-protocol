@@ -941,18 +941,34 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
     );
     expect(deniedOverride.status).toBe(403);
 
-    // Override scope passes the gate check cleanly (reaches L2 client at example.invalid, not 403/422).
-    const allowedOverride = await stack.app.request(
+    // A legacy round can have a new proposal and the previous candidate's holdout scores.
+    const original = stack.repo.getExperiment(expRegId)!;
+    const staleRound = structuredClone(original);
+    const staleHash = "c".repeat(64);
+    (staleRound.state as { rounds: Record<string, { candidate_hash: string }> })
+      .rounds["1"]!.candidate_hash = staleHash;
+    stack.repo.upsertExperiment(staleRound);
+    const override = (candidate_hash: string) => stack.app.request(
       `/console/v1/experiments/${expRegId}/rounds/1/deploy`,
       {
         method: "POST",
         headers: bearer(conOverride, true),
         body: JSON.stringify({
-          candidate_hash: candHash,
+          candidate_hash,
           override: { reason: "Accepted regression", acknowledged_regressions: ["CASE-002-b"] },
         }),
       },
     );
+    expect((await override(staleHash)).status).toBe(409);
+    stack.repo.upsertExperiment(original);
+
+    const source = stack.repo.getSource("src-reg")!;
+    stack.repo.upsertSource({ ...source, agentId: "other-agent" });
+    expect((await override(candHash)).status).toBe(409);
+    stack.repo.upsertSource(source);
+
+    const allowedOverride = await override(candHash);
+    expect(allowedOverride.status).not.toBe(409);
     expect(allowedOverride.status).not.toBe(403);
     expect(allowedOverride.status).not.toBe(422);
 

@@ -95,7 +95,6 @@ export interface HarborTrialSummary {
   verifier_tail: string;
   last_agent_message: string;
   tool_calls: string[];
-  error?: string;
 }
 
 export interface HarborDriverDeps {
@@ -838,17 +837,13 @@ export function createHarborExperimentDrivers(
         totalInputTokens += inputTokens;
         totalOutputTokens += outputTokens;
 
-        const primaryVerifierTail = await readTextTail(
-          path.join(trialDir, "verifier", "test-stdout.txt"),
-          MAX_VERIFIER_TAIL_CHARS,
-        );
-        const verifierTail =
-          primaryVerifierTail !== ""
-            ? primaryVerifierTail
-            : await readTextTail(
-                path.join(trialDir, "verifier", "evaluation.log"),
-                MAX_VERIFIER_TAIL_CHARS,
-              );
+        let verifierTail = "";
+        if (ctx.splitName === "diagnostic") {
+          const verifierDir = path.join(trialDir, "verifier");
+          verifierTail =
+            (await readTextTail(path.join(verifierDir, "test-stdout.txt"), MAX_VERIFIER_TAIL_CHARS)) ||
+            (await readTextTail(path.join(verifierDir, "evaluation.log"), MAX_VERIFIER_TAIL_CHARS));
+        }
         const fallbackSid = `harbor-${ctx.experiment.expId}-r${ctx.round}-${ctx.splitName}-${ctx.side}-${path.basename(trialDir)}`;
         const sessionId = nonEmptyStr(trajectory?.session_id) ?? fallbackSid;
         if (seenSessions.has(sessionId)) {
@@ -867,7 +862,7 @@ export function createHarborExperimentDrivers(
           workspace,
           startedAt,
           trajectory,
-          verifierTail: ctx.splitName === "diagnostic" ? verifierTail : "",
+          verifierTail,
           inputTokens,
           outputTokens,
           cacheTokens,
@@ -898,12 +893,9 @@ export function createHarborExperimentDrivers(
           input_tokens: inputTokens,
           output_tokens: outputTokens,
           cache_tokens: cacheTokens,
-          verifier_tail: ctx.splitName === "diagnostic" ? verifierTail : "",
+          verifier_tail: verifierTail,
           last_agent_message: built.lastAgentMessage,
           tool_calls: built.toolCalls.slice(-20),
-          ...(resultJson?.exception_info?.exception_message !== undefined
-            ? { error: resultJson.exception_info.exception_message }
-            : {}),
         };
         trialsByCase.get(mapped.case_id)!.push(summary);
         allSummaries.push(summary);
@@ -919,21 +911,20 @@ export function createHarborExperimentDrivers(
             { phase: "eval" },
           );
         }
-        const selected = list;
         const avgScore =
-          Math.round((selected.reduce((sum, item) => sum + item.score, 0) / selected.length) * 100) /
+          Math.round((list.reduce((sum, item) => sum + item.score, 0) / list.length) * 100) /
           100;
-        const caseCost = selected.every((item) => item.cost_usd !== null)
-          ? selected.reduce((sum, item) => sum + (item.cost_usd ?? 0), 0)
+        const caseCost = list.every((item) => item.cost_usd !== null)
+          ? list.reduce((sum, item) => sum + (item.cost_usd ?? 0), 0)
           : null;
-        const caseDuration = selected.reduce((sum, item) => sum + item.duration_ms, 0);
+        const caseDuration = list.reduce((sum, item) => sum + item.duration_ms, 0);
 
         caseScores.push({
           case_id: caseItem.case_id,
           score: avgScore,
           cost: caseCost,
           duration_ms: caseDuration,
-          runs: selected.map((item) => ({
+          runs: list.map((item) => ({
             score: item.score,
             cost: item.cost_usd,
             duration_ms: item.duration_ms,
@@ -1030,7 +1021,6 @@ export function createHarborExperimentDrivers(
               tool_calls: ev.tool_calls,
               verifier_tail: ev.verifier_tail,
               last_agent_message: ev.last_agent_message,
-              ...(ev.error !== undefined ? { error: ev.error } : {}),
             })),
           })),
         }),

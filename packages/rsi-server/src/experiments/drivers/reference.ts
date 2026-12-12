@@ -188,7 +188,7 @@ async function resolveUnifiedSubject(
   ctx: EvaluateSideContext,
   allowPull: boolean,
 ): Promise<{
-  subject: EvalSubject | undefined;
+  subject: EvalSubject;
   baseAsset: TargetAsset | undefined;
   agentStateVersion: string;
 }> {
@@ -249,6 +249,7 @@ async function evaluateCases(
   deps: ReferenceDriverDeps,
   ctx: EvaluateSideContext,
   agentStateVersion: string,
+  subject: EvalSubject | undefined,
   runOne: (detail: CaseDetail, caseId: string, runId: string) => Promise<EvalRunResult>,
 ): Promise<SideEvalOutput> {
   const runsPerCase = ctx.experiment.runsPerCase;
@@ -264,6 +265,11 @@ async function evaluateCases(
       // A rerun of the same round must not retrieve the prior candidate's cached job.
       const runId = randomUUID();
       const result = await runOne(detail, caseInput.case_id, runId);
+      if (result.run_id !== undefined && result.run_id !== runId) {
+        throw new RsiError("unsupported_data", "Evaluation returned a different run ID.", {
+          phase: "eval",
+        });
+      }
       if (result.status !== "completed") {
         throw new RsiError(
           "source_unavailable",
@@ -274,8 +280,11 @@ async function evaluateCases(
       if (ctx.splitName === "holdout") {
         const hashes = result.candidate_hashes;
         const name = ctx.experiment.skillName;
-        const matched = isUnifiedTargetContext(ctx)
-          ? result.actual_binding?.digest === agentStateVersion
+        const base = subject?.type === "candidate" ? subject.candidate.base : subject?.base;
+        const actual = result.actual_binding;
+        const matched = base
+          ? actual?.digest === agentStateVersion &&
+            actual.binding_id === base.binding_id && actual.generation === base.generation
           : hashes && Object.keys(hashes).every((key) => key === name) &&
             (hashes[name] ?? "absent") === agentStateVersion;
         if (!matched) {
@@ -300,7 +309,7 @@ async function evaluateCases(
         cost: result.cost_usd ?? null,
         duration_ms: result.duration_ms,
         session_id: result.session_id,
-        run_id: result.run_id ?? runId,
+        run_id: runId,
         ...(result.workspace_diff !== undefined ? { workspace_diff: result.workspace_diff } : {}),
       });
     }
@@ -345,7 +354,8 @@ export function createReferenceExperimentDrivers(
 ): Partial<ExperimentDrivers> {
   return {
     async evaluateSide(ctx) {
-      const unified = isUnifiedTargetContext(ctx);
+      let allowPull = ctx.source.connectionModes.includes("pull");
+      let execute: (request: EvalRunRequest, baseAsset?: TargetAsset) => Promise<EvalRunResult>;
       if (ctx.experiment.evalEnvironment === "platform_mirror") {
         const mirror = deps.platformMirror;
         const backend = mirror?.backend ?? null;
@@ -357,91 +367,45 @@ export function createReferenceExperimentDrivers(
             { phase: "eval" },
           );
         }
-        const allowPull =
-          ctx.source.connectionModes.includes("pull") && ctx.source.endpointUrl !== null;
+        allowPull &&= ctx.source.endpointUrl !== null;
         const runCell = mirror.runCell ?? runEvaluation;
-        if (unified) {
-          const { subject, baseAsset, agentStateVersion } = await resolveUnifiedSubject(
-            deps,
-            ctx,
-            allowPull,
-          );
-          return evaluateCases(deps, ctx, agentStateVersion, (detail, caseId, runId) =>
-            runCell({
-              stateDir: mirror.stateDir,
-              backend,
-              codexHomeSource,
-              ...(baseAsset !== undefined ? { subjectContext: { baseAsset } } : {}),
-              request: {
-                run_id: runId,
-                case_id: caseId,
-                prompt: detail.case.statement,
-                workspace_files: workspaceFiles(detail),
-                candidate_skills: [],
-                ...(subject !== undefined ? { subject } : {}),
-                timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS,
-              },
-            }),
+        execute = (request, baseAsset) =>
+          runCell({
+            stateDir: mirror.stateDir,
+            backend,
+            codexHomeSource,
+            ...(baseAsset ? { subjectContext: { baseAsset } } : {}),
+            request: { ...request, timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS },
+          });
+      } else {
+        if (!allowPull) {
+          throw new RsiError(
+            "unsupported_capability",
+            "A push-only source cannot run target_harness evaluation; use platform_mirror.",
+            { phase: "eval" },
           );
         }
-        const bundle = await resolveSideBundle(deps, ctx, allowPull);
-        return evaluateCases(
-          deps,
-          ctx,
-          bundle?.content_sha256 ?? "absent",
-          (detail, caseId, _runId) =>
-            runCell({
-              stateDir: mirror.stateDir,
-              backend,
-              codexHomeSource,
-              request: {
-                case_id: caseId,
-                prompt: detail.case.statement,
-                workspace_files: workspaceFiles(detail),
-                candidate_skills: bundle === null ? [] : [bundle],
-                timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS,
-              },
-            }),
-        );
+        execute = (request) => runEval(deps, ctx.source, request);
       }
 
-      if (!ctx.source.connectionModes.includes("pull")) {
-        throw new RsiError(
-          "unsupported_capability",
-          "A push-only source cannot run target_harness evaluation; use platform_mirror.",
-          { phase: "eval" },
-        );
-      }
-      if (unified) {
-        const { subject, baseAsset, agentStateVersion } = await resolveUnifiedSubject(
-          deps,
-          ctx,
-          true,
-        );
-        return evaluateCases(deps, ctx, agentStateVersion, (detail, caseId, runId) =>
-          runEval(deps, ctx.source, {
+      const unified = isUnifiedTargetContext(ctx)
+        ? await resolveUnifiedSubject(deps, ctx, allowPull)
+        : undefined;
+      const bundle = unified ? null : await resolveSideBundle(deps, ctx, allowPull);
+      return evaluateCases(
+        deps,
+        ctx,
+        unified?.agentStateVersion ?? bundle?.content_sha256 ?? "absent",
+        unified?.subject,
+        (detail, caseId, runId) =>
+          execute({
             run_id: runId,
             case_id: caseId,
             prompt: detail.case.statement,
             workspace_files: workspaceFiles(detail),
-            candidate_skills: [],
-            ...(subject !== undefined ? { subject } : {}),
-            ...(baseAsset !== undefined ? { base_asset: baseAsset } : {}),
-          }),
-        );
-      }
-      const bundle = await resolveSideBundle(deps, ctx, true);
-      return evaluateCases(
-        deps,
-        ctx,
-        bundle?.content_sha256 ?? "absent",
-        (detail, caseId, _runId) =>
-          runEval(deps, ctx.source, {
-            case_id: caseId,
-            prompt: detail.case.statement,
-            workspace_files: workspaceFiles(detail),
-            candidate_skills: bundle === null ? [] : [bundle],
-          }),
+            candidate_skills: bundle ? [bundle] : [],
+            ...(unified ? { subject: unified.subject } : {}),
+          }, unified?.baseAsset),
       );
     },
 
