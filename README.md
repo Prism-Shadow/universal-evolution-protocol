@@ -79,12 +79,12 @@ The plugin bundles L3/L2 orchestration, HTTP stack controls, Settings status, an
 ### 2. Standalone (no Penguin server)
 
 ```bash
-pnpm build
-npx uep-rsi up
-npx uep-rsi status
+pnpm --filter '@prismshadow/rsi-stack...' build
+node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js status
 ```
 
-Use `uep-rsi benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin disk reader when Codex is absent.
+Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin disk reader when Codex is absent.
 
 ## Workspace packages
 
@@ -122,6 +122,8 @@ sh docker/rsi-codex-cell/build.sh
 ```
 
 The adapter advertises `eval.run` only when Docker and this image are available (`RSI_EVAL_IMAGE` / `--eval-image`).
+
+To run tasks, grading and proposals with the same Codex CLI version as your host, see the [isolated Codex driver](docker/rsi-codex-cell/README.md).
 
 ## Development commands
 

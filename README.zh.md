@@ -78,13 +78,15 @@ pnpm build
 
 ### 2. 独立运行（无需 Penguin 主服务）
 
+[独立运行指南](docs/rsi/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
+
 ```bash
-pnpm build
-npx uep-rsi up
-npx uep-rsi status
+pnpm --filter '@prismshadow/rsi-stack...' build
+node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js status
 ```
 
-栈就绪后可执行 `uep-rsi benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 磁盘读取驱动。
+栈就绪后可执行 `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 磁盘读取驱动。
 
 ## 工作区包
 
@@ -122,6 +124,8 @@ sh docker/rsi-codex-cell/build.sh
 ```
 
 仅当 Docker 与该镜像可用时，Adapter 才对外声明 `eval.run`（`RSI_EVAL_IMAGE` / `--eval-image`）。
+
+使用本机登录和同版本 Codex CLI 进行隔离评测、评分和提案，请参阅[原生 Codex 驱动](docker/rsi-codex-cell/README.md)。
 
 ## 开发命令
 

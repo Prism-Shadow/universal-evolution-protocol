@@ -50,6 +50,7 @@ export interface TargetRoots {
 export interface HarnessDriver {
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
+  readonly codexCell?: { version: string; model: string };
   /** The operations this process really performs. Never a copy of a stored claim. */
   capabilities(): HarnessCapabilities;
   listTraces(req: ListTracesArgs): Promise<TracesListResponse>;

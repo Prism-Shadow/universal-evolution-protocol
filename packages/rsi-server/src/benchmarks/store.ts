@@ -28,7 +28,6 @@ import {
   parseScoreboardYaml,
   RSI_SIDECAR_DIR,
   SCOREBOARD_FILE,
-  serializeBenchmarkManifestToml,
   type BenchmarkManifest,
   type BenchmarkScoreboardEvaluation,
 } from "./format.js";
@@ -242,6 +241,7 @@ export class BenchmarkStore {
       }
       benchmarkId = rawId;
       decodedFiles = [];
+      const seen = new Set<string>();
       for (const item of obj.files) {
         if (typeof item !== "object" || item === null) {
           throw new BenchmarkError(400, "invalid_request", "Each file entry must be an object.");
@@ -258,6 +258,10 @@ export class BenchmarkStore {
           );
         }
         const relPath = assertSafeRelPath(f.rel_path);
+        if (seen.has(relPath)) {
+          throw new BenchmarkError(400, "invalid_request", "Duplicate benchmark file.");
+        }
+        seen.add(relPath);
         assertNoExecutableEvaluator(relPath);
         const bytes =
           f.encoding === "base64" ? decodeStrictBase64(f.content) : Buffer.from(f.content, "utf8");
@@ -275,15 +279,8 @@ export class BenchmarkStore {
     if (manifestFile === undefined) {
       throw new BenchmarkError(400, "benchmark_manifest_invalid", `Missing ${BENCHMARK_MANIFEST}.`);
     }
-    const parsedManifest = parseBenchmarkManifestToml(
-      manifestFile.bytes.toString("utf8"),
-      benchmarkId,
-    );
-    const normalizedManifest: BenchmarkManifest = {
-      ...parsedManifest,
-      runs: Math.max(2, parsedManifest.runs ?? 2),
-      origin: parsedManifest.origin ?? { kind: "zip", imported_at: nowIso },
-    };
+    // Validate without reserializing the bytes covered by rsi-benchmark-v1.
+    parseBenchmarkManifestToml(manifestFile.bytes.toString("utf8"), benchmarkId);
 
     const projDir = this.projectDir(projectId);
     await mkdir(projDir, { recursive: true });
@@ -297,11 +294,6 @@ export class BenchmarkStore {
         await mkdir(path.dirname(abs), { recursive: true });
         await writeFile(abs, file.bytes, { mode: 0o644 });
       }
-      await writeFile(
-        path.join(stageDir, BENCHMARK_MANIFEST),
-        serializeBenchmarkManifestToml(normalizedManifest),
-        "utf8",
-      );
       await writeFile(path.join(stageDir, SCOREBOARD_FILE), emptyScoreboardYaml(), "utf8");
 
       const caseIds = await listCaseIds(stageDir);
@@ -315,6 +307,11 @@ export class BenchmarkStore {
 
       const sidecarDir = path.join(stageDir, RSI_SIDECAR_DIR);
       await mkdir(sidecarDir, { recursive: true });
+      await writeFile(
+        path.join(sidecarDir, "import.json"),
+        JSON.stringify({ imported_at: nowIso, format: obj.format }),
+        "utf8",
+      );
       const initialSplit =
         harborSplit !== undefined
           ? { ...validateSplit(harborSplit, caseIds), updated_at: nowIso }
@@ -375,7 +372,12 @@ export class BenchmarkStore {
       );
     }
     const manifestText = await readFile(path.join(dir, BENCHMARK_MANIFEST), "utf8");
-    const manifest = parseBenchmarkManifestToml(manifestText, benchmarkId);
+    const parsed = parseBenchmarkManifestToml(manifestText, benchmarkId);
+    const manifest: BenchmarkManifest = {
+      ...parsed,
+      runs: Math.max(2, parsed.runs ?? 2),
+      origin: parsed.origin ?? { kind: "zip" },
+    };
     const contentSha = await hashBenchmarkDirectory(dir);
     const caseIds = await listCaseIds(dir);
     const split = await this.readOrInitSplit(projectId, benchmarkId, caseIds);

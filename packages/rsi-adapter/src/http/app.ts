@@ -17,6 +17,7 @@ export interface AdapterAppOptions {
   targets?: TargetEngine;
   db: AdapterDatabase;
   sourceId: string;
+  projectId?: string;
   agentId?: string;
   connectionModes: readonly ConnectionMode[];
   accessLevel: AccessLevel;

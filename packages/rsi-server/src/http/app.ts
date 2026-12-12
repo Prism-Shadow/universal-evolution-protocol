@@ -28,6 +28,7 @@ export interface RsiAppDeps {
   eventBus?: RunEventBus;
   experiments?: ExperimentEngine;
   experimentDrivers?: Partial<ExperimentDrivers>;
+  codexModel?: string;
   now?: () => Date;
 }
 
@@ -60,7 +61,9 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     console.error(`[rsi-server] Unhandled exception: ${text}`);
     return c.json({ error: { code: "internal", message: "Internal error." } }, 500);
   });
-  app.get("/healthz", (c) => c.json({ ok: true, service: "rsi-server", protocol_version: "v1" }));
+  app.get("/healthz", (c) => c.json({
+    ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
+  }));
   app.route("/v1", receiverRoutes({ repo: deps.repo, ingest: deps.ingest, now }));
   app.route(
     "/admin/v1",

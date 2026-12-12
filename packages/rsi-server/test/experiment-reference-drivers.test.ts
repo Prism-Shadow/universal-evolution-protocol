@@ -12,7 +12,7 @@ import {
   type SkillBundle,
 } from "@prismshadow/rsi-protocol";
 import type { RunEvaluationInput } from "@prismshadow/rsi-eval-cell";
-import type { SideEvalOutput } from "../src/experiments/engine.js";
+import { assertDiagnosticProgress, type SideEvalOutput } from "../src/experiments/engine.js";
 import { createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
 import type { ExperimentModelClient } from "../src/experiments/model/client.js";
 import type { RsiExperimentRow } from "../src/store/types.js";
@@ -91,7 +91,7 @@ function experiment(): RsiExperimentRow {
 function model(overrides: Partial<ExperimentModelClient> = {}): ExperimentModelClient {
   return {
     async completeJson<T>(args: { system: string; user: string }): Promise<T> {
-      if (args.system.includes("diagnose")) {
+      if (args.system.includes("diagnose benchmark failures")) {
         return {
           summary: "Missing checks",
           clusters: [
@@ -120,6 +120,7 @@ describe("reference experiment drivers", () => {
   it("evaluates every case run through eval.run and grades the final output", async () => {
     const baseline = skillBundle("helper", "baseline");
     const runEval = vi.fn(async () => ({ job_id: "job-1", state: "queued" as const }));
+    let applied: Record<string, string> = { helper: baseline.content_sha256 };
     const getEvalJob = vi.fn(async () => ({
       job_id: "job-1",
       state: "completed" as const,
@@ -132,7 +133,7 @@ describe("reference experiment drivers", () => {
         cost_usd: 0.01,
         final_output: "answer",
         artifacts: [],
-        candidate_hashes: {},
+        candidate_hashes: applied,
       },
     }));
     const pullSkills = vi.fn(async () => ({
@@ -170,11 +171,45 @@ describe("reference experiment drivers", () => {
     })) as SideEvalOutput;
 
     expect(runEval).toHaveBeenCalledTimes(2);
+    expect(runEval).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({
+      run_id: result.case_scores[0]!.runs[0]!.run_id,
+    }));
     expect(pullSkills).toHaveBeenCalledTimes(1);
     expect(result.case_scores[0]?.runs).toHaveLength(2);
     expect(result.case_scores[0]?.score).toBe(80);
     expect(result.metrics.score).toBe(80);
+    expect(result.case_scores[0]!.runs[0]!.diagnostic).toMatchObject({
+      final_output: "answer",
+      grader_reason: "ok",
+      mounted_skill_sha256: baseline.content_sha256,
+    });
     expect(result.data_coverage.sessions).toBe(2);
+
+    for (const frozen of [baseline, null]) {
+      applied = frozen ? { helper: frozen.content_sha256 } : {};
+      const held = await drivers.evaluateSide!({
+        experiment: experiment(),
+        source: source("src-1", "p1", { connectionModes: ["push", "pull"] }),
+        round: 1,
+        splitName: "holdout",
+        side: "baseline",
+        cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+        skillBundle: frozen,
+      });
+      expect(held.case_scores[0]!.runs[0]).not.toHaveProperty("diagnostic");
+      expect(held.agent_state_version).toBe(frozen?.content_sha256 ?? "absent");
+      expect(pullSkills).toHaveBeenCalledTimes(1);
+    }
+    applied = { helper: "0".repeat(64) };
+    await expect(drivers.evaluateSide!({
+      experiment: experiment(),
+      source: source("src-1", "p1", { connectionModes: ["push", "pull"] }),
+      round: 1,
+      splitName: "holdout",
+      side: "candidate",
+      cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+      skillBundle: baseline,
+    })).rejects.toMatchObject({ code: "unsupported_data" });
     expect(onCaseDone).toHaveBeenCalledWith("CASE-1", 80);
   });
 
@@ -274,6 +309,62 @@ describe("reference experiment drivers", () => {
     expect(reply.rationale).toContain("final check");
   });
 
+  it("requires a concrete repair for each diagnosed skill defect", async () => {
+    const drivers = createReferenceExperimentDrivers({
+      adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
+      benchmarks: { getCaseDetail: vi.fn() } as never,
+      model: model(),
+    });
+    await expect(drivers.proposeCandidate!({
+      experiment: experiment(),
+      source: source("src-1", "p1"),
+      round: 1,
+      baseBundle: skillBundle("helper", "old"),
+      clusters: [{
+        cluster_id: "defect", label: "format", severity: "high", case_ids: ["A"],
+        evidence_summary: "Missing prefix",
+      }],
+    })).rejects.toThrow(/one repair/);
+  });
+
+  it("checks the diagnosed cases before spending holdout runs", () => {
+    const side = (a: number, b: number) => ({
+      metrics: { score: (a + b) / 2 },
+      case_scores: [{ case_id: "A", score: a }, { case_id: "B", score: b }],
+    } as SideEvalOutput);
+    const clusters = [{
+      cluster_id: "c", label: "format", severity: "high" as const,
+      case_ids: ["A"], evidence_summary: "Missing prefix",
+    }];
+    const before = side(20, 50);
+    expect(() => assertDiagnosticProgress(before, side(20, 90), clusters)).toThrow();
+    expect(() => assertDiagnosticProgress(before, side(90, 40), clusters)).toThrow();
+    expect(() => assertDiagnosticProgress(before, side(90, 50), clusters)).not.toThrow();
+  });
+
+  it("rejects an unmatched target runtime before sending a case to L2", async () => {
+    const runEval = vi.fn();
+    const drivers = createReferenceExperimentDrivers({
+      adapterClient: {
+        runEval, getEvalJob: vi.fn(), pullSkills: vi.fn(),
+        getInfo: async () => ({ extensions: { codex_cell: { version: "0.173.0", model: "luna" } } }),
+      } as never,
+      codexCell: { version: "0.177.3", model: "luna" },
+      benchmarks: { getCaseDetail: vi.fn() } as never,
+      model: model(),
+    });
+    await expect(drivers.evaluateSide!({
+      experiment: experiment(),
+      source: source("src-1", "p1", { connectionModes: ["pull"] }),
+      round: 1,
+      splitName: "holdout",
+      side: "candidate",
+      cases: [],
+      skillBundle: skillBundle("helper", "candidate"),
+    })).rejects.toThrow(/version or model/);
+    expect(runEval).not.toHaveBeenCalled();
+  });
+
   it("refuses target_harness evaluation on a push-only source", async () => {
     const drivers = createReferenceExperimentDrivers({
       adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
@@ -328,6 +419,7 @@ describe("reference experiment drivers", () => {
       backend: platformBackend,
       codexHomeSource: "C:/codex",
       request: {
+        run_id: result.case_scores[0]!.runs[0]!.run_id,
         case_id: "CASE-1",
         prompt: "Do the task",
         timeout_s: EVAL_LIMITS.defaultTimeoutS,

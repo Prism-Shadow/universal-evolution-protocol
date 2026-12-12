@@ -1232,15 +1232,15 @@ export class RsiRepo {
           `UPDATE rsi_target_versions
               SET asset_digest = ?, asset_json = ?, target_value_json = ?,
                   change_json = ?, rationale = ?, baseline_score = ?, candidate_score = ?,
-                  status = 'candidate'
+                  delta_score = NULL, proof_sha256 = NULL, status = 'candidate'
             WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
           candidateAsset.digest,
           JSON.stringify(candidateAsset),
           JSON.stringify(candidateValue),
           JSON.stringify(change),
           rationale,
-          input.baselineScore ?? existingForRound.baselineScore,
-          input.candidateScore ?? existingForRound.candidateScore,
+          input.baselineScore ?? null,
+          input.candidateScore ?? null,
           sourceId,
           scope,
           targetId,

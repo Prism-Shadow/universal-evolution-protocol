@@ -24,6 +24,7 @@ import {
   type VisibilityGap,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -94,7 +95,6 @@ export interface HarborTrialSummary {
   verifier_tail: string;
   last_agent_message: string;
   tool_calls: string[];
-  error?: string;
 }
 
 export interface HarborDriverDeps {
@@ -284,6 +284,9 @@ async function resolveSkillForSide(
       { phase: "eval" },
     );
   }
+  if (ctx.splitName === "holdout") {
+    return { bundle: ctx.skillBundle, version: ctx.skillBundle?.content_sha256 ?? "absent" };
+  }
   if (!allowPull) {
     return { bundle: null, version: "absent" };
   }
@@ -349,7 +352,8 @@ async function readTrialTaskPath(trialDir: string): Promise<string | null> {
   return typeof parsed?.task?.path === "string" ? normalizePathKey(parsed.task.path) : null;
 }
 
-async function readTrialReward(trialDir: string, resultJson: TrialResultJson | null): Promise<number> {
+async function readTrialReward(trialDir: string, resultJson: TrialResultJson | null): Promise<number | null> {
+  if (!nonEmptyStr(resultJson?.finished_at) || resultJson?.exception_info != null) return null;
   const rewardPath = path.join(trialDir, "verifier", "reward.txt");
   if (existsSync(rewardPath)) {
     const raw = (await readFile(rewardPath, "utf8").catch(() => "")).trim();
@@ -362,7 +366,7 @@ async function readTrialReward(trialDir: string, resultJson: TrialResultJson | n
   if (typeof jsonReward === "number" && Number.isFinite(jsonReward)) {
     return scaleRewardTo100(jsonReward);
   }
-  return 0;
+  return null;
 }
 
 async function readTextTail(filePath: string, maxChars: number): Promise<string> {
@@ -693,7 +697,7 @@ export function createHarborExperimentDrivers(
       const { bundle, version } = await resolveSkillForSide(deps, ctx);
       const jobsRoot = path.join(path.resolve(deps.dataDir), "harbor-jobs", ctx.experiment.expId);
       const stamp = now().toISOString().replace(/[:.]/g, "-");
-      const jobName = `r${ctx.round}-${ctx.splitName}-${ctx.side}-${stamp}`;
+      const jobName = `r${ctx.round}-${ctx.splitName}-${ctx.side}-${stamp}-${randomUUID()}`;
       const jobDir = path.join(jobsRoot, jobName);
       await mkdir(jobDir, { recursive: true });
 
@@ -765,12 +769,13 @@ export function createHarborExperimentDrivers(
           const resJson = await safeReadJson<TrialResultJson>(path.join(trialDir, "result.json"));
           if (!nonEmptyStr(resJson?.finished_at)) continue;
           const score = await readTrialReward(trialDir, resJson);
+          if (score === null) continue;
           const list = scoresByCase.get(mapped.case_id) ?? [];
           list.push(score);
           scoresByCase.set(mapped.case_id, list);
         }
         for (const [caseId, scores] of scoresByCase.entries()) {
-          if (scores.length >= ctx.experiment.runsPerCase && !notifiedCases.has(caseId)) {
+          if (scores.length === ctx.experiment.runsPerCase && !notifiedCases.has(caseId)) {
             notifiedCases.add(caseId);
             const avg = Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100;
             ctx.onCaseDone(caseId, avg);
@@ -787,10 +792,10 @@ export function createHarborExperimentDrivers(
       });
 
       const trialDirs = await listTrialDirs(jobDir);
-      if (runResult.exitCode !== 0 && trialDirs.length === 0) {
+      if (runResult.exitCode !== 0) {
         throw new RsiError(
           "source_unavailable",
-          `Harbor run failed (exit ${runResult.exitCode}): ${(runResult.stderr || runResult.stdout).slice(0, 500)}`,
+          `Harbor run failed (exit ${runResult.exitCode}).`,
           { phase: "eval" },
         );
       }
@@ -803,18 +808,27 @@ export function createHarborExperimentDrivers(
       let totalInputTokens = 0;
       let totalOutputTokens = 0;
       const allSummaries: HarborTrialSummary[] = [];
+      const seenSessions = new Set<string>();
 
       for (let idx = 0; idx < trialDirs.length; idx += 1) {
         const trialDir = trialDirs[idx]!;
         const taskPath = await readTrialTaskPath(trialDir);
         const mapped = taskPath !== null ? taskPathToCase.get(taskPath) : undefined;
-        if (mapped === undefined) continue;
+        if (mapped === undefined) {
+          throw new RsiError("source_unavailable", "Unrecognized Harbor trial.", { phase: "eval" });
+        }
 
         const resultJson = await safeReadJson<TrialResultJson>(path.join(trialDir, "result.json"));
         const trajPath = path.join(trialDir, "agent", "trajectory.json");
         const trajectory = await safeReadJson<AtifTrajectory>(trajPath);
 
         const score = await readTrialReward(trialDir, resultJson);
+        if (score === null || !Array.isArray(trajectory?.steps) ||
+            !trajectory.steps.some((step) => step.source === "agent")) {
+          throw new RsiError("source_unavailable", "Harbor trial lacks complete evaluation evidence.", {
+            phase: "eval",
+          });
+        }
         const durationMs = computeDurationMs(resultJson);
         const inputTokens = resultJson?.agent_result?.n_input_tokens ?? 0;
         const outputTokens = resultJson?.agent_result?.n_output_tokens ?? 0;
@@ -823,19 +837,19 @@ export function createHarborExperimentDrivers(
         totalInputTokens += inputTokens;
         totalOutputTokens += outputTokens;
 
-        const primaryVerifierTail = await readTextTail(
-          path.join(trialDir, "verifier", "test-stdout.txt"),
-          MAX_VERIFIER_TAIL_CHARS,
-        );
-        const verifierTail =
-          primaryVerifierTail !== ""
-            ? primaryVerifierTail
-            : await readTextTail(
-                path.join(trialDir, "verifier", "evaluation.log"),
-                MAX_VERIFIER_TAIL_CHARS,
-              );
+        let verifierTail = "";
+        if (ctx.splitName === "diagnostic") {
+          const verifierDir = path.join(trialDir, "verifier");
+          verifierTail =
+            (await readTextTail(path.join(verifierDir, "test-stdout.txt"), MAX_VERIFIER_TAIL_CHARS)) ||
+            (await readTextTail(path.join(verifierDir, "evaluation.log"), MAX_VERIFIER_TAIL_CHARS));
+        }
         const fallbackSid = `harbor-${ctx.experiment.expId}-r${ctx.round}-${ctx.splitName}-${ctx.side}-${path.basename(trialDir)}`;
         const sessionId = nonEmptyStr(trajectory?.session_id) ?? fallbackSid;
+        if (seenSessions.has(sessionId)) {
+          throw new RsiError("source_unavailable", "Duplicate Harbor trial session.", { phase: "eval" });
+        }
+        seenSessions.add(sessionId);
         const startedAt = nonEmptyStr(resultJson?.started_at) ?? now().toISOString();
         const endedAt = nonEmptyStr(resultJson?.finished_at) ?? startedAt;
         const workspace = nonEmptyStr(trajectory?.agent?.extra?.cwd) ?? "/workspace";
@@ -882,9 +896,6 @@ export function createHarborExperimentDrivers(
           verifier_tail: verifierTail,
           last_agent_message: built.lastAgentMessage,
           tool_calls: built.toolCalls.slice(-20),
-          ...(resultJson?.exception_info?.exception_message !== undefined
-            ? { error: resultJson.exception_info.exception_message }
-            : {}),
         };
         trialsByCase.get(mapped.case_id)!.push(summary);
         allSummaries.push(summary);
@@ -893,28 +904,27 @@ export function createHarborExperimentDrivers(
       const caseScores: SideEvalOutput["case_scores"] = [];
       for (const caseItem of ctx.cases) {
         const list = trialsByCase.get(caseItem.case_id) ?? [];
-        if (list.length < ctx.experiment.runsPerCase) {
+        if (list.length !== ctx.experiment.runsPerCase) {
           throw new RsiError(
             "source_unavailable",
             `Harbor produced ${list.length}/${ctx.experiment.runsPerCase} trials for ${caseItem.case_id}.`,
             { phase: "eval" },
           );
         }
-        const selected = list.slice(0, ctx.experiment.runsPerCase);
         const avgScore =
-          Math.round((selected.reduce((sum, item) => sum + item.score, 0) / selected.length) * 100) /
+          Math.round((list.reduce((sum, item) => sum + item.score, 0) / list.length) * 100) /
           100;
-        const caseCost = selected.every((item) => item.cost_usd !== null)
-          ? selected.reduce((sum, item) => sum + (item.cost_usd ?? 0), 0)
+        const caseCost = list.every((item) => item.cost_usd !== null)
+          ? list.reduce((sum, item) => sum + (item.cost_usd ?? 0), 0)
           : null;
-        const caseDuration = selected.reduce((sum, item) => sum + item.duration_ms, 0);
+        const caseDuration = list.reduce((sum, item) => sum + item.duration_ms, 0);
 
         caseScores.push({
           case_id: caseItem.case_id,
           score: avgScore,
           cost: caseCost,
           duration_ms: caseDuration,
-          runs: selected.map((item) => ({
+          runs: list.map((item) => ({
             score: item.score,
             cost: item.cost_usd,
             duration_ms: item.duration_ms,
@@ -1011,7 +1021,6 @@ export function createHarborExperimentDrivers(
               tool_calls: ev.tool_calls,
               verifier_tail: ev.verifier_tail,
               last_agent_message: ev.last_agent_message,
-              ...(ev.error !== undefined ? { error: ev.error } : {}),
             })),
           })),
         }),

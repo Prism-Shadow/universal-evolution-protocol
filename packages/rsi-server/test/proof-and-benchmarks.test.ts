@@ -19,6 +19,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  computeBenchmarkContentSha256,
   DOMAIN_NAMES,
   verifyVerificationProof,
   type ProofDataCoverage,
@@ -181,7 +182,7 @@ describe("ProofKeyStore and VerificationProof issuer", () => {
       reasons: expect.arrayContaining(["baseline:case_runs_mismatch:CASE-001"]),
     });
 
-    // Coverage/run gate reasons remain overrideable.
+    // A manual decision cannot substitute for missing evaluation runs.
     const mismatchOverride = issueVerificationProof(
       {
         ...baseInput,
@@ -198,7 +199,12 @@ describe("ProofKeyStore and VerificationProof issuer", () => {
       },
       keyStore,
     );
-    expect(mismatchOverride.ok).toBe(true);
+    expect(mismatchOverride).toMatchObject({
+      ok: false,
+      reasons: expect.arrayContaining(["baseline:case_runs_mismatch:CASE-001"]),
+    });
+    expect(issueVerificationProof({ ...baseInput, case_scores: [] }, keyStore))
+      .toMatchObject({ ok: false, reasons: expect.arrayContaining(["case_scores_empty"]) });
 
     // Per-domain coverage asymmetry is refused even when session totals match.
     const asymCoverage = fullCoverage(2);
@@ -392,6 +398,26 @@ describe("official BenchmarkStore and PR #48 converter", () => {
         () => false,
       ),
     ).rejects.toBeInstanceOf(BenchmarkError);
+  });
+
+  it("preserves official bytes across imports regardless of time and effective defaults", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-bench-"));
+    dirs.push(dir);
+    const store = new BenchmarkStore(dir);
+    const files = [
+      { rel_path: "benchmark_config.toml", content: 'id = "stable"\n# keep this comment' },
+      { rel_path: "CASE-001-a/statement/README.md", content: "Task\n" },
+    ];
+    const expected = computeBenchmarkContentSha256(
+      files.map(({ rel_path, content }) => ({ rel_path, bytes: Buffer.from(content) })),
+    );
+    for (const project of ["p1", "p2"]) {
+      const result = await store.importBenchmark(project,
+        { format: "official", benchmark_id: "stable", files },
+        project === "p1" ? NOW.toISOString() : "2030-01-01T00:00:00Z", () => false);
+      expect(result.content_sha256).toBe(expected);
+      expect(result.manifest.runs).toBe(2);
+    }
   });
 
   it("returns initial workspace files with encoding, binary fallback, and caps", async () => {

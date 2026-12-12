@@ -73,6 +73,15 @@ function baseEffects(
   const l2Dir = path.join(root, "l2");
   files.set(path.join(l3Dir, "admin-token"), "admin-secret\n");
 
+  const driver = over.isCodexAvailable?.() === false ? "penguin" : "codex";
+  const credentials = path.join(l2Dir, "local-credentials.json");
+  if (!files.has(credentials)) {
+    files.set(credentials, JSON.stringify({
+      version: 1, source_id: driver + "-local",
+      ingest_token: "ingest-secret", control_token: "control-secret",
+    }));
+  }
+
   const defaultFetch: RsiStackEffects["fetch"] = async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -84,12 +93,23 @@ function baseEffects(
         headers: { "content-type": "application/json" },
       });
     }
+    if (url.endsWith("/v1/info")) {
+      return Response.json({
+        protocol_version: "v1", source_id: driver + "-local", harness_type: driver,
+        extensions: { binding: { project_id: "default_project", agent_id: "default_agent" } },
+      });
+    }
     if (url.endsWith("/v1/hooks") && method === "POST") {
       return new Response(JSON.stringify({ installed: true }), { status: 200 });
     }
     if (url.endsWith("/admin/v1/sources") && method === "POST") {
       return new Response(JSON.stringify({ source: { source_id: "codex-local" } }), {
         status: 200,
+      });
+    }
+    if (url.endsWith("/tokens") && method === "GET") {
+      return Response.json({
+        tokens: ["ingest", "control"].map((role) => ({ role, prefix: role + "-secret" })),
       });
     }
     if (url.includes("/admin/v1/sources/") && url.endsWith("/tokens") && method === "POST") {
@@ -234,6 +254,24 @@ describe("rsiUp", () => {
     });
   });
 
+  it("rejects an old adapter without binding metadata before mutating local or L3 state", async () => {
+    const inner = baseEffects(root, {});
+    const writeFileAtomic = vi.fn(inner.writeFileAtomic);
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) => {
+      if (String(input).endsWith("/v1/info")) {
+        return Response.json({ protocol_version: "v1", source_id: "codex-local", harness_type: "codex" });
+      }
+      return inner.fetch(input, init);
+    });
+    const result = await rsiUp(
+      { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") },
+      { ...inner, fetch, writeFileAtomic },
+    );
+    expect(result.ok).toBe(false);
+    expect(writeFileAtomic).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+  });
+
   it("converges when L3 and L2 are already healthy", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");
@@ -310,6 +348,48 @@ describe("rsiUp", () => {
     expect(result.ok).toBe(true);
     expect(consoleMinted).toBe(0);
     expect(JSON.stringify(result)).not.toContain("existing-console");
+  });
+
+  it("keeps retries read-only if a running L2 belongs to a previous L3", async () => {
+    const inner = baseEffects(root, {});
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) =>
+      String(input).endsWith("/tokens")
+        ? new Response(null, { status: 404 })
+        : inner.fetch(input, init),
+    );
+    const opts = { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await rsiUp(opts, { ...inner, fetch });
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain("Stop the active L2");
+    }
+    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+  });
+
+  it("mints new credentials after a fresh L3 creates a previously cached source", async () => {
+    const inner = baseEffects(root, {});
+    const opts = { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
+    expect((await rsiUp(opts, inner)).ok).toBe(true);
+    expect((await rsiUp({ ...opts, codexHome: path.join(root, "other") }, inner)).ok).toBe(false);
+    const minted: string[] = [];
+    let started = false;
+    const result = await rsiUp(
+      opts,
+      {
+        ...inner,
+        spawnDetached: async () => { started = true; return { ok: true }; },
+        fetch: async (input, init) => {
+          const url = String(input);
+          if (!started && url.endsWith(":7374/healthz")) return new Response(null, { status: 503 });
+          if (url.endsWith("/admin/v1/sources")) return Response.json({}, { status: 201 });
+          if (url.endsWith("/tokens") && init?.method === "GET") return new Response(null, { status: 404 });
+          if (url.endsWith("/tokens")) minted.push(JSON.parse(String(init?.body)).role);
+          return inner.fetch(input, init);
+        },
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(minted).toEqual(["ingest", "control"]);
   });
 
   it("spawns L3 and L2 with serve args and L2 token env when stack is down", async () => {
@@ -390,7 +470,7 @@ describe("rsiUp", () => {
     expect(l2Spawn.env.RSI_CONTROL_TOKEN).toBe("control-secret");
   });
 
-  it("passes --watch-parent-pid and rebinds running daemons whose lock lacks matching parentPid", async () => {
+  it("leaves healthy standalone daemons running when a caller requests parent watching", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");
     const killed: unknown[] = [];
@@ -434,11 +514,10 @@ describe("rsiUp", () => {
       fx,
     );
     expect(result.ok).toBe(true);
-    expect(result.l3.status).toBe("started");
-    expect(result.l2.status).toBe("started");
-    expect(killed.length).toBe(2);
-    expect(spawns[0]?.args).toEqual(expect.arrayContaining(["--watch-parent-pid", "7777"]));
-    expect(spawns[1]?.args).toEqual(expect.arrayContaining(["--watch-parent-pid", "7777"]));
+    expect(result.l3.status).toBe("already_running");
+    expect(result.l2.status).toBe("already_running");
+    expect(killed).toEqual([]);
+    expect(spawns).toEqual([]);
   });
 
   it("uses RSI_ADMIN_TOKEN when admin-token file is absent", async () => {
@@ -530,6 +609,7 @@ describe("rsiUp", () => {
       fetchImpl: async (input, init) => {
         const url = String(input);
         if (url.endsWith("/healthz") && (init?.method ?? "GET") === "GET") {
+          if (url.includes(":19374/")) return new Response("down", { status: 503 });
           return new Response(
             JSON.stringify({ ok: true, service: "other-app", protocol_version: "v1" }),
             {
@@ -814,6 +894,19 @@ describe("rsiDown", () => {
     });
   });
 
+  it("never stops a live adapter with only legacy credentials on an idle port", async () => {
+    const l2StateDir = path.join(root, "l2");
+    const killPid = vi.fn();
+    const fx = baseEffects(root, {
+      files: { [path.join(l2StateDir, "adapter.lock")]: "84\n" },
+      isPidAlive: (pid) => pid === 84,
+      fetchImpl: async () => new Response(null, { status: 503 }),
+      killPid,
+    });
+    expect((await rsiDown({ l2StateDir }, fx)).ok).toBe(false);
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
   it("signals live pids from lock files", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");
@@ -827,6 +920,13 @@ describe("rsiDown", () => {
     const killed: unknown[] = [];
     let alive = new Set([42, 84]);
     const fx = baseEffects(root, {
+      files: {
+        [path.join(l2Dir, "local-credentials.json")]: JSON.stringify({
+          version: 1, driver: "codex", source_id: "codex-local", project_id: "default_project",
+          agent_id: null, l2_url: "http://127.0.0.1:7374", l3_url: "http://127.0.0.1:7373",
+          ingest_token: "ingest-secret", control_token: "control-secret",
+        }),
+      },
       killPid: (pid, signal) => {
         killed.push([pid, signal]);
         if (pid < 0) alive.delete(-pid);
@@ -940,6 +1040,24 @@ describe.skipIf(!hasBuiltBins)("rsiUp / rsiStatus / rsiDown real-process roundtr
       };
       expect(handoff.l3_url).toBe(`http://127.0.0.1:${l3Port}`);
       expect(handoff.console_token).toMatch(/^rsi_con_/);
+
+      const original = fs.readFileSync(handoffFile, "utf8");
+      for (const change of [
+        { sourceId: "other" },
+        { projectId: "other" },
+        { agentId: "other" },
+        { l3Port: await freePort() },
+        { l2Port: await freePort() },
+        { codexHome: path.join(dir, "other-home") },
+      ]) {
+        const conflict = await rsiUp({ ...opts, ...change }, realEffects);
+        expect(conflict.ok).toBe(false);
+        expect(fs.readFileSync(handoffFile, "utf8")).toBe(original);
+        const status = await rsiStatus({ ...opts, ...change }, realEffects);
+        expect(status.l2.healthy).toBe(false);
+        expect((await rsiDown({ ...opts, ...change }, realEffects)).ok).toBe(false);
+        if (!("l2Port" in change || "codexHome" in change)) expect(status.handoff.valid).toBe(false);
+      }
 
       // Idempotent second run reuses both running processes and existing console token.
       const second = await rsiUp(opts, realEffects);
