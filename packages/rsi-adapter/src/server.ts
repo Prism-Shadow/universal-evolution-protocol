@@ -89,6 +89,7 @@ export async function startRsiAdapter(
     targets,
     db,
     sourceId: config.sourceId,
+    projectId: config.projectId,
     agentId: config.agentId,
     connectionModes: config.connectionModes,
     accessLevel: config.accessLevel,

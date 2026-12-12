@@ -35,6 +35,7 @@ export interface AdapterRoutesOptions {
   targets?: TargetEngine;
   db: AdapterDatabase;
   sourceId: string;
+  projectId?: string;
   agentId?: string;
   connectionModes: readonly ConnectionMode[];
   accessLevel: AccessLevel;
@@ -267,9 +268,12 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     access_level: options.accessLevel,
     capabilities: driver.capabilities(),
     default_visibility: options.defaultVisibility,
-    ...(options.targets !== undefined
-      ? { extensions: { targets: options.targets.extensionInfo() } }
-      : {}),
+    extensions: {
+      ...(options.projectId !== undefined
+        ? { binding: { project_id: options.projectId, agent_id: options.agentId ?? null } }
+        : {}),
+      ...(options.targets !== undefined ? { targets: options.targets.extensionInfo() } : {}),
+    },
   };
 }
 
