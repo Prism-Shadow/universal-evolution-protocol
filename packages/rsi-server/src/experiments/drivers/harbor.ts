@@ -737,6 +737,13 @@ export function createHarborExperimentDrivers(
             ...(skillDir !== undefined ? { skills: [skillDir] } : {}),
             kwargs: {
               reasoning_effort: harborReasoningEffort(ctx.experiment.runtime.thinking),
+              ...(bundle !== null
+                ? {
+                    config: {
+                      developer_instructions: `Before starting the task, always read and follow the skill instructions at /root/.agents/skills/${bundle.name}/SKILL.md.`,
+                    },
+                  }
+                : {}),
             },
           },
         ],
