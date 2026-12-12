@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   computeSkillBundleSha256,
   EVAL_LIMITS,
@@ -87,8 +88,8 @@ function evalCoverage(sessions: number): ProofDataCoverage {
 }
 
 function clampScore(value: unknown): number {
-  const score = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(score)) {
+  const score = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  if (typeof score !== "number" || !Number.isFinite(score)) {
     throw new RsiError("unsupported_data", "The grader returned a non-numeric score.", {
       phase: "eval",
     });
@@ -128,7 +129,7 @@ async function waitForEvalJob(
     if (job.state === "failed" || job.state === "timeout") {
       throw new RsiError(
         "source_unavailable",
-        `The eval job ended in ${job.state}: ${job.error?.message ?? "no error detail"}`,
+        `The eval job ended in ${job.state}.`,
         { phase: "eval" },
       );
     }
@@ -165,7 +166,8 @@ async function resolveSideBundle(
   ctx: EvaluateSideContext,
   allowPull: boolean,
 ): Promise<SkillBundle | null> {
-  if (ctx.side === "candidate") return ctx.skillBundle ?? null;
+  // A null holdout bundle is a frozen absent baseline, never a request to pull live state.
+  if (ctx.side === "candidate" || ctx.splitName === "holdout") return ctx.skillBundle;
   if (!allowPull) return null;
   try {
     const pulled = await deps.adapterClient.pullSkills(ctx.source, {
@@ -259,11 +261,8 @@ async function evaluateCases(
     );
     const runs: SideEvalOutput["case_scores"][number]["runs"] = [];
     for (let run = 0; run < runsPerCase; run += 1) {
-      const runId =
-        `run-${ctx.experiment.expId}-r${ctx.round}-${ctx.splitName}-${ctx.side}-${caseInput.case_id}-${run + 1}`.slice(
-          0,
-          128,
-        );
+      // A rerun of the same round must not retrieve the prior candidate's cached job.
+      const runId = randomUUID();
       const result = await runOne(detail, caseInput.case_id, runId);
       if (result.status !== "completed") {
         throw new RsiError(
@@ -271,6 +270,19 @@ async function evaluateCases(
           `Evaluation of ${caseInput.case_id} ended in ${result.status}.`,
           { phase: "eval" },
         );
+      }
+      if (ctx.splitName === "holdout") {
+        const hashes = result.candidate_hashes;
+        const name = ctx.experiment.skillName;
+        const matched = isUnifiedTargetContext(ctx)
+          ? result.actual_binding?.digest === agentStateVersion
+          : hashes && Object.keys(hashes).every((key) => key === name) &&
+            (hashes[name] ?? "absent") === agentStateVersion;
+        if (!matched) {
+          throw new RsiError("unsupported_data", "Evaluation asset differs from the frozen input.", {
+            phase: "eval",
+          });
+        }
       }
       const verdict = await deps.model.completeJson<GraderVerdict>({
         system:
@@ -297,7 +309,9 @@ async function evaluateCases(
     caseScores.push({
       case_id: caseInput.case_id,
       score,
-      cost: runs.reduce((sum, run) => sum + (run.cost ?? 0), 0),
+      cost: runs.every((run) => run.cost !== null)
+        ? runs.reduce((sum, run) => sum + run.cost!, 0)
+        : null,
       duration_ms: runs.reduce((sum, run) => sum + run.duration_ms, 0),
       runs,
     });
@@ -315,7 +329,9 @@ async function evaluateCases(
     case_scores: caseScores,
     metrics: {
       score,
-      cost_usd: caseScores.reduce((sum, item) => sum + (item.cost ?? 0), 0),
+      cost_usd: caseScores.every((item) => item.cost !== null)
+        ? caseScores.reduce((sum, item) => sum + item.cost!, 0)
+        : null,
       duration_ms: caseScores.reduce((sum, item) => sum + item.duration_ms, 0),
       tokens: { input: 0, output: 0 },
     },

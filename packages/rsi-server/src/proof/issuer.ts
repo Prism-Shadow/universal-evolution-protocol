@@ -226,6 +226,7 @@ export function issueVerificationProof(
 
   const reasons: string[] = [];
   const caseIds = input.case_scores.map((entry) => entry.case_id);
+  if (caseIds.length === 0) reasons.push("case_scores_empty");
   if (new Set(caseIds).size !== caseIds.length) {
     reasons.push("case_scores_duplicate");
   }
@@ -271,6 +272,8 @@ export function issueVerificationProof(
         r === "candidate_bundle_mismatch" ||
         r === "baseline_bundle_mismatch" ||
         r === "runtime_incomplete" ||
+        r === "case_scores_empty" ||
+        coverageReasons.includes(r) ||
         r === "case_scores_duplicate",
     );
     if (hardBlockers.length > 0) {
@@ -421,6 +424,7 @@ export function issueTargetProof(
 
   const reasons: string[] = [];
   const caseIds = input.case_scores.map((entry) => entry.case_id);
+  if (caseIds.length === 0) reasons.push("case_scores_empty");
   if (new Set(caseIds).size !== caseIds.length) {
     reasons.push("case_scores_duplicate");
   }
@@ -465,6 +469,8 @@ export function issueTargetProof(
         r === "candidate_bundle_mismatch" ||
         r === "baseline_bundle_mismatch" ||
         r === "runtime_incomplete" ||
+        r === "case_scores_empty" ||
+        coverageReasons.includes(r) ||
         r === "case_scores_duplicate",
     );
     if (hardBlockers.length > 0) {

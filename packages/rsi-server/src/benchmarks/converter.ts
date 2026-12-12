@@ -154,7 +154,7 @@ function formatConvertedRubric(caseTitle: string, rubric: unknown): string {
 
 export function convertPr48BenchmarkToOfficial(
   payload: Pr48LegacyPayload,
-  nowIso: string,
+  _nowIso: string,
 ): { benchmarkId: string; manifest: BenchmarkManifest; files: DecodedBenchmarkFile[] } {
   const forbiddenField = hasForbiddenExecutableField(payload);
   if (forbiddenField !== null) {
@@ -207,7 +207,6 @@ export function convertPr48BenchmarkToOfficial(
     runs,
     origin: {
       kind: "zip",
-      imported_at: nowIso,
     },
   };
 

@@ -532,6 +532,7 @@ describe("harbor compatibility layer", () => {
       },
     }));
 
+    let fault = "";
     const drivers = createHarborExperimentDrivers({
       dataDir,
       benchmarks,
@@ -552,6 +553,18 @@ describe("harbor compatibility layer", () => {
               verifierOutput: "ok",
               modelName: "deepseek-flash",
             });
+            const trial = path.join(input.jobDir, `${path.basename(t.path)}__${a}`);
+            const resultFile = path.join(trial, "result.json");
+            const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+            if (fault === "missing") {
+              fs.unlinkSync(path.join(trial, "verifier", "reward.txt"));
+              delete result.verifier_result;
+            }
+            if (fault === "exception") result.exception_info = { exception_message: "private" };
+            if (fault === "unfinished") result.finished_at = null;
+            if (fault === "trajectory") fs.unlinkSync(path.join(trial, "agent", "trajectory.json"));
+            fs.writeFileSync(resultFile, JSON.stringify(result));
+            if (fault === "extra" && a === 0) fs.cpSync(trial, trial + "-extra", { recursive: true });
             i += 1;
           }
         }
@@ -592,7 +605,7 @@ describe("harbor compatibility layer", () => {
     });
     expect(fallbackEval).toHaveBeenCalledTimes(1);
 
-    const out = await drivers.evaluateSide!({
+    const evaluate = () => drivers.evaluateSide!({
       experiment: { ...expStub, benchmarkId: "frac-bench", evalEnvironment: "platform_mirror" },
       source: source("src-1", "p1"),
       round: 1,
@@ -603,8 +616,13 @@ describe("harbor compatibility layer", () => {
       ],
       skillBundle: null,
     });
+    const out = await evaluate();
     expect(out.case_scores[0]?.score).toBe(97.95);
     expect(out.metrics.tokens).toEqual({ input: 2400, output: 300 });
+
+    for (fault of ["missing", "exception", "unfinished", "extra", "trajectory"]) {
+      await expect(evaluate(), fault).rejects.toMatchObject({ code: "source_unavailable" });
+    }
 
     const datasetMeta = parseHarborDatasetToml(
       [

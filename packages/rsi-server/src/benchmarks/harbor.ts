@@ -272,7 +272,7 @@ function normalizeSplitHint(raw: unknown): HarborSplitHint | undefined {
 
 export function convertHarborRefToOfficial(
   payload: HarborRefBenchmarkPayload,
-  nowIso: string,
+  _nowIso: string,
 ): ConvertedHarborBenchmark {
   const benchmarkId = typeof payload.benchmark_id === "string" ? payload.benchmark_id.trim() : "";
   if (!isValidBenchmarkId(benchmarkId)) {
@@ -328,7 +328,6 @@ export function convertHarborRefToOfficial(
     origin: {
       kind: "manual",
       path: sourceDir,
-      imported_at: nowIso,
     },
   };
   checkBenchmarkManifest(manifest);

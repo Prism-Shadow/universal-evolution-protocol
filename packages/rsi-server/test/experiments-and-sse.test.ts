@@ -1082,6 +1082,21 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
       }),
     ).toEqual({ ok: true });
 
+    const rerun = await stackPush.app.request(
+      `/console/v1/experiments/${expPushId}/rounds/1/stages/propose/run`,
+      { method: "POST", headers: bearer(conPush) },
+    );
+    const { run_id } = await rerun.json() as { run_id: string };
+    const events = await readSse(await stackPush.app.request(
+      `/console/v1/runs/${run_id}/events`, { headers: bearer(conPush) },
+    ));
+    expect(events.at(-1)?.event).toBe("run.completed");
+    const stale = await stackPush.app.request(
+      `/console/v1/experiments/${expPushId}/rounds/1/proof-bundle`,
+      { method: "POST", headers: bearer(conPush) },
+    );
+    expect(stale.status).toBe(409);
+
     const pushAudit = (await (
       await admin(stackPush.app, "/admin/v1/audit-logs?project_id=p1")
     ).json()) as {

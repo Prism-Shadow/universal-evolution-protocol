@@ -120,6 +120,7 @@ describe("reference experiment drivers", () => {
   it("evaluates every case run through eval.run and grades the final output", async () => {
     const baseline = skillBundle("helper", "baseline");
     const runEval = vi.fn(async () => ({ job_id: "job-1", state: "queued" as const }));
+    let applied: Record<string, string> = { helper: baseline.content_sha256 };
     const getEvalJob = vi.fn(async () => ({
       job_id: "job-1",
       state: "completed" as const,
@@ -132,7 +133,7 @@ describe("reference experiment drivers", () => {
         cost_usd: 0.01,
         final_output: "answer",
         artifacts: [],
-        candidate_hashes: {},
+        candidate_hashes: applied,
       },
     }));
     const pullSkills = vi.fn(async () => ({
@@ -175,6 +176,31 @@ describe("reference experiment drivers", () => {
     expect(result.case_scores[0]?.score).toBe(80);
     expect(result.metrics.score).toBe(80);
     expect(result.data_coverage.sessions).toBe(2);
+
+    for (const frozen of [baseline, null]) {
+      applied = frozen ? { helper: frozen.content_sha256 } : {};
+      const held = await drivers.evaluateSide!({
+        experiment: experiment(),
+        source: source("src-1", "p1", { connectionModes: ["push", "pull"] }),
+        round: 1,
+        splitName: "holdout",
+        side: "baseline",
+        cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+        skillBundle: frozen,
+      });
+      expect(held.agent_state_version).toBe(frozen?.content_sha256 ?? "absent");
+      expect(pullSkills).toHaveBeenCalledTimes(1);
+    }
+    applied = { helper: "0".repeat(64) };
+    await expect(drivers.evaluateSide!({
+      experiment: experiment(),
+      source: source("src-1", "p1", { connectionModes: ["push", "pull"] }),
+      round: 1,
+      splitName: "holdout",
+      side: "candidate",
+      cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+      skillBundle: baseline,
+    })).rejects.toMatchObject({ code: "unsupported_data" });
     expect(onCaseDone).toHaveBeenCalledWith("CASE-1", 80);
   });
 

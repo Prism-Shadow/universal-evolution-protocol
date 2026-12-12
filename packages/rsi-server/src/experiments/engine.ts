@@ -172,6 +172,8 @@ export interface ExperimentRoundState {
 
 export interface ExperimentState {
   rounds: Record<string, ExperimentRoundState>;
+  /** Snapshots superseded by a rerun, indexed by the run that replaced them. */
+  superseded?: Record<string, ExperimentRoundState>;
   /** Per-experiment split snapshot; the benchmark-level split is only the initial template. */
   split?: BenchmarkSplit;
 }
@@ -331,6 +333,68 @@ function emptyRoundState(round: number): ExperimentRoundState {
       holdout_eval: { status: "pending" },
     },
   };
+}
+
+/** Rebuild from the upstream inputs only. Failed or interrupted retries must not retain approval. */
+function prepareStage(
+  state: ExperimentState,
+  round: number,
+  stage: StageSlotName,
+  runId: string,
+): ExperimentRoundState {
+  const key = String(round);
+  const prior = state.rounds[key] ?? emptyRoundState(round);
+  if (prior.candidate_hash !== undefined && (stage !== "holdout_eval" || prior.holdout_candidate)) {
+    (state.superseded ??= {})[runId] = structuredClone(prior);
+  }
+  const next = emptyRoundState(round);
+  if (stage !== "diagnose_eval") {
+    next.base_version_num = prior.base_version_num;
+    next.base_version_tag = prior.base_version_tag;
+    next.base_binding = prior.base_binding;
+    next.base_hash = prior.base_hash;
+    next.base_bundle = prior.base_bundle;
+    next.base_asset = prior.base_asset;
+    next.base_value = prior.base_value;
+    next.diagnostic_baseline = prior.diagnostic_baseline;
+    next.stages.diagnose_eval = prior.stages.diagnose_eval;
+  }
+  if (stage === "propose" || stage === "holdout_eval") {
+    next.clusters = prior.clusters;
+    next.diagnosis_summary = prior.diagnosis_summary;
+    next.stages.diagnose = prior.stages.diagnose;
+  }
+  if (stage === "holdout_eval") {
+    const {
+      holdout_baseline, holdout_candidate, case_comparisons, delta, regressions, pareto_improved,
+      gate_status, gate_reasons, comparability_warnings, verification_proof, target_proof_ref,
+      publish_grant, write_receipt, deployed, ...proposal
+    } = prior;
+    Object.assign(next, proposal);
+  }
+  next.status = "running";
+  state.rounds[key] = next;
+  return next;
+}
+
+function validateHoldout(side: SideEvalOutput, ids: readonly string[], repeats: number): void {
+  const remaining = new Set(ids);
+  const fail = (): never => {
+    throw new ConsoleError(409, "stage_precondition_failed", "Incomplete or inconsistent holdout evidence.");
+  };
+  const mean = (scores: number[]) =>
+    Math.round((scores.reduce((sum, score) => sum + score, 0) / scores.length) * 100) / 100;
+  for (const item of side.case_scores) {
+    if (!remaining.delete(item.case_id) || item.runs.length !== repeats) fail();
+    const sessions = new Set<string>();
+    for (const run of item.runs) {
+      if (!run.session_id?.trim() || sessions.has(run.session_id) ||
+          !Number.isFinite(run.score) || run.score < 0 || run.score > 100) fail();
+      sessions.add(run.session_id);
+    }
+    if (mean(item.runs.map((run) => run.score)) !== item.score) fail();
+  }
+  if (remaining.size || mean(side.case_scores.map((item) => item.score)) !== side.metrics.score) fail();
 }
 
 function computeEtag(payload: unknown): string {
@@ -861,6 +925,10 @@ export class ExperimentEngine {
         throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
       }
 
+      if (this.stateOf(row).rounds[String(round)]?.deployed) {
+        throw new ConsoleError(409, "stage_precondition_failed", "Start a new round after deployment.");
+      }
+
       // Fail closed before creating a run row: without a real driver there is nothing to execute.
       const stagesToRun: readonly StageSlotName[] =
         stage === "auto" ? AUTO_STAGE_ORDER : [stage as StageSlotName];
@@ -1000,6 +1068,7 @@ export class ExperimentEngine {
         );
       }
       if (
+        roundState.stages.holdout_eval.status !== "completed" ||
         roundState.holdout_baseline === undefined ||
         roundState.holdout_candidate === undefined ||
         roundState.case_comparisons === undefined
@@ -1010,6 +1079,8 @@ export class ExperimentEngine {
           "Holdout evaluation is required before override.",
         );
       }
+      validateHoldout(roundState.holdout_baseline, holdoutIds, row.runsPerCase);
+      validateHoldout(roundState.holdout_candidate, holdoutIds, row.runsPerCase);
       const overrideObj: ProofOverride = {
         approved_by: auth.actor,
         approved_at: this.deps.now().toISOString(),
@@ -1386,12 +1457,15 @@ export class ExperimentEngine {
     round: number,
   ): Promise<Record<string, unknown>> {
     const row = this.assertExperimentOwned(auth, expId);
+    this.assertNoActiveRun(expId);
     await this.loadCurrentBenchmark(row);
     const roundState = this.stateOf(row).rounds[String(round)];
     if (
       roundState === undefined ||
       (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined) ||
-      roundState.verification_proof === undefined
+      roundState.stages.holdout_eval.status !== "completed" ||
+      roundState.verification_proof === undefined ||
+      roundState.verification_proof.candidate_hashes[row.skillName] !== roundState.candidate_hash
     ) {
       throw new ConsoleError(
         409,
@@ -1472,7 +1546,8 @@ export class ExperimentEngine {
         this.assertBenchmarkCurrent(exp, benchmark.content_sha256);
         const state = this.stateOf(exp);
         const split = state.split ?? benchmark.split;
-        const roundState = (state.rounds[String(runRow.round)] ??= emptyRoundState(runRow.round));
+        const roundState = prepareStage(state, runRow.round, stage, runRow.runId);
+        exp.state = state as unknown as Record<string, unknown>;
 
         roundState.stages[stage] = {
           status: "running",
@@ -2019,6 +2094,7 @@ export class ExperimentEngine {
     emit: (event: string, data: Record<string, unknown>) => void,
   ): Promise<void> {
     if (
+      roundState.stages.propose.status !== "completed" ||
       roundState.candidate_hash === undefined ||
       (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined)
     ) {
@@ -2071,30 +2147,17 @@ export class ExperimentEngine {
         }),
     });
 
+    const holdoutIds = split.holdout;
+    validateHoldout(baseOut, holdoutIds, exp.runsPerCase);
+    validateHoldout(candOut, holdoutIds, exp.runsPerCase);
     roundState.holdout_baseline = baseOut;
     roundState.holdout_candidate = candOut;
-
-    const holdoutIds = holdoutCases.map((c) => c.case_id);
-    const expectedIds = new Set(holdoutIds);
-    const baseIds = new Set(baseOut.case_scores.map((c) => c.case_id));
-    const candIds = new Set(candOut.case_scores.map((c) => c.case_id));
-    if (
-      baseIds.size !== candIds.size ||
-      [...baseIds].some((id) => !candIds.has(id)) ||
-      [...baseIds, ...candIds].some((id) => !expectedIds.has(id))
-    ) {
-      throw new ConsoleError(
-        409,
-        "stage_precondition_failed",
-        "Baseline and candidate evaluated different holdout case sets.",
-      );
-    }
 
     const candMap = new Map(candOut.case_scores.map((c) => [c.case_id, c.score]));
     const comparisons: CaseScoreComparison[] = baseOut.case_scores.map((b) => ({
       case_id: b.case_id,
       baseline_score: b.score,
-      candidate_score: candMap.get(b.case_id) ?? 0,
+      candidate_score: candMap.get(b.case_id)!,
     }));
     roundState.case_comparisons = comparisons;
 
@@ -2367,6 +2430,7 @@ export class ExperimentEngine {
   private stateOf(row: RsiExperimentRow): ExperimentState {
     const raw = row.state as Partial<ExperimentState>;
     return {
+      ...(raw.superseded ? { superseded: raw.superseded } : {}),
       rounds: raw.rounds ? { ...raw.rounds } : { "1": emptyRoundState(1) },
       ...(raw.split !== undefined ? { split: raw.split } : {}),
     };
