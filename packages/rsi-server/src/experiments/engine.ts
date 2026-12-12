@@ -14,6 +14,7 @@ import {
   type BindingVersion,
   type CandidateBinding,
   type EvalEnvironment,
+  type EvalRunResult,
   type EvalWorkspaceDiff,
   type EvalWorkspaceFileOutput,
   type GatePolicy,
@@ -79,6 +80,12 @@ export interface SideEvalOutput {
       duration_ms: number;
       session_id: string;
       run_id?: string;
+      diagnostic?: {
+        final_output: string | null;
+        grader_reason: string | null;
+        mounted_skill_sha256: string | null;
+        target_evidence?: EvalRunResult["target_evidence"];
+      };
       workspace_diff?: EvalWorkspaceDiff;
     }>;
   }>;
@@ -228,6 +235,7 @@ export interface ExperimentEngineDeps {
   eventBus: RunEventBus;
   now: () => Date;
   drivers?: Partial<ExperimentDrivers>;
+  codexModel?: string;
 }
 
 const MAX_RUNS_PER_CASE = 50;
@@ -383,6 +391,28 @@ function prepareStage(
   next.status = "running";
   state.rounds[key] = next;
   return next;
+}
+
+/** Keep unresolved diagnostic failures out of the private split. */
+export function assertDiagnosticProgress(
+  baseline: SideEvalOutput,
+  candidate: SideEvalOutput,
+  clusters: readonly DiagnosticCluster[],
+): void {
+  const after = new Map(candidate.case_scores.map((item) => [item.case_id, item.score]));
+  const affected = new Set(clusters.flatMap((cluster) => cluster.case_ids));
+  const unresolved = baseline.case_scores.some(({ case_id, score }) => {
+    const current = after.get(case_id);
+    return current === undefined || current < score ||
+      (affected.has(case_id) && score < 100 && current === score);
+  });
+  if (unresolved || (baseline.metrics.score < 100 && candidate.metrics.score <= baseline.metrics.score)) {
+    throw new ConsoleError(
+      409,
+      "stage_precondition_failed",
+      "Candidate did not improve the diagnosed cases without regressions. Revise it before holdout.",
+    );
+  }
 }
 
 function compareHoldout(
@@ -666,6 +696,14 @@ export class ExperimentEngine {
     return driver as ExperimentDrivers[K];
   }
 
+  private assertRuntime(runtime: ProofRuntime): void {
+    const model = this.deps.codexModel;
+    if (model && (runtime.model_id !== model || runtime.thinking !== "medium" ||
+        runtime.provider !== "openai")) {
+      throw new ConsoleError(400, "invalid_request", "Runtime differs from the configured Codex cell.");
+    }
+  }
+
   async createExperiment(
     auth: ConsoleAuthContext,
     body: {
@@ -703,14 +741,16 @@ export class ExperimentEngine {
         "A Benchmark needs at least one case in each split; import at least two cases.",
       );
     }
-    const evalEnv: EvalEnvironment = body.eval_environment ?? "target_harness";
+    const codexModel = this.deps.codexModel;
+    const evalEnv = body.eval_environment ?? (codexModel ? "platform_mirror" : "target_harness");
     const gatePolicy: GatePolicy = body.gate_policy ?? "score_strict";
     const runtime: ProofRuntime = {
-      provider: body.runtime?.provider ?? "custom",
-      model_id: body.runtime?.model_id ?? "default-model",
+      provider: body.runtime?.provider ?? (codexModel ? "openai" : "custom"),
+      model_id: body.runtime?.model_id ?? codexModel ?? "default-model",
       thinking: body.runtime?.thinking ?? "medium",
     };
 
+    this.assertRuntime(runtime);
     const identity = inferTargetIdentity(body);
     const expId = `exp_${randomBytes(10).toString("base64url")}`;
     const nowIso = this.deps.now().toISOString();
@@ -953,6 +993,10 @@ export class ExperimentEngine {
         throw new ConsoleError(400, "invalid_request", `Unknown experiment stage ${stage}.`);
       }
       const row = this.assertExperimentOwned(auth, expId);
+      this.assertRuntime(row.runtime);
+      if (this.deps.codexModel && await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId)) {
+        throw new ConsoleError(409, "unsupported_capability", "Harbor uses its own runner outside the Codex cell.");
+      }
       this.assertNoActiveRun(expId);
       if (!Number.isInteger(round) || round < 1 || round > row.currentRound) {
         throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
@@ -2054,6 +2098,12 @@ export class ExperimentEngine {
       (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined)
     ) {
       throw new ConsoleError(409, "stage_precondition_failed", "Run propose before holdout_eval.");
+    }
+    const before = roundState.diagnostic_baseline;
+    const after = roundState.diagnostic_candidate;
+    if (before && after && exp.gatePolicy === "score_strict" &&
+        before.case_scores.some((item) => item.runs.some((run) => run.diagnostic))) {
+      assertDiagnosticProgress(before, after, roundState.clusters ?? []);
     }
     const holdoutCases = benchmark.cases.filter((c) => split.holdout.includes(c.case_id));
     if (holdoutCases.length === 0) {

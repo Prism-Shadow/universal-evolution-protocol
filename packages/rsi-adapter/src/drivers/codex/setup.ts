@@ -4,7 +4,7 @@
  * driver itself. Both `bin.ts` and `server.ts` build the stack here so the CLI and the HTTP
  * surface cannot drift.
  */
-import type { EvalSubjectContext } from "@prismshadow/rsi-eval-cell";
+import { matchedCodexBackend, type EvalSubjectContext } from "@prismshadow/rsi-eval-cell";
 import type { EvalSubject } from "@prismshadow/rsi-protocol";
 import { CodexAppServerClient } from "./app-server.js";
 import { CodexDriver } from "./driver.js";
@@ -47,7 +47,12 @@ export function createCodexStack(
   options: CodexStackOptions = {},
 ): CodexStack {
   const image = config.evalImage;
-  const isolation = options.isolation ?? inspectIsolation({}, image);
+  const matched = config.codexEvalModel !== undefined
+    ? matchedCodexBackend(config.codexEvalModel, image)
+    : undefined;
+  const isolation: IsolationReport = matched
+    ? { docker: true, bubblewrap: false, backend: "docker" }
+    : options.isolation ?? inspectIsolation({}, image);
   const hooks = createCodexHooks({
     db,
     sourceId: config.sourceId,
@@ -78,7 +83,7 @@ export function createCodexStack(
     },
   });
   const backend =
-    options.evalBackend ?? (isolation.backend === "docker" ? dockerBackend(image) : null);
+    matched ?? options.evalBackend ?? (isolation.backend === "docker" ? dockerBackend(image) : null);
   const evalRunner = createEvalRunner({
     db,
     sourceId: config.sourceId,
@@ -96,6 +101,7 @@ export function createCodexStack(
     hooks,
     evalRunner,
     evalAvailable: backend !== null,
+    codexCell: matched?.runtime,
   });
   return { driver, hooks, evalRunner, isolation };
 }

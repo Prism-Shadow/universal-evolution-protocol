@@ -156,6 +156,8 @@ export interface HarnessInfo {
   capabilities: HarnessCapabilities;
   default_visibility: VisibilityMap;
   extensions?: {
+    /** Runtime verified at adapter startup for isolated Codex evaluations. */
+    codex_cell?: { version: string; model: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */
     binding?: { project_id: string; agent_id: string | null };
     targets?: TargetsExtensionInfo;

@@ -15,7 +15,7 @@
  * - A workspace path that resolves outside its root is refused.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,6 +36,7 @@ import {
   dockerBackend,
   dockerEvalCommand,
   inspectIsolation,
+  matchedCodexBackend,
   MAX_DIFF_FILE_BYTES,
   MAX_DIFF_TOTAL_BYTES,
   runEvaluation,
@@ -68,6 +69,30 @@ function request(overrides: Record<string, unknown> = {}) {
 }
 
 describe("isolation probing", () => {
+  it("pins the checked image ID and refuses a different Codex executable", () => {
+    const id = "sha256:" + "a".repeat(64);
+    const host = "codex-cli 0.177.3";
+    const probe = (command: string, args: string[]) => {
+      if (command !== "docker") return host;
+      if (args[0] === "image") {
+        expect(args.at(-1)).toBe("rsi-codex-cell:0.177.3");
+        return id;
+      }
+      expect(args).toContain(id);
+      expect(args).not.toContain("-v");
+      expect(args).toContain("--network=none");
+      return host;
+    };
+    const cell = matchedCodexBackend("local-model", undefined, probe);
+    const { args } = cell.command({ work: "work", home: "fresh", tmp: "tmp" });
+    expect(args).toEqual(expect.arrayContaining([
+      id, "--ephemeral", "--ignore-user-config", "--model", "local-model",
+    ]));
+    expect(() => matchedCodexBackend("local-model", undefined, (cmd, args) =>
+      args[0] === "run" ? "codex-cli 0.173.0" : probe(cmd, args),
+    )).toThrow(/version mismatch/);
+  });
+
   it("prefers Docker and skips the bubblewrap probe once Docker answers", () => {
     expect(
       inspectIsolation({
@@ -162,6 +187,33 @@ describe("docker plan", () => {
 });
 
 describe("a run", () => {
+  it("copies only auth into a transient model home and removes all model output", async () => {
+    const stateDir = scratch();
+    const source = scratch();
+    for (const name of ["auth.json", "AGENTS.md", "config.toml", "skills/private/SKILL.md"]) {
+      writeUnderRoot(source, name, Buffer.from("sentinel"));
+    }
+    const fixture = fixtureBackend();
+    const result = await runEvaluation({
+      stateDir,
+      request: request({ workspace_files: [] }),
+      transient: true,
+      codexHomeSource: source,
+      backend: {
+        kind: "docker",
+        command(paths) {
+          expect(readdirSync(paths.home)).toEqual(["auth.json"]);
+          expect(readdirSync(paths.work)).toEqual([]);
+          expect(readdirSync(paths.tmp)).toEqual([]);
+          return fixture.command(paths);
+        },
+      },
+    });
+    expect(result.status).toBe("completed");
+    expect(readdirSync(path.join(stateDir, "eval"))).toEqual([]);
+    expect(readFileSync(path.join(source, "auth.json"), "utf8")).toBe("sentinel");
+  });
+
   it("returns the session, final output, artifacts and candidate hashes, then deletes the cell", async () => {
     const stateDir = scratch();
     const bundle = {

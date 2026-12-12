@@ -168,6 +168,7 @@ export function dockerEvalCommand(input: {
   home: string;
   tmp: string;
   codexBinary?: string;
+  model?: string;
   user?: string;
 }): EvalBackendCommand {
   return {
@@ -205,6 +206,10 @@ export function dockerEvalCommand(input: {
       "--json",
       "--skip-git-repo-check",
       "--strict-config",
+      ...(input.model ? [
+        "--ephemeral", "--ignore-user-config", "--model", input.model,
+        "-c", 'model_reasoning_effort="medium"',
+      ] : []),
       "--sandbox",
       "danger-full-access",
       "-C",
@@ -222,12 +227,50 @@ function containerUser(): string {
   return `${uid}:${process.getgid?.() ?? 65532}`;
 }
 
-export function dockerBackend(image = DEFAULT_EVAL_IMAGE): EvalBackend {
+export function dockerBackend(image = DEFAULT_EVAL_IMAGE, model?: string): EvalBackend {
   return {
     kind: "docker",
     command: ({ work, home, tmp }) =>
-      dockerEvalCommand({ image, work, home, tmp, user: containerUser() }),
+      dockerEvalCommand({ image, model, work, home, tmp, user: containerUser() }),
   };
+}
+
+function probeOutput(command: string, args: string[]): string {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  if (result.status !== 0) throw new Error(`Failed to probe ${command} ${args[0]}.`);
+  return result.stdout.trim();
+}
+
+/** Resolve a mutable tag once, verify the executable without credentials, then pin the image ID. */
+export function matchedCodexBackend(
+  model: string,
+  image?: string,
+  probe = probeOutput,
+): EvalBackend & { runtime: { version: string; model: string } } {
+  if (!model.trim()) throw new Error("A Codex model is required.");
+  const host = process.platform === "win32"
+    ? probe("cmd.exe", ["/d", "/c", "codex --version"])
+    : probe("codex", ["--version"]);
+  const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(host)?.[1];
+  if (!version) throw new Error("Could not determine the local Codex CLI version.");
+  const tag = image ?? `rsi-codex-cell:${version}`;
+  let id: string;
+  try {
+    id = probe("docker", ["image", "inspect", "--format", "{{.Id}}", tag]);
+  } catch {
+    throw new Error(`Docker image ${tag} unavailable. Run sh docker/rsi-codex-cell/build.sh --local.`);
+  }
+  if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Invalid Docker image ID.");
+  const actual = probe("docker", [
+    "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+    "--security-opt=no-new-privileges", id, "/usr/local/bin/codex", "--version",
+  ]);
+  if (actual !== host) throw new Error(`Codex version mismatch. Expected ${host} in ${tag}.`);
+  return { ...dockerBackend(id, model), runtime: { version, model } };
 }
 
 export interface EvalSubjectContext {
@@ -250,6 +293,8 @@ export interface RunEvaluationInput {
   codexHomeSource?: string;
   /** Baseline asset and operation spec when `request.subject` is present. */
   subjectContext?: EvalSubjectContext;
+  /** Model calls must not persist grading inputs or responses in eval archives. */
+  transient?: boolean;
   /** Injected for tests. */
   spawnImpl?: typeof spawn;
   now?: () => Date;
@@ -764,9 +809,10 @@ function collectSubjectEvidence(input: {
 export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunResult> {
   const request = input.request;
   const clock = input.clock ?? (() => performance.now());
-  const runId = request.run_id ?? (input.newRunId ?? randomUUID)();
+  const runId = input.transient ? randomUUID() : request.run_id ?? (input.newRunId ?? randomUUID)();
   const resolvedSubject = resolveEvalSubject(request, input.subjectContext);
   const paths = evalPaths(input.stateDir, runId);
+  mkdirSync(paths.root, { recursive: true, mode: 0o700 });
   for (const dir of [paths.work, paths.home, paths.tmp, paths.archive]) {
     mkdirSync(dir, { recursive: true });
   }
@@ -813,7 +859,9 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       const target = path.join(paths.home, "auth.json");
       if (existsSync(auth)) {
         copyFileSync(auth, target);
-        if (process.platform !== "win32") chmodSync(target, 0o644);
+        if (process.platform !== "win32") {
+          chmodSync(target, process.getuid?.() === 0 ? 0o644 : 0o600);
+        }
       }
     }
 
@@ -871,9 +919,11 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       request.workspace_files ?? [],
       artifacts,
     );
-    writeFileSync(path.join(paths.archive, `${paths.fsId}.jsonl`), stdout, { mode: 0o600 });
-    if (stderr !== "")
-      writeFileSync(path.join(paths.archive, `${paths.fsId}.stderr`), stderr, { mode: 0o600 });
+    if (!input.transient) {
+      writeFileSync(path.join(paths.archive, `${paths.fsId}.jsonl`), stdout, { mode: 0o600 });
+      if (stderr !== "")
+        writeFileSync(path.join(paths.archive, `${paths.fsId}.stderr`), stderr, { mode: 0o600 });
+    }
 
     if (threadId === null) {
       throw new RsiError(
@@ -919,17 +969,17 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
           }
         : {}),
     };
-    writeFileSync(
-      path.join(paths.archive, `${paths.fsId}.result.json`),
-      JSON.stringify(result, null, 2),
-      {
-        mode: 0o600,
-      },
-    );
+    if (!input.transient) {
+      writeFileSync(
+        path.join(paths.archive, `${paths.fsId}.result.json`),
+        JSON.stringify(result, null, 2),
+        { mode: 0o600 },
+      );
+    }
     return result;
   } finally {
     // The workspace and the credential copy outlive nothing: only the archive stays.
-    for (const dir of [paths.work, paths.home, paths.tmp]) {
+    for (const dir of input.transient ? [paths.root] : [paths.work, paths.home, paths.tmp]) {
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
       } catch {

@@ -162,6 +162,14 @@ describe("experiment model client", () => {
     }
   });
 
+  it("keeps Codex isolated from HTTP credentials and requires a model", () => {
+    const options = { experimentModelDriver: "codex-cli" as const, experimentModel: "local" };
+    expect(resolveConfig(options)).toMatchObject(options);
+    expect(() => resolveConfig({ ...options, experimentModel: "" })).toThrow(/codex-cli/);
+    expect(() => resolveConfig({ ...options, experimentModelApiKey: "unused" })).toThrow(/codex-cli/);
+    expect(() => resolveConfig({ ...options, experimentModelUrl: "http://model" })).toThrow(/codex-cli/);
+  });
+
   it("requires the model URL and model together", () => {
     const previousUrl = process.env.RSI_EXPERIMENT_MODEL_URL;
     const previousModel = process.env.RSI_EXPERIMENT_MODEL;

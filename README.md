@@ -123,6 +123,8 @@ sh docker/rsi-codex-cell/build.sh
 
 The adapter advertises `eval.run` only when Docker and this image are available (`RSI_EVAL_IMAGE` / `--eval-image`).
 
+To run tasks, grading and proposals with the same Codex CLI version as your host, see the [isolated Codex driver](docker/rsi-codex-cell/README.md).
+
 ## Development commands
 
 From the repository root:

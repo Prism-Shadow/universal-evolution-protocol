@@ -70,6 +70,7 @@ export interface AdapterOptions {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  codexEvalModel?: string;
 }
 
 export interface AdapterConfig {
@@ -97,6 +98,7 @@ export interface AdapterConfig {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  codexEvalModel?: string;
 }
 
 export function resolveConfig(
@@ -176,6 +178,9 @@ export function resolveConfig(
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
+    codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
+      ? env.RSI_EXPERIMENT_MODEL ?? ""
+      : undefined),
   };
 }
 

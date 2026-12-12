@@ -45,6 +45,7 @@ export interface CodexDriverOptions {
   evalRunner?: EvalRunner;
   /** True only when an execution backend this build implements was probed successfully. */
   evalAvailable: boolean;
+  codexCell?: HarnessDriver["codexCell"];
   capture?: CaptureQueue;
 }
 
@@ -54,6 +55,10 @@ export class CodexDriver implements HarnessDriver {
 
   constructor(private readonly options: CodexDriverOptions) {
     this.capture = options.capture ?? new CaptureQueue(options.db.queue);
+  }
+
+  get codexCell() {
+    return this.options.codexCell;
   }
 
   capabilities(): HarnessCapabilities {

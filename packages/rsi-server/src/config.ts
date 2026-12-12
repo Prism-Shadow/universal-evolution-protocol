@@ -18,6 +18,7 @@ export interface RsiServerConfig {
   gcTtlDays: number;
   gcIntervalMs: number;
   experimentDriversModule?: string;
+  experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
   experimentModel?: string;
@@ -42,6 +43,7 @@ export interface RsiServerOptions {
   gcTtlDays?: number;
   gcIntervalMs?: number;
   experimentDriversModule?: string;
+  experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
   experimentModel?: string;
@@ -145,7 +147,16 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
   const experimentModelApiKey =
     opts.experimentModelApiKey ?? envString("RSI_EXPERIMENT_MODEL_API_KEY");
   const experimentModel = opts.experimentModel ?? envString("RSI_EXPERIMENT_MODEL");
-  if ((experimentModelUrl === undefined) !== (experimentModel === undefined)) {
+  const experimentModelDriver =
+    opts.experimentModelDriver ?? envString("RSI_EXPERIMENT_MODEL_DRIVER") ?? "openai-compatible";
+  if (experimentModelDriver !== "codex-cli" && experimentModelDriver !== "openai-compatible") {
+    throw new Error("RSI_EXPERIMENT_MODEL_DRIVER must be codex-cli or openai-compatible.");
+  }
+  if (experimentModelDriver === "codex-cli") {
+    if (!experimentModel?.trim() || experimentModelUrl || experimentModelApiKey || experimentDriversModule) {
+      throw new Error("codex-cli requires RSI_EXPERIMENT_MODEL and no HTTP endpoint, API key or drivers module.");
+    }
+  } else if ((experimentModelUrl === undefined) !== (experimentModel === undefined)) {
     throw new Error(
       "experimentModelUrl and experimentModel must be set together (or RSI_EXPERIMENT_MODEL_URL and RSI_EXPERIMENT_MODEL).",
     );
@@ -158,11 +169,14 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     1_000,
     120_000,
   );
-  const experimentEvalImage = opts.experimentEvalImage ?? envString("RSI_EXPERIMENT_EVAL_IMAGE");
+  const experimentEvalImage =
+    opts.experimentEvalImage ?? envString("RSI_EXPERIMENT_EVAL_IMAGE") ??
+    (experimentModelDriver === "codex-cli" ? envString("RSI_EVAL_IMAGE") : undefined);
   const rawCodexHome =
     opts.experimentEvalCodexHome ??
     envString("RSI_EXPERIMENT_CODEX_HOME") ??
-    envString("CODEX_HOME");
+    envString("CODEX_HOME") ??
+    (experimentModelDriver === "codex-cli" ? path.join(os.homedir(), ".codex") : undefined);
   const experimentEvalCodexHome =
     rawCodexHome === undefined ? undefined : path.resolve(rawCodexHome);
   return {
@@ -182,6 +196,7 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     ...(experimentModelUrl !== undefined ? { experimentModelUrl } : {}),
     ...(experimentModelApiKey !== undefined ? { experimentModelApiKey } : {}),
     ...(experimentModel !== undefined ? { experimentModel } : {}),
+    experimentModelDriver,
     experimentModelTimeoutMs,
     ...(experimentEvalImage !== undefined ? { experimentEvalImage } : {}),
     ...(experimentEvalCodexHome !== undefined ? { experimentEvalCodexHome } : {}),

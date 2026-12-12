@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import {
   dockerBackend,
   inspectIsolation,
+  matchedCodexBackend,
   sweepEvalCells,
   type IsolationReport,
 } from "@prismshadow/rsi-eval-cell";
@@ -18,7 +19,7 @@ import { RunEventBus } from "./experiments/events.js";
 import { loadExperimentDrivers } from "./experiments/drivers/loader.js";
 import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
 import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
-import { createExperimentModelClient } from "./experiments/model/client.js";
+import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
 import { recoverInterruptedRuns } from "./experiments/recovery.js";
 import { createRsiApp } from "./http/app.js";
@@ -137,6 +138,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       "server_restarted",
       "Experiment run was interrupted because the server restarted while it was queued or running.",
     );
+    const codexModel = config.experimentModelDriver === "codex-cli" ? config.experimentModel : undefined;
     experiments = new ExperimentEngine({
       repo,
       benchmarks,
@@ -145,8 +147,10 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       eventBus,
       now,
       drivers: experimentDrivers,
+      codexModel,
     });
     const app = createRsiApp({
+      codexModel,
       repo,
       ingest,
       adminToken,
@@ -235,34 +239,45 @@ function createDefaultExperimentDrivers(
   },
   isolationOverride?: IsolationReport,
 ): Partial<ExperimentDrivers> | undefined {
-  if (config.experimentModelUrl === undefined || config.experimentModel === undefined) {
-    return undefined;
-  }
+  if (config.experimentModel === undefined) return undefined;
   // A killed process may leave a cell (including its credential copy) behind.
   sweepEvalCells(config.dataDir);
   const image = config.experimentEvalImage;
-  const isolation = isolationOverride ?? inspectIsolation({}, image);
   // The cell's only credential input is this auth copy; without it platform runs cannot succeed.
   const codexHomeSource =
     config.experimentEvalCodexHome !== undefined &&
     fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json"))
       ? config.experimentEvalCodexHome
       : undefined;
-  const model = createExperimentModelClient({
-    url: config.experimentModelUrl,
-    model: config.experimentModel,
-    ...(config.experimentModelApiKey !== undefined
-      ? { apiKey: config.experimentModelApiKey }
-      : {}),
-    timeoutMs: config.experimentModelTimeoutMs,
-  });
+  let backend, model, codexCell;
+  if (config.experimentModelDriver === "codex-cli") {
+    if (!codexHomeSource) throw new Error("codex-cli requires a Codex home with auth.json.");
+    backend = matchedCodexBackend(config.experimentModel, image);
+    codexCell = backend.runtime;
+    model = createCodexModelClient({
+      stateDir: config.dataDir,
+      backend,
+      codexHomeSource,
+      timeoutMs: config.experimentModelTimeoutMs,
+    });
+  } else {
+    const isolation = isolationOverride ?? inspectIsolation({}, image);
+    backend = isolation.backend === "docker" ? dockerBackend(image) : null;
+    model = createExperimentModelClient({
+      url: config.experimentModelUrl!,
+      model: config.experimentModel,
+      apiKey: config.experimentModelApiKey,
+      timeoutMs: config.experimentModelTimeoutMs,
+    });
+  }
   const reference = createReferenceExperimentDrivers({
     adapterClient: deps.adapterClient,
     benchmarks: deps.benchmarks,
     model,
+    codexCell,
     platformMirror: {
       stateDir: config.dataDir,
-      backend: isolation.backend === "docker" ? dockerBackend(image) : null,
+      backend,
       ...(codexHomeSource !== undefined ? { codexHomeSource } : {}),
     },
   });

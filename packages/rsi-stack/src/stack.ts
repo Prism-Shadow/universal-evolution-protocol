@@ -304,7 +304,7 @@ function readAdapterLockPid(text: string): number | null {
 }
 
 type ExpectedServiceHealth =
-  { service: "rsi-server" } | { service: "rsi-adapter"; harnessType?: "codex" | "penguin" };
+  { service: "rsi-server"; codexModel?: string } | { service: "rsi-adapter"; harnessType?: "codex" | "penguin" };
 
 const DEFAULT_HOOK_INSTALLS = [
   { hook_id: "stop", event: "Stop", delivery: { mode: "local_buffer" as const } },
@@ -323,9 +323,12 @@ async function probeServiceHealth(
       ok?: boolean;
       service?: string;
       harness_type?: string;
+      codex_model?: string;
     };
     if (body.ok !== true) return "down";
     if (body.service !== expected.service) return "wrong_service";
+    if (expected.service === "rsi-server" && expected.codexModel &&
+        body.codex_model !== expected.codexModel) return "wrong_service";
     if (expected.service === "rsi-adapter" && expected.harnessType !== undefined) {
       if (body.harness_type !== expected.harnessType) return "wrong_service";
     }
@@ -430,7 +433,11 @@ async function ensureL3Running(
   detail?: string;
 }> {
   const healthUrl = `${l3Url}/healthz`;
-  const expected = { service: "rsi-server" as const };
+  const expected = {
+    service: "rsi-server" as const,
+    codexModel: fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
+      ? fx.env.RSI_EXPERIMENT_MODEL : undefined,
+  };
   const lockPath = path.join(l3DataDir, "server.lock");
   const lockText = await fx.readTextFile(lockPath);
   const lock = lockText === null ? null : parseServerLock(lockText);
@@ -668,6 +675,9 @@ async function fetchAdapterInfo(
     });
     if (!res.ok) return null;
     const body = (await res.json()) as Record<string, unknown>;
+    const cell = (body.extensions as { codex_cell?: { model?: string } })?.codex_cell;
+    if (expected.driver === "codex" && fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" &&
+        cell?.model !== fx.env.RSI_EXPERIMENT_MODEL) return null;
     const binding = (body.extensions as { binding?: { project_id?: unknown; agent_id?: unknown } })?.binding;
     if (
       body.protocol_version !== "v1" ||
@@ -1065,11 +1075,16 @@ export async function rsiUp(
     };
   }
 
+  const env = effects.env;
+  const serverEffects =
+    env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" && !env.RSI_EXPERIMENT_CODEX_HOME
+      ? { ...effects, env: { ...env, RSI_EXPERIMENT_CODEX_HOME: resolved.codexHome } }
+      : effects;
   const l3 = await ensureL3Running(
     l3Url,
     resolved.l3Port,
     resolved.l3DataDir,
-    effects,
+    serverEffects,
     resolved.watchParentPid,
   );
   if (!l3.ok) {

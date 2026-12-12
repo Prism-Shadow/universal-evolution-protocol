@@ -125,6 +125,8 @@ sh docker/rsi-codex-cell/build.sh
 
 仅当 Docker 与该镜像可用时，Adapter 才对外声明 `eval.run`（`RSI_EVAL_IMAGE` / `--eval-image`）。
 
+使用本机登录和同版本 Codex CLI 进行隔离评测、评分和提案，请参阅[原生 Codex 驱动](docker/rsi-codex-cell/README.md)。
+
 ## 开发命令
 
 在仓库根目录：
