@@ -404,6 +404,22 @@ function asString(value: unknown): string {
   return JSON.stringify(value);
 }
 
+function formatToolCallSummary(fnName: string, rawArgs: unknown, rawObs: unknown): string {
+  let argText = "";
+  if (typeof rawArgs === "object" && rawArgs !== null && "cmd" in rawArgs) {
+    const cmdVal = (rawArgs as { cmd?: unknown }).cmd;
+    argText = typeof cmdVal === "string" ? cmdVal.trim() : asString(rawArgs).trim();
+  } else {
+    argText = asString(rawArgs).trim();
+  }
+  const clippedArg = argText.length > 350 ? `${argText.slice(0, 350)}...` : argText;
+  const obsText = asString(rawObs).trim();
+  const clippedObs = obsText.length > 350 ? `${obsText.slice(0, 350)}...` : obsText;
+  if (clippedArg === "" && clippedObs === "") return fnName;
+  if (clippedObs === "") return `${fnName}: ${clippedArg}`;
+  return `${fnName}: ${clippedArg} => ${clippedObs}`;
+}
+
 function stampRecord<T extends AmspRecord>(record: T, timestamp: string): T {
   return { ...record, timestamp };
 }
@@ -471,7 +487,6 @@ function buildAmspRecordsFromTrial(args: {
         const call = calls[i]!;
         const callId = call.tool_call_id ?? `call_${step.step_id ?? 0}_${i}`;
         const fnName = call.function_name ?? "tool";
-        toolCalls.push(fnName);
         records.push(
           stampRecord(
             toolCall({
@@ -484,6 +499,7 @@ function buildAmspRecordsFromTrial(args: {
         );
         const obs =
           obsResults.find((r) => r.source_call_id === callId) ?? obsResults[i];
+        toolCalls.push(formatToolCallSummary(fnName, call.arguments, obs?.content));
         if (obs !== undefined) {
           records.push(
             stampRecord(
@@ -800,10 +816,17 @@ export function createHarborExperimentDrivers(
         totalInputTokens += inputTokens;
         totalOutputTokens += outputTokens;
 
-        const verifierTail = await readTextTail(
+        const primaryVerifierTail = await readTextTail(
           path.join(trialDir, "verifier", "test-stdout.txt"),
           MAX_VERIFIER_TAIL_CHARS,
         );
+        const verifierTail =
+          primaryVerifierTail !== ""
+            ? primaryVerifierTail
+            : await readTextTail(
+                path.join(trialDir, "verifier", "evaluation.log"),
+                MAX_VERIFIER_TAIL_CHARS,
+              );
         const fallbackSid = `harbor-${ctx.experiment.expId}-r${ctx.round}-${ctx.splitName}-${ctx.side}-${path.basename(trialDir)}`;
         const sessionId = nonEmptyStr(trajectory?.session_id) ?? fallbackSid;
         const startedAt = nonEmptyStr(resultJson?.started_at) ?? now().toISOString();
