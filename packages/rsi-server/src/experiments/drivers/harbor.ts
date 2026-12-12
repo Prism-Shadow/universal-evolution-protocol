@@ -1,0 +1,1026 @@
+import {
+  assistantText,
+  emptyTokenCounts,
+  sessionMeta,
+  taskBegin,
+  taskEnd,
+  thinkingMessage,
+  tokenUsage,
+  toolCall,
+  toolCallOutput,
+  userText,
+  type AmspRecord,
+  type TokenCounts,
+} from "@prismshadow/amsp/records";
+import {
+  computeSessionContentSha256,
+  computeSessionMetadataSha256,
+  RsiError,
+  validateAndDecodeSkillBundle,
+  type ProofDataCoverage,
+  type SkillBundle,
+  type SnapshotHeader,
+  type TracesPushPayload,
+  type VisibilityGap,
+  type VisibilityMap,
+} from "@prismshadow/rsi-protocol";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { HarborBenchmarkConfig } from "../../benchmarks/harbor.js";
+import type { BenchmarkStore } from "../../benchmarks/store.js";
+import type { AdapterClient } from "../../client/adapter-client.js";
+import type { RsiIngestService } from "../../service/ingest.js";
+import type { RsiSourceRow } from "../../store/types.js";
+import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
+import type { ExperimentModelClient } from "../model/client.js";
+
+const DEFAULT_CONCURRENCY = 2;
+const POLL_INTERVAL_MS = 1_000;
+const MAX_VERIFIER_TAIL_CHARS = 2_000;
+const MAX_AGENT_MSG_CHARS = 1_500;
+
+export interface HarborJobTaskEntry {
+  path: string;
+}
+
+export interface HarborJobConfig {
+  schema_version: 1;
+  job_name: string;
+  jobs_dir: string;
+  n_attempts: number;
+  n_concurrent_trials: number;
+  quiet: boolean;
+  environment: {
+    type: "docker";
+    force_build: boolean;
+    delete: boolean;
+  };
+  agents: Array<{
+    name: string;
+    model_name: string;
+    skills?: string[];
+    kwargs: Record<string, unknown>;
+  }>;
+  tasks: HarborJobTaskEntry[];
+}
+
+export interface HarborJobRunInput {
+  configPath: string;
+  jobDir: string;
+  config: HarborJobConfig;
+  harborBin: string;
+  onPoll?: () => Promise<void>;
+}
+
+export interface HarborJobRunResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface HarborTrialSummary {
+  case_id: string;
+  task_id: string;
+  trial_dir: string;
+  session_id: string;
+  score: number;
+  duration_ms: number;
+  cost_usd: number | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_tokens: number;
+  verifier_tail: string;
+  last_agent_message: string;
+  tool_calls: string[];
+  error?: string;
+}
+
+export interface HarborDriverDeps {
+  dataDir: string;
+  benchmarks: Pick<BenchmarkStore, "getCaseDetail" | "readHarborConfig">;
+  adapterClient: Pick<AdapterClient, "pullSkills">;
+  model: ExperimentModelClient;
+  ingest?: Pick<RsiIngestService, "ingestPush">;
+  now?: () => Date;
+  fallback?: Partial<ExperimentDrivers>;
+  harborBin?: string;
+  concurrency?: number;
+  runHarborJob?: (input: HarborJobRunInput) => Promise<HarborJobRunResult>;
+}
+
+interface AtifToolCall {
+  tool_call_id?: string;
+  function_name?: string;
+  arguments?: unknown;
+}
+
+interface AtifObservationResult {
+  source_call_id?: string;
+  content?: unknown;
+}
+
+interface AtifStep {
+  step_id?: number;
+  timestamp?: string;
+  source?: string;
+  message?: unknown;
+  reasoning_content?: unknown;
+  tool_calls?: AtifToolCall[];
+  observation?: {
+    results?: AtifObservationResult[];
+  };
+}
+
+interface AtifTrajectory {
+  schema_version?: string;
+  session_id?: string;
+  agent?: {
+    name?: string;
+    version?: string;
+    model_name?: string;
+    extra?: { cwd?: string };
+  };
+  steps?: AtifStep[];
+}
+
+interface TrialResultJson {
+  started_at?: string;
+  finished_at?: string | null;
+  agent_result?: {
+    n_input_tokens?: number | null;
+    n_cache_tokens?: number | null;
+    n_output_tokens?: number | null;
+    cost_usd?: number | null;
+  } | null;
+  verifier_result?: {
+    rewards?: Record<string, unknown> | null;
+  } | null;
+  exception_info?: {
+    exception_type?: string;
+    exception_message?: string;
+  } | null;
+}
+
+function evalCoverage(sessions: number): ProofDataCoverage {
+  const available = { available: sessions, partial: 0, unavailable: 0, unknown: 0 };
+  const unknown = { available: 0, partial: 0, unavailable: 0, unknown: sessions };
+  return {
+    sessions,
+    excluded_sessions: 0,
+    domains: {
+      messages: available,
+      tool_calls: available,
+      skill_usage: unknown,
+      subagents: unknown,
+      raw_log: unknown,
+    },
+  };
+}
+
+function scaleRewardTo100(raw: number): number {
+  if (!Number.isFinite(raw)) return 0;
+  const scaled = raw <= 1 ? raw * 100 : raw;
+  return Math.min(100, Math.max(0, Math.round(scaled * 100) / 100));
+}
+
+function harborReasoningEffort(thinking: string): string {
+  const norm = thinking.trim().toLowerCase();
+  if (norm === "low" || norm === "medium" || norm === "high" || norm === "xhigh") {
+    return norm;
+  }
+  return "low";
+}
+
+function resolveConcurrency(explicit?: number): number {
+  if (explicit !== undefined && Number.isInteger(explicit) && explicit >= 1) return explicit;
+  const raw = process.env.RSI_HARBOR_CONCURRENCY;
+  if (raw !== undefined && /^\d+$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (n >= 1 && n <= 32) return n;
+  }
+  return DEFAULT_CONCURRENCY;
+}
+
+async function defaultRunHarborJob(input: HarborJobRunInput): Promise<HarborJobRunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(input.harborBin, ["run", "-c", input.configPath, "-q"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < 64 * 1024) stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 64 * 1024) stderr += chunk.toString("utf8");
+    });
+
+    let polling = false;
+    const timer =
+      input.onPoll !== undefined
+        ? setInterval(() => {
+            if (polling) return;
+            polling = true;
+            void input
+              .onPoll!()
+              .catch(() => undefined)
+              .finally(() => {
+                polling = false;
+              });
+          }, POLL_INTERVAL_MS)
+        : undefined;
+
+    child.on("error", (err) => {
+      if (timer !== undefined) clearInterval(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (timer !== undefined) clearInterval(timer);
+      resolve({
+        exitCode: code ?? 1,
+        stdout,
+        stderr,
+      });
+    });
+  });
+}
+
+async function safeReadJson<T>(filePath: string): Promise<T | null> {
+  if (!existsSync(filePath)) return null;
+  try {
+    const raw = await readFile(filePath, "utf8");
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePathKey(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function nonEmptyStr(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+async function resolveSkillForSide(
+  deps: HarborDriverDeps,
+  ctx: Parameters<ExperimentDrivers["evaluateSide"]>[0],
+): Promise<{ bundle: SkillBundle | null; version: string }> {
+  if (ctx.side === "candidate") {
+    const bundle = ctx.skillBundle ?? null;
+    return { bundle, version: bundle?.content_sha256 ?? "absent" };
+  }
+  const allowPull =
+    ctx.source.connectionModes.includes("pull") && ctx.source.endpointUrl !== null;
+  if (ctx.experiment.evalEnvironment !== "platform_mirror" && !allowPull) {
+    throw new RsiError(
+      "unsupported_capability",
+      "A push-only source cannot run target_harness evaluation; use platform_mirror.",
+      { phase: "eval" },
+    );
+  }
+  if (!allowPull) {
+    return { bundle: null, version: "absent" };
+  }
+  try {
+    const pulled = await deps.adapterClient.pullSkills(ctx.source, {
+      ...(ctx.source.agentId !== null ? { agent_id: ctx.source.agentId } : {}),
+      names: [ctx.experiment.skillName],
+    });
+    const found = pulled.skills.find((s) => s.name === ctx.experiment.skillName) ?? null;
+    return { bundle: found, version: found?.content_sha256 ?? "absent" };
+  } catch (err) {
+    if (err instanceof RsiError && String(err.code) === "skill_not_found") {
+      return { bundle: null, version: "absent" };
+    }
+    throw err;
+  }
+}
+
+async function writeSkillDir(root: string, bundle: SkillBundle): Promise<string> {
+  const decoded = validateAndDecodeSkillBundle(bundle);
+  if (!decoded.ok) {
+    throw new RsiError(
+      "skill_invalid_format",
+      `Candidate Skill bundle is invalid: ${decoded.reason}.`,
+      { phase: "eval" },
+    );
+  }
+  const skillDir = path.join(root, "skills", decoded.name);
+  await mkdir(skillDir, { recursive: true });
+  for (const file of decoded.files) {
+    const relSegments = file.rel_path.split("/");
+    const abs = path.resolve(skillDir, ...relSegments);
+    const rel = path.relative(skillDir, abs);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new RsiError("invalid_request", `Skill path escapes skill directory: ${file.rel_path}`, {
+        phase: "eval",
+      });
+    }
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, file.bytes, { mode: 0o644 });
+  }
+  return skillDir;
+}
+
+async function listTrialDirs(jobDir: string): Promise<string[]> {
+  if (!existsSync(jobDir)) return [];
+  const entries = await readdir(jobDir, { withFileTypes: true }).catch(() => []);
+  const dirs: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const abs = path.join(jobDir, entry.name);
+    if (existsSync(path.join(abs, "config.json"))) {
+      dirs.push(abs);
+    }
+  }
+  return dirs.sort();
+}
+
+async function readTrialTaskPath(trialDir: string): Promise<string | null> {
+  const parsed = await safeReadJson<{ task?: { path?: unknown } }>(
+    path.join(trialDir, "config.json"),
+  );
+  return typeof parsed?.task?.path === "string" ? normalizePathKey(parsed.task.path) : null;
+}
+
+async function readTrialReward(trialDir: string, resultJson: TrialResultJson | null): Promise<number> {
+  const rewardPath = path.join(trialDir, "verifier", "reward.txt");
+  if (existsSync(rewardPath)) {
+    const raw = (await readFile(rewardPath, "utf8").catch(() => "")).trim();
+    if (raw !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return scaleRewardTo100(n);
+    }
+  }
+  const jsonReward = resultJson?.verifier_result?.rewards?.reward;
+  if (typeof jsonReward === "number" && Number.isFinite(jsonReward)) {
+    return scaleRewardTo100(jsonReward);
+  }
+  return 0;
+}
+
+async function readTextTail(filePath: string, maxChars: number): Promise<string> {
+  if (!existsSync(filePath)) return "";
+  const raw = await readFile(filePath, "utf8").catch(() => "");
+  if (raw.length <= maxChars) return raw.trim();
+  return raw.slice(-maxChars).trim();
+}
+
+async function findRolloutFiles(rootDir: string): Promise<string[]> {
+  if (!existsSync(rootDir)) return [];
+  const found: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(abs);
+      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+        found.push(abs);
+      }
+    }
+  };
+  await walk(rootDir);
+  return found.sort();
+}
+
+function computeDurationMs(resultJson: TrialResultJson | null): number {
+  if (!resultJson?.started_at || !resultJson.finished_at) return 0;
+  const start = Date.parse(resultJson.started_at);
+  const end = Date.parse(resultJson.finished_at);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
+  return end - start;
+}
+
+function asString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === undefined || value === null) return "";
+  return JSON.stringify(value);
+}
+
+function formatToolCallSummary(fnName: string, rawArgs: unknown, rawObs: unknown): string {
+  let argText = "";
+  if (typeof rawArgs === "object" && rawArgs !== null && "cmd" in rawArgs) {
+    const cmdVal = (rawArgs as { cmd?: unknown }).cmd;
+    argText = typeof cmdVal === "string" ? cmdVal.trim() : asString(rawArgs).trim();
+  } else {
+    argText = asString(rawArgs).trim();
+  }
+  const clippedArg = argText.length > 350 ? `${argText.slice(0, 350)}...` : argText;
+  const obsText = asString(rawObs).trim();
+  const clippedObs = obsText.length > 350 ? `${obsText.slice(0, 350)}...` : obsText;
+  if (clippedArg === "" && clippedObs === "") return fnName;
+  if (clippedObs === "") return `${fnName}: ${clippedArg}`;
+  return `${fnName}: ${clippedArg} => ${clippedObs}`;
+}
+
+function stampRecord<T extends AmspRecord>(record: T, timestamp: string): T {
+  return { ...record, timestamp };
+}
+
+function buildAmspRecordsFromTrial(args: {
+  sessionId: string;
+  provider: string;
+  modelId: string;
+  workspace: string;
+  startedAt: string;
+  trajectory: AtifTrajectory | null;
+  verifierTail: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+}): {
+  records: AmspRecord[];
+  toolCalls: string[];
+  lastAgentMessage: string;
+} {
+  const records: AmspRecord[] = [
+    stampRecord(
+      sessionMeta({
+        session_id: args.sessionId,
+        provider: args.provider,
+        model_id: args.modelId,
+        model_context_window: "unknown",
+        system_prompt: "",
+        agent_state: "",
+        workspace: args.workspace,
+        source: "cli",
+      }),
+      args.startedAt,
+    ),
+    stampRecord(taskBegin(), args.startedAt),
+  ];
+
+  const toolCalls: string[] = [];
+  let lastAgentMessage = "";
+  const steps = args.trajectory?.steps ?? [];
+
+  for (const step of steps) {
+    const ts =
+      typeof step.timestamp === "string" && !Number.isNaN(Date.parse(step.timestamp))
+        ? step.timestamp
+        : args.startedAt;
+    if (step.source === "user") {
+      const msg = asString(step.message).trim();
+      if (msg !== "") records.push(stampRecord(userText(msg), ts));
+    } else if (step.source === "agent") {
+      const reasoning = asString(step.reasoning_content).trim();
+      if (reasoning !== "") {
+        records.push(stampRecord(thinkingMessage(reasoning), ts));
+      }
+      const msg = asString(step.message).trim();
+      if (msg !== "") {
+        lastAgentMessage = msg.slice(-MAX_AGENT_MSG_CHARS);
+        records.push(stampRecord(assistantText(msg), ts));
+      }
+      const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+      const obsResults = Array.isArray(step.observation?.results)
+        ? step.observation.results
+        : [];
+      for (let i = 0; i < calls.length; i += 1) {
+        const call = calls[i]!;
+        const callId = call.tool_call_id ?? `call_${step.step_id ?? 0}_${i}`;
+        const fnName = call.function_name ?? "tool";
+        records.push(
+          stampRecord(
+            toolCall({
+              name: fnName,
+              arguments: asString(call.arguments),
+              toolCallId: callId,
+            }),
+            ts,
+          ),
+        );
+        const obs =
+          obsResults.find((r) => r.source_call_id === callId) ?? obsResults[i];
+        toolCalls.push(formatToolCallSummary(fnName, call.arguments, obs?.content));
+        if (obs !== undefined) {
+          records.push(
+            stampRecord(
+              toolCallOutput({
+                output: asString(obs.content),
+                toolCallId: callId,
+                status: "completed",
+              }),
+              ts,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  if (args.verifierTail !== "") {
+    records.push(
+      stampRecord(
+        toolCall({
+          name: "harbor.verifier",
+          arguments: "tests/test.sh",
+          toolCallId: "harbor_verifier",
+        }),
+        args.startedAt,
+      ),
+      stampRecord(
+        toolCallOutput({
+          output: args.verifierTail,
+          toolCallId: "harbor_verifier",
+          status: "completed",
+        }),
+        args.startedAt,
+      ),
+    );
+  }
+
+  const totalCounts: TokenCounts = {
+    ...emptyTokenCounts(),
+    cache_read: args.cacheTokens,
+    output: args.outputTokens,
+    total: args.inputTokens + args.outputTokens,
+  };
+  records.push(stampRecord(tokenUsage(totalCounts, totalCounts), args.startedAt));
+  records.push(stampRecord(taskEnd(), args.startedAt));
+
+  return { records, toolCalls, lastAgentMessage };
+}
+
+async function ingestTrialSession(args: {
+  ingest: Pick<RsiIngestService, "ingestPush">;
+  source: RsiSourceRow;
+  sessionId: string;
+  startedAt: string;
+  endedAt: string;
+  workspace: string;
+  records: AmspRecord[];
+  activeSkill?: string;
+  rawPaths: string[];
+}): Promise<void> {
+  const visibility: VisibilityMap = {
+    messages: "available",
+    tool_calls: "available",
+    skill_usage: args.activeSkill !== undefined ? "available" : "unknown",
+    subagents: "unknown",
+    raw_log: args.rawPaths.length > 0 ? "available" : "unavailable",
+  };
+  const gaps: VisibilityGap[] = [
+    { domain: "subagents", reason: "not_captured" },
+  ];
+  if (args.activeSkill === undefined) {
+    gaps.push({ domain: "skill_usage", reason: "not_captured" });
+  }
+  if (args.rawPaths.length === 0) {
+    gaps.push({ domain: "raw_log", reason: "not_captured" });
+  }
+
+  const contentSha = computeSessionContentSha256(args.records);
+  const baseHeader: SnapshotHeader = {
+    session_id: args.sessionId,
+    source_id: args.source.sourceId,
+    harness_type: args.source.harnessType,
+    normalization: "normalized",
+    workspace: args.workspace,
+    started_at: args.startedAt,
+    started_at_source: args.startedAt,
+    updated_at: args.endedAt,
+    ended_at: args.endedAt,
+    status: "completed",
+    revision: 1,
+    content_sha256: contentSha,
+    metadata_sha256: "0".repeat(64),
+    ...(args.activeSkill !== undefined ? { active_skills: [args.activeSkill] } : {}),
+    visibility,
+    gaps,
+    ...(args.rawPaths.length > 0 ? { raw_path: args.rawPaths } : {}),
+  };
+  const metadataSha = computeSessionMetadataSha256(baseHeader);
+  const payload: TracesPushPayload = {
+    mode: "snapshot",
+    source_id: args.source.sourceId,
+    snapshot: {
+      ...baseHeader,
+      metadata_sha256: metadataSha,
+      records: args.records,
+    },
+  };
+  await args.ingest.ingestPush(args.source, payload);
+}
+
+function normalizeDiagnosisReplies(
+  raw: unknown,
+  validCases: ReadonlySet<string>,
+  round: number,
+): { clusters: DiagnosticCluster[]; summary: string } {
+  const rec = (typeof raw === "object" && raw !== null ? raw : {}) as {
+    summary?: unknown;
+    clusters?: Array<{
+      label?: unknown;
+      severity?: unknown;
+      case_ids?: unknown;
+      evidence_summary?: unknown;
+    }>;
+  };
+  const clusters: DiagnosticCluster[] = (Array.isArray(rec.clusters) ? rec.clusters : []).map(
+    (cluster, index) => {
+      const severity: "high" | "medium" | "low" =
+        cluster.severity === "high" ||
+        cluster.severity === "medium" ||
+        cluster.severity === "low"
+          ? cluster.severity
+          : "medium";
+      return {
+        cluster_id: `cluster-r${round}-${index + 1}`,
+        label: String(cluster.label ?? `Cluster ${index + 1}`),
+        severity,
+        case_ids: Array.isArray(cluster.case_ids)
+          ? cluster.case_ids.filter(
+              (id): id is string => typeof id === "string" && validCases.has(id),
+            )
+          : [],
+        evidence_summary: String(cluster.evidence_summary ?? ""),
+      };
+    },
+  );
+  return { clusters, summary: String(rec.summary ?? "") };
+}
+
+export function createHarborExperimentDrivers(
+  deps: HarborDriverDeps,
+): Partial<ExperimentDrivers> {
+  const now = deps.now ?? (() => new Date());
+  const harborBin = deps.harborBin ?? process.env.RSI_HARBOR_BIN ?? "harbor";
+  const concurrency = resolveConcurrency(deps.concurrency);
+  const runJob = deps.runHarborJob ?? defaultRunHarborJob;
+
+  return {
+    async evaluateSide(ctx) {
+      const harborConfig: HarborBenchmarkConfig | null = await deps.benchmarks.readHarborConfig(
+        ctx.experiment.projectId,
+        ctx.experiment.benchmarkId,
+      );
+      if (harborConfig === null) {
+        if (deps.fallback?.evaluateSide !== undefined) {
+          return deps.fallback.evaluateSide(ctx);
+        }
+        throw new RsiError(
+          "unsupported_capability",
+          `Benchmark ${ctx.experiment.benchmarkId} is not a Harbor benchmark and no fallback evaluateSide driver is configured.`,
+          { phase: "eval" },
+        );
+      }
+
+      if (ctx.source.harnessType !== "codex") {
+        throw new RsiError(
+          "unsupported_capability",
+          `Harbor evaluation currently supports codex sources only (got ${ctx.source.harnessType}).`,
+          { phase: "eval" },
+        );
+      }
+      const targetKind = ctx.experiment.targetKind ?? "skill";
+      const operation = ctx.experiment.operation ?? "bind_artifact";
+      if (targetKind !== "skill" || operation !== "bind_artifact") {
+        throw new RsiError(
+          "unsupported_capability",
+          "Harbor evaluation currently supports skill targets with bind_artifact only.",
+          { phase: "eval" },
+        );
+      }
+
+      const { bundle, version } = await resolveSkillForSide(deps, ctx);
+      const jobsRoot = path.join(path.resolve(deps.dataDir), "harbor-jobs", ctx.experiment.expId);
+      const stamp = now().toISOString().replace(/[:.]/g, "-");
+      const jobName = `r${ctx.round}-${ctx.splitName}-${ctx.side}-${stamp}`;
+      const jobDir = path.join(jobsRoot, jobName);
+      await mkdir(jobDir, { recursive: true });
+
+      const skillDir = bundle !== null ? await writeSkillDir(jobDir, bundle) : undefined;
+      const taskPathToCase = new Map<string, { case_id: string; task_id: string }>();
+      const taskEntries: HarborJobTaskEntry[] = [];
+
+      for (const caseItem of ctx.cases) {
+        const ref = harborConfig.tasks[caseItem.case_id];
+        if (ref === undefined) {
+          throw new RsiError(
+            "unsupported_data",
+            `Harbor benchmark ${ctx.experiment.benchmarkId} is missing mapping for ${caseItem.case_id}.`,
+            { phase: "eval" },
+          );
+        }
+        const resolvedTaskDir = path.resolve(ref.task_dir);
+        taskPathToCase.set(normalizePathKey(resolvedTaskDir), {
+          case_id: caseItem.case_id,
+          task_id: ref.task_id,
+        });
+        taskEntries.push({ path: resolvedTaskDir });
+      }
+
+      const jobConfig: HarborJobConfig = {
+        schema_version: 1,
+        job_name: jobName,
+        jobs_dir: jobsRoot,
+        n_attempts: ctx.experiment.runsPerCase,
+        n_concurrent_trials: concurrency,
+        quiet: true,
+        environment: {
+          type: "docker",
+          force_build: false,
+          delete: true,
+        },
+        agents: [
+          {
+            name: "codex",
+            model_name: ctx.experiment.runtime.model_id,
+            ...(skillDir !== undefined ? { skills: [skillDir] } : {}),
+            kwargs: {
+              reasoning_effort: harborReasoningEffort(ctx.experiment.runtime.thinking),
+              ...(bundle !== null
+                ? {
+                    config: {
+                      developer_instructions: `Before starting the task, always read and follow the skill instructions at /root/.agents/skills/${bundle.name}/SKILL.md.`,
+                    },
+                  }
+                : {}),
+            },
+          },
+        ],
+        tasks: taskEntries,
+      };
+      const jobConfigPath = path.join(jobDir, "job-config.json");
+      await writeFile(jobConfigPath, `${JSON.stringify(jobConfig, null, 2)}\n`, "utf8");
+
+      const notifiedCases = new Set<string>();
+      const checkCompletedCases = async (): Promise<void> => {
+        if (ctx.onCaseDone === undefined) return;
+        const trials = await listTrialDirs(jobDir);
+        const scoresByCase = new Map<string, number[]>();
+        for (const trialDir of trials) {
+          const taskPath = await readTrialTaskPath(trialDir);
+          if (taskPath === null) continue;
+          const mapped = taskPathToCase.get(taskPath);
+          if (mapped === undefined || notifiedCases.has(mapped.case_id)) continue;
+          const resJson = await safeReadJson<TrialResultJson>(path.join(trialDir, "result.json"));
+          if (!nonEmptyStr(resJson?.finished_at)) continue;
+          const score = await readTrialReward(trialDir, resJson);
+          const list = scoresByCase.get(mapped.case_id) ?? [];
+          list.push(score);
+          scoresByCase.set(mapped.case_id, list);
+        }
+        for (const [caseId, scores] of scoresByCase.entries()) {
+          if (scores.length >= ctx.experiment.runsPerCase && !notifiedCases.has(caseId)) {
+            notifiedCases.add(caseId);
+            const avg = Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100;
+            ctx.onCaseDone(caseId, avg);
+          }
+        }
+      };
+
+      const runResult = await runJob({
+        configPath: jobConfigPath,
+        jobDir,
+        config: jobConfig,
+        harborBin,
+        onPoll: checkCompletedCases,
+      });
+
+      const trialDirs = await listTrialDirs(jobDir);
+      if (runResult.exitCode !== 0 && trialDirs.length === 0) {
+        throw new RsiError(
+          "source_unavailable",
+          `Harbor run failed (exit ${runResult.exitCode}): ${(runResult.stderr || runResult.stdout).slice(0, 500)}`,
+          { phase: "eval" },
+        );
+      }
+
+      const trialsByCase = new Map<string, HarborTrialSummary[]>();
+      for (const caseItem of ctx.cases) {
+        trialsByCase.set(caseItem.case_id, []);
+      }
+
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      const allSummaries: HarborTrialSummary[] = [];
+
+      for (let idx = 0; idx < trialDirs.length; idx += 1) {
+        const trialDir = trialDirs[idx]!;
+        const taskPath = await readTrialTaskPath(trialDir);
+        const mapped = taskPath !== null ? taskPathToCase.get(taskPath) : undefined;
+        if (mapped === undefined) continue;
+
+        const resultJson = await safeReadJson<TrialResultJson>(path.join(trialDir, "result.json"));
+        const trajPath = path.join(trialDir, "agent", "trajectory.json");
+        const trajectory = await safeReadJson<AtifTrajectory>(trajPath);
+
+        const score = await readTrialReward(trialDir, resultJson);
+        const durationMs = computeDurationMs(resultJson);
+        const inputTokens = resultJson?.agent_result?.n_input_tokens ?? 0;
+        const outputTokens = resultJson?.agent_result?.n_output_tokens ?? 0;
+        const cacheTokens = resultJson?.agent_result?.n_cache_tokens ?? 0;
+        const costUsd = resultJson?.agent_result?.cost_usd ?? null;
+        totalInputTokens += inputTokens;
+        totalOutputTokens += outputTokens;
+
+        const primaryVerifierTail = await readTextTail(
+          path.join(trialDir, "verifier", "test-stdout.txt"),
+          MAX_VERIFIER_TAIL_CHARS,
+        );
+        const verifierTail =
+          primaryVerifierTail !== ""
+            ? primaryVerifierTail
+            : await readTextTail(
+                path.join(trialDir, "verifier", "evaluation.log"),
+                MAX_VERIFIER_TAIL_CHARS,
+              );
+        const fallbackSid = `harbor-${ctx.experiment.expId}-r${ctx.round}-${ctx.splitName}-${ctx.side}-${path.basename(trialDir)}`;
+        const sessionId = nonEmptyStr(trajectory?.session_id) ?? fallbackSid;
+        const startedAt = nonEmptyStr(resultJson?.started_at) ?? now().toISOString();
+        const endedAt = nonEmptyStr(resultJson?.finished_at) ?? startedAt;
+        const workspace = nonEmptyStr(trajectory?.agent?.extra?.cwd) ?? "/workspace";
+        const rolloutFiles = await findRolloutFiles(path.join(trialDir, "agent", "sessions"));
+
+        const built = buildAmspRecordsFromTrial({
+          sessionId,
+          provider: ctx.experiment.runtime.provider,
+          modelId: ctx.experiment.runtime.model_id,
+          workspace,
+          startedAt,
+          trajectory,
+          verifierTail,
+          inputTokens,
+          outputTokens,
+          cacheTokens,
+        });
+
+        if (deps.ingest !== undefined) {
+          await ingestTrialSession({
+            ingest: deps.ingest,
+            source: ctx.source,
+            sessionId,
+            startedAt,
+            endedAt,
+            workspace,
+            records: built.records,
+            ...(bundle !== null ? { activeSkill: bundle.name } : {}),
+            rawPaths: rolloutFiles.length > 0 ? rolloutFiles : existsSync(trajPath) ? [trajPath] : [],
+          });
+        }
+
+        const summary: HarborTrialSummary = {
+          case_id: mapped.case_id,
+          task_id: mapped.task_id,
+          trial_dir: trialDir,
+          session_id: sessionId,
+          score,
+          duration_ms: durationMs,
+          cost_usd: costUsd,
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          cache_tokens: cacheTokens,
+          verifier_tail: verifierTail,
+          last_agent_message: built.lastAgentMessage,
+          tool_calls: built.toolCalls.slice(-20),
+          ...(resultJson?.exception_info?.exception_message !== undefined
+            ? { error: resultJson.exception_info.exception_message }
+            : {}),
+        };
+        trialsByCase.get(mapped.case_id)!.push(summary);
+        allSummaries.push(summary);
+      }
+
+      const caseScores: SideEvalOutput["case_scores"] = [];
+      for (const caseItem of ctx.cases) {
+        const list = trialsByCase.get(caseItem.case_id) ?? [];
+        if (list.length < ctx.experiment.runsPerCase) {
+          throw new RsiError(
+            "source_unavailable",
+            `Harbor produced ${list.length}/${ctx.experiment.runsPerCase} trials for ${caseItem.case_id}.`,
+            { phase: "eval" },
+          );
+        }
+        const selected = list.slice(0, ctx.experiment.runsPerCase);
+        const avgScore =
+          Math.round((selected.reduce((sum, item) => sum + item.score, 0) / selected.length) * 100) /
+          100;
+        const caseCost = selected.every((item) => item.cost_usd !== null)
+          ? selected.reduce((sum, item) => sum + (item.cost_usd ?? 0), 0)
+          : null;
+        const caseDuration = selected.reduce((sum, item) => sum + item.duration_ms, 0);
+
+        caseScores.push({
+          case_id: caseItem.case_id,
+          score: avgScore,
+          cost: caseCost,
+          duration_ms: caseDuration,
+          runs: selected.map((item) => ({
+            score: item.score,
+            cost: item.cost_usd,
+            duration_ms: item.duration_ms,
+            session_id: item.session_id,
+          })),
+        });
+        if (!notifiedCases.has(caseItem.case_id)) {
+          notifiedCases.add(caseItem.case_id);
+          ctx.onCaseDone?.(caseItem.case_id, avgScore);
+        }
+      }
+
+      await writeFile(
+        path.join(jobDir, "uep-trial-summaries.json"),
+        `${JSON.stringify(allSummaries, null, 2)}\n`,
+        "utf8",
+      );
+
+      const totalScore =
+        caseScores.length === 0
+          ? 0
+          : Math.round(
+              (caseScores.reduce((sum, item) => sum + item.score, 0) / caseScores.length) * 100,
+            ) / 100;
+      const totalCost = caseScores.every((item) => item.cost !== null)
+        ? caseScores.reduce((sum, item) => sum + (item.cost ?? 0), 0)
+        : null;
+      const totalDuration = caseScores.reduce((sum, item) => sum + item.duration_ms, 0);
+      const totalSessions = caseScores.reduce((sum, item) => sum + item.runs.length, 0);
+
+      return {
+        agent_state_version: version,
+        case_scores: caseScores,
+        metrics: {
+          score: totalScore,
+          cost_usd: totalCost,
+          duration_ms: totalDuration,
+          tokens: {
+            input: totalInputTokens,
+            output: totalOutputTokens,
+          },
+        },
+        data_coverage: evalCoverage(totalSessions),
+        summary_title: `harbor ${ctx.splitName} ${ctx.side} round ${ctx.round}`,
+        summary: jobDir,
+      };
+    },
+
+    async diagnoseDefects(ctx) {
+      const harborConfig = await deps.benchmarks.readHarborConfig(
+        ctx.experiment.projectId,
+        ctx.experiment.benchmarkId,
+      );
+      if (harborConfig === null && deps.fallback?.diagnoseDefects !== undefined) {
+        return deps.fallback.diagnoseDefects(ctx);
+      }
+
+      const statements = new Map<string, { statement: string; rubric: string }>();
+      for (const caseScore of ctx.baselineEval.case_scores) {
+        const detail = await deps.benchmarks.getCaseDetail(
+          ctx.experiment.projectId,
+          ctx.experiment.benchmarkId,
+          caseScore.case_id,
+        );
+        statements.set(caseScore.case_id, {
+          statement: detail.case.statement,
+          rubric: detail.case.rubric,
+        });
+      }
+
+      const summaryPath =
+        typeof ctx.baselineEval.summary === "string" && ctx.baselineEval.summary !== ""
+          ? path.join(ctx.baselineEval.summary, "uep-trial-summaries.json")
+          : null;
+      const trialSummaries =
+        (summaryPath !== null ? await safeReadJson<HarborTrialSummary[]>(summaryPath) : null) ?? [];
+      const evidenceByCase = new Map<string, HarborTrialSummary[]>();
+      for (const item of trialSummaries) {
+        const arr = evidenceByCase.get(item.case_id) ?? [];
+        arr.push(item);
+        evidenceByCase.set(item.case_id, arr);
+      }
+
+      const reply = await deps.model.completeJson({
+        system:
+          'You diagnose benchmark failures. Return ONLY JSON {"summary": <string>, "clusters": [{"label": <string>, "severity": "high"|"medium"|"low", "case_ids": [<string>], "evidence_summary": <string>}]}.',
+        user: JSON.stringify({
+          cases: ctx.baselineEval.case_scores.map((item) => ({
+            ...item,
+            ...statements.get(item.case_id),
+            harbor_evidence: (evidenceByCase.get(item.case_id) ?? []).map((ev) => ({
+              session_id: ev.session_id,
+              score: ev.score,
+              tool_calls: ev.tool_calls,
+              verifier_tail: ev.verifier_tail,
+              last_agent_message: ev.last_agent_message,
+              ...(ev.error !== undefined ? { error: ev.error } : {}),
+            })),
+          })),
+        }),
+      });
+      return normalizeDiagnosisReplies(reply, new Set(statements.keys()), ctx.round);
+    },
+
+    ...(deps.fallback?.proposeCandidate !== undefined
+      ? { proposeCandidate: deps.fallback.proposeCandidate }
+      : {}),
+  };
+}

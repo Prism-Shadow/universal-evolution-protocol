@@ -99,16 +99,39 @@ export {
   type Pr48LegacyPayload,
 } from "./benchmarks/converter.js";
 export {
+  convertHarborRefToOfficial,
+  HARBOR_SIDECAR_FILE,
+  parseHarborDatasetToml,
+  parseHarborTaskToml,
+  validateHarborBenchmarkConfig,
+  type ConvertedHarborBenchmark,
+  type HarborBenchmarkConfig,
+  type HarborRefBenchmarkPayload,
+  type HarborRefTaskInput,
+  type HarborSplitHint,
+  type HarborTaskRef,
+} from "./benchmarks/harbor.js";
+export {
   BenchmarkStore,
   type BenchmarkCaseSummary,
   type BenchmarkDetail,
   type BenchmarkImportPayload,
   type BenchmarkSplit,
   type BenchmarkSummary,
+  type HarborRefBenchmarkImportPayload,
   type OfficialBenchmarkImportPayload,
   type Pr48BenchmarkImportPayload,
 } from "./benchmarks/store.js";
 export { RunEventBus, formatSseEvent, type RunEventRecord } from "./experiments/events.js";
+export {
+  createHarborExperimentDrivers,
+  type HarborDriverDeps,
+  type HarborJobConfig,
+  type HarborJobRunInput,
+  type HarborJobRunResult,
+  type HarborJobTaskEntry,
+  type HarborTrialSummary,
+} from "./experiments/drivers/harbor.js";
 export {
   ExperimentEngine,
   inferTargetIdentity,

@@ -3,19 +3,30 @@ name: Examples CI
 on:
   push:
     branches: ["main"]
-    paths: ["examples/**", ".github/workflows/examples-ci.yml"]
+    paths:
+      - "examples/**"
+      - "packages/rsi-protocol/**"
+      - ".github/workflows/examples-ci.yml"
   pull_request:
     branches: ["main"]
-    paths: ["examples/**", ".github/workflows/examples-ci.yml"]
+    paths:
+      - "examples/**"
+      - "packages/rsi-protocol/**"
+      - ".github/workflows/examples-ci.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: examples-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   codex-cli-adapter:
     name: Codex CLI Adapter contract test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: examples/codex-cli-adapter

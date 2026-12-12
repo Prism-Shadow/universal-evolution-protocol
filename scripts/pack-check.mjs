@@ -236,7 +236,43 @@ function checkDeterministicPack() {
   }
 }
 
+function checkWorkspacePackages() {
+  const packagesRoot = path.join(repoRoot, "packages");
+  for (const entry of readdirSync(packagesRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const pkgDir = path.join(packagesRoot, entry.name);
+    const pkg = readJson(path.join(pkgDir, "package.json"));
+    const targets = new Set();
+    if (typeof pkg.main === "string") targets.add(pkg.main);
+    if (typeof pkg.types === "string") targets.add(pkg.types);
+    for (const exp of Object.values(pkg.exports ?? {})) {
+      if (typeof exp === "string") {
+        targets.add(exp);
+      } else if (typeof exp === "object" && exp !== null) {
+        if (typeof exp.import === "string") targets.add(exp.import);
+        if (typeof exp.types === "string") targets.add(exp.types);
+      }
+    }
+    for (const rel of targets) {
+      const full = path.join(pkgDir, rel);
+      try {
+        if (statSync(full).size === 0) fail(`${pkg.name}: empty artifact ${rel}`);
+      } catch {
+        fail(`${pkg.name}: missing build artifact ${rel}`);
+      }
+    }
+    for (const [binName, binRel] of Object.entries(pkg.bin ?? {})) {
+      const full = path.join(pkgDir, binRel);
+      const text = readFileSync(full, "utf8");
+      if (!text.startsWith("#!/usr/bin/env node")) {
+        fail(`${pkg.name}: bin '${binName}' (${binRel}) missing #!/usr/bin/env node shebang`);
+      }
+    }
+  }
+}
+
 function main() {
+  checkWorkspacePackages();
   checkPackageJson();
   checkIfaceJson();
   checkSkillVersion();

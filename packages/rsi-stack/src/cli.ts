@@ -257,16 +257,32 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
   const benchmark = program.command("benchmark").description("Benchmark package utilities");
   benchmark
     .command("import <dir>")
-    .description("Import an official benchmark directory into the L3 console store")
+    .description("Import an official or Harbor benchmark directory into the L3 console store")
     .option("--json", "Print JSON", false)
+    .option("--id <benchmark_id>", "Override imported benchmark_id (useful for Harbor subsets)")
+    .option("--tasks <listOrFile>", "Comma-separated Harbor task ids or path to a task list file")
+    .option("--runs <n>", "Default runs per case (>= 2)")
     .option("--l3-url <url>", "L3 rsi-server base URL")
     .option("--console-token <token>", "Console API token")
     .option("--handoff-file <path>", "Workbench handoff JSON (for l3_url and console_token)")
     .action(async (dir: string, flags: Record<string, unknown>) => {
+      let runs: number | undefined;
+      if (typeof flags.runs === "string") {
+        const parsed = Number(flags.runs);
+        if (!Number.isInteger(parsed) || parsed < 2 || parsed > 1000) {
+          err(io).write(`invalid --runs ${flags.runs}; use an integer 2..1000\n`);
+          setExit(io, 2);
+          return;
+        }
+        runs = parsed;
+      }
       const importOpts: BenchmarkImportOptions = {
         ...(typeof flags.l3Url === "string" ? { l3_url: flags.l3Url } : {}),
         ...(typeof flags.consoleToken === "string" ? { console_token: flags.consoleToken } : {}),
         ...(typeof flags.handoffFile === "string" ? { handoffFile: flags.handoffFile } : {}),
+        ...(typeof flags.id === "string" ? { benchmark_id: flags.id } : {}),
+        ...(typeof flags.tasks === "string" ? { tasks: flags.tasks } : {}),
+        ...(runs !== undefined ? { runs } : {}),
       };
       const fx = effects(io);
       const result = await importBenchmarkDir(dir, importOpts, {

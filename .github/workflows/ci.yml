@@ -18,6 +18,7 @@ jobs:
   monorepo:
     name: Build, test, and checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +43,9 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Verify generated artifacts are up to date
+        run: git diff --exit-code
 
       - name: Typecheck
         run: pnpm typecheck

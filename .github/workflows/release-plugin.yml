@@ -11,13 +11,19 @@ on:
         type: string
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: release-plugin-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     name: Pack, manifest, and GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,6 +44,9 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Verify generated artifacts are up to date
+        run: git diff --exit-code
 
       - name: Typecheck
         run: pnpm typecheck
@@ -72,7 +81,6 @@ jobs:
           echo "pkg_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Verify tag matches plugin version
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           set -euo pipefail
@@ -116,6 +124,14 @@ jobs:
             --out .release/manifest.toml
           head -n 20 .release/manifest.toml
 
+      - name: Upload packed tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-release-tarball
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -137,7 +153,7 @@ jobs:
           TAG="${{ steps.tag.outputs.tag }}"
           BASENAME="$(basename "${{ steps.pack.outputs.tarball }}")"
           URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${BASENAME}"
-          curl -fsSL -o .release/downloaded.tgz "$URL"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o .release/downloaded.tgz "$URL"
           DL_HEX="$(sha512sum .release/downloaded.tgz | awk '{print $1}')"
           if [[ "$DL_HEX" != "${{ steps.pack.outputs.sha512_hex }}" ]]; then
             echo "Downloaded tarball sha512 mismatch" >&2
@@ -149,32 +165,28 @@ jobs:
   publish-npm:
     name: Publish plugin to npm (optional)
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_NPM_PUBLISH == 'true'
+    if: vars.ENABLE_NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.0
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
           registry-url: https://registry.npmjs.org
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Download verified release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-release-tarball
+          path: .release
 
-      - name: Build
-        run: pnpm build
-
-      - name: Publish @penguinharness/rsi-experiment-workbench
-        run: pnpm --filter @penguinharness/rsi-experiment-workbench publish --no-git-checks --provenance --access public
+      - name: Publish @penguinharness/rsi-experiment-workbench tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARBALL="$(ls -1 .release/*.tgz | head -n 1)"
+          npm publish "$TARBALL" --provenance --access public

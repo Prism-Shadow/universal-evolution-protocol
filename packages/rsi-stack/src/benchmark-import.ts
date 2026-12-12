@@ -1,5 +1,6 @@
 import { isUtf8 } from "node:buffer";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -9,19 +10,28 @@ import {
   checkBenchmarkManifest,
   isValidBenchmarkId,
   parseBenchmarkManifestToml,
+  parseHarborDatasetToml,
+  parseHarborTaskToml,
   RSI_SIDECAR_DIR,
   SCOREBOARD_FILE,
   type BenchmarkFileInput,
+  type HarborRefBenchmarkImportPayload,
+  type HarborRefTaskInput,
+  type HarborSplitHint,
   type OfficialBenchmarkImportPayload,
 } from "@prismshadow/rsi-server";
 
 const MAX_FILES = 500;
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const HARBOR_SKIP_DIRS = new Set(["solution", "tests", "environment", "node_modules", ".git"]);
 
 export interface BenchmarkImportOptions {
   l3_url?: string;
   console_token?: string;
   handoffFile?: string;
+  benchmark_id?: string;
+  tasks?: readonly string[] | string;
+  runs?: number;
 }
 
 export interface BenchmarkImportEffects {
@@ -143,6 +153,271 @@ export async function collectOfficialBenchmarkFiles(
   return payload;
 }
 
+function sanitizeBenchmarkId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  return isValidBenchmarkId(cleaned) ? cleaned : "harbor-benchmark";
+}
+
+function normalizeSelectionSplit(raw: string | undefined): HarborSplitHint | undefined {
+  if (raw === "train" || raw === "test" || raw === "diagnostic" || raw === "holdout") {
+    return raw;
+  }
+  return undefined;
+}
+
+async function assertSafeNoSymlinkContained(
+  realRoot: string,
+  targetPath: string,
+  expectedType?: "file" | "dir",
+): Promise<boolean> {
+  let st: Awaited<ReturnType<typeof lstat>>;
+  try {
+    st = await lstat(targetPath);
+  } catch {
+    return false;
+  }
+  if (st.isSymbolicLink()) {
+    throw new BenchmarkError(
+      400,
+      "invalid_request",
+      `Symlink ${path.basename(targetPath)} is not permitted in a Benchmark.`,
+    );
+  }
+  if (expectedType === "file" && !st.isFile()) {
+    throw new BenchmarkError(400, "invalid_request", `Expected regular file at ${targetPath}.`);
+  }
+  if (expectedType === "dir" && !st.isDirectory()) {
+    throw new BenchmarkError(400, "invalid_request", `Expected directory at ${targetPath}.`);
+  }
+  const realTarget = await realpath(targetPath);
+  assertContained(realRoot, realTarget);
+  return true;
+}
+
+async function readSelectionMeta(
+  root: string,
+  realRoot: string,
+): Promise<Map<string, { split?: HarborSplitHint; category?: string; source?: string }>> {
+  const map = new Map<string, { split?: HarborSplitHint; category?: string; source?: string }>();
+  const selectionDir = path.join(root, "selection");
+  if (!(await assertSafeNoSymlinkContained(realRoot, selectionDir, "dir"))) return map;
+  const entries = await readdir(selectionDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.name.endsWith(".tsv")) continue;
+    const tsvPath = path.join(selectionDir, entry.name);
+    const st = await lstat(tsvPath).catch(() => null);
+    if (st === null) continue;
+    if (st.isSymbolicLink()) {
+      throw new BenchmarkError(
+        400,
+        "invalid_request",
+        `Symlink ${entry.name} is not permitted in a Benchmark.`,
+      );
+    }
+    if (!st.isFile()) continue;
+    assertContained(realRoot, await realpath(tsvPath));
+    const text = await readFile(tsvPath, "utf8").catch(() => "");
+    const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+    if (lines.length < 2) continue;
+    const header = lines[0]!.split("\t").map((c) => c.trim());
+    const idxTask = header.indexOf("task_id");
+    if (idxTask === -1) continue;
+    const idxSplit = header.indexOf("split");
+    const idxCategory = header.indexOf("category");
+    const idxSource = header.indexOf("source");
+    for (const line of lines.slice(1)) {
+      const cols = line.split("\t");
+      const taskId = cols[idxTask]?.trim();
+      if (!taskId) continue;
+      const split = idxSplit !== -1 ? normalizeSelectionSplit(cols[idxSplit]?.trim()) : undefined;
+      const category = idxCategory !== -1 ? cols[idxCategory]?.trim() || undefined : undefined;
+      const source = idxSource !== -1 ? cols[idxSource]?.trim() || undefined : undefined;
+      map.set(taskId, {
+        ...(split !== undefined ? { split } : {}),
+        ...(category !== undefined ? { category } : {}),
+        ...(source !== undefined ? { source } : {}),
+      });
+    }
+  }
+  return map;
+}
+
+async function resolveTaskFilter(
+  raw: readonly string[] | string | undefined,
+): Promise<Set<string> | null> {
+  if (raw === undefined) return null;
+  if (typeof raw !== "string") {
+    const items = raw.map((x) => x.trim()).filter((x) => x !== "");
+    return items.length > 0 ? new Set(items) : null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const st = await stat(trimmed).catch(() => null);
+  if (st !== null && st.isFile()) {
+    const text = await readFile(trimmed, "utf8");
+    const items = text
+      .split(/[\r\n,]+/)
+      .map((x) => x.trim())
+      .filter((x) => x !== "" && !x.startsWith("#"));
+    if (items.length === 0) {
+      throw new BenchmarkError(400, "invalid_request", `Task filter file ${trimmed} is empty.`);
+    }
+    return new Set(items);
+  }
+  const items = trimmed
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => x !== "");
+  return items.length > 0 ? new Set(items) : null;
+}
+
+async function findHarborTaskDirs(searchRoot: string, realRoot: string): Promise<string[]> {
+  const dirs: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    await assertSafeNoSymlinkContained(realRoot, dir, "dir");
+    const taskToml = path.join(dir, "task.toml");
+    const instr = path.join(dir, "instruction.md");
+    const hasToml = await assertSafeNoSymlinkContained(realRoot, taskToml, "file");
+    const hasInstr = await assertSafeNoSymlinkContained(realRoot, instr, "file");
+    if (hasToml && hasInstr) {
+      dirs.push(dir);
+      return;
+    }
+    const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || HARBOR_SKIP_DIRS.has(entry.name)) continue;
+      const abs = path.join(dir, entry.name);
+      const st = await lstat(abs);
+      if (st.isSymbolicLink()) {
+        throw new BenchmarkError(
+          400,
+          "invalid_request",
+          `Symlink ${entry.name} is not permitted in a Benchmark.`,
+        );
+      }
+      if (!st.isDirectory()) continue;
+      await walk(abs);
+    }
+  };
+  await walk(searchRoot);
+  return dirs;
+}
+
+export async function collectHarborBenchmark(
+  dirPath: string,
+  opts: Pick<BenchmarkImportOptions, "benchmark_id" | "tasks" | "runs"> = {},
+): Promise<HarborRefBenchmarkImportPayload> {
+  const root = path.resolve(dirPath);
+  const rootStat = await lstat(root).catch(() => null);
+  if (rootStat === null || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new BenchmarkError(400, "invalid_request", `Benchmark path ${root} must be a directory.`);
+  }
+  const realRoot = await realpath(root);
+  const datasetPath = path.join(root, "dataset.toml");
+  const hasDatasetToml = await assertSafeNoSymlinkContained(realRoot, datasetPath, "file");
+  const datasetToml = hasDatasetToml ? await readFile(datasetPath, "utf8") : undefined;
+  const datasetMeta =
+    datasetToml !== undefined
+      ? parseHarborDatasetToml(datasetToml)
+      : { digests: {} as Record<string, string> };
+
+  const tasksCandidate = path.join(root, "tasks");
+  const hasTasksDir = await assertSafeNoSymlinkContained(realRoot, tasksCandidate, "dir");
+  const tasksSearchRoot = hasTasksDir ? tasksCandidate : root;
+  const taskDirs = await findHarborTaskDirs(tasksSearchRoot, realRoot);
+  if (taskDirs.length === 0) {
+    throw new BenchmarkError(
+      400,
+      "benchmark_manifest_invalid",
+      `Missing ${BENCHMARK_MANIFEST} or Harbor task directories under ${root}.`,
+    );
+  }
+
+  const selection = await readSelectionMeta(root, realRoot);
+  const filter = await resolveTaskFilter(opts.tasks);
+  const matchedFilter = new Set<string>();
+  const tasks: HarborRefTaskInput[] = [];
+
+  for (const taskDir of taskDirs) {
+    const taskToml = await readFile(path.join(taskDir, "task.toml"), "utf8");
+    const instruction = await readFile(path.join(taskDir, "instruction.md"), "utf8");
+    const parsedToml = parseHarborTaskToml(taskToml);
+    const dirName = path.basename(taskDir);
+    const taskId = parsedToml.task_id ?? dirName;
+    if (filter !== null) {
+      const matchedKey = filter.has(taskId)
+        ? taskId
+        : filter.has(dirName)
+          ? dirName
+          : undefined;
+      if (matchedKey === undefined) continue;
+      matchedFilter.add(matchedKey);
+    }
+    const sel = selection.get(taskId) ?? selection.get(dirName);
+    const split = sel?.split ?? normalizeSelectionSplit(parsedToml.split);
+    const category = sel?.category ?? parsedToml.category;
+    const source = sel?.source ?? parsedToml.source;
+    const digest = parsedToml.name !== undefined ? datasetMeta.digests[parsedToml.name] : undefined;
+
+    tasks.push({
+      task_id: taskId,
+      task_dir: taskDir,
+      ...(category !== undefined ? { category } : {}),
+      ...(source !== undefined ? { source } : {}),
+      ...(parsedToml.skill !== undefined ? { skill: parsedToml.skill } : {}),
+      ...(split !== undefined ? { split } : {}),
+      ...(digest !== undefined ? { digest } : {}),
+      instruction,
+      task_toml: taskToml,
+    });
+  }
+
+  if (filter !== null) {
+    const missing = [...filter].filter((id) => !matchedFilter.has(id));
+    if (missing.length > 0) {
+      throw new BenchmarkError(
+        400,
+        "invalid_request",
+        `Requested Harbor task_id(s) not found: ${missing.join(", ")}.`,
+      );
+    }
+  }
+
+  const benchmarkId = opts.benchmark_id?.trim()
+    ? opts.benchmark_id.trim()
+    : sanitizeBenchmarkId(datasetMeta.name ?? path.basename(root));
+  if (!isValidBenchmarkId(benchmarkId)) {
+    throw new BenchmarkError(400, "benchmark_manifest_invalid", "Manifest id is invalid.");
+  }
+
+  const payload: HarborRefBenchmarkImportPayload = {
+    format: "harbor_ref",
+    benchmark_id: benchmarkId,
+    ...(datasetMeta.name !== undefined ? { title: datasetMeta.name } : {}),
+    ...(datasetMeta.description !== undefined ? { description: datasetMeta.description } : {}),
+    ...(datasetMeta.version !== undefined ? { version: datasetMeta.version } : {}),
+    ...(opts.runs !== undefined ? { runs: opts.runs } : {}),
+    source_dir: root,
+    ...(datasetToml !== undefined ? { dataset_toml: datasetToml } : {}),
+    tasks,
+  };
+  const json = JSON.stringify(payload);
+  if (Buffer.byteLength(json, "utf8") > MAX_PAYLOAD_BYTES) {
+    throw new BenchmarkError(
+      413,
+      "payload_too_large",
+      "The import payload must not exceed 16 MiB.",
+    );
+  }
+  return payload;
+}
+
 interface HandoffSnippet {
   l3_url?: string;
   console_token?: string;
@@ -196,7 +471,20 @@ export async function importBenchmarkDir(
   fx: BenchmarkImportEffects,
 ): Promise<BenchmarkImportResult> {
   try {
-    const payload = await collectOfficialBenchmarkFiles(dirPath);
+    const hasOfficialManifest = existsSync(path.join(path.resolve(dirPath), BENCHMARK_MANIFEST));
+    if (
+      hasOfficialManifest &&
+      (opts.benchmark_id !== undefined || opts.tasks !== undefined || opts.runs !== undefined)
+    ) {
+      throw new BenchmarkError(
+        400,
+        "invalid_request",
+        "--id, --tasks, and --runs are only supported for Harbor benchmark imports.",
+      );
+    }
+    const payload = hasOfficialManifest
+      ? await collectOfficialBenchmarkFiles(dirPath)
+      : await collectHarborBenchmark(dirPath, opts);
     const { l3_url, console_token } = await resolveL3AndToken(opts, fx);
     const res = await fx.fetch(`${l3_url}/console/v1/benchmarks/import`, {
       method: "POST",
