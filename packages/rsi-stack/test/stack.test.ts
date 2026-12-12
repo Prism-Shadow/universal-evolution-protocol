@@ -107,6 +107,11 @@ function baseEffects(
         status: 200,
       });
     }
+    if (url.endsWith("/tokens") && method === "GET") {
+      return Response.json({
+        tokens: ["ingest", "control"].map((role) => ({ role, prefix: role + "-secret" })),
+      });
+    }
     if (url.includes("/admin/v1/sources/") && url.endsWith("/tokens") && method === "POST") {
       const role = String(init?.body ?? "").includes('"ingest"') ? "ingest" : "control";
       return new Response(JSON.stringify({ secret: `${role}-secret` }), { status: 201 });
@@ -343,6 +348,48 @@ describe("rsiUp", () => {
     expect(result.ok).toBe(true);
     expect(consoleMinted).toBe(0);
     expect(JSON.stringify(result)).not.toContain("existing-console");
+  });
+
+  it("keeps retries read-only if a running L2 belongs to a previous L3", async () => {
+    const inner = baseEffects(root, {});
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) =>
+      String(input).endsWith("/tokens")
+        ? new Response(null, { status: 404 })
+        : inner.fetch(input, init),
+    );
+    const opts = { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await rsiUp(opts, { ...inner, fetch });
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain("Stop the active L2");
+    }
+    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+  });
+
+  it("mints new credentials after a fresh L3 creates a previously cached source", async () => {
+    const inner = baseEffects(root, {});
+    const opts = { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
+    expect((await rsiUp(opts, inner)).ok).toBe(true);
+    expect((await rsiUp({ ...opts, codexHome: path.join(root, "other") }, inner)).ok).toBe(false);
+    const minted: string[] = [];
+    let started = false;
+    const result = await rsiUp(
+      opts,
+      {
+        ...inner,
+        spawnDetached: async () => { started = true; return { ok: true }; },
+        fetch: async (input, init) => {
+          const url = String(input);
+          if (!started && url.endsWith(":7374/healthz")) return new Response(null, { status: 503 });
+          if (url.endsWith("/admin/v1/sources")) return Response.json({}, { status: 201 });
+          if (url.endsWith("/tokens") && init?.method === "GET") return new Response(null, { status: 404 });
+          if (url.endsWith("/tokens")) minted.push(JSON.parse(String(init?.body)).role);
+          return inner.fetch(input, init);
+        },
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(minted).toEqual(["ingest", "control"]);
   });
 
   it("spawns L3 and L2 with serve args and L2 token env when stack is down", async () => {
@@ -847,6 +894,19 @@ describe("rsiDown", () => {
     });
   });
 
+  it("never stops a live adapter with only legacy credentials on an idle port", async () => {
+    const l2StateDir = path.join(root, "l2");
+    const killPid = vi.fn();
+    const fx = baseEffects(root, {
+      files: { [path.join(l2StateDir, "adapter.lock")]: "84\n" },
+      isPidAlive: (pid) => pid === 84,
+      fetchImpl: async () => new Response(null, { status: 503 }),
+      killPid,
+    });
+    expect((await rsiDown({ l2StateDir }, fx)).ok).toBe(false);
+    expect(killPid).not.toHaveBeenCalled();
+  });
+
   it("signals live pids from lock files", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");
@@ -860,6 +920,13 @@ describe("rsiDown", () => {
     const killed: unknown[] = [];
     let alive = new Set([42, 84]);
     const fx = baseEffects(root, {
+      files: {
+        [path.join(l2Dir, "local-credentials.json")]: JSON.stringify({
+          version: 1, driver: "codex", source_id: "codex-local", project_id: "default_project",
+          agent_id: null, l2_url: "http://127.0.0.1:7374", l3_url: "http://127.0.0.1:7373",
+          ingest_token: "ingest-secret", control_token: "control-secret",
+        }),
+      },
       killPid: (pid, signal) => {
         killed.push([pid, signal]);
         if (pid < 0) alive.delete(-pid);
@@ -981,6 +1048,7 @@ describe.skipIf(!hasBuiltBins)("rsiUp / rsiStatus / rsiDown real-process roundtr
         { agentId: "other" },
         { l3Port: await freePort() },
         { l2Port: await freePort() },
+        { codexHome: path.join(dir, "other-home") },
       ]) {
         const conflict = await rsiUp({ ...opts, ...change }, realEffects);
         expect(conflict.ok).toBe(false);
@@ -988,7 +1056,7 @@ describe.skipIf(!hasBuiltBins)("rsiUp / rsiStatus / rsiDown real-process roundtr
         const status = await rsiStatus({ ...opts, ...change }, realEffects);
         expect(status.l2.healthy).toBe(false);
         expect((await rsiDown({ ...opts, ...change }, realEffects)).ok).toBe(false);
-        if (!("l2Port" in change)) expect(status.handoff.valid).toBe(false);
+        if (!("l2Port" in change || "codexHome" in change)) expect(status.handoff.valid).toBe(false);
       }
 
       // Idempotent second run reuses both running processes and existing console token.

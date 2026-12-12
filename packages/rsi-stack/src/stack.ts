@@ -28,6 +28,8 @@ interface LocalL2Credentials {
   source_id: string;
   l2_url?: string;
   l3_url?: string;
+  l3_dir?: string;
+  codex_home?: string;
   project_id?: string;
   agent_id?: string | null;
   driver?: ResolvedDriver;
@@ -646,20 +648,21 @@ function defaultCapabilitiesForDriver(driver: "codex" | "penguin"): Record<strin
   };
 }
 
+interface AdapterInfo {
+  capabilities?: unknown;
+  defaultVisibility?: unknown;
+  accessLevel?: string;
+  connectionModes?: string[];
+  harnessVersion?: string;
+}
+
 async function fetchAdapterInfo(
   fx: RsiStackEffects,
-  l2Url: string,
+  expected: StackOptions,
   controlToken: string,
-  expected: ReturnType<typeof resolveUpOptions>,
-): Promise<{
-  capabilities?: unknown;
-  default_visibility?: unknown;
-  access_level?: string;
-  connection_modes?: string[];
-  harness_version?: string;
-} | null> {
+): Promise<AdapterInfo | null> {
   try {
-    const res = await controlFetch(fx, `${l2Url}/v1/info`, controlToken, {
+    const res = await controlFetch(fx, `${expected.l2Url}/v1/info`, controlToken, {
       method: "GET",
       signal: AbortSignal.timeout(3_000),
     });
@@ -674,17 +677,13 @@ async function fetchAdapterInfo(
       binding.agent_id !== (expected.agentId ?? "default_agent")
     ) return null;
     return {
-      ...(body.capabilities !== undefined ? { capabilities: body.capabilities } : {}),
-      ...(body.default_visibility !== undefined
-        ? { default_visibility: body.default_visibility }
-        : {}),
-      ...(typeof body.access_level === "string" ? { access_level: body.access_level } : {}),
-      ...(Array.isArray(body.connection_modes)
-        ? { connection_modes: body.connection_modes.filter((m): m is string => typeof m === "string") }
-        : {}),
-      ...(typeof body.harness_version === "string"
-        ? { harness_version: body.harness_version }
-        : {}),
+      capabilities: body.capabilities,
+      defaultVisibility: body.default_visibility,
+      accessLevel: typeof body.access_level === "string" ? body.access_level : undefined,
+      connectionModes: Array.isArray(body.connection_modes)
+        ? body.connection_modes.filter((mode): mode is string => typeof mode === "string")
+        : undefined,
+      harnessVersion: typeof body.harness_version === "string" ? body.harness_version : undefined,
     };
   } catch {
     return null;
@@ -695,21 +694,9 @@ async function upsertSource(
   fx: RsiStackEffects,
   l3Url: string,
   adminToken: string,
-  fields: {
-    sourceId: string;
-    projectId: string;
-    agentId: string | null;
-    driver: "codex" | "penguin";
-    l2Url: string;
-    controlToken?: string;
-    capabilities?: unknown;
-    defaultVisibility?: unknown;
-    accessLevel?: string;
-    connectionModes?: string[];
-    harnessVersion?: string;
-  },
+  fields: StackOptions & AdapterInfo & { controlToken?: string },
 ): Promise<void> {
-  const body: Record<string, unknown> = {
+  const body = {
     source_id: fields.sourceId,
     project_id: fields.projectId,
     agent_id: fields.agentId,
@@ -718,16 +705,10 @@ async function upsertSource(
     connection_modes: fields.connectionModes ?? ["push", "pull"],
     capabilities: fields.capabilities ?? defaultCapabilitiesForDriver(fields.driver),
     endpoint_url: fields.l2Url,
+    default_visibility: fields.defaultVisibility,
+    harness_version: fields.harnessVersion,
+    control_token: fields.controlToken,
   };
-  if (fields.defaultVisibility !== undefined) {
-    body.default_visibility = fields.defaultVisibility;
-  }
-  if (fields.harnessVersion !== undefined) {
-    body.harness_version = fields.harnessVersion;
-  }
-  if (fields.controlToken !== undefined) {
-    body.control_token = fields.controlToken;
-  }
   const res = await adminFetch(fx, `${l3Url}/admin/v1/sources`, adminToken, {
     method: "POST",
     body: JSON.stringify(body),
@@ -765,83 +746,75 @@ async function mintSourceToken(
   return body.secret;
 }
 
+async function sourceTokensActive(
+  fx: RsiStackEffects,
+  opts: StackOptions,
+  adminToken: string,
+  creds: LocalL2Credentials,
+): Promise<boolean> {
+  const url = `${opts.l3Url}/admin/v1/sources/${encodeURIComponent(opts.sourceId)}/tokens`;
+  const res = await adminFetch(fx, url, adminToken, { method: "GET" });
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error(`source token lookup failed (${res.status})`);
+  type Token = { role: string; prefix: string; revoked_at: string | null; expires_at: string | null };
+  const { tokens } = (await res.json()) as { tokens: Token[] };
+  const now = fx.now().getTime();
+  return (["ingest", "control"] as const).every((role) =>
+    tokens.some((t) =>
+      t.role === role && t.prefix && creds[`${role}_token`].startsWith(t.prefix) &&
+      !t.revoked_at && (!t.expires_at || Date.parse(t.expires_at) > now),
+    ),
+  );
+}
+
 async function ensureSourceTokens(
   fx: RsiStackEffects,
-  l3Url: string,
+  opts: StackOptions,
   adminToken: string,
-  l2StateDir: string,
-  sourceId: string,
-  projectId: string,
-  agentId: string | null,
-  driver: "codex" | "penguin",
-  l2Url: string,
-): Promise<{ ingestToken: string; controlToken: string }> {
-  const creds = await readLocalCredentials(l2StateDir, sourceId, fx);
-  let ingestToken = creds?.ingest_token ?? "";
-  let controlToken = creds?.control_token ?? "";
-  let changed = false;
-
-  await upsertSource(fx, l3Url, adminToken, { sourceId, projectId, agentId, driver, l2Url });
-
-  if (!ingestToken) {
-    ingestToken = await mintSourceToken(fx, l3Url, adminToken, sourceId, "ingest", ["traces:push"]);
-    changed = true;
+  adapter: Awaited<ReturnType<typeof inspectAdapter>>,
+) {
+  const { l3Url, sourceId, l2StateDir } = opts;
+  const { creds } = adapter;
+  // Check before writing so repeated up calls cannot turn a missing source into a match.
+  const reusable = creds?.ingest_token && creds.control_token &&
+    (matchesSavedBinding(creds, opts) || adapter.verified) &&
+    await sourceTokensActive(fx, opts, adminToken, creds);
+  if (!reusable) {
+    if (adapter.verified || adapter.pid !== null) {
+      throw new Error("Stop the active L2 before issuing credentials for a new L3 source.");
+    }
+    await upsertSource(fx, l3Url, adminToken, opts);
   }
-  if (!controlToken) {
-    controlToken = await mintSourceToken(
-      fx,
-      l3Url,
-      adminToken,
-      sourceId,
-      "control",
-      CONTROL_SCOPES,
-    );
-    changed = true;
+  const mint = (role: "control" | "ingest", scopes: readonly string[]) =>
+    mintSourceToken(fx, l3Url, adminToken, sourceId, role, scopes);
+  const ingestToken = reusable ? creds.ingest_token : await mint("ingest", ["traces:push"]);
+  const controlToken = reusable ? creds.control_token : await mint("control", CONTROL_SCOPES);
+
+  if (!reusable || !matchesSavedBinding(creds, opts)) {
+    await saveLocalCredentials(l2StateDir, {
+      version: 1,
+      source_id: sourceId,
+      l2_url: opts.l2Url,
+      l3_url: l3Url,
+      l3_dir: path.resolve(opts.l3DataDir),
+      codex_home: opts.codexHome,
+      project_id: opts.projectId,
+      agent_id: opts.agentId,
+      driver: opts.driver,
+      ingest_token: ingestToken,
+      control_token: controlToken,
+      updated_at: fx.now().toISOString(),
+    }, fx);
   }
-
-  if (changed || !creds || !matchesSavedBinding(creds, { sourceId, projectId, agentId, driver, l2Url, l3Url })) {
-    await saveLocalCredentials(
-      l2StateDir,
-      {
-        version: 1,
-        source_id: sourceId,
-        l2_url: l2Url,
-        l3_url: l3Url,
-        project_id: projectId,
-        agent_id: agentId,
-        driver,
-        ingest_token: ingestToken,
-        control_token: controlToken,
-        updated_at: fx.now().toISOString(),
-      },
-      fx,
-    );
-  }
-
-  await upsertSource(fx, l3Url, adminToken, {
-    sourceId,
-    projectId,
-    agentId,
-    driver,
-    l2Url,
-    controlToken,
-  });
-
+  await upsertSource(fx, l3Url, adminToken, { ...opts, controlToken });
   return { ingestToken, controlToken };
 }
 
-function handoffMatches(
-  handoff: LocalRsiHandoff,
-  l3Url: string,
-  projectId: string,
-  agentId: string | null,
-): boolean {
-  return (
-    handoff.l3_url === l3Url &&
-    handoff.project_id === projectId &&
-    handoff.agent_id === agentId &&
-    handoff.version === 1
-  );
+function handoffMatches(handoff: LocalRsiHandoff, opts: StackOptions): boolean {
+  return handoff.version === 1 && handoff.l3_url === opts.l3Url &&
+    handoff.project_id === opts.projectId && handoff.agent_id === opts.agentId &&
+    handoff.source_id === opts.sourceId && handoff.driver === opts.driver &&
+    typeof handoff.console_token === "string" && handoff.console_token !== "";
 }
 
 async function verifyConsoleToken(
@@ -897,34 +870,14 @@ async function fetchProofKeys(
   return { proofKeys, publisherKeys };
 }
 
-async function ensureHandoff(
-  fx: RsiStackEffects,
-  opts: {
-    handoffFile: string;
-    l3Url: string;
-    projectId: string;
-    agentId: string | null;
-    sourceId: string;
-    driver: "codex" | "penguin";
-    adminToken: string;
-    l2StateDir: string;
-  },
-): Promise<{ trustedKeysPath?: string; trustedPublisherKeysPath?: string; handoff: LocalRsiHandoff }> {
+async function prepareHandoff(fx: RsiStackEffects, opts: StackOptions, adminToken: string) {
   let consoleToken = "";
   const existingText = await fx.readTextFile(opts.handoffFile);
   if (existingText !== null) {
     try {
       const existing = JSON.parse(existingText) as LocalRsiHandoff;
-      if (
-        handoffMatches(existing, opts.l3Url, opts.projectId, opts.agentId) &&
-        existing.source_id === opts.sourceId &&
-        existing.driver === opts.driver &&
-        typeof existing.console_token === "string" &&
-        existing.console_token !== ""
-      ) {
-        if (await verifyConsoleToken(fx, opts.l3Url, existing.console_token)) {
-          consoleToken = existing.console_token;
-        }
+      if (handoffMatches(existing, opts) && await verifyConsoleToken(fx, opts.l3Url, existing.console_token)) {
+        consoleToken = existing.console_token;
       }
     } catch {
       // Treat corrupt handoff as missing.
@@ -935,7 +888,7 @@ async function ensureHandoff(
     consoleToken = await mintConsoleToken(
       fx,
       opts.l3Url,
-      opts.adminToken,
+      adminToken,
       opts.projectId,
       opts.agentId,
     );
@@ -1015,24 +968,7 @@ function withBinaryOverrides(fx: RsiStackEffects, options: RsiUpOptions): RsiSta
 function resolveUpOptions(
   options: RsiUpOptions,
   fx: RsiStackEffects,
-): Required<
-  Pick<
-    RsiUpOptions,
-    | "projectId"
-    | "sourceId"
-    | "l3Port"
-    | "l2Port"
-    | "l3DataDir"
-    | "l2StateDir"
-    | "installHooks"
-  >
-> & {
-  driver: ResolvedDriver;
-  agentId: string | null;
-  codexHome?: string;
-  handoffFile: string;
-  watchParentPid?: number;
-} {
+) {
   const driver = resolveDriverPreference(options.driver, fx);
   const projectId = options.projectId ?? "default_project";
   const sourceId = options.sourceId ?? `${driver}-local`;
@@ -1050,57 +986,54 @@ function resolveUpOptions(
     sourceId,
     l3Port,
     l2Port,
+    l3Url: loopbackL3Url(l3Port),
+    l2Url: loopbackL2Url(l2Port),
     l3DataDir,
     l2StateDir,
     installHooks,
     agentId,
-    codexHome: options.codexHome,
+    codexHome: driver === "codex" ? path.resolve(
+      options.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
+    ) : undefined,
     handoffFile,
     watchParentPid: options.watchParentPid,
   };
 }
 
-function matchesSavedBinding(
-  creds: LocalL2Credentials,
-  opts: Pick<ReturnType<typeof resolveUpOptions>, "sourceId" | "projectId" | "agentId" | "driver"> &
-    { l2Url: string; l3Url: string },
-): boolean {
+type StackOptions = ReturnType<typeof resolveUpOptions>;
+
+function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions): boolean {
   return creds.source_id === opts.sourceId &&
     creds.project_id === opts.projectId &&
     creds.agent_id === opts.agentId &&
     creds.driver === opts.driver &&
     creds.l2_url === opts.l2Url &&
-    creds.l3_url === opts.l3Url;
+    creds.l3_url === opts.l3Url &&
+    (creds.l3_dir === undefined || creds.l3_dir === path.resolve(opts.l3DataDir)) &&
+    (creds.codex_home === undefined || creds.codex_home === opts.codexHome);
 }
 
-// An incorrect port can appear idle even though the selected state directory is in use.
-async function hasConflictingLock(
-  fx: RsiStackEffects,
-  opts: ReturnType<typeof resolveUpOptions>,
-): Promise<boolean> {
-  const server = parseServerLock(await fx.readTextFile(path.join(opts.l3DataDir, "server.lock")) ?? "");
-  if (server && fx.isPidAlive(server.pid) && server.port !== opts.l3Port) return true;
-  const adapter = parseAdapterLock(await fx.readTextFile(path.join(opts.l2StateDir, "adapter.lock")) ?? "");
-  if (!adapter || !fx.isPidAlive(adapter.pid)) return false;
-  const creds = await readLocalCredentials(opts.l2StateDir, opts.sourceId, fx);
-  if (!creds) return true;
-  // Legacy files predate the binding fields. Live discovery still checks their identity.
-  if (creds.l2_url === undefined) return false;
-  return !matchesSavedBinding(creds, {
-    ...opts,
-    l2Url: loopbackL2Url(opts.l2Port),
-    l3Url: loopbackL3Url(opts.l3Port),
-  });
-}
-
-async function matchesLocalAdapter(
-  fx: RsiStackEffects,
-  url: string,
-  expected: ReturnType<typeof resolveUpOptions>,
-): Promise<boolean> {
-  const creds = await readLocalCredentials(expected.l2StateDir, expected.sourceId, fx);
-  if (!creds?.control_token) return false;
-  return (await fetchAdapterInfo(fx, url, creds.control_token, expected)) !== null;
+async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
+  const [serverText, adapterText, creds, health] = await Promise.all([
+    fx.readTextFile(path.join(opts.l3DataDir, "server.lock")),
+    fx.readTextFile(path.join(opts.l2StateDir, "adapter.lock")),
+    readLocalCredentials(opts.l2StateDir, opts.sourceId, fx),
+    probeServiceHealth(`${opts.l2Url}/healthz`, { service: "rsi-adapter", harnessType: opts.driver }, fx),
+  ]);
+  const server = parseServerLock(serverText ?? "");
+  const pid = readAdapterLockPid(adapterText ?? "");
+  const liveLock = pid !== null && fx.isPidAlive(pid);
+  const saved = creds !== null && matchesSavedBinding(creds, opts);
+  // Legacy credentials cannot establish ownership on an idle or incorrect port.
+  const conflict = (server && fx.isPidAlive(server.pid) && server.port !== opts.l3Port) ||
+    (liveLock && !saved && health !== "healthy") ||
+    ((liveLock || health === "healthy") && !saved && creds?.l2_url !== undefined);
+  const verified = !conflict && health === "healthy" && !!creds?.control_token &&
+    await fetchAdapterInfo(fx, opts, creds.control_token) !== null;
+  return {
+    server, pid: liveLock ? pid : null, creds, verified,
+    conflict: conflict || (health !== "down" && !verified),
+  };
 }
 
 export async function rsiUp(
@@ -1109,8 +1042,7 @@ export async function rsiUp(
 ): Promise<RsiUpResult> {
   const effects = withBinaryOverrides(fx, options);
   const resolved = resolveUpOptions(options, effects);
-  const l3Url = loopbackL3Url(resolved.l3Port);
-  const l2Url = loopbackL2Url(resolved.l2Port);
+  const { l3Url, l2Url } = resolved;
   const base: Omit<RsiUpResult, "ok" | "l3" | "l2"> = {
     l3_url: l3Url,
     l2_url: l2Url,
@@ -1122,11 +1054,8 @@ export async function rsiUp(
   };
 
   // Reject a conflicting listener before registering a source or replacing credentials.
-  const existing = await probeServiceHealth(
-    `${l2Url}/healthz`, { service: "rsi-adapter", harnessType: resolved.driver }, effects,
-  );
-  if (await hasConflictingLock(effects, resolved) || existing === "wrong_service" ||
-      (existing === "healthy" && !(await matchesLocalAdapter(effects, l2Url, resolved)))) {
+  const adapter = await inspectAdapter(effects, resolved);
+  if (adapter.conflict) {
     return {
       ...base,
       ok: false,
@@ -1167,22 +1096,10 @@ export async function rsiUp(
     };
   }
 
-  let ingestToken = "";
-  let controlToken = "";
+  let tokens, prepared;
   try {
-    const tokens = await ensureSourceTokens(
-      effects,
-      l3Url,
-      adminToken,
-      resolved.l2StateDir,
-      resolved.sourceId,
-      resolved.projectId,
-      resolved.agentId,
-      resolved.driver,
-      l2Url,
-    );
-    ingestToken = tokens.ingestToken;
-    controlToken = tokens.controlToken;
+    tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
+    prepared = await prepareHandoff(effects, resolved, adminToken);
   } catch (err) {
     return {
       ...base,
@@ -1193,52 +1110,9 @@ export async function rsiUp(
     };
   }
 
-  let trustedKeysPath: string | undefined;
-  let trustedPublisherKeysPath: string | undefined;
-  let handoff: LocalRsiHandoff;
-  try {
-    const handoffOut = await ensureHandoff(effects, {
-      handoffFile: resolved.handoffFile,
-      l3Url,
-      projectId: resolved.projectId,
-      agentId: resolved.agentId,
-      sourceId: resolved.sourceId,
-      driver: resolved.driver,
-      adminToken,
-      l2StateDir: resolved.l2StateDir,
-    });
-    handoff = handoffOut.handoff;
-    trustedKeysPath = handoffOut.trustedKeysPath;
-    trustedPublisherKeysPath = handoffOut.trustedPublisherKeysPath;
-  } catch (err) {
-    return {
-      ...base,
-      ok: false,
-      l3: { status: l3.status, healthy: true },
-      l2: { status: "not_started", healthy: false },
-      detail: err instanceof Error ? err.message : String(err),
-    };
-  }
-
-  const l2 = await ensureL2Running(
-    {
-      l2Url,
-      l2Port: resolved.l2Port,
-      l2StateDir: resolved.l2StateDir,
-      driver: resolved.driver,
-      sourceId: resolved.sourceId,
-      projectId: resolved.projectId,
-      agentId: resolved.agentId,
-      l3Url,
-      codexHome: resolved.codexHome,
-      trustedKeysPath,
-      trustedPublisherKeysPath,
-      ingestToken,
-      controlToken,
-      watchParentPid: resolved.watchParentPid,
-    },
-    effects,
-  );
+  const { controlToken } = tokens;
+  const { handoff, ...keyPaths } = prepared;
+  const l2 = await ensureL2Running({ ...resolved, ...tokens, ...keyPaths }, effects);
   if (!l2.ok) {
     return {
       ...base,
@@ -1251,28 +1125,10 @@ export async function rsiUp(
 
   // Sync the running adapter's exact runtime capabilities (e.g. Docker eval availability) into L3
   // so L3 ingest accepts the adapter's push connection summary without permission_denied.
-  const adapterInfo = await fetchAdapterInfo(effects, l2Url, controlToken, resolved);
+  const adapterInfo = await fetchAdapterInfo(effects, resolved, controlToken);
   try {
     if (!adapterInfo) throw new Error("Unable to verify the running L2 binding.");
-    await upsertSource(effects, l3Url, adminToken, {
-      sourceId: resolved.sourceId,
-      projectId: resolved.projectId,
-      agentId: resolved.agentId,
-      driver: resolved.driver,
-      l2Url,
-      controlToken,
-      ...(adapterInfo.capabilities !== undefined ? { capabilities: adapterInfo.capabilities } : {}),
-      ...(adapterInfo.default_visibility !== undefined
-        ? { defaultVisibility: adapterInfo.default_visibility }
-        : {}),
-      ...(adapterInfo.access_level !== undefined ? { accessLevel: adapterInfo.access_level } : {}),
-      ...(adapterInfo.connection_modes !== undefined
-        ? { connectionModes: adapterInfo.connection_modes }
-        : {}),
-      ...(adapterInfo.harness_version !== undefined
-        ? { harnessVersion: adapterInfo.harness_version }
-        : {}),
-    });
+    await upsertSource(effects, l3Url, adminToken, { ...resolved, ...adapterInfo, controlToken });
     await effects.mkdir(path.dirname(resolved.handoffFile));
     await effects.writeFileAtomic(resolved.handoffFile, `${JSON.stringify(handoff)}\n`);
   } catch (err) {
@@ -1294,7 +1150,7 @@ export async function rsiUp(
 
   const activeSkills = await fetchActiveSkills(
     effects, l3Url, handoff.console_token, resolved.sourceId,
-  ).catch(() => undefined);
+  );
 
   return {
     ...base,
@@ -1311,42 +1167,23 @@ export async function rsiStatus(
   fx: RsiStackEffects = realEffects,
 ): Promise<RsiStatusResult> {
   const resolved = resolveUpOptions(options, fx);
-  const l3Url = loopbackL3Url(resolved.l3Port);
-  const l2Url = loopbackL2Url(resolved.l2Port);
+  const { l3Url, l2Url } = resolved;
   const l3Healthy =
     (await probeServiceHealth(`${l3Url}/healthz`, { service: "rsi-server" }, fx)) === "healthy";
-  const l2Healthy =
-    !(await hasConflictingLock(fx, resolved)) &&
-    (await probeServiceHealth(
-      `${l2Url}/healthz`,
-      { service: "rsi-adapter", harnessType: resolved.driver },
-      fx,
-    )) === "healthy" && (await matchesLocalAdapter(fx, l2Url, resolved));
-
-  const l3LockText = await fx.readTextFile(path.join(resolved.l3DataDir, "server.lock"));
-  const l3Lock = l3LockText === null ? null : parseServerLock(l3LockText);
-  const l2LockText = await fx.readTextFile(path.join(resolved.l2StateDir, "adapter.lock"));
-  const l2Pid = l2LockText === null ? null : readAdapterLockPid(l2LockText);
+  const { verified: l2Healthy, server: l3Lock, pid: l2AlivePid } = await inspectAdapter(fx, resolved);
 
   const handoffText = await fx.readTextFile(resolved.handoffFile);
-  let handoffPresent = handoffText !== null;
+  const handoffPresent = handoffText !== null;
   let handoffValid = false;
   let consoleToken = "";
   if (handoffText !== null) {
     try {
       const handoff = JSON.parse(handoffText) as LocalRsiHandoff;
-      handoffPresent = true;
-      if (
-        handoffMatches(handoff, l3Url, resolved.projectId, resolved.agentId) &&
-        handoff.source_id === resolved.sourceId &&
-        handoff.driver === resolved.driver &&
-        typeof handoff.console_token === "string"
-      ) {
+      if (handoffMatches(handoff, resolved)) {
         handoffValid = await verifyConsoleToken(fx, l3Url, handoff.console_token);
         if (handoffValid) consoleToken = handoff.console_token;
       }
     } catch {
-      handoffPresent = true;
       handoffValid = false;
     }
   }
@@ -1371,7 +1208,6 @@ export async function rsiStatus(
   }
 
   const l3AlivePid = l3Lock !== null && fx.isPidAlive(l3Lock.pid) ? l3Lock.pid : null;
-  const l2AlivePid = l2Pid !== null && fx.isPidAlive(l2Pid) ? l2Pid : null;
 
   return {
     l3: {
@@ -1442,13 +1278,8 @@ export async function rsiDown(
   fx: RsiStackEffects = realEffects,
 ): Promise<RsiDownResult> {
   const resolved = resolveUpOptions(options, fx);
-  const l3Url = loopbackL3Url(resolved.l3Port);
-  const l2Url = loopbackL2Url(resolved.l2Port);
-  const listener = await probeServiceHealth(
-    `${l2Url}/healthz`, { service: "rsi-adapter", harnessType: resolved.driver }, fx,
-  );
-  if (await hasConflictingLock(fx, resolved) || listener === "wrong_service" ||
-      (listener === "healthy" && !(await matchesLocalAdapter(fx, l2Url, resolved)))) {
+  const { l3Url, l2Url } = resolved;
+  if ((await inspectAdapter(fx, resolved)).conflict) {
     return {
       ok: false, l2_stopped: false, l3_stopped: false,
       detail: "Cannot stop a stack with an unverified binding. Check ports and source settings.",
