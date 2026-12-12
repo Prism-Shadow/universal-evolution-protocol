@@ -7,6 +7,8 @@
 - PRFC PR: none yet (native to this repository)
 - Implementation PR: —（协议展示页承载于 `feat/rsi-api-landing`；运行时实现按 M1–M3 分阶段落地）
 
+> 独立服务使用 `/v1`。本文中的 `/api/rsi/v1` 是历史前缀。当前 [HTTP 操作与权限表](../packages/rsi-protocol/http-v1.json) 包含 targets/1 和异步评测查询。调用前须以 `GET /v1/info` 返回的能力为准。
+
 ## Summary
 [summary]: #summary
 

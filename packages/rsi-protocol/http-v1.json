@@ -1,0 +1,137 @@
+{
+  "protocol_version": "v1",
+  "operations": {
+    "harness.info": {
+      "service": "rsi-adapter",
+      "method": "GET",
+      "path": "/v1/info",
+      "any_scope": [
+        "control:read"
+      ]
+    },
+    "traces.list": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/traces/list",
+      "any_scope": [
+        "control:read"
+      ]
+    },
+    "traces.pull": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/traces/pull",
+      "any_scope": [
+        "control:read"
+      ]
+    },
+    "skills.pull": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/skills/pull",
+      "any_scope": [
+        "control:read"
+      ]
+    },
+    "skills.push": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/skills/push",
+      "any_scope": [
+        "skills:write"
+      ]
+    },
+    "skills.rollback": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/skills/rollback",
+      "any_scope": [
+        "skills:write"
+      ]
+    },
+    "targets.list": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/targets/list",
+      "any_scope": [
+        "targets:read",
+        "control:read"
+      ]
+    },
+    "targets.pull": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/targets/pull",
+      "any_scope": [
+        "targets:read",
+        "control:read"
+      ]
+    },
+    "targets.push": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/targets/push",
+      "any_scope": [
+        "targets:write",
+        "skills:write"
+      ]
+    },
+    "targets.rollback": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/targets/rollback",
+      "any_scope": [
+        "targets:write",
+        "skills:write"
+      ]
+    },
+    "hooks.install": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/hooks",
+      "any_scope": [
+        "hooks:manage"
+      ]
+    },
+    "hooks.status": {
+      "service": "rsi-adapter",
+      "method": "GET",
+      "path": "/v1/hooks/status",
+      "any_scope": [
+        "hooks:read"
+      ]
+    },
+    "hooks.uninstall": {
+      "service": "rsi-adapter",
+      "method": "DELETE",
+      "path": "/v1/hooks/{hook_id}",
+      "any_scope": [
+        "hooks:manage"
+      ]
+    },
+    "eval.run": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/eval/run",
+      "any_scope": [
+        "eval:run"
+      ]
+    },
+    "eval.jobs.get": {
+      "service": "rsi-adapter",
+      "method": "GET",
+      "path": "/v1/eval/jobs/{job_id}",
+      "any_scope": [
+        "eval:run"
+      ]
+    },
+    "traces.push": {
+      "service": "rsi-server",
+      "method": "POST",
+      "path": "/v1/traces/push",
+      "any_scope": [
+        "traces:push"
+      ]
+    }
+  }
+}

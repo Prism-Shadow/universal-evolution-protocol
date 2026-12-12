@@ -79,12 +79,12 @@ The plugin bundles L3/L2 orchestration, HTTP stack controls, Settings status, an
 ### 2. Standalone (no Penguin server)
 
 ```bash
-pnpm build
-npx uep-rsi up
-npx uep-rsi status
+pnpm --filter '@prismshadow/rsi-stack...' build
+node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js status
 ```
 
-Use `uep-rsi benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin disk reader when Codex is absent.
+Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin disk reader when Codex is absent.
 
 ## Workspace packages
 

@@ -16,6 +16,7 @@
     "node": ">=24"
   },
   "exports": {
+    "./http-v1.json": "./http-v1.json",
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -42,6 +43,7 @@
     "vitest": "^4.1.12"
   },
   "files": [
+    "http-v1.json",
     "dist"
   ]
 }

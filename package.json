@@ -18,6 +18,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "pack:check": "node scripts/pack-check.mjs",
+    "standalone:check": "node scripts/check-standalone.mjs",
     "bench:check": "node scripts/check-benchmarks.mjs"
   },
   "devDependencies": {

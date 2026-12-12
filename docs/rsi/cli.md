@@ -14,7 +14,7 @@ Install the PenguinHarness plugin from the App Center or link `plugins/rsi-exper
 ```bash
 pnpm install --frozen-lockfile
 pnpm build
-npx uep-rsi --help
+node packages/rsi-stack/dist/bin.js --help
 ```
 
 Default loopback URLs: L3 `http://127.0.0.1:7373`, L2 `http://127.0.0.1:7374`. Data dirs default to `~/.penguin/rsi-server` and `~/.penguin/rsi-adapter/<source_id>`.
@@ -32,13 +32,15 @@ penguin rsi up
 uep-rsi up
 ```
 
+The standalone stack checks the existing L2 through authenticated `GET /v1/info` before registration. Its v1 reply must match the requested `source_id`, `harness_type`, `extensions.binding.project_id` and `extensions.binding.agent_id`. The default local agent is `default_agent`. A conflicting or unverifiable live adapter blocks both startup and shutdown. For upgrades, stop older daemons with their matching CLI before replacing the packages. Parent watching applies only to newly started daemons.
+
 Human output includes L3/L2 URLs, `source_id`, `project_id`, resolved `driver`, `handoff_file`, optional Codex hook status, and optional `active_skills` count from the console API.
 
 Exit codes: `0` success, `1` stack did not come up, `2` invalid flags.
 
 ### `status`
 
-Report whether L3/L2 answer `/healthz`, whether the handoff file is present and valid, and optional session/skill counts.
+Report L3 health and the verified L2 binding, whether the handoff file is present and valid, and optional session/skill counts.
 
 ```bash
 penguin rsi status
@@ -147,7 +149,7 @@ penguin rsi up --driver codex --project my_project --agent my_agent
 
 ```bash
 pnpm build
-npx uep-rsi up --json
+node packages/rsi-stack/dist/bin.js up --json
 ```
 
 **Import the public demo benchmark after `up`**

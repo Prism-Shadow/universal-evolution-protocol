@@ -78,13 +78,15 @@ pnpm build
 
 ### 2. 独立运行（无需 Penguin 主服务）
 
+[独立运行指南](docs/rsi/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
+
 ```bash
-pnpm build
-npx uep-rsi up
-npx uep-rsi status
+pnpm --filter '@prismshadow/rsi-stack...' build
+node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js status
 ```
 
-栈就绪后可执行 `uep-rsi benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 磁盘读取驱动。
+栈就绪后可执行 `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 磁盘读取驱动。
 
 ## 工作区包
 

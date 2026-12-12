@@ -58,3 +58,6 @@ jobs:
 
       - name: Benchmark check
         run: pnpm bench:check
+
+      - name: Standalone tarball round trip
+        run: pnpm standalone:check

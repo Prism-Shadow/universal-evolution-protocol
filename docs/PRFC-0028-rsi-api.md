@@ -7,6 +7,8 @@
 - PRFC PR: none yet (native to this repository)
 - Implementation PR: — (protocol showcase page in `feat/rsi-api-landing`; runtime implementation staged across M1–M3)
 
+> Standalone services use `/v1`. The original proposal below uses the historical `/api/rsi/v1` prefix. The [HTTP operation and scope catalog](../packages/rsi-protocol/http-v1.json) includes targets/1 and asynchronous evaluation polling. Check capabilities with `GET /v1/info` before use.
+
 ## Summary
 [summary]: #summary
 
