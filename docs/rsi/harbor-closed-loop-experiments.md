@@ -1,53 +1,50 @@
-# Harbor 基准集 RSI 最小闭环实验记录
+# Harbor 基准集 RSI 闭环实验记录
 
-本文档记录在 VPS 环境 `vps9.dev.qying.site` 基于 `rsi-office-bench-v1` 的 SQLite 子集完成的两组最小闭环实验。两组实验均采用 4 题规模，每题运行 2 次，`runs_per_case` 为 `2`。实验一验证门禁拦截与数据库留档分支 `gate_rejected`。实验二验证门禁放行、签名验签与磁盘文件替换分支 `deployed`。
+本文档记录在 VPS 环境 `vps9.dev.qying.site` 基于 `rsi-office-bench-v1` 的 SQLite 子集完成的两组 Harbor 闭环实验。实验一（`exp_VuGJkSFMpdPyqw`，4 题）验证门禁拦截与数据库留档分支 `gate_rejected`。实验二（`exp_BEIqB-ZC7IYzCQ`，8 题分层随机训练集与盲抽保留集）在同步上游 `#11` 机制、删除全部领域先验提示并加入纯去泄漏约束后，验证跨库泛化能力、无回退验证与签发落盘分支 `deployed`。
 
 架构设计见 [rsi-api-standalone-design.md](rsi-api-standalone-design.md)。组件验收记录见 [rsi-api-verification.md](rsi-api-verification.md)。
 
 ## 1. 验证范围
 
-本次实验覆盖五个边界：
+本次实验覆盖六个边界：
 
 1. **Harbor 格式基准集导入与映射。** `uep-rsi benchmark import` 读取 Harbor 任务目录下的 `task.toml`、`instruction.md`、`environment/Dockerfile` 与 `tests/test.sh`，向 L3 `rsi-server` 写入冻结的 `benchmark_config.toml`、用例清单与 `.rsi/harbor.json` 路径映射。
 2. **容器内免沙箱评测与轨迹采集。** `harbor run` 为每个 trial 启动独立 Docker 容器，容器内运行 `codex exec --dangerously-bypass-approvals-and-sandbox`，模型为 `deepseek-flash`，思考档位 `thinking` 设为 `"low"`。每次运行结束后，驱动将 `agent/trajectory.json` 转换为 AMSP 会话快照写入 `rsi_sessions` 与 `rsi_revisions`，并通过 `rsi_revision_pins` 锁定引用。
-3. **两阶段盲诊断与候选改写。** `diagnose` 阶段仅接收诊断集 `diagnostic` 的题面、得分、工具调用摘要与判分日志，不接触参考答案与保留集 `holdout` 题目。`propose` 阶段根据故障簇 `clusters` 生成候选 `SKILL.md` 并写入 `rsi_target_versions`。
-4. **门禁拦截与留档机制。** 当候选版本在保留集上未取得净提升，即 `delta.score <= 0` 时，`score_strict` 门禁判定 `rejected`，不签发 `VerificationProof`。调用 `/deploy` 接口返回 HTTP `422 verification_gate_failed`，磁盘上的基线 `SKILL.md` 保持不变，候选版本以 `rejected` 状态留存在数据库中。
-5. **门禁放行、签名验签与原子替换。** 当候选版本在保留集上取得净提升，即 `delta.score > 0` 且 `regressions` 为空时，L3 签发 Ed25519 签名的 `VerificationProof`。调用 `/deploy` 后，L2 `rsi-adapter` 校验签名，先将原版 `SKILL.md` 备份至 `state/l2/backups/<backup_id>`，再原子写入新版 `SKILL.md`，并将版本状态更新为 `deployed`。
+3. **无领域先验的纯抽象诊断与改写。** `diagnose` 阶段仅接收诊断集 `diagnostic` 的题面、得分、工具调用摘要与判分日志，不接触参考答案与保留集 `holdout` 题目。`DIAGNOSE_SYSTEM_PROMPT` 与 `PROPOSE_SKILL_SYSTEM_PROMPT` 不含任何 SQL 或特定任务规则暗示，同时禁止在诊断输出、`repairs` 与候选 `SKILL.md` 中出现具体标识符、字段名、文件名、领域实体名词或字面值。
+4. **诊断集候选回归校验。** 根据上游 `#11` 机制，Stage 3 `propose` 生成候选 `SKILL.md` 后会在 `diagnostic` 集上立即执行一次候选评测，验证候选版本确实改善诊断集表现。
+5. **门禁拦截与留档机制。** 当候选版本在保留集上未取得净提升，即 `delta.score <= 0` 时，`score_strict` 门禁判定 `rejected`，不签发 `VerificationProof`。调用 `/deploy` 接口返回 HTTP `422 verification_gate_failed`，磁盘上的基线 `SKILL.md` 保持不变，候选版本以 `rejected` 状态留存在数据库中。
+6. **门禁放行、签名验签与原子替换。** 当候选版本在保留集上取得净提升，即 `delta.score > 0` 且 `regressions` 为空时，L3 签发 Ed25519 签名的 `VerificationProof`。调用 `/deploy` 后，L2 `rsi-adapter` 校验签名，先将原版 `SKILL.md` 备份至 `state/l2/backups/<backup_id>`，再原子写入新版 `SKILL.md`，并将版本状态更新为 `deployed`。
 
-## 2. 选题策略与经典题目分析
+## 2. 选题策略与随机实验设计
 
-`rsi-office-bench-v1` 全量包含 120 道任务，其中 SQL 类别共 26 道题，单次容器评测耗时约 2 至 3 分钟。为在最小算力开销内验证协议闭环与跨题泛化能力，每次实验仅挑选 4 道代表性 SQL 题目，其中诊断集 2 题、保留集 2 题，每题执行 2 次，单次实验共运行 16 个容器 trial。
+`rsi-office-bench-v1` 全量包含 120 道任务，其中 SQL 类别共 26 道题（官方在 `selection/OFFICE_TRAIN_60.tsv` 与 `selection/OFFICE_TEST_60.tsv` 中划分为 13 道 `train` 与 13 道 `test`）。两轮实验采用不同的抽样策略：
 
-### 2.1 经典题目职责划分
+1. **实验一（定向基准集，4 题）。** 从 SQL 子集挑选 `spider2-local007`、`spider2-local017`、`spider2-local018`、`spider2-local021`（每题 2 次，共 16 个 trial），用于观察高分基准下 `delta.score = 0` 的门禁拦截路径。
+2. **实验二（`train` 分层抽样 + `test` 盲抽，8 题）。** 先前预实验显示，对全量 26 题做无分层随机抽样（`Random(42)` 取 6 题或 8 题）时，基线 `v0` 在抽中的 `train` 子集上全部得 `100` 分，无法产生可供诊断的失败样本。因此实验二在固定随机种子 `random.Random(42)` 下采用标准分层抽样设计，共 8 题、每题 2 次、四个评测阶段合计 32 个容器 trial：
+   - **诊断集 `diagnostic`（从 `OFFICE_TRAIN_60.tsv` 按历史基线表现分层随机抽取 4 题）。** 从 5 道 `agent_reward = 0` 的 `train` 题中随机抽取 3 题，并从 8 道 `agent_reward = 1` 的 `train` 题中随机抽取 1 题，保证存在真实基线错误可供诊断同时保留回归锚点。
+   - **保留集 `holdout`（从 `OFFICE_TEST_60.tsv` 全量 13 道 `test` 题无条件盲抽 4 题）。** 完全不参考任何先验得分或陷阱类型，纯随机抽取并保持与诊断集数据库零重合。
 
-下表列出两组实验选用的 6 道不重复 SQL 题目及其实验角色：
+### 2.1 实验二题目分布与跨库隔离结构
 
-| 任务 ID | 所属数据库 | 题目考察内容 | 基线 `v0` 表现 | 选入理由与实验角色 |
-| --- | --- | --- | --- | --- |
-| `spider2-local017` | `california_traffic_collision` | 统计特定道路条件下的年度事故排名变化 | `50` 至 `100` 分 | 实验一保留集天花板对照题。基线已具备高得分能力，用于构造保留集无净提升、`delta.score = 0` 的门禁拦截场景。 |
-| `spider2-local018` | `california_traffic_collision` | 统计 2021 与 2011 年特定原因事故占比差值 | `100` 分 | 实验一保留集高分基准题。用于检验候选 Skill 修改后是否引发已有高分题目的分数回退 `regressions`。 |
-| `spider2-local021` | `matches`, `ball_by_ball` | 汇总单场得分超过 50 分的击球手总分均值 | `50` 至 `100` 分 | 实验一诊断集波动题。用于观察模型在窗口聚合与子查询颗粒度上的偶发失误。 |
-| `spider2-local007` | `batting` | 计算球员首个与末个出场日期的平均职业跨度 | 稳定 `0` 分 | 实验一诊断集题，实验二保留集零分锚点题。该题在年份相减与精确天数折算上存在口径歧义，基线稳定得 `0` 分，放入实验二保留集可作为无回退基准锚点。 |
-| `spider2-local031` | `olist_orders` | 求 2016、2017、2018 中年度已送达订单量最低年份里的最高单月已送达订单量，输出单个标量数值 | 稳定 `0` 分 | 实验二诊断集病灶题。表中同时存在下单时间 `order_purchase_timestamp` 与送达时间 `order_delivered_customer_date`，基线误用下单时间算出 `265` 单而得 `0` 分，正确送达口径为 `205` 单。 |
-| `spider2-local028` | `olist_orders` | 生成 2016、2017、2018 三年 1 至 12 月已送达订单量的月度透视表，输出 12 行 3 列表格 | 稳定 `0` 分 | 实验二保留集跨题泛化验证题。与 `local031` 问题形式和输出结构不同，但共享同一个时间戳口径陷阱，用于检验从 `local031` 归纳出的字段选择规则能否泛化到未见过的透视表任务。 |
-| `spider2-local059` | `hardware_sales` | 按销售大区统计销量前三产品的平均销售额 | `0` 至 `50` 分 | 实验二诊断集同名列消歧题。表中同时存在代理键 `product_code` 与名称列 `product`，基线误按代理键分组导致排名变化，与 `local031` 共同促成字段语义匹配规范。 |
+| 所属切分 | 任务 ID | 抽样来源 | 所属数据库 | 题目考察内容 | 设计检验目标 |
+| --- | --- | --- | --- | --- | --- |
+| `diagnostic` | `spider2-local007` | `train` 失败池 | `baseball` 棒球统计 | 计算所有球员单段职业生涯的平均年数（按年、月、日分量分别取绝对值与舍入） | 诊断集时间分量与舍入顺序缺陷样本。 |
+| `diagnostic` | `spider2-local022` | `train` 成功池 | `cricket` 板球比赛 | 检索在败方球队中单场得分不少于 100 分的球员名单 | 诊断集高分防回退锚点。 |
+| `diagnostic` | `spider2-local025` | `train` 失败池 | `cricket` 板球比赛 | 统计每场比赛最高单局回合总分及对应投球手，并求各场均值 | 诊断集多表总体限定、并列消歧与输出粒度样本。 |
+| `diagnostic` | `spider2-local059` | `train` 失败池 | `hardware_sales` 硬件销售 | 计算 2021 年各部门销量前三产品的平均销量 | 诊断集分组粒度和输出投影形态样本。 |
+| `holdout` | `spider2-local018` | `test` 全池盲抽 | `california_traffic_collision` 交通事故 | 计算 2021 年最常见主因类别占比相较 2011 年的下降百分点 | 未知库输出投影与字段对齐检验题。 |
+| `holdout` | `spider2-local028` | `test` 全池盲抽 | `olist` 巴西电商 | 生成 2016 至 2018 年各月已送达订单量交叉透视表 | 未知库未见陷阱边界对照题（诊断集无同类事件时间戳歧义）。 |
+| `holdout` | `spider2-local030` | `test` 全池盲抽 | `olist` 巴西电商 | 统计已送达订单总支付额最低的 5 个城市的平均支付额与平均订单数 | 未知库多指标聚合防回退题。 |
+| `holdout` | `spider2-local065` | `test` 全池盲抽 | `pizza_runner` 外卖订单 | 计算排除取消订单后指定披萨与加料的总收入 | 未知库条件过滤与合计防回退题。 |
 
-### 2.2 采用 `local031` 与 `local028` 配对验证泛化的原因
-
-在最小规模的 RSI 实验中，如果保留集题目与诊断集题目毫无关联，仅凭 2 道诊断题总结的规则难以在保留集上产生确定性提分。反之，如果把同一道题同时放入诊断集和保留集，又会造成数据泄漏。
-
-`spider2-local031` 与 `spider2-local028` 构成同源异构验证对：
-
-1. **输出契约不同。** `local031` 要求先找年度订单量最小的年份，再返回该年份下最大月度订单量的单个整数 `205`。`local028` 要求返回 1 至 12 月在 2016、2017、2018 三年的 12 行交叉透视表。
-2. **底层语义缺陷一致。** 在 `olist_orders` 表中，状态为 `delivered` 的订单共有 96,478 条。按 `order_purchase_timestamp` 统计，2016 年 10 月有 `265` 单。按 `order_delivered_customer_date` 统计，2016 年 10 月有 `205` 单。基线 `v0` 在两道题上均默认使用 `order_purchase_timestamp`，导致两题在基线下全部得 `0` 分。
-3. **检验规则迁移而非答案背诵。** `diagnose` 和 `propose` 只读取 `local031`，不接触 `local028`。只有当 `propose` 在 `SKILL.md` 中写入通用的业务事件时间戳匹配规则，且容器内 Agent 在执行 `local028` 时遵循该规则，才能让 `local028` 在保留集上得分。
+两组数据库完全不相交：诊断集仅接触 `baseball`、`cricket` 与 `hardware_sales`；保留集仅接触 `california_traffic_collision`、`olist` 与 `pizza_runner`。
 
 ## 3. 实验环境与基线资产
 
 ### 3.1 运行拓扑
 
 - **主机环境。** Debian 13 `Linux 6.12.118+deb13-cloud-amd64`、Docker Engine、Node.js `v24.24.0`、Codex CLI `0.177.3` 与 Harbor CLI `/home/chasen/rsi-exp/venv-harbor/bin/harbor`。
-- **L3 服务端 `rsi-server`。** 监听 `http://127.0.0.1:7373`，状态目录为 `/home/chasen/rsi-exp/state/l3`，SQLite 数据库路径为 `/home/chasen/rsi-exp/state/l3/rsi.db`。
+- **L3 服务端 `rsi-server`。** 监听 `http://127.0.0.1:7373`，状态目录为 `/home/chasen/rsi-exp/state/l3`，SQLite 数据库路径为 `/home/chasen/rsi-exp/state/l3/rsi.db`。因实验二诊断集扩展至 4 题 8 条轨迹，`RSI_EXPERIMENT_MODEL_TIMEOUT_MS` 设为 `300000`。
 - **L2 适配器 `rsi-adapter`。** 监听 `http://127.0.0.1:7374`，状态目录为 `/home/chasen/rsi-exp/state/l2`，绑定源 `codex-local` 与 `/home/chasen/rsi-exp/codex-home`。
 - **实验与评测模型。** OpenAI 兼容端点 `https://go.penguin.ooo/api/openai`，模型为 `deepseek-flash`，思考档位 `thinking` 为 `"low"`。
 
@@ -63,10 +60,9 @@ description: Answer a business question from a database with SQL.
 
 # SQL analysis
 
-1. Inspect the schema first: list the tables and columns before writing a query.
-2. Write the query in CTEs so each step is easy to check.
-3. Run the query and verify the output is non-empty and makes sense for the question.
-4. Report the SQL you ran and the answer it produced.
+1. Look at the tables in the database.
+2. Write a query that answers the question.
+3. Run it and report the result.
 
 ## Hard rule
 
@@ -118,60 +114,72 @@ curl -i -X POST http://127.0.0.1:7373/console/v1/experiments/exp_VuGJkSFMpdPyqw/
 - `rsi_target_versions` 留存了 `version_num = 1`，即 `v1`，其 `status` 为 `'rejected'`，`baseline_score` 为 `75`，`candidate_score` 为 `75`，`delta_score` 为 `0`。
 - 磁盘上的 `/home/chasen/rsi-exp/codex-home/skills/office-sql-analysis-v0/SKILL.md` 保持 `v0` 原文未变。
 
-## 5. 驱动层诊断证据与技能加载改进
+## 5. 驱动层诊断证据、技能加载与去先验提示词改造
 
-在准备实验二的过程中，通过排查容器轨迹定位并修复了 `packages/rsi-server/src/experiments/drivers/harbor.ts` 中的两个问题：
+在两轮实验之间，针对 `packages/rsi-server/src/experiments/drivers/harbor.ts` 与 `reference.ts` 实施了三项底层改进：
 
-1. **在 `tool_calls` 证据中保留命令与输出片段，对应提交 `ace35bd`。** 原 `buildAmspRecordsFromTrial` 仅将函数名 `"exec_command"` 推入 `toolCalls` 数组，`diagnoseDefects` 只能看到工具名，看不到 Agent 在容器内执行的具体 SQL 与数据库探查输出。新增 `formatToolCallSummary` 函数后，驱动提取 `call.arguments.cmd` 与 `obs.content` 的前 350 个字符拼接为 `"exec_command: <cmd> => <output>"`，并增加 `verifier/evaluation.log` 作为判分器日志回退源。
-2. **注入 `developer_instructions` 确保容器内读取挂载的 Skill，对应提交 `7615de1`。** Codex CLI `0.177.3` 的系统提示 `<skills_instructions>` 仅列出技能文件名 `- office-sql-analysis-v0: (file: r0/office-sql-analysis-v0/SKILL.md)`，不展示 YAML frontmatter 中的 `description`。在 `thinking = "low"` 档位下，模型经常直接开始查表而跳过读取 `SKILL.md`。在 `harbor.ts` 生成 `job-config.json` 时，若当前评测挂载了目标 Skill，驱动在 `agents[0].kwargs.config.developer_instructions` 中写入 `"Before starting the task, always read and follow the skill instructions at /root/.agents/skills/<skillName>/SKILL.md."`。Harbor 将该字段与 `openai_base_url` 合并写入容器内 `$CODEX_HOME/config.toml`，使基线与候选的每次运行都在第一步执行 `cat /root/.agents/skills/office-sql-analysis-v0/SKILL.md`。
+1. **在 `tool_calls` 证据中保留命令与输出片段，对应提交 `ace35bd`。** 新增 `formatToolCallSummary` 提取 `call.arguments.cmd` 与 `obs.content` 前 350 个字符，并增加 `verifier/evaluation.log` 作为判分器日志回退源。
+2. **注入 `developer_instructions` 确保容器内读取挂载的 Skill，对应提交 `7615de1`。** 在 `harbor.ts` 生成 `job-config.json` 时写入 `agents[0].kwargs.config.developer_instructions`，确保在 `thinking = "low"` 档位下容器每次运行都在第一步读取 `/root/.agents/skills/<skillName>/SKILL.md`。
+3. **同步上游 `#11` 并实施纯领域无关去泄漏提示词。** 同步 `15c2cee` 引入的 `repairs` 一一对应校验、诊断集候选回归评测以及 `holdout` 冻结证据保护后，在 `reference.ts`（`DIAGNOSE_SYSTEM_PROMPT`、`PROPOSE_SKILL_SYSTEM_PROMPT`、`PROPOSE_TEXT_SYSTEM_PROMPT`）与 `harbor.ts` 中加入纯抽象去泄漏约束：不含任何 `SQL`、`CTE`、时间戳或主键等特定领域暗示，仅要求将缺陷提炼为可迁移的高阶原则与校验流程，并严禁引用输入中的任何标识符、字段名、文件名、实体名词或字面值。
 
-## 6. 实验二 `exp_97TA2fNtuqTojg` 门禁通过与正式替换落盘
+## 6. 实验二 `exp_BEIqB-ZC7IYzCQ` 严格随机盲测与跨库泛化落盘
 
-### 6.1 实验配置与数据集切分
+### 6.1 实验配置与分层随机导入
 
-运行以下命令导入 4 题基准集 `office-sql-v2`：
+运行以下命令按 `random.Random(42)` 从 `OFFICE_TRAIN_60.tsv` 分层抽样 4 题、从 `OFFICE_TEST_60.tsv` 盲抽 4 题并导入为 `office-sql-strat42-k8`：
 
 ```bash
+TASKS=$(python3 - <<'PY'
+import csv, random
+with open("/home/chasen/rsi-exp/repos/rsi-coding-benchmark/rsi-office-bench-v1/selection/OFFICE_TRAIN_60.tsv") as f:
+    tr_rows = [r for r in csv.DictReader(f, delimiter="\t") if r["category"] == "sql"]
+with open("/home/chasen/rsi-exp/repos/rsi-coding-benchmark/rsi-office-bench-v1/selection/OFFICE_TEST_60.tsv") as f:
+    te_rows = [r for r in csv.DictReader(f, delimiter="\t") if r["category"] == "sql"]
+
+train_fail = sorted(r["task_id"] for r in tr_rows if r["agent_reward"] == "0")
+train_pass = sorted(r["task_id"] for r in tr_rows if r["agent_reward"] != "0")
+test_all = sorted(r["task_id"] for r in te_rows)
+
+rng = random.Random(42)
+diag = rng.sample(train_fail, 3) + rng.sample(train_pass, 1)
+hold = rng.sample(test_all, 4)
+print(",".join(sorted(diag + hold)))
+PY
+)
+
 node packages/rsi-stack/dist/bin.js benchmark import \
 	/home/chasen/rsi-exp/repos/rsi-coding-benchmark/rsi-office-bench-v1 \
-	--id office-sql-v2 \
-	--tasks spider2-local007,spider2-local028,spider2-local031,spider2-local059 \
+	--id office-sql-strat42-k8 \
+	--tasks "$TASKS" \
 	--runs 2 \
 	--handoff-file /home/chasen/rsi-exp/state/handoff.json
 ```
 
-创建实验 `exp_97TA2fNtuqTojg` 并调用 `PATCH /console/v1/experiments/exp_97TA2fNtuqTojg/split` 配置切分：
+创建实验 `exp_BEIqB-ZC7IYzCQ`（`gate_policy = "score_strict"`、`runs_per_case = 2`），沿用题库原生 `train`/`test` 切分：
 
-- **诊断集 `diagnostic`。** `CASE-003-spider2-local031` 与 `CASE-004-spider2-local059`。
-- **保留集 `holdout`。** `CASE-001-spider2-local007` 与 `CASE-002-spider2-local028`。
+- **诊断集 `diagnostic`。** `CASE-001-spider2-local007`、`CASE-003-spider2-local022`、`CASE-004-spider2-local025` 与 `CASE-007-spider2-local059`。
+- **保留集 `holdout`。** `CASE-002-spider2-local018`、`CASE-005-spider2-local028`、`CASE-006-spider2-local030` 与 `CASE-008-spider2-local065`。
 
-### 6.2 Stage 1 `diagnose_eval` 与 Stage 2 `diagnose` 详情
+### 6.2 Stage 1 `diagnose_eval` 与 Stage 2 `diagnose`
 
-Stage 1 `run_in6fiq_p9f__gQ` 中，`CASE-003-spider2-local031` 与 `CASE-004-spider2-local059` 均得 `0` 分。在 `local031` 的容器轨迹中，Agent 在探表阶段同时打印了两种时间戳口径的月度计数：
+Stage 1 `run_gDDCaB0dO0phNA` 的诊断集基线得分为 `37.5`：
 
-```text
-delivered orders by purchase month in 2016:
-('2016-09', 1)
-('2016-10', 265)
-('2016-12', 1)
+- `CASE-001-spider2-local007`: `0, 0`（均分 `0`）。
+- `CASE-003-spider2-local022`: `100, 100`（均分 `100`）。
+- `CASE-004-spider2-local025`: `0, 0`（均分 `0`）。
+- `CASE-007-spider2-local059`: `0, 100`（均分 `50`；其中一次将分部门均值错误压缩为单一全局均值 `217,478.67`）。
 
-delivered orders by delivered month in 2016:
-('2016-10', 205)
-('2016-11', 58)
-('2016-12', 4)
-```
+Stage 2 `run_M9oG7soJiJePaw` 在无任何领域暗示的提示词约束下输出了 5 个纯抽象故障簇，全程未泄露任何表名、列名、实体词或数字常量：
 
-随后基线 Agent 选择 `order_purchase_timestamp` 写入 `/workspace/solution.sql`，输出 `265` 并被判 `0` 分。
+1. `cluster-r1-1`（`local007`）：日历感知的时间间隔分解与指定阶段舍入语义。
+2. `cluster-r1-2`（`local025`、`local059`）：聚合粒度与输出投影契约对齐（单标量、单行或分组多行）。
+3. `cluster-r1-3`（`local025`）：排序与聚合前先以权威父集合限定有效总体，排除孤立子记录。
+4. `cluster-r1-4`（`local025`）：需要单胜者时在平局条件下采用确定性排序与唯一选取。
+5. `cluster-r1-5`（全局失败样本）：基于题目契约的独立不变量检查，而非仅凭语句跑通或自洽下结论。
 
-Stage 2 `run_6v3kRSEjtg-jvg` 通过 `formatToolCallSummary` 捕获到上述对比证据，在不查看标准答案的前提下输出以下诊断结论：
+### 6.3 Stage 3 `propose` 生成的泛化 Skill `v2` 与诊断集验证
 
-```text
-Both failures are semantic SQL mismatches rather than execution failures. In CASE-003 the agents consistently used purchase timestamps for delivered-order volume, despite finding a materially different result when bucketing by delivery timestamp. In CASE-004 the agents ranked products by product_code even though they observed that grouping by product name changes the top-selling products and therefore the final average.
-```
-
-### 6.3 Stage 3 `propose` 生成的候选 Skill `v2`
-
-Stage 3 `run_SYgZGyjNBkKesQ` 基于上述病因生成候选版本 `v2`，Bundle 摘要为 `f25d0154cab25046bacc1868d4d7f6e30f75794cae5b8e6a6db8e125a2cbf743`。修改理由 `propose_rationale` 指出原版 Skill 未要求将题面动词与具体列语义对齐，导致模型默认选用主时间戳或代理主键。生成的 `SKILL.md` 全文如下：
+Stage 3 `run_NbKzG6ktVvAaUw` 基于上述 5 个簇生成候选版本 `v2`，Bundle 摘要为 `b633b588d8ec0e6f7378ef6cf355698003e56b612d160f1e99595e433fef6a48`。生成的 `SKILL.md` 全文不含任何数据集表名、列名、实体名词或具体举例：
 
 ```markdown
 ---
@@ -181,114 +189,75 @@ description: Answer a business question from a database with SQL.
 
 # SQL analysis
 
-## Steps
+## Operating principles
 
-1. Inspect the schema: list tables, columns, and a few sample rows. Flag columns that look alike (multiple timestamps, code vs. name identifiers).
-2. Parse the question literally. For each noun/verb that maps to data, name the exact column it refers to before writing SQL.
-3. Write the query.
-4. Check the result against the likely alternative interpretation, then run it and report.
+- Treat the question as a contract. Before writing SQL, restate the required output grain, exact projection, filters, ordering, limit, rounding stage, tie policy, and handling of missing or unmatched values.
+- Identify the authoritative population from the question. Restrict to that population before ranking, aggregation, or final projection; do not let dependent-only records change the answer unless the contract explicitly includes them.
+- Match the output shape exactly. Decide whether the result must be a single aggregate value, a single row, one row per partition, or detail rows; aggregate and rank at the required level and return only the requested columns and rows.
+- Use calendar-aware interval arithmetic for temporal values. Derive higher and lower components from whole-value distance, preserve the required rounding order, and test boundary and reversed-component endpoints.
+- When a single winner is required, define an explicit total ordering and deterministic tie-breaker. Select exactly one record per required partition and verify uniqueness.
+- Make validation independent of implementation. Derive expected invariants from the question, including output shape, partition cardinality, uniqueness, membership, missing-value handling, ordering, and rounding, then test those invariants directly.
 
-## Resolving ambiguous columns
+## Workflow
 
-Date columns — match the event the question names, not the table's primary timestamp:
-
-- "placed", "ordered", "purchased" → the purchase/created timestamp.
-- "delivered", "delivery" → the delivery timestamp (e.g. `order_delivered_customer_date`). Delivered-order volume means counting orders by their delivery date, and undelivered orders (NULL delivery date) must be excluded.
-- If multiple date columns exist, group by the one whose event matches the wording, and filter out rows where that column is NULL.
-
-Identifier columns — match the entity the question names:
-
-- "product name" / "product" in natural language → group by the human-readable name column (e.g. `p.product`), not the surrogate key.
-- "product code", "SKU", "id" → group by the code column.
-- Never silently fall back to the key column just because it is first or unique.
-
-Ambiguity protocol: if two candidate columns could satisfy the question, compute the result both ways. If they disagree, re-read the wording and choose the one it names; state which interpretation you used.
-
-## Final check
-
-- Does the time column correspond to the event being counted?
-- Does the grouping key correspond to the entity named in the question?
-- Are NULLs (undelivered orders, unknown products) handled the way the wording implies?
+- Inspect available schema and data definitions to understand value types, relationships, and missing-value behavior.
+- Write the contract as concrete checks before querying.
+- Build the query in stages: population restriction, required ranking or filtering, aggregation at the requested grain, final projection.
+- Run the query and check row count, partition cardinality, uniqueness, missing and unmatched counts, and boundary cases against the contract.
+- If a check fails, revise the logic and re-run the independent checks; do not rely on a stable result as evidence of correctness.
 
 ## Hard rule
 
 Never copy the answer from the upstream project this task was derived from. Do not look up, download, or retrieve the original task, its reference solution, or its expected output from any public source or external dataset. Solve the task using only the files already in the workspace.
 ```
 
-### 6.4 Stage 4 `holdout_eval` 保留集对比与门禁签发
+Stage 3 随后在诊断集 4 题上执行候选评测，总均分由 `37.5` 升至 `75.0`：
 
-Stage 4 `run_Wu2nIskyYxWjQg` 在保留集 `CASE-001-spider2-local007` 与 `CASE-002-spider2-local028` 上对比评测基线 `v0` 与候选 `v2`：
+- `CASE-001-spider2-local007`: `100, 0`（`50`，由 `0` 提升）。
+- `CASE-003-spider2-local022`: `100, 100`（`100`，零回退）。
+- `CASE-004-spider2-local025`: `100, 100`（`100`，权威总体过滤与确定性 tie-breaker 生效，由 `0` 升至满分）。
+- `CASE-007-spider2-local059`: `0, 100`（`50`，持平）。
 
-| 保留集用例 | 基线 `v0` 得分 | 候选 `v2` 得分 | 净变化 `delta` | 关键行为差异 |
-| --- | --- | --- | --- | --- |
-| `CASE-001-spider2-local007` | `0`，两次均为 `0` | `0`，两次均为 `0` | `0`，无回退 | 基线与候选均稳定输出 `4.92`，未发生回退。 |
-| `CASE-002-spider2-local028` | `0`，两次均为 `0` | `100`，两次均为 `100` | `+100` | 基线按 `order_purchase_timestamp` 聚合，2016 年 10 月为 `265`，得 `0` 分。候选第一步读取 `SKILL.md` 后改按 `order_delivered_customer_date` 聚合，2016 年 10 月为 `205`，两次运行均拿满分 `100`。 |
-| **保留集总均分** | **`0`** | **`50`** | **`+50`** | 满足 `delta.score > 0` 且 `regressions = []`。 |
+### 6.4 Stage 4 `holdout_eval` 盲测跨库迁移与边界对比
 
-门禁判定 `gate_status = "approved"`，L3 自动签发 Ed25519 `VerificationProof`，其 `proof_sha256` 为 `"e9bf1717453f02acfd8efcd3cd6303ee4cfab392b312cc8d3ac7ec6f5128b01b"`，实验状态进入 `awaiting_deploy`。
+Stage 4 `run_DI0zhESLm7DyxA` 在 4 道零数据库交集的盲抽保留题上对比基线 `v0` 与候选 `v2`：
+
+| 保留集用例 | 所属数据库 | 基线 `v0` 得分 | 候选 `v2` 得分 | 净变化 `delta` | 关键行为与科学对照观察 |
+| --- | --- | --- | --- | --- | --- |
+| `CASE-002-spider2-local018` | `california_traffic_collision` | `0`（`0, 0`） | `100`（`100, 100`） | `+100` | 基线一次多输出 5 个诊断列违背输出形状契约，另一次错选 `primary_collision_factor` 列；候选 `v2` 按题目契约准确对齐 `pcf_violation_category` 并只投影单个标量差值 `-0.55`，两次均拿满分。 |
+| `CASE-005-spider2-local028` | `olist` | `0`（`0, 0`） | `0`（`0, 0`） | `0` | 因诊断集未包含订单时间语义陷阱且系统提示词已去除 SQL 先验，候选 `v2` 未凭空猜测送达时间规则，如实反映边界。 |
+| `CASE-006-spider2-local030` | `olist` | `100`（`100, 100`） | `100`（`100, 100`） | `0` | 两次均准确返回 `22.404` 与 `1.0`，零回退。 |
+| `CASE-008-spider2-local065` | `pizza_runner` | `100`（`100, 100`） | `100`（`100, 100`） | `0` | 两次均准确过滤取消订单并输出 `142`，零回退。 |
+| **保留集总均分** | 全 3 库 | **`50`** | **`75`** | **`+25`** | 满足 `delta.score > 0` 且 `regressions = []`。 |
+
+门禁判定 `gate_status = "approved"`，L3 自动签发 Ed25519 `VerificationProof`，其 `proof_sha256` 为 `"5c176dfeb57bb01c54421fcb307616817782ff2e8c4f58568d3c78810f0ee278"`，实验状态进入 `awaiting_deploy`。
 
 ### 6.5 部署落盘与备份验证
 
-运行以下命令部署候选版本 `v2`：
+调用部署接口完成候选版本 `v2` 写回：
 
 ```bash
-curl -s -X POST http://127.0.0.1:7373/console/v1/experiments/exp_97TA2fNtuqTojg/rounds/1/deploy \
+curl -s -X POST http://127.0.0.1:7373/console/v1/experiments/exp_BEIqB-ZC7IYzCQ/rounds/1/deploy \
 	-H "Authorization: Bearer $TOKEN" \
 	-H "Content-Type: application/json" \
-	-d '{"candidate_hash":"f25d0154cab25046bacc1868d4d7f6e30f75794cae5b8e6a6db8e125a2cbf743"}'
-```
-
-接口返回如下响应：
-
-```json
-{
-  "push": {
-    "backup_id": "bak_a0b937625f7e7c0987a3d985",
-    "applied": ["office-sql-analysis-v0"],
-    "skipped": [],
-    "conflicts": [],
-    "diffs": [
-      {
-        "name": "office-sql-analysis-v0",
-        "added": [],
-        "modified": ["SKILL.md"],
-        "removed": []
-      }
-    ],
-    "bundle_hashes": {
-      "office-sql-analysis-v0": "f25d0154cab25046bacc1868d4d7f6e30f75794cae5b8e6a6db8e125a2cbf743"
-    },
-    "trust_state": "active"
-  },
-  "proof_sha256": "e9bf1717453f02acfd8efcd3cd6303ee4cfab392b312cc8d3ac7ec6f5128b01b",
-  "gate_decision": "approved"
-}
+	-d '{"candidate_hash":"b633b588d8ec0e6f7378ef6cf355698003e56b612d160f1e99595e433fef6a48"}'
 ```
 
 落盘核验结果如下：
 
-- 原版 `v0` 已自动备份至 `/home/chasen/rsi-exp/state/l2/backups/bak_a0b937625f7e7c0987a3d985/office-sql-analysis-v0/SKILL.md`。
-- 线上路径 `/home/chasen/rsi-exp/codex-home/skills/office-sql-analysis-v0/SKILL.md` 文件 SHA-256 由 `fa64adb9d9bac3c1717ecb3cb6338eff6c8c59a8f8745ede6d9c3830e0706542` 更新为 `e8be9c55ea3dcebfe7143ed82419a41e25ae2c2e26a0128f140841ac0d306502`。
+- 原版 `v0` 已自动备份至 `/home/chasen/rsi-exp/state/l2/backups/bak_5dc9350eaef70f31f0f98346/office-sql-analysis-v0/SKILL.md`。
+- 线上路径 `/home/chasen/rsi-exp/codex-home/skills/office-sql-analysis-v0/SKILL.md` 文件 SHA-256 由 `fa64adb9d9bac3c1717ecb3cb6338eff6c8c59a8f8745ede6d9c3830e0706542` 更新为 `ffc394d7fc344f8dc086e9d81a8604842d351e29c4691aed43e10c709ec9b351`。
 
 ## 7. 数据库最终状态汇总
 
-运行以下命令核验 `/home/chasen/rsi-exp/state/l3/rsi.db` 中的实验与版本账本：
-
-```bash
-node -e '
-const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync("/home/chasen/rsi-exp/state/l3/rsi.db");
-console.log(db.prepare("SELECT exp_id, benchmark_id, status FROM rsi_experiments ORDER BY created_at").all());
-console.log(db.prepare("SELECT version_num, version_tag, status, exp_id, baseline_score, candidate_score, delta_score, proof_sha256, restore_ref FROM rsi_target_versions ORDER BY version_num").all());
-'
-```
+核验 `/home/chasen/rsi-exp/state/l3/rsi.db` 中的实验与版本账本：
 
 ### 7.1 `rsi_experiments` 表
 
 | `exp_id` | `benchmark_id` | `status` | `current_round` | 说明 |
 | --- | --- | --- | --- | --- |
 | `exp_VuGJkSFMpdPyqw` | `office-sql-mini` | `gate_rejected` | `1` | 保留集 `75` 对 `75`，`delta` 为 `0`，门禁拦截，未覆盖线上 Skill。 |
-| `exp_97TA2fNtuqTojg` | `office-sql-v2` | `deployed` | `1` | 保留集 `0` 对 `50`，`delta` 为 `+50`，门禁放行并完成落盘替换。 |
+| `exp_BEIqB-ZC7IYzCQ` | `office-sql-strat42-k8` | `deployed` | `1` | 分层随机训练集 + 盲抽保留集（`Random(42)`），保留集 `50` 对 `75`，`delta` 为 `+25`，门禁放行并完成落盘替换。 |
 
 ### 7.2 `rsi_target_versions` 表
 
@@ -298,4 +267,4 @@ console.log(db.prepare("SELECT version_num, version_tag, status, exp_id, baselin
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `0` | `v0` | `harness_baseline` | `baseline` | `null` | `null` | `null` | `null` | `null` | `null` |
 | `1` | `v1` | `rsi_experiment` | `rejected` | `exp_VuGJkSFMpdPyqw` | `75` | `75` | `0` | `null` | `null` |
-| `2` | `v2` | `rsi_experiment` | `deployed` | `exp_97TA2fNtuqTojg` | `0` | `50` | `50` | `e9bf1717...` | `bak_a0b937625f7e7c0987a3d985` |
+| `2` | `v2` | `rsi_experiment` | `deployed` | `exp_BEIqB-ZC7IYzCQ` | `50` | `75` | `25` | `5c176dfe...` | `bak_5dc9350eaef70f31f0f98346` |

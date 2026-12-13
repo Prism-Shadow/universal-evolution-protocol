@@ -36,6 +36,7 @@ import type { RsiIngestService } from "../../service/ingest.js";
 import type { RsiSourceRow } from "../../store/types.js";
 import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
 import type { ExperimentModelClient } from "../model/client.js";
+import { DIAGNOSE_SYSTEM_PROMPT } from "./reference.js";
 
 const DEFAULT_CONCURRENCY = 2;
 const POLL_INTERVAL_MS = 1_000;
@@ -1009,8 +1010,7 @@ export function createHarborExperimentDrivers(
       }
 
       const reply = await deps.model.completeJson({
-        system:
-          'You diagnose benchmark failures. Return ONLY JSON {"summary": <string>, "clusters": [{"label": <string>, "severity": "high"|"medium"|"low", "case_ids": [<string>], "evidence_summary": <string>}]}.',
+        system: DIAGNOSE_SYSTEM_PROMPT,
         user: JSON.stringify({
           cases: ctx.baselineEval.case_scores.map((item) => ({
             ...item,

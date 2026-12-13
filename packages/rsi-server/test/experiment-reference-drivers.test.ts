@@ -258,6 +258,8 @@ describe("reference experiment drivers", () => {
   });
 
   it("diagnoses baseline failures into clusters", async () => {
+    const systems: string[] = [];
+    const baseModel = model();
     const drivers = createReferenceExperimentDrivers({
       adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
       benchmarks: {
@@ -268,7 +270,12 @@ describe("reference experiment drivers", () => {
           evaluations: [],
         }),
       } as never,
-      model: model(),
+      model: {
+        completeJson(args) {
+          systems.push(args.system);
+          return baseModel.completeJson(args);
+        },
+      },
     });
     const reply = await drivers.diagnoseDefects!({
       experiment: experiment(),
@@ -288,14 +295,23 @@ describe("reference experiment drivers", () => {
     expect(reply.clusters).toMatchObject([
       { case_ids: ["CASE-1"], severity: "high", label: "Missing verification" },
     ]);
+    expect(systems[0]).toContain("NEVER copy case-specific identifiers");
+    expect(systems[0]).not.toMatch(/\b(SQL|CTE|surrogate|timestamp)\b/i);
   });
 
   it("builds a validated candidate bundle from the model's files", async () => {
     const base = skillBundle("helper", "baseline");
+    const systems: string[] = [];
+    const baseModel = model();
     const drivers = createReferenceExperimentDrivers({
       adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
       benchmarks: { getCaseDetail: vi.fn() } as never,
-      model: model(),
+      model: {
+        completeJson(args) {
+          systems.push(args.system);
+          return baseModel.completeJson(args);
+        },
+      },
     });
     const reply = await drivers.proposeCandidate!({
       experiment: experiment(),
@@ -307,6 +323,8 @@ describe("reference experiment drivers", () => {
     expect(reply.skill_bundle!.name).toBe("helper");
     expect(reply.skill_bundle!.content_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(reply.rationale).toContain("final check");
+    expect(systems[0]).toContain("NEVER include case-specific identifiers");
+    expect(systems[0]).not.toMatch(/\b(SQL|CTE|surrogate|timestamp)\b/i);
   });
 
   it("requires a concrete repair for each diagnosed skill defect", async () => {
