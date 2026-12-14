@@ -952,7 +952,7 @@ export class ExperimentEngine {
         gate_status: data.gate_status,
         proof_sha256: data.proof_sha256,
         code: data.code,
-        ...(event === "case.completed" && data.stage !== "holdout_eval"
+        ...(event === "case.completed" && (data.stage === "diagnose_eval" || data.stage === "propose")
           ? { case_id: data.case_id, score: data.score }
           : {}),
       })));

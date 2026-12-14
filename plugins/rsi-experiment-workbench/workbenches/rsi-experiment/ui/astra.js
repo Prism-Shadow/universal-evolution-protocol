@@ -623,7 +623,7 @@ function createAstra() {
   }
 
   function render() {
-    if (!state || waiting || view === "classic") return;
+    if (!state || waiting) return;
     const exp = state.active_experiment;
     const key = JSON.stringify([
       state.connection?.l3_url,
@@ -638,7 +638,11 @@ function createAstra() {
       presetBench = presetTarget = "";
       trail = null;
     }
+    // The detailed console shares the SSE subscription and can switch experiments.
+    // Invalidate the previous selection before accepting events for the new one.
+    if (view === "classic") return;
     const round = exp?.rounds?.find((r) => r.round === roundNumber) ?? activeRound(exp);
+    if (trail?.round !== round?.round) trail = null;
     const isLab = view === "core" || view === "gate";
     if (round && (isLab || exp.active_run)) syncTrail(exp, round);
     $("astra").classList.toggle("rejected", round?.gate_status === "rejected");

@@ -26,7 +26,7 @@ const trajectory = (() => {
       gate_status: data.gate_status,
       proof_sha256: data.proof_sha256,
     };
-    if (ev.type === "case.completed" && stage !== "holdout_eval") {
+    if (ev.type === "case.completed" && (stage === "diagnose_eval" || stage === "propose")) {
       item.case_id = data.case_id;
       item.score = data.score;
     }

@@ -67,6 +67,19 @@ describe("Astra live trajectory", () => {
     ).not.toHaveProperty("message");
   });
 
+  it("only includes case evidence for explicitly diagnostic stages", () => {
+    const event = { lastEventId: "2", type: "case.completed" };
+    const data = { case_id: "case-a", score: 75 };
+    for (const stage of [undefined, "unknown", "holdout_eval"]) {
+      const item = trajectory.liveEvent(run, event, { ...data, stage });
+      expect(item).not.toHaveProperty("case_id");
+      expect(item).not.toHaveProperty("score");
+    }
+    for (const stage of ["diagnose_eval", "propose"]) {
+      expect(trajectory.liveEvent(run, event, { ...data, stage })).toMatchObject(data);
+    }
+  });
+
   it("keeps diagnostic and holdout scores separate, including gaps and zeroes", () => {
     const done = {
       stages: { holdout_eval: { status: "completed" } },
