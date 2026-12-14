@@ -1,0 +1,871 @@
+// The diagram, the experiment inspector and the detailed console share app.js's
+// selection, dialogs, mutation handlers and single EventSource subscription.
+function createAstra() {
+  const $ = field;
+  const diagram = createDiagram(go);
+  const { icon, art, motor } = diagram;
+  const names = {
+    harness: "Harness",
+    adapter: "Adapter",
+    trace: "Traces",
+    bench: "Benchmark",
+    target: "Targets",
+    core: "RSI 进化引擎",
+    gate: "验证与交付",
+    history: "运行记录",
+  };
+  const start = location.hash.match(/^#(core|gate)(?:\/(\d+))?$/);
+  let view = start?.[1] ?? "map";
+  let roundNumber = Number(start?.[2]) || null;
+  let presetBench = "",
+    presetTarget = "",
+    selectionKey = "",
+    mapKey = "";
+  let trail = null;
+  let waiting = false;
+  let frame = 0;
+
+  const btn = (title, action, glyph = "", type = "btn", disabled = false) =>
+    `<button class="${type}" data-astra="${esc(action)}" ${disabled ? "disabled" : ""}>${glyph ? icon(glyph) : ""}${esc(title)}</button>`;
+  const primary = (title, action, glyph = "arrow") => btn(title, action, glyph, "primary");
+  const command = (title, action, type = "btn", disabled = false) =>
+    `<button class="${type}" data-action="${action}" ${disabled ? "disabled" : ""}>${esc(title)}</button>`;
+  const pill = (title, type = "") => `<span class="pill ${type}">${esc(title)}</span>`;
+  const facts = (...pairs) =>
+    `<dl class="factGrid">${pairs
+      .map(
+        ([k, v, style]) =>
+          `<div><dt>${esc(k)}</dt><dd class="${style || ""}">${esc(v ?? "—")}</dd></div>`,
+      )
+      .join("")}</dl>`;
+  const empty = (id, title, desc, actions = "") =>
+    `<div class="panel emptyMsg">${art(id)}<h2>${esc(title)}</h2><p>${esc(desc)}</p><div class="actions">${actions}</div></div>`;
+  const item = (glyph, title, desc, ...actions) =>
+    `<div>${glyph}<div class="grow"><b>${esc(title)}</b><small>${esc(desc)}</small></div><div class="actions">${actions.join("")}</div></div>`;
+  const source = () => state.sources?.find((s) => s.source_id === state.selection?.selected_source_id);
+  const display = (s) =>
+    s.harness_type === "codex" || s.harness_type === "codex_cli"
+      ? "Codex CLI"
+      : s.harness_type || s.source_id;
+  const targetName = (exp) => exp.target_id || exp.skill_name;
+  const canRun = () => state.session?.scopes?.includes("experiment:run") !== false;
+  const clock = (ts) => {
+    const d = new Date(ts);
+    return Number.isFinite(d.getTime()) ? d.toLocaleTimeString("zh-CN", { hour12: false }) : "—";
+  };
+
+  function targets() {
+    const list = collectTargetsByKind();
+    const ids = new Set(list.map((t) => t.target_id));
+    for (const name of collectSkillNames()) {
+      if (!ids.has("skill:" + name))
+        list.push({ kind: "skill", target_id: "skill:" + name, skillName: name });
+    }
+    return list;
+  }
+
+  function gateLabel(r) {
+    if (r?.deployed) return "已写回";
+    if (r?.gate_status === "rejected") return "未通过验证";
+    if (r?.gate_status === "approved") return "验证通过";
+    if (r?.gate_status === "overridden") return "人工覆盖";
+    return r?.candidate_hash ? "等待验证" : "等待候选";
+  }
+
+  function next() {
+    if (!state.session || !source()) return ["连接环境", "harness"];
+    if (state.active_experiment) return ["查看实验", "core"];
+    if (!state.benchmarks?.length) return ["导入题库", "bench"];
+    return ["选择实验目标", "target"];
+  }
+
+  function drawMap(exp, round, progress) {
+    const s = source(),
+      healthy = state.active_source_health?.ok;
+    const count = state.sources?.length ?? 0;
+    const sessions = state.recent_sessions;
+    const benches = state.benchmarks ?? [];
+    const resources = targets();
+    const [label] = next();
+    $("next").hidden = false;
+    $("next").innerHTML = icon(exp ? "play" : "arrow") + (progress?.run ? "查看运行轨迹" : label);
+    $("status").innerHTML =
+      `<i class="led ${healthy ? "on" : ""}"></i>` +
+      (!state.session
+        ? "等待连接"
+        : !s
+          ? "等待接入"
+          : healthy
+            ? "环境已连接"
+            : healthy === false
+              ? "检查连接"
+              : "状态未知");
+    const harness = s
+      ? `<div class="between">${btn("Harness", "harness", "out", "")}<small>${count} 个</small></div>
+      <button class="source" data-astra="harness">${icon("terminal")}<span>${esc(display(s))}</span><i class="led ${healthy ? "on" : ""}"></i></button>
+      <small title="${esc(s.source_id)}">${esc(s.source_id)}</small>${command("＋ 添加来源", "new-source", "flat")}`
+      : `<button class="open" data-astra="harness">${art("harness")}<strong>Harness</strong></button>
+       ${state.session ? command("添加来源", "new-source", "primary") : command("启动本机 RSI", "start-local-rsi", "primary")}
+       ${state.session ? command("接入外部 Agent", "open-agent-onboard", "flat") : command("配置连接", "open-l3", "flat")}`;
+    const phase = progress?.run
+      ? STAGES[progress.step]?.title || "排队中"
+      : progress?.failed
+        ? "运行失败"
+        : progress?.done
+          ? "评测完成"
+          : exp
+            ? "准备就绪"
+            : "等待绑定";
+    const data = {
+      adapter: [
+        healthy,
+        healthy ? "已连接" : !s ? "等待连接" : healthy === false ? "检查连接" : "状态未知",
+      ],
+      trace: [
+        sessions?.length,
+        state.recent_sessions_error
+          ? "暂不可用"
+          : sessions?.length
+            ? sessions.length + " 条近期会话"
+            : "查看会话",
+      ],
+      bench: [benches.length, benches.length ? benches.length + " 套题库" : "导入题库"],
+      target: [resources.length, resources.length ? resources.length + " 个目标" : "选择目标"],
+      core: [exp, phase],
+      gate: [round?.gate_status === "approved" || round?.deployed, gateLabel(round)],
+    };
+    for (const [k, v] of Object.entries(data)) {
+      v[0] = !!v[0];
+      v.push(names[k]);
+    }
+    const edges = {
+      source: healthy,
+      collect: sessions?.length,
+      get: resources.length,
+      bind: exp?.exp_id,
+      benchmark: exp?.benchmark_id,
+      candidate: round?.candidate_hash,
+      deliver: !!round?.deployed,
+      receipt: !!round?.deployed,
+    };
+    const key = JSON.stringify([data, harness, edges, progress?.step]);
+    if (mapKey === key) return;
+    const fit = !mapKey;
+    mapKey = key;
+    diagram.paint(
+      data,
+      harness,
+      edges,
+      round?.deployed
+        ? "已写回目标环境"
+        : round?.gate_status === "approved"
+          ? "验证通过 · 等待审核写回"
+          : "验证通过后审核写回",
+    );
+    if (fit) diagram.fit();
+    if (progress?.run && progress.step === 0) diagram.transport(["bind", "benchmark"]);
+    else if (round?.candidate_hash && progress?.step === 3) diagram.transport(["candidate"]);
+    if (progress?.run) diagram.runMotor($("board").querySelector(".motor"), progress.step);
+  }
+
+  function sheet(title, subtitle, content, actions = "") {
+    const page = $("page");
+    const scroll = page.scrollTop;
+    const focus = document.activeElement?.dataset.astra;
+    const expanded = new Set(
+      [...page.querySelectorAll("#eventDetail details[open] summary")].map((el) => el.textContent),
+    );
+    const list = $("eventList");
+    const pos = list?.scrollTop;
+    page.innerHTML = `<div><div id="crumbs">${btn("系统图", "map", "back", "")} ${icon("next")} ${names[view]}</div>
+      <div class="between title"><div class="row">${art(view === "history" ? "core" : view)}<div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>
+      <div class="actions">${actions}</div></div>${content}</div>`;
+    if (trail?.pin) {
+      for (const summary of page.querySelectorAll("#eventDetail summary")) {
+        if (expanded.has(summary.textContent)) summary.parentElement.open = true;
+      }
+    }
+    if (focus)
+      [...page.querySelectorAll("[data-astra]")]
+        .find((b) => b.dataset.astra === focus)
+        ?.focus({ preventScroll: true });
+    if ($("eventList")) {
+      const current = $("eventList").querySelector('[aria-pressed="true"]');
+      if (pos != null && trail?.pin) $("eventList").scrollTop = pos;
+      else if (current)
+        $("eventList").scrollTop =
+          current.offsetTop - $("eventList").clientHeight + current.offsetHeight + 10;
+    }
+    page.scrollTop = scroll;
+  }
+
+  function resources() {
+    if (!state.session) {
+      sheet(
+        "连接进化服务",
+        "启动本机 RSI 或连接已有服务。",
+        empty(
+          "adapter",
+          state.configured ? "服务暂不可用" : "连接后即可选择实验目标",
+          state.configured
+            ? "检查进化服务地址和连接凭据后重试。"
+            : "已启动过服务时，可以直接使用本机连接。",
+          command("启动本机 RSI", "start-local-rsi", "primary") +
+            (state.connection?.handoff_available ? command("使用本机连接", "use-local-l3") : "") +
+            command("配置连接", "open-l3") +
+            btn("刷新", "refresh"),
+        ),
+      );
+      return;
+    }
+    const s = source();
+    if (view === "adapter" || view === "harness" || (!s && view === "target")) {
+      const rows = (state.sources ?? [])
+        .map((entry, i) =>
+          item(
+            art("adapter"),
+            display(entry),
+            [entry.source_id, entry.access_level, ...(entry.connection_modes || [])].join(" · "),
+            entry === s
+              ? pill("当前来源", "ready") +
+                  command("检查连接", "check-health") +
+                  command("编辑", "edit-source")
+              : btn("选择", "source/" + i),
+          ),
+        )
+        .join("");
+      sheet(
+        names[view],
+        "选择一个已配置的来源，查看它的实验目标与接入状态。",
+        rows
+          ? '<div class="list">' + rows + "</div>"
+          : empty(
+              "harness",
+              "添加第一个来源",
+              "连接被测环境的 Adapter 后，即可选择 Skill。",
+              command("添加来源", "new-source", "primary"),
+            ),
+        command("服务设置", "open-l3") +
+          (s ? command("添加来源", "new-source") + primary("选择目标", "target") : ""),
+      );
+      return;
+    }
+    if (view === "bench") {
+      const rows = (state.benchmarks ?? [])
+        .map((b, i) => {
+          const n = b.case_ids?.length;
+          return item(
+            art("bench"),
+            b.title || b.manifest?.title || b.benchmark_id,
+            [b.benchmark_id, Number.isInteger(n) ? n + " 道题" : "", b.content_sha256?.slice(0, 12)]
+              .filter(Boolean)
+              .join(" · "),
+            n < 2 ? pill("至少需要两题", "warn") : btn("选择题库", "suite/" + i, "arrow"),
+          );
+        })
+        .join("");
+      sheet(
+        "Benchmark",
+        "创建实验时固定题库版本，基线评测开始后锁定诊断集和盲测集。",
+        rows
+          ? '<div class="list">' + rows + "</div>"
+          : empty(
+              "bench",
+              "还没有题库",
+              "从文件导入或使用两道入门题，创建实验前可以检查题集。",
+              command("导入入门题库", "import-starter-bench", "primary"),
+            ),
+        command("导入题库", "open-benchmark") + btn("从会话提取", "trace"),
+      );
+      return;
+    }
+    const rows = targets()
+      .map((t, i) => {
+        const type = t.kind === "prompt" ? "Prompt" : t.kind === "loop" ? "Loop" : "Skill";
+        const gen = t.current_version?.generation;
+        return item(
+          `<span class="kind ${type}">${icon(type)}</span>`,
+          t.target_id,
+          display(s) + " · " + type + (gen == null ? "" : " · gen " + gen),
+          (t.skillName
+            ? ""
+            : `<button class="btn" data-action="inspect-target" data-target="${esc(t.target_id)}">详情</button>`) +
+            btn("选择", "pick/" + i, "arrow", "btn", !canRun()),
+        );
+      })
+      .join("");
+    sheet(
+      "Targets",
+      presetBench
+        ? "已选题库 · " + presetBench
+        : "选择 " + display(s) + " 中要改进的 Skill 或其他目标。",
+      rows
+        ? '<div class="list">' + rows + "</div>"
+        : empty(
+            "target",
+            "未发现可用目标",
+            "检查来源连接，或手动输入已知的目标名称。",
+            command("检查连接", "check-health"),
+          ),
+      btn("更换来源", "harness") + btn("手动创建实验", "configure", "plus", "btn", !canRun()),
+    );
+  }
+
+  function historyPage() {
+    const rows = (state.experiments ?? [])
+      .map((e, i) =>
+        item(
+          art("core"),
+          targetName(e),
+          [e.source_id, e.benchmark_id, "第 " + e.current_round + " 轮", e.exp_id].join(" · "),
+          pill(
+            {
+              running: "运行中",
+              failed: "失败",
+              created: "已创建",
+              ready: "待继续",
+              awaiting_deploy: "待审核",
+              gate_rejected: "未通过验证",
+              deployed: "已写回",
+            }[e.status] || e.status,
+          ),
+          btn("查看轨迹", "experiment/" + i, "arrow"),
+        ),
+      )
+      .join("");
+    sheet(
+      names.history,
+      "打开实验，按轮次查看执行过程和验证结果。",
+      rows
+        ? '<div class="list">' + rows + "</div>"
+        : empty("core", "还没有实验", "从已连接的环境中选择一个目标。", primary(...next())),
+      btn("新建实验", "target", "plus"),
+    );
+  }
+
+  function syncTrail(exp, round) {
+    const key = JSON.stringify([selectionKey, round.round]);
+    if (trail?.key !== key) trail = { key, round: round.round, events: [], pin: null };
+    const run = exp.active_run?.round === round.round ? exp.active_run : null;
+    const revision = JSON.stringify([run?.run_id, round.stages, round.status, exp.updated_at]);
+    if (trail.revision === revision) return;
+    trail.revision = revision;
+    // An active stream replays from seq 1. One history read on entry and
+    // another on termination are enough, regardless of the number of cases.
+    const request = run?.run_id || revision;
+    if (trail.request === request) return;
+    trail.request = request;
+    trail.loading = true;
+    const pending = trail;
+    api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/timeline`)
+      .then((res) => {
+        if (trail !== pending || pending.request !== request) return;
+        if (res?.exp_id !== exp.exp_id || res.round !== round.round || !Array.isArray(res.events))
+          throw new Error("invalid_timeline");
+        pending.events = trajectory.merge(res.events, pending.events);
+        pending.error = false;
+      })
+      .catch(() => {
+        if (trail === pending && pending.request === request) pending.error = true;
+      })
+      .finally(() => {
+        if (trail !== pending || pending.request !== request) return;
+        pending.loading = false;
+        schedule();
+      });
+  }
+
+  function comparison(r, holdout) {
+    const [base, candidate] = trajectory.scores(r, holdout);
+    const delta = Number.isFinite(base) && Number.isFinite(candidate) ? candidate - base : null;
+    const diff = delta == null ? "—" : (delta > 0 ? "+" : "") + scoreText(delta);
+    return facts(
+      ["基线均分", scoreText(base)],
+      ["候选均分", scoreText(candidate)],
+      ["变化", diff, delta > 0 ? "good" : delta < 0 ? "hot" : ""],
+    );
+  }
+
+  function verification(r) {
+    const reasons = new Set(r.gate_reasons || []);
+    const coverage = (r.comparability_warnings || []).filter((w) => !reasons.has(w));
+    const messages = [];
+    if (reasons.has("score_not_improved")) messages.push("候选均分未超过基线。");
+    if (reasons.has("pareto_not_improved")) messages.push("候选版本未满足帕累托改进条件。");
+    if (reasons.size && !messages.length && !r.regressions?.length)
+      messages.push("未满足验证条件，请在详细控制台核查评测证据。");
+    const domains = {
+      messages: "消息",
+      tool_calls: "工具调用",
+      skill_usage: "技能使用",
+      subagents: "子代理",
+      raw_log: "原始日志",
+    };
+    const notices = coverage.map((w) => {
+      const [kind, domain] = w.split(":");
+      if (kind === "source_visibility") return (domains[domain] || domain) + "的可见性受限或未知";
+      if (kind === "coverage_incomplete") return (domains[domain] || domain) + "覆盖不完整";
+      if (kind === "push_only_source") return "仅推送来源，可导出证明包";
+      return w;
+    });
+    return (
+      comparison(r, true) +
+      (r.regressions?.length ? `<p class="hot">有 ${r.regressions.length} 道盲测题退步。</p>` : "") +
+      messages.map((w) => `<p class="hot">${esc(w)}</p>`).join("") +
+      (notices.length
+        ? `<details><summary class="hot">数据覆盖提示 · ${notices.length} 项</summary>${notices.map((w) => "<p>" + esc(w) + "</p>").join("")}</details>`
+        : "") +
+      (r.proof_sha256
+        ? `<details><summary>验证凭证 · SHA-256</summary><code>${esc(r.proof_sha256)}</code></details>`
+        : "<p>尚无验证凭证。</p>")
+    );
+  }
+
+  function changes(r) {
+    const changes = r.candidate_diff;
+    const paths = changes
+      ? ["added", "modified", "removed"].flatMap((k, i) =>
+          (changes[k] ?? []).map((p) => ["＋ ", "~ ", "− "][i] + p),
+        )
+      : [];
+    return (
+      `<p>${esc(r.propose_rationale || "本轮尚未返回改写说明。")}</p>` +
+      (paths.length ? "<pre>" + esc(paths.join("\n")) + "</pre>" : "") +
+      (r.candidate_hash
+        ? `<details><summary>候选版本 · SHA-256</summary><code>${esc(r.candidate_hash)}</code></details>`
+        : "")
+    );
+  }
+
+  function evidence(e, r, exp) {
+    if (e.event === "run.failed") {
+      const reason =
+        {
+          benchmark_drift: "题库版本已变化，请检查题库或新建实验。",
+          unsupported_capability: "请检查服务端驱动是否支持本阶段。",
+          stage_precondition_failed: "请检查前置阶段和输入资源。",
+        }[e.code] || "检查运行环境和上一步的结果后重试。";
+      return `<p>${esc(reason)}</p><code>${esc(e.code || "run.failed")}</code>`;
+    }
+    if (e.event === "run.started")
+      return facts(
+        ["来源", exp.source_id],
+        ["每题运行", exp.runs_per_case],
+        ["执行模型", exp.runtime?.model_id],
+      );
+    if (e.event === "case.completed") {
+      if (e.index === 3) return "<p>留出题仅展示验证进度和汇总分数。</p>";
+      return (
+        facts(
+          ["诊断题", e.case_id],
+          ["版本", e.side === "candidate" ? "候选" : "基线"],
+          ["得分", scoreText(e.score)],
+        ) +
+        (e.current && exp.split?.diagnostic?.includes(e.case_id)
+          ? `<button class="link" data-case="${esc(e.case_id)}" data-round="${esc(r.round)}" data-side="${e.side === "candidate" ? "candidate" : "baseline"}">查看题目与运行详情 ${icon("out")}</button>`
+          : "")
+      );
+    }
+    if (e.event === "proof.issued")
+      return `<p>验证凭证 · SHA-256</p><code>${esc(e.proof_sha256)}</code>`;
+    if (e.event === "stage.started") return `<p>${esc(STAGES[e.index]?.desc)}</p>`;
+    if (!e.current) return "<p>这是此前一次执行的记录。本轮已重新执行，以最新结果为准。</p>";
+    if (e.index === 0)
+      return facts(
+        ["诊断题", exp.split?.diagnostic?.length],
+        ["基线均分", scoreText(trajectory.scores(r, false)[0])],
+        ["每题运行", exp.runs_per_case],
+      );
+    if (e.index === 1)
+      return (
+        `<p>${esc(r.diagnosis_summary || "暂未收到诊断摘要。")}</p>` +
+        (r.clusters || [])
+          .map(
+            (c) =>
+              `<details><summary>${esc(c.label)}</summary><p>${esc(c.evidence_summary)}</p></details>`,
+          )
+          .join("")
+      );
+    if (e.index === 2) return changes(r) + comparison(r, false);
+    return `<p>盲测 · ${gateLabel(r)}</p>` + verification(r);
+  }
+
+  function runPane(exp, r, p) {
+    const events = trajectory.describe(trail.events);
+    const current = events.find((e) => e.id === trail.pin) || events.at(-1);
+    const rows = events
+      .map((e, i) => {
+        const latest = p.run && e === events.at(-1);
+        const failed = e.event === "run.failed";
+        return `<button data-astra="event/${i}" aria-pressed="${e === current}" class="${latest ? "currentEvent" : failed ? "failed" : ""}">
+        <time>${clock(e.ts)}</time><span class="eventDot"><i>${latest ? "" : icon(failed ? "x" : "check")}</i></span>
+        <span class="eventName" title="${esc(e.label)}">${esc(e.label)}</span>${icon("next")}</button>`;
+      })
+      .join("");
+    const detail = current
+      ? `<div class="row eventMeta">${pill(STAGES[current.index]?.title || "实验", "warn")}
+      <small>${clock(current.ts)}</small><small class="push">${esc(current.run_id)}</small></div>
+      <h3>${esc(current.label)}</h3>${evidence(current, r, exp)}`
+      : `<p>${trail.loading ? "正在恢复运行记录…" : "暂无事件记录。"}${p.done ? "可查看已保存的验证结果。" : ""}</p>`;
+    const hint = trail.error
+      ? "历史事件暂不可用"
+      : trail.interrupted && p.run
+        ? "实时连接中断，正通过服务状态更新"
+        : "";
+    return `<section id="runTrail" class="panel" data-state="${p.done ? "done" : "live"}">
+      <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}<small>${events.length} 条事件</small>
+        ${hint ? '<small class="hot">' + hint + "</small>" + btn("重试", "reload", "", "link") : ""}
+        <button class="liveLink push" data-astra="follow" ${trail.pin ? "" : "disabled"}>
+        <i class="led"></i>${trail.pin ? (p.run ? "回到当前步骤" : "回到最新结果") : p.run ? "跟随运行" : "最新记录"}</button></div>
+      <div class="traceGrid"><div id="eventList" role="group" aria-label="按时间查看事件">${rows}</div>
+        <div id="eventDetail" aria-live="polite">${detail}</div></div></section>`;
+  }
+
+  function gatePage(exp, r, p) {
+    const current = r.round === exp.current_round;
+    const review = r.gate_status === "approved" && !r.deployed ? "审核与交付" : "查看验证详情";
+    const controls =
+      btn("运行轨迹", "core", "history") +
+      (p.done && current ? btn(review, "review", "arrow", "primary") : "");
+    sheet(
+      names.gate,
+      [targetName(exp), exp.benchmark_id, "第 " + r.round + " 轮"].join(" · "),
+      `<div class="split">
+        <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" ? "ready" : "warn")}</div>
+        ${verification(r)}
+        <p>${r.deployed ? "已写回目标环境。" : "运行实验不会自动写回目标环境。"}</p></article>
+        <article class="panel stack"><h2>诊断集复测</h2>${comparison(r, false)}${changes(r)}</article>
+      </div>`,
+      controls,
+    );
+  }
+
+  function engine(exp, r, p) {
+    const stage = STAGES[p.step];
+    const avail = state.session.features?.experiment_stages ?? {};
+    const current = exp.current_round === r.round;
+    const disabled = !canRun() || !avail[stage?.key] || !current || !!exp.active_run;
+    const pending = p.step === 0 && !p.failed;
+    const controls = p.done
+      ? (current && canRun() && !exp.active_run ? command("开启下一轮", "next-round") : "") +
+        primary("验证与交付", "gate")
+      : p.run
+        ? btn("刷新状态", "refresh")
+        : current
+          ? command(
+              (p.failed ? "重试" : "运行") + (stage?.title || "当前阶段"),
+              "run-recommended-stage",
+              pending && avail.auto ? "btn" : "primary",
+              disabled,
+            ) + (pending && avail.auto ? command("运行完整实验", "run-auto", "primary", disabled) : "")
+          : "";
+    const phase = p.run ? (p.step < 0 ? "排队中" : "运行中") : p.failed ? "运行失败" : "待运行";
+    const heading = p.done ? gateLabel(r) : stage?.title || "等待执行";
+    const amount = p.total ? Math.min(1, p.count / p.total) : 0;
+    const caption = p.done
+      ? "盲测已完成，可查看诊断集与盲测集的对照成绩。"
+      : !p.run && !canRun()
+        ? "当前连接只有查看权限。"
+        : !p.run && !avail[stage?.key]
+          ? "当前服务未启用本阶段驱动，请检查 RSI 服务配置。"
+          : p.failed
+            ? "本次运行已停止。查看轨迹中的失败记录，再重试当前阶段。"
+            : p.run && p.total && p.count
+              ? (p.step === 3 ? "基线与候选盲测" : "诊断集评测") +
+                " · 已完成 " +
+                p.count +
+                " / " +
+                p.total +
+                " 项"
+              : stage?.desc || "等待服务开始执行。";
+    const steps = STAGES.map((s, i) => {
+      const completed = p.run ? i < p.step : r.stages[s.key]?.status === "completed";
+      const selected = i === p.step;
+      const recorded = trail.events.some((e) => e.stage === s.key && e.event.startsWith("stage."));
+      return `<button data-astra="phase/${i}" ${recorded ? "" : "disabled"} class="${selected ? "now" : completed ? "past" : ""}"
+        ${selected ? 'aria-current="step"' : ""} style="--cursor:${selected ? amount * 100 : 0}%">
+        <div class="track"><b ${selected ? 'style="transform:scaleX(' + amount + ')"' : ""}></b></div><span>0${i + 1}</span>${s.title}</button>`;
+    }).join("");
+    const rounds =
+      exp.rounds.length < 2
+        ? ""
+        : `<select id="round-select" aria-label="实验轮次">${exp.rounds.map((x) => option(x.round, "第 " + x.round + " 轮", x.round === r.round)).join("")}</select>`;
+    const panel = `<section id="enginePanel" class="panel">
+      <div class="reactor">${motor(true)}</div><div class="engineInfo">
+      <div class="between"><h2 id="stageName" aria-live="polite">${heading}${p.done ? "" : (stage ? "<small>0" + (p.step + 1) + " / 04</small>" : "") + pill(phase, "warn")}</h2>
+      <div class="actions" id="engineControls">${controls}</div></div>
+      <p id="stageDetail">${esc(caption)}</p><div id="stages" role="group" aria-label="实验阶段">${steps}</div>
+      </div></section>`;
+    const config = `<div class="split"><article class="panel stack">
+      <div class="between"><div class="row">${art("target")}<h2>实验目标</h2></div>${pill(exp.target_kind || "skill")}</div>
+      <div><h3>${esc(targetName(exp))}</h3><p>${esc(exp.source_id)} · ${esc(exp.runtime?.model_id)} · ${esc(exp.eval_environment)}</p></div>
+      <p>启动后会调用已配置的评测和改写驱动，可能产生模型费用。写回需单独审核。</p>
+      </article><article class="panel stack">
+      <div class="between"><div class="row">${art("bench")}<h2>评测题库</h2></div>${pill(exp.split_locked ? "分组已锁定" : "可调整分组")}</div>
+      <div><h3>${esc(exp.benchmark_id)}</h3><p>诊断 ${exp.split?.diagnostic?.length ?? "—"} 题 · 盲测 ${exp.split?.holdout?.length ?? "—"} 题 · 每题 ${esc(exp.runs_per_case ?? "—")} 次</p></div>
+      <p>${esc(exp.gate_policy)} · ${esc(exp.benchmark_content_sha256?.slice(0, 12))}</p></article></div>`;
+    const hasTrace = trail.events.length || p.run || p.done || p.failed || p.step > 0;
+    sheet(
+      names.core,
+      [exp.source_id, targetName(exp), exp.benchmark_id].join(" · "),
+      panel + (hasTrace ? runPane(exp, r, p) : "") + config,
+      rounds + btn("新建实验", "target", "plus") + (current ? btn("详细配置", "classic") : ""),
+    );
+    if (p.run) diagram.runMotor($("enginePanel").querySelector(".motor"), p.step);
+  }
+
+  function schedule() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      render();
+    });
+  }
+
+  function render() {
+    if (!state || waiting || view === "classic") return;
+    const exp = state.active_experiment;
+    const key = JSON.stringify([
+      state.connection?.l3_url,
+      state.session?.project_id,
+      state.session?.agent_id,
+      state.selection?.selected_source_id,
+      exp?.exp_id,
+    ]);
+    if (selectionKey !== key) {
+      if (selectionKey) roundNumber = null;
+      selectionKey = key;
+      presetBench = presetTarget = "";
+      trail = null;
+    }
+    const round = exp?.rounds?.find((r) => r.round === roundNumber) ?? activeRound(exp);
+    const isLab = view === "core" || view === "gate";
+    if (round && (isLab || exp.active_run)) syncTrail(exp, round);
+    $("astra").classList.toggle("rejected", round?.gate_status === "rejected");
+    const p = round && trajectory.progress(exp, round, trail?.events || []);
+    $("project").textContent = state.session?.project_id || "RSI";
+    $("canvas").hidden = view !== "map";
+    $("page").hidden = view === "map";
+    if (!$("shortcuts").hidden) shortcuts();
+    if (view === "map") return drawMap(exp, round, p);
+    if (view === "history") return historyPage();
+    if (!isLab) return resources();
+    if (!exp || !round) {
+      const [label, to] = next();
+      sheet(
+        names[view],
+        "选择实验目标和题库后开始一轮进化。",
+        empty(
+          "core",
+          "先创建实验",
+          "指定一个 Skill 或其他目标，再为它选择题库。",
+          primary(label, to === "core" ? "target" : to),
+        ),
+        btn("运行记录", "history", "history"),
+      );
+      return;
+    }
+    if (view === "gate") gatePage(exp, round, p);
+    else engine(exp, round, p);
+  }
+
+  function navigate(to) {
+    const previous = view;
+    const previousNode = document.querySelector(`[data-node="${to}"]`)?.getBoundingClientRect();
+    view = to;
+    if (to !== "core" && to !== "gate") roundNumber = null;
+    if (to === "map") mapKey = "";
+    $("astra").hidden = to === "classic";
+    $("classic").hidden = to !== "classic";
+    if (!$("shortcuts").hidden) toggleAssistant();
+    if (to === "classic") renderWorkbench();
+    $("page").scrollTop = 0;
+    const hash =
+      to === "core" || to === "gate" ? "#" + to + (roundNumber ? "/" + roundNumber : "") : "";
+    if (location.hash !== hash)
+      history.replaceState(null, "", location.pathname + location.search + hash);
+    render();
+    if (previous === "map" && previousNode && !diagram.reduced.matches) {
+      $("page").style.transformOrigin =
+        previousNode.x +
+        previousNode.width / 2 +
+        "px " +
+        (previousNode.y + previousNode.height / 2 - $("page").offsetTop) +
+        "px";
+      $("page").animate(
+        [
+          { opacity: 0.1, transform: "scale(.93)" },
+          { opacity: 1, transform: "scale(1)" },
+        ],
+        { duration: 270, easing: "cubic-bezier(.2,.75,.22,1)" },
+      );
+    }
+  }
+
+  async function select(body, to) {
+    if (actionPending) return;
+    await runAction(async () => {
+      await api("/selection", { body });
+    });
+    if (Object.entries(body).every(([k, v]) => state.selection?.[k] === v)) navigate(to);
+    else announce("未能切换到所选资源，请刷新后重试。");
+  }
+
+  function configure() {
+    if (!source()) return navigate("harness");
+    if (!state.benchmarks?.length) return navigate("bench");
+    openExpDialog(presetTarget, presetBench || undefined);
+  }
+
+  function go(action) {
+    const [to, id] = action.split("/");
+    if (to === "refresh" || to === "reload") {
+      if (to === "reload") trail = null;
+      signature = "";
+      return void refresh(true);
+    }
+    if (to === "fit") return diagram.fit();
+    if (to === "out" || to === "in") return diagram.scaleBy(to === "out" ? 0.84 : 1.19);
+    if (!state) return;
+    if (to === "assistant") return toggleAssistant();
+    if (to === "next") return go(next()[1]);
+    if (to === "trace" || to === "classic" || to === "review") {
+      activeView = to === "trace" ? "sessions" : "experiments";
+      saveUiState();
+      navigate("classic");
+      if (to === "review") document.querySelector('[data-stage-idx="3"]')?.click();
+      return;
+    }
+    if (to === "source")
+      return void select(
+        { selected_source_id: state.sources[id].source_id, selected_exp_id: null },
+        "target",
+      );
+    if (to === "experiment")
+      return void select({ selected_exp_id: state.experiments[id].exp_id }, "core");
+    if (to === "suite") {
+      presetBench = state.benchmarks[id].benchmark_id;
+      if (!presetTarget) return navigate("target");
+      return configure();
+    }
+    if (to === "pick") {
+      const t = targets()[id];
+      presetTarget = t.skillName || t.target_id;
+      return configure();
+    }
+    if (to === "configure") {
+      presetTarget = "";
+      return configure();
+    }
+    if (to === "event" || to === "follow" || to === "phase") {
+      const e =
+        to === "phase"
+          ? trail.events.findLast((e) => e.stage === STAGES[id].key && e.event.startsWith("stage."))
+          : trail.events[id];
+      trail.pin = e ? trajectory.id(e) : null;
+      if (to === "phase") $("eventList").scrollTop = 0;
+      render();
+      if (to === "phase")
+        $("eventList").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (to === "history" || to === "map") presetTarget = presetBench = "";
+    navigate(to);
+  }
+
+  function shortcuts() {
+    $("suggestion").textContent = state.active_experiment
+      ? "查看当前实验，或准备下一次评测。"
+      : "先配置来源、目标和题库，再启动实验。";
+    $("quick").innerHTML =
+      primary(...next()) +
+      btn("运行记录", "history", "history") +
+      command("生成 Agent 接入提示词", "open-agent-onboard");
+  }
+
+  function toggleAssistant() {
+    const open = $("shortcuts").hidden;
+    $("orb").hidden = open;
+    $("orb").setAttribute("aria-expanded", String(open));
+    $("shortcuts").hidden = !open;
+    if (!open) return;
+    shortcuts();
+    if (!diagram.reduced.matches)
+      $("shortcuts").animate(
+        [
+          { opacity: 0, transform: "scale(.16,.13)", borderRadius: "48%" },
+          { opacity: 1, transform: "scale(.48,.25)", borderRadius: "38%", offset: 0.21 },
+          { transform: "scale(.91,1.03)", borderRadius: "32px", offset: 0.62 },
+          { transform: "scale(1.026,.981)", borderRadius: "21px", offset: 0.81 },
+          { transform: "scale(1)" },
+        ],
+        { duration: 430, easing: "ease-out" },
+      );
+  }
+  $("astra")
+    .querySelectorAll("[data-icon]")
+    .forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
+  $("theme").onclick = () => {
+    $("theme").innerHTML = icon($("astra").classList.toggle("dark") ? "sun" : "moon");
+  };
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-astra]");
+    if (b && !b.disabled) go(b.dataset.astra);
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target.id === "round-select") {
+      roundNumber = Number(e.target.value);
+      navigate("core");
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (view === "map") {
+      mapKey = "";
+      schedule();
+    }
+  });
+  return {
+    render() {
+      waiting = false;
+      render();
+    },
+    nextRound() {
+      roundNumber = null;
+      if (view === "core") history.replaceState(null, "", "#core");
+    },
+    created() {
+      if (view === "classic") return;
+      roundNumber = null;
+      navigate("core");
+    },
+    ingest(run, e) {
+      if (trail?.round !== run.round || !Number.isInteger(e.seq) || e.seq < 1) return;
+      const last = trail.events.at(-1);
+      if (last?.run_id === e.run_id && last.seq >= e.seq) return;
+      trail.events.push(e);
+      trail.interrupted = false;
+      if (view === "map" || view === "core" || view === "gate") schedule();
+    },
+    interrupted() {
+      if (trail) {
+        trail.interrupted = true;
+        schedule();
+      }
+    },
+    unavailable() {
+      if (view === "classic") return;
+      waiting = true;
+      $("canvas").hidden = true;
+      $("page").hidden = false;
+      $("page").innerHTML =
+        "<div>" +
+        empty(
+          "adapter",
+          "无法读取工作台状态",
+          "检查插件和服务连接后重新加载。",
+          btn("重试", "refresh"),
+        ) +
+        "</div>";
+    },
+  };
+}

@@ -120,5 +120,5 @@ export class RunEventBus {
 }
 
 export function formatSseEvent(ev: RunEventRecord): string {
-  return `id: ${ev.seq}\nevent: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`;
+  return `id: ${ev.seq}\nevent: ${ev.event}\ndata: ${JSON.stringify({ ...ev.data, ts: ev.ts })}\n\n`;
 }

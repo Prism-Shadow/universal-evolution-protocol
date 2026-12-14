@@ -936,6 +936,29 @@ export class ExperimentEngine {
     return { etag: computeEtag(overview), overview };
   }
 
+  // A round can span several manual runs and retries. Keep the replay separate
+  // from the polled overview and never copy raw driver errors or private cases.
+  getRoundTimeline(auth: ConsoleAuthContext, expId: string, round: number) {
+    const row = this.assertExperimentOwned(auth, expId);
+    if (!this.stateOf(row).rounds[String(round)]) {
+      throw new ConsoleError(404, "not_found", "Round not found.");
+    }
+    const events = this.deps.repo.listRoundRuns(expId, round)
+      .flatMap((run) => (run.events as RunEventRecord[]).map(({ seq, ts, event, data }) => ({
+        run_id: run.runId,
+        seq, ts, event,
+        stage: data.stage ?? run.stage,
+        side: data.side,
+        gate_status: data.gate_status,
+        proof_sha256: data.proof_sha256,
+        code: data.code,
+        ...(event === "case.completed" && data.stage !== "holdout_eval"
+          ? { case_id: data.case_id, score: data.score }
+          : {}),
+      })));
+    return { exp_id: expId, round, events };
+  }
+
   async updateSplit(
     auth: ConsoleAuthContext,
     expId: string,
@@ -1563,7 +1586,7 @@ export class ExperimentEngine {
           } else if (stage === "diagnose") {
             await this.runDiagnoseStage(exp, source, roundState);
           } else if (stage === "propose") {
-            await this.runProposeStage(exp, source, benchmark, split, roundState);
+            await this.runProposeStage(exp, source, benchmark, split, roundState, emit);
           } else {
             await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
           }
@@ -1764,10 +1787,19 @@ export class ExperimentEngine {
     benchmark: Awaited<ReturnType<BenchmarkStore["getBenchmarkDetail"]>>,
     split: BenchmarkSplit,
     roundState: ExperimentRoundState,
+    emit: (event: string, data: Record<string, unknown>) => void,
   ): Promise<void> {
     if (roundState.clusters === undefined) {
       throw new ConsoleError(409, "stage_precondition_failed", "Run diagnose before propose.");
     }
+    const onCaseDone = (caseId: string, score: number) =>
+      emit("case.completed", {
+        round: roundState.round,
+        stage: "propose",
+        side: "candidate",
+        case_id: caseId,
+        score,
+      });
     const targetInfo = experimentTargetOf(exp);
     const unified = isUnifiedTargetExperiment(exp);
 
@@ -1915,6 +1947,7 @@ export class ExperimentEngine {
         );
       }
       roundState.diagnostic_candidate = await this.requireDriver("evaluateSide")({
+        onCaseDone,
         experiment: exp,
         source,
         round: roundState.round,
@@ -2072,6 +2105,7 @@ export class ExperimentEngine {
       );
     }
     roundState.diagnostic_candidate = await this.requireDriver("evaluateSide")({
+      onCaseDone,
       experiment: exp,
       source,
       round: roundState.round,
@@ -2457,6 +2491,10 @@ export class ExperimentEngine {
         round: r.round,
         status: r.status,
         stages: r.stages,
+        diagnostic_baseline_score: r.diagnostic_baseline?.metrics.score ?? null,
+        diagnostic_candidate_score: r.diagnostic_candidate?.metrics.score ?? null,
+        holdout_baseline_score: r.holdout_baseline?.metrics.score ?? null,
+        holdout_candidate_score: r.holdout_candidate?.metrics.score ?? null,
         baseline_score:
           r.holdout_baseline?.metrics.score ?? r.diagnostic_baseline?.metrics.score ?? null,
         candidate_score:

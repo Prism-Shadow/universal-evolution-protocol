@@ -31,6 +31,15 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 2. 工作台从 `workbench-handoff.json`（由 `penguin rsi up` 写入）或 Agent 工作台 state 中已保存的 `l3-config.json` 读取配置 — **凭据仅留在服务端**，iframe 不接触 Token。
 3. 非本机 L3 地址须使用 `https://`。
 
+## 从系统图运行实验
+
+1. 在 **Harness** 选中已连接的 Codex。在 **Benchmark** 导入题库或选择已有题库。题库至少需要两题，分别用于诊断和盲测。
+2. 在 **Targets** 选择 Skill，核对题库、每题运行次数和评测环境，再创建实验。默认环境由服务端选择。
+3. 在 **RSI 进化引擎** 运行完整实验或逐阶段执行。运行可能产生模型费用。单击轨迹事件可以检查中间结果，选择 **回到当前步骤** 恢复跟随。查看历史事件时实验会继续执行。
+4. 在 **验证与交付** 比较诊断集和盲测集的百分制均分，查看回归和凭证。写回需要单独审核。右上角的详细控制台保留分组编辑、证明包导出和回滚操作。
+
+**运行记录** 支持按实验和轮次回看。实时事件来自 `/console/v1/runs/:runId/events`，历史事件来自 `/console/v1/experiments/:expId/rounds/:round/timeline`。连接缺少历史接口的旧版 L3 时，工作台会标明历史事件不可用，保留已有的阶段和验证结果。
+
 ## 构建（monorepo）
 
 ```bash

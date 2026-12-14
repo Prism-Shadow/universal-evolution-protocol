@@ -1123,6 +1123,19 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
+  app.get(
+    "/experiments/:expId/rounds/:round/timeline",
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    (c) => {
+      const auth = c.get("consoleAuth");
+      const round = parseNonNegativeInt(c.req.param("round") ?? "");
+      if (round === null || round < 1) {
+        fail(400, "invalid_request", "round must be a positive integer.");
+      }
+      return c.json(deps.experiments.getRoundTimeline(auth, c.req.param("expId"), round));
+    },
+  );
+
   app.post(
     "/experiments/:expId/rounds/:round/stages/:stage/run",
     requireConsoleAuth(gateDeps, { scope: "experiment:run" }),

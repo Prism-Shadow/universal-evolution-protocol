@@ -1,0 +1,107 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+
+const read = (name: string) =>
+  readFileSync(new URL("../workbenches/rsi-experiment/ui/" + name, import.meta.url), "utf8");
+const { trajectory, scoreText } = runInNewContext(
+  [read("trajectory.js"), read("app.js"), "({ trajectory, scoreText })"].join("\n"),
+);
+
+describe("Astra live trajectory", () => {
+  const round = {
+    round: 2,
+    stages: { diagnose_eval: { status: "completed" }, diagnose: { status: "running" } },
+  };
+  const run = { run_id: "r2", round: 2, stage: "auto" };
+  const exp = { active_run: run, split: { diagnostic: ["a"], holdout: ["b", "c"] } };
+
+  it("merges replay with a live tail by run and sequence without conflating attempts", () => {
+    const history = [
+      { run_id: "r1", seq: 1, event: "stage.started", stage: "diagnose_eval" },
+      { run_id: "r1", seq: 2, event: "stage.completed", stage: "diagnose_eval" },
+      { run_id: "r2", seq: 1, event: "stage.started", stage: "diagnose_eval", ts: "t" },
+    ];
+    const merged = trajectory.merge(history, [
+      { run_id: "r2", seq: 1, event: "stage.started", stage: "diagnose_eval" },
+      { run_id: "r2", seq: 2, event: "stage.completed", stage: "diagnose_eval" },
+    ]);
+    expect(merged).toHaveLength(4);
+    expect(merged[2].ts).toBe("t");
+    expect(trajectory.describe(merged).map((e: { current: boolean }) => e.current)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("moves to the active auto stage before polling catches up, excluding earlier runs", () => {
+    const events = [
+      { run_id: "r1", event: "case.completed", stage: "holdout_eval" },
+      { run_id: "r2", event: "stage.started", stage: "holdout_eval" },
+      { run_id: "r2", event: "case.completed", stage: "holdout_eval" },
+    ];
+    expect(trajectory.progress(exp, round, [])).toMatchObject({ step: 1, total: null });
+    expect(trajectory.progress(exp, round, events)).toMatchObject({ step: 3, count: 1, total: 4 });
+    expect(trajectory.progress(exp, { ...round, round: 1 }, events).run).toBeNull();
+  });
+
+  it("never renders private case scores, tokens or failed driver messages from SSE", () => {
+    const data = {
+      stage: "holdout_eval",
+      side: "candidate",
+      case_id: "private",
+      score: 71,
+      token_id: "tok",
+      actor: "actor",
+      message: "private",
+    };
+    const event = trajectory.liveEvent(run, { lastEventId: "10", type: "case.completed" }, data);
+    expect(event).toMatchObject({ run_id: "r2", seq: 10, side: "candidate" });
+    for (const key of ["case_id", "score", "token_id", "actor", "message"]) {
+      expect(event).not.toHaveProperty(key);
+    }
+    expect(
+      trajectory.liveEvent(run, { lastEventId: "11", type: "run.failed" }, data),
+    ).not.toHaveProperty("message");
+  });
+
+  it("keeps diagnostic and holdout scores separate, including gaps and zeroes", () => {
+    const done = {
+      stages: { holdout_eval: { status: "completed" } },
+      baseline_score: 72,
+      candidate_score: 86,
+    };
+    expect(trajectory.scores(done, false)).toEqual([null, null]);
+    expect(trajectory.scores(done, true)).toEqual([72, 86]);
+    expect(
+      trajectory.scores(
+        { ...done, diagnostic_baseline_score: 0, diagnostic_candidate_score: 60.25 },
+        false,
+      ),
+    ).toEqual([0, 60.25]);
+    expect(scoreText(60.25)).toBe("60.25 分");
+    expect(scoreText(0)).toBe("0 分");
+    expect(scoreText(null)).toBe("—");
+  });
+
+  it("distinguishes a terminated execution from a completed but rejected verification", () => {
+    expect(trajectory.progress({}, round, [{ event: "run.failed" }])).toMatchObject({
+      failed: true,
+      done: false,
+    });
+    const complete = { status: "completed" };
+    const rejected = {
+      round: 2,
+      gate_status: "rejected",
+      stages: {
+        diagnose_eval: complete,
+        diagnose: complete,
+        propose: complete,
+        holdout_eval: complete,
+      },
+    };
+    expect(trajectory.progress({}, rejected, [])).toMatchObject({ done: true, failed: false });
+  });
+});

@@ -857,6 +857,15 @@ export class RsiRepo {
     ).map(experimentRunOf);
   }
 
+  listRoundRuns(expId: string, round: number): RsiExperimentRunRow[] {
+    // The generated run ids are random. Preserve insert order for timestamp ties.
+    return this.all(
+      "SELECT * FROM rsi_experiment_runs WHERE exp_id = ? AND round = ? ORDER BY created_at, rowid",
+      expId,
+      round,
+    ).map(experimentRunOf);
+  }
+
   /** Runs left queued/running by a previous process; used to recover after a restart. */
   listInterruptedExperimentRuns(): RsiExperimentRunRow[] {
     return this.all(

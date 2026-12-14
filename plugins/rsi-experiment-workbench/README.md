@@ -31,6 +31,15 @@ HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `
 2. The workbench reads `workbench-handoff.json` (from `penguin rsi up`) or saved `l3-config.json` in the Agent workbench state — **credentials stay server-side**; the iframe never receives tokens.
 3. Non-loopback L3 URLs require `https://`.
 
+## Run an experiment from the system diagram
+
+1. Select a connected Codex source in **Harness**. Import or select a **Benchmark** with at least two cases for the diagnostic and holdout splits.
+2. Choose a Skill in **Targets**, check the benchmark, repeat count and evaluation environment, then create the experiment. The server chooses the default environment.
+3. Open the **RSI engine** and run the entire round or one stage at a time. Runs can incur model charges. Inspecting an earlier event leaves the experiment running. Return to the current step to resume following it.
+4. Compare the diagnostic and holdout means on a 100-point scale and review regressions and proof in the verification view. Writeback requires separate approval. The detailed console in the header retains split editing, proof export and rollback.
+
+Run history groups events by experiment and round. Live events come from `/console/v1/runs/:runId/events`. History comes from `/console/v1/experiments/:expId/rounds/:round/timeline`. When an older L3 lacks the history route, the workbench flags the missing events and retains available stage and verification results.
+
 ## Build (monorepo)
 
 ```bash

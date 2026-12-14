@@ -444,6 +444,28 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
         token_id: con1TokenId,
       });
 
+      const timeline = (token: string, round = 1) =>
+        stack.app.request(`/console/v1/experiments/${expId}/rounds/${round}/timeline`, {
+          headers: bearer(token),
+        });
+      const replay = await timeline(conReadOnly);
+      expect(replay.status).toBe(200);
+      const history = await replay.json() as {
+        events: Array<{ event: string; stage: string; seq: number; run_id: string }>;
+      };
+      expect(history.events.map((e) => e.event)).toEqual(names);
+      expect(history.events[0]).toMatchObject({ run_id: runId, seq: 1, ts: expect.any(String) });
+      expect(JSON.stringify(history)).not.toContain(con1TokenId);
+      expect(JSON.stringify(history)).not.toContain("secret-amsp-transcript-marker");
+      for (const event of history.events.filter((e) => e.stage === "holdout_eval")) {
+        expect(event).not.toHaveProperty("case_id");
+        expect(event).not.toHaveProperty("score");
+      }
+      expect((await timeline(conOtherProj)).status).toBe(404);
+      expect((await timeline(conOtherAgent)).status).toBe(403);
+      expect((await timeline(con1, 0)).status).toBe(400);
+      expect((await timeline(con1, 2)).status).toBe(404);
+
       // Lightweight overview supports ETag + 304 and excludes full AMSP records.
       const ovRes = await stack.app.request(`/console/v1/experiments/${expId}`, {
         headers: bearer(con1),
@@ -1217,6 +1239,40 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
     );
     expect(events.at(-1)?.event).toBe("run.failed");
     expect(events.at(-1)?.data).toMatchObject({ code: "benchmark_drift" });
+    const replay = await stack.app.request(`/console/v1/experiments/${expId}/rounds/1/timeline`, {
+      headers: bearer(con),
+    });
+    const { events: history } = await replay.json() as { events: unknown[] };
+    expect(history.at(-1)).toMatchObject({ event: "run.failed", code: "benchmark_drift" });
+    expect(history.at(-1)).not.toHaveProperty("message");
+  });
+
+  it("preserves manual stage order, repeats and round boundaries even with a fixed clock", async () => {
+    const { stack, con } = await openGuardStack();
+    expect((await importGuardBenchmark(stack, con)).status).toBe(201);
+    const expId = await createGuardExperiment(stack, con);
+    const path = `/console/v1/experiments/${expId}/rounds`;
+    const headers = bearer(con);
+    const ids: string[] = [];
+    for (const stage of ["diagnose_eval", "diagnose", "diagnose", "propose"]) {
+      const run = await stack.app.request(`${path}/1/stages/${stage}/run`, { method: "POST", headers });
+      expect(run.status).toBe(202);
+      const { run_id } = await run.json() as { run_id: string };
+      ids.push(run_id);
+      const events = await readSse(await stack.app.request(`/console/v1/runs/${run_id}/events`, { headers }));
+      expect(events.at(-1)?.event).toBe("run.completed");
+    }
+    const history = await stack.app.request(`${path}/1/timeline`, { headers });
+    const { events } = await history.json() as {
+      events: Array<{ run_id: string; event: string; stage: string }>;
+    };
+    expect(events.filter((e) => e.event === "run.started").map((e) => e.run_id)).toEqual(ids);
+    expect(events).toContainEqual(expect.objectContaining({
+      event: "case.completed", stage: "propose", side: "candidate", score: expect.any(Number),
+    }));
+    expect((await stack.app.request(`${path}/next`, { method: "POST", headers })).status).toBe(200);
+    const next = await stack.app.request(`${path}/2/timeline`, { headers });
+    expect(await next.json()).toEqual({ exp_id: expId, round: 2, events: [] });
   });
 
   it("keeps each experiment's split snapshot independent of the benchmark template", async () => {

@@ -735,7 +735,7 @@ export default {
                     const requestedExpId = request.query.exp_id || selection.selected_exp_id || "";
                     const activeExpSummary =
                       experiments.find((e) => e.exp_id === requestedExpId) ??
-                      experiments[0] ??
+                      (selection.selected_exp_id === null ? null : experiments[0]) ??
                       null;
                     const activeExpId =
                       typeof activeExpSummary?.exp_id === "string" ? activeExpSummary.exp_id : null;
@@ -1401,6 +1401,15 @@ export default {
                   return forwardL3(cfg, "PATCH", `/experiments/${expId}/split`, {
                     body: request.body,
                   });
+                }
+
+                if (
+                  request.method === "GET" &&
+                  (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/timeline$/)) !== null
+                ) {
+                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
+                  return forwardL3(cfg, "GET", `/experiments/${expId}/rounds/${match[2]}/timeline`);
                 }
 
                 if (

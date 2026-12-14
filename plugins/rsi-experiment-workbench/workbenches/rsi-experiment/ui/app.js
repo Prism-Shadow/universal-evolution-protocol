@@ -10,6 +10,7 @@ const headerMeta = field("header-meta");
 const notice = field("notice");
 const drawer = field("case-drawer");
 const targetDrawer = field("target-drawer");
+const canvasView = field("astra") ? createAstra() : null;
 
 const l3Dialog = field("l3-dialog");
 const l3Form = field("l3-form");
@@ -72,7 +73,7 @@ const esc = (v) =>
       })[ch],
   );
 const pretty = (v) => JSON.stringify(v, null, 2);
-const scorePct = (v) => (Number.isFinite(v) ? `${(v * 100).toFixed(1).replace(/\.0$/, "")}%` : "—");
+const scoreText = (v) => Number.isFinite(v) ? Number(v.toFixed(2)) + " 分" : "—";
 const badge = (text, type = "") => `<span class="badge ${type}">${esc(text)}</span>`;
 const button = (text, action, opts = {}) =>
   `<button type="button" class="button ${opts.style ?? ""}" data-action="${action}"${opts.disabled ? " disabled" : ""}>${esc(text)}</button>`;
@@ -86,7 +87,7 @@ const STAGES = [
     key: "diagnose_eval",
     num: 1,
     title: "基准评测",
-    desc: "用当前版本跑前 50% 诊断题，建立基准得分。",
+    desc: "用当前版本评测诊断题，建立基线。",
   },
   {
     key: "diagnose",
@@ -104,7 +105,7 @@ const STAGES = [
     key: "holdout_eval",
     num: 4,
     title: "盲测与门禁",
-    desc: "用后 50% 保留题盲测候选版本，达标后写回生效。",
+    desc: "在留出题上对照两个版本，验证通过后可审核写回。",
   },
 ];
 
@@ -118,7 +119,7 @@ let sseEvents = [];
 let toastTimer = null;
 let pollTimer = null;
 let actionPending = false;
-let refreshInFlight = false;
+let refreshInFlight = null;
 let deferredRefresh = false;
 let activeView = "experiments";
 let sessionsSkillFilter = "";
@@ -508,7 +509,7 @@ function activeRound(exp) {
 const STAGE_NEXT_PROMPTS = {
   diagnose_eval: {
     headline: "下一步：运行基准评测",
-    detail: "用当前版本跑前 50% 诊断题，建立基准得分。",
+    detail: "用当前版本评测诊断题，建立基线。",
     ctaLabel: "运行基准评测",
   },
   diagnose: {
@@ -523,7 +524,7 @@ const STAGE_NEXT_PROMPTS = {
   },
   holdout_eval: {
     headline: "下一步：运行盲测与门禁",
-    detail: "在后 50% 保留题上盲测候选版本，校验是否涨分且无退步。",
+    detail: "在留出题上盲测候选版本，检查改进和回归。",
     ctaLabel: "运行盲测与门禁",
   },
 };
@@ -628,7 +629,9 @@ function deriveRoundNextAction(exp, round, stageFeatures = {}) {
   }
   const activeRun = exp.active_run;
   if (activeRun && (activeRun.status === "queued" || activeRun.status === "running")) {
-    const idx = Math.max(0, STAGES.findIndex((s) => s.key === activeRun.stage));
+    const idx = Math.max(0, STAGES.findIndex((s) =>
+      activeRun.stage === "auto" ? round.stages?.[s.key]?.status === "running" : s.key === activeRun.stage,
+    ));
     const stTitle = STAGES[idx]?.title || activeRun.stage;
     return {
       recommendedStageIdx: idx,
@@ -739,10 +742,15 @@ function syncSseSubscription() {
   const es = new EventSource(`${API_BASE}/runs/${encodeURIComponent(runId)}/events`);
   activeEventSource = es;
   const handleEvent = (ev) => {
+    if (es !== activeEventSource) return;
     let data = ev.data;
     try {
       data = JSON.parse(ev.data);
-    } catch {}
+    } catch { return; }
+    if (canvasView) {
+      data = trajectory.liveEvent(run, ev, data);
+      canvasView.ingest(run, data);
+    }
     sseEvents.push({ type: ev.type, data, at: new Date().toLocaleTimeString() });
     if (sseEvents.length > 80) sseEvents.shift();
     const logEl = document.getElementById("sse-log");
@@ -751,13 +759,14 @@ function syncSseSubscription() {
       es.close();
       activeEventSource = null;
       subscribedRunId = null;
-      void refresh();
+      void refresh(true);
     }
   };
   for (const name of [
     "run.started",
     "stage.started",
     "case.completed",
+    "proof.issued",
     "stage.completed",
     "run.completed",
     "run.failed",
@@ -765,7 +774,14 @@ function syncSseSubscription() {
   ]) {
     es.addEventListener(name, handleEvent);
   }
-  es.onerror = () => {};
+  es.onerror = () => {
+    if (es !== activeEventSource) return;
+    if (es.readyState === EventSource.CLOSED) {
+      activeEventSource = null;
+      subscribedRunId = null;
+    }
+    canvasView?.interrupted();
+  };
 }
 
 function renderSseLines() {
@@ -1048,7 +1064,7 @@ function renderStageContent(exp, round) {
   if (stageKey === "diagnose_eval") {
     detailHtml = `
       <div class="metrics">
-        <div class="metric"><p class="muted">基准均分</p><strong>${scorePct(round?.baseline_score)}</strong></div>
+        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(round?.diagnostic_baseline_score ?? (round?.stages?.holdout_eval?.status === "completed" ? null : round?.baseline_score))}</strong></div>
         <div class="metric"><p class="muted">Split 状态</p><strong>${exp.split_locked ? "已锁定" : "可调整"}</strong></div>
       </div>
       ${renderCaseComparisons(exp, round, "diagnostic")}`;
@@ -1123,14 +1139,14 @@ function renderStageContent(exp, round) {
     const targetLabel = exp.target_id || exp.skill_name || "Target";
     detailHtml = `
       <div class="metrics">
-        <div class="metric"><p class="muted">基准均分</p><strong>${scorePct(round?.baseline_score)}</strong></div>
-        <div class="metric"><p class="muted">候选均分</p><strong>${scorePct(round?.candidate_score)}</strong></div>
-        <div class="metric"><p class="muted">Delta</p><strong>${round?.delta ? scorePct(round.delta.score) : "—"}</strong></div>
+        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(round?.baseline_score)}</strong></div>
+        <div class="metric"><p class="muted">候选均分</p><strong>${scoreText(round?.candidate_score)}</strong></div>
+        <div class="metric"><p class="muted">Delta</p><strong>${round?.delta ? scoreText(round.delta.score) : "—"}</strong></div>
         <div class="metric"><p class="muted">门禁结论</p><strong>${badge(gate, gateBadgeType)}</strong></div>
       </div>
       ${(round?.gate_reasons || []).length ? `<p class="callout">${esc(round.gate_reasons.join("；"))}</p>` : ""}
       ${(round?.comparability_warnings || []).length ? `<p class="callout warn">${esc(round.comparability_warnings.join("；"))}</p>` : ""}
-      ${regressions.length ? `<div class="callout error">退步用例：${regressions.map((r) => `<code>${esc(r.case_id)}</code> (${scorePct(r.baseline_score)} → ${scorePct(r.candidate_score)})`).join("、")}</div>` : ""}
+      ${regressions.length ? `<div class="callout error">退步用例：${regressions.map((r) => `<code>${esc(r.case_id)}</code> (${scoreText(r.baseline_score)} → ${scoreText(r.candidate_score)})`).join("、")}</div>` : ""}
       ${
         round?.proof_sha256 || targetProof || receipt
           ? `<details class="tech-details">
@@ -1157,7 +1173,7 @@ function renderStageContent(exp, round) {
         ${round?.candidate_hash && !isPushOnly && gate === "rejected" && !deployed ? button("强制覆盖写回…", "open-override", { style: "danger" }) : ""}
         ${round?.proof_sha256 ? button("导出 Proof Bundle", "export-proof-bundle", { style: "quiet" }) : ""}
         ${(deployed?.backup_id || receipt?.restore_ref) && !isPushOnly ? button("回滚本轮写回", "rollback-skill", { style: "danger" }) : ""}
-        ${round?.status === "completed" || deployed ? button("开启下一轮", "next-round", { style: "quiet" }) : ""}
+        ${round?.stages?.holdout_eval?.status === "completed" && !exp.active_run ? button("开启下一轮", "next-round", { style: "quiet" }) : ""}
       </div>
       ${renderCaseComparisons(exp, round, "holdout")}`;
   }
@@ -1205,9 +1221,9 @@ function renderCaseComparisons(exp, round, splitFilter) {
     rows.map(
       (r) => `<tr>
       <td><button type="button" class="button link" data-case="${esc(r.case_id)}">${esc(r.case_id)}</button></td>
-      <td class="number">${scorePct(r.baseline_score)}</td>
-      <td class="number">${scorePct(r.candidate_score)}</td>
-      <td class="number ${r.delta > 0 ? "positive" : r.delta < 0 ? "negative" : ""}">${scorePct(r.delta)}</td>
+      <td class="number">${scoreText(r.baseline_score)}</td>
+      <td class="number">${scoreText(r.candidate_score)}</td>
+      <td class="number ${r.delta > 0 ? "positive" : r.delta < 0 ? "negative" : ""}">${scoreText(r.delta)}</td>
     </tr>`,
     ),
   );
@@ -1520,6 +1536,7 @@ function render() {
   renderHeader();
   renderEnvironment();
   renderWorkbench();
+  canvasView?.render();
   syncSseSubscription();
 }
 
@@ -1532,12 +1549,17 @@ function isUserEditingMainDom() {
 }
 
 async function refresh(force = false) {
-  if (refreshInFlight) return;
+  if (refreshInFlight) {
+    if (!force) return;
+    await refreshInFlight;
+    return refresh(true);
+  }
   if (!force && isUserEditingMainDom()) {
     deferredRefresh = true;
     return;
   }
-  refreshInFlight = true;
+  let finish;
+  refreshInFlight = new Promise((resolve) => { finish = resolve; });
   try {
     const next = await api("/state");
     if (!force && isUserEditingMainDom()) {
@@ -1553,6 +1575,8 @@ async function refresh(force = false) {
         if (!validKeys.has(k)) selectedSessionKeys.delete(k);
       }
       render();
+    } else if (!activeEventSource && next.active_experiment?.active_run) {
+      syncSseSubscription();
     }
     deferredRefresh = false;
   } catch (err) {
@@ -1561,8 +1585,11 @@ async function refresh(force = false) {
       return;
     }
     workbench.innerHTML = `<div class="panel callout error" role="alert">${esc(err.message)}</div>`;
+    signature = "";
+    canvasView?.unavailable();
   } finally {
-    refreshInFlight = false;
+    refreshInFlight = null;
+    finish();
   }
 }
 
@@ -1699,7 +1726,7 @@ sourceForm?.addEventListener("submit", async (ev) => {
   field("source-fields").disabled = true;
   try {
     await api(`/sources/${encodeURIComponent(id)}`, { method: "PUT", body });
-    await api("/selection", { body: { selected_source_id: id } });
+    await api("/selection", { body: { selected_source_id: id, selected_exp_id: null } });
     sourceDialog.close();
     announce(`Source ${id} 已保存`);
     signature = "";
@@ -1842,7 +1869,7 @@ benchForm?.addEventListener("submit", async (ev) => {
   }
 });
 
-function openExpDialog(presetSkill) {
+function openExpDialog(presetSkill, benchmarkId) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
   field("exp-source").innerHTML = sources
@@ -1859,10 +1886,12 @@ function openExpDialog(presetSkill) {
       option(
         b.benchmark_id,
         `${b.benchmark_id} (${b.case_ids.length} 题)`,
-        b.benchmark_id === state.selection?.selected_benchmark_id,
+        b.benchmark_id === (benchmarkId || state.selection?.selected_benchmark_id),
       ),
     )
     .join("");
+  field("exp-target-kind").value = "skill";
+  field("exp-source").disabled = Boolean(canvasView && !field("astra").hidden);
   syncExpSkillFields(typeof presetSkill === "string" ? presetSkill : "");
   field("exp-error").hidden = true;
   expDialog.showModal();
@@ -2044,7 +2073,7 @@ expForm?.addEventListener("submit", async (ev) => {
         source_id: field("exp-source").value,
         benchmark_id: field("exp-benchmark").value,
         ...targetPayload,
-        eval_environment: field("exp-env").value,
+        eval_environment: field("exp-env").value || undefined,
         gate_policy: field("exp-gate").value,
         runs_per_case: Number(field("exp-runs").value || 2),
       },
@@ -2056,7 +2085,8 @@ expForm?.addEventListener("submit", async (ev) => {
     expDialog.close();
     announce(`已创建实验 ${expId || ""}`);
     signature = "";
-    await refresh();
+    await refresh(true);
+    if (expId && state?.active_experiment?.exp_id === expId) canvasView?.created();
   } catch (err) {
     field("exp-error").textContent = err.message;
     field("exp-error").hidden = false;
@@ -2096,7 +2126,7 @@ overrideForm?.addEventListener("submit", async (ev) => {
   }
 });
 
-async function openCaseDrawer(caseId) {
+async function openCaseDrawer(caseId, round, side) {
   const exp = state?.active_experiment;
   const benchId = exp?.benchmark_id || state?.selection?.selected_benchmark_id;
   if (!benchId) return;
@@ -2104,7 +2134,14 @@ async function openCaseDrawer(caseId) {
   field("drawer-content").innerHTML = "";
   drawer.showModal();
   try {
-    const query = exp ? `?exp_id=${encodeURIComponent(exp.exp_id)}` : "";
+    const params = new URLSearchParams();
+    if (exp) params.set("exp_id", exp.exp_id);
+    if (round && side) {
+      params.set("round", round);
+      params.set("split", "diagnostic");
+      params.set("side", side);
+    }
+    const query = params.size ? "?" + params : "";
     const detail = await api(
       `/benchmarks/${encodeURIComponent(benchId)}/cases/${encodeURIComponent(caseId)}${query}`,
     );
@@ -2241,7 +2278,7 @@ if (isBrowser) {
     }
     const caseBtn = ev.target.closest("[data-case]");
     if (caseBtn) {
-      void openCaseDrawer(caseBtn.dataset.case);
+      void openCaseDrawer(caseBtn.dataset.case, caseBtn.dataset.round, caseBtn.dataset.side);
       return;
     }
     const btn = ev.target.closest("button[data-action]");
@@ -2346,18 +2383,20 @@ if (isBrowser) {
           `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stageKey)}/run`,
           { method: "POST", body: {} },
         );
-        announce(`已启动 ${stageKey} (${r.run_id})`);
+        if (!canvasView || field("astra").hidden) announce(`已启动 ${stageKey} (${r.run_id})`);
+        else notice.hidden = true;
       });
     }
     if (act === "next-round") {
       const exp = state?.active_experiment;
       if (!exp) return;
-      return void runAction(() =>
-        api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/next`, {
+      return void runAction(async () => {
+        await api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/next`, {
           method: "POST",
           body: {},
-        }),
-      );
+        });
+        canvasView?.nextRound();
+      });
     }
     if (act === "deploy-round") {
       const exp = state?.active_experiment;
@@ -2463,7 +2502,7 @@ if (isBrowser) {
   document.addEventListener("change", (ev) => {
     const el = ev.target;
     if (el.id === "source-select") {
-      void runAction(() => api("/selection", { body: { selected_source_id: el.value } }));
+      void runAction(() => api("/selection", { body: { selected_source_id: el.value, selected_exp_id: null } }));
     } else if (el.id === "exp-select") {
       void runAction(() => api("/selection", { body: { selected_exp_id: el.value } }));
     } else if (el.id === "sessions-skill-filter") {
