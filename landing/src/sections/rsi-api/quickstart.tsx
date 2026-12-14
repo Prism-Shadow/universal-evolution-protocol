@@ -1,6 +1,6 @@
 /**
- * `#quickstart` section for `/rsi-api`: 2-step external Adapter guide mirroring `AmspQuickstart`
- * (Step 1 hairline two-column connection topology comparison + bind/token security note; Step 2
+ * `#quickstart` section for `/rsi-api`: local setup and external adapter guide mirroring `AmspQuickstart`
+ * (hairline two-column connection topology comparison + bind/token security note; plus
  * keyboard-accessible `curl` / `typescript` tabs plus compact `CopyRsiPromptButton`).
  */
 import { useId, useRef, useState } from "react";
@@ -13,9 +13,16 @@ import {
   RSI_TOPOLOGIES,
   RSI_TS_ADAPTER,
 } from "../../lib/rsi-api-quickstart";
+import { REPO_URL } from "../../lib/links";
 import { Section } from "../../components/section";
 import { CodeCard } from "../../components/code-card";
 import { CopyRsiPromptButton } from "../../components/copy-rsi-prompt-button";
+
+const LOCAL_RUN = `pnpm install --frozen-lockfile
+pnpm --filter '@prismshadow/rsi-stack...' build
+node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js status
+node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`;
 
 const WAYS = ["curl", "typescript"] as const;
 type Way = (typeof WAYS)[number];
@@ -60,7 +67,19 @@ export function RsiApiQuickstart() {
   return (
     <Section id="quickstart" title={Q.title}>
       <ol className="mx-auto max-w-4xl space-y-12">
-        <QuickstartStep index={1} title={Q.step1.title}>
+        <QuickstartStep index={1} title={Q.local.title}>
+          <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">{Q.local.workbench}</p>
+          <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">{Q.local.cli}</p>
+          <CodeCard code={LOCAL_RUN} label="uep-rsi" className="amsp-wrap" />
+          <a
+            href={`${REPO_URL}/blob/main/${Q.local.guidePath}`}
+            className="inline-flex text-sm font-medium text-brand-700 underline-offset-4 hover:underline dark:text-brand-300"
+          >
+            {Q.local.guide}
+          </a>
+        </QuickstartStep>
+
+        <QuickstartStep index={2} title={Q.step1.title}>
           <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">{Q.step1.subtitle}</p>
           <div className="grid divide-y divide-gray-200 border-y border-gray-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800 dark:border-gray-800">
             {RSI_TOPOLOGIES.map((topology) => {
@@ -96,7 +115,7 @@ export function RsiApiQuickstart() {
           </p>
         </QuickstartStep>
 
-        <QuickstartStep index={2} title={Q.step2.title}>
+        <QuickstartStep index={3} title={Q.step2.title}>
           <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-gray-200 dark:border-gray-800">
             <div
               ref={tabsRef}
@@ -134,6 +153,7 @@ export function RsiApiQuickstart() {
           >
             {way === "curl" ? (
               <>
+                <p className="text-sm text-gray-600 dark:text-gray-300">{Q.step2.excerpt}</p>
                 <CodeCard code={RSI_CURL_FLOW} label="curl" className="amsp-wrap" />
                 <CodeCard code={RSI_CURL_RESPONSE} label={Q.step2.response} className="amsp-wrap" />
               </>

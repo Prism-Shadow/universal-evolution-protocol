@@ -34,27 +34,27 @@ export const en: Strings = {
     },
   },
   footer: {
-    tagline: "RSI API v1 — Verifiable self-improvement across agent harnesses",
+    tagline: "UEP · RSI API v1 — Verifiable self-improvement across agent harnesses",
     spec: "PRFC-0028 Spec",
     penguin: "PenguinHarness",
     github: "GitHub",
   },
 
   rsiApi: {
-    title: "RSI API: Recursive Self-Improvement API",
+    title: "UEP — Universal Evolution Protocol",
     description:
-      "Verifiable self-improvement across agent harnesses: capture traces, surface data gaps honestly, and write back skills only after benchmark proof clears the gate.",
-    markName: "Recursive Self-Improvement API",
-    headline: "Verifiable self-improvement across agent harnesses",
+      "Compare skill versions on the same benchmark, check for regressions, and verify the evidence before writing changes back with RSI API v1.",
+    markName: "Universal Evolution Protocol",
+    headline: "Make every agent improvement verifiable",
     subline:
-      "Capture real runs, surface every data gap honestly, and write back skills only after a benchmark proof clears the gate.",
+      "Use real tasks to find what to improve. Compare skill versions in isolation, check for regressions, and verify the local version before writing back.",
     lineage: {
-      lead: "Built on ",
+      lead: "UEP uses ",
       link: "AMSP",
-      tail: " records, bridging Codex CLI, Claude Code, OpenCode, and custom agents through a thin adapter.",
+      tail: " for traces and RSI API v1 to connect coding agents.",
     },
-    browseContract: "Browse protocol contract",
-    copyPrompt: "Copy adapter prompt",
+    startLocal: "Run locally",
+    copyPrompt: "Copy prompt",
     copied: "Copied",
     agentPrompt: (specUrl: string) =>
       `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /v1 for the target agent harness.\n\nRequirements:\n1. On the L2 adapter (127.0.0.1:7374) implement GET /v1/info, POST /v1/traces/list, POST /v1/traces/pull, POST /v1/skills/pull, POST /v1/skills/push (plus optional POST /v1/skills/rollback, POST /v1/hooks, GET /v1/hooks/status, DELETE /v1/hooks/:hook_id, POST /v1/eval/run), and push incremental SessionSnapshot payloads to the L3 RSI server POST /v1/traces/push at 127.0.0.1:7373.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes). The L3 server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. Restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
@@ -62,14 +62,14 @@ export const en: Strings = {
     player: {
       label: "Protocol loop replay",
       scenarios: {
-        verified_push: "Verified writeback",
-        partial_gaps: "Partial data",
-        conflict_rollback: "Conflict & rollback",
+        verified_push: "Writeback",
+        partial_gaps: "Data gaps",
+        conflict_rollback: "Rollback",
       },
       pause: "Pause",
       play: "Play",
-      wireLabel: "Wire (/v1)",
-      stateLabel: "Live state & gate outcome",
+      wireLabel: "Simulated requests (/v1)",
+      stateLabel: "State & writeback decision",
       sourceLabel: "Source capability",
       accessLevels: {
         white_box: "White box",
@@ -103,7 +103,7 @@ export const en: Strings = {
       proofLabel: "VerificationProof gate",
       proofStepsCount: (passed: number, total: number) => `8-step check ${passed}/${total}`,
       scoreCompare: (v0: number, v1: number, delta: number) =>
-        `v0 ${v0.toFixed(1)} -> v1 ${v1.toFixed(1)} (+${delta.toFixed(1)})`,
+        `v0 ${v0.toFixed(1)} → v1 ${v1.toFixed(1)} (+${delta.toFixed(1)})`,
       conflictLabel: "Optimistic lock conflict",
       conflictDetail: (expected: string, actual: string) =>
         `expected ${expected}, actual ${actual}`,
@@ -123,7 +123,7 @@ export const en: Strings = {
     architecture: {
       title: "Three-layer architecture and 6-step loop",
       subtitle:
-        "External harnesses run without blocking while a thin adapter translates to /v1. The RSI platform stores snapshots in isolated rsi_* tables, pins frozen benchmarks, iterates v1 offline, and signs a VerificationProof before any writeback.",
+        "Built-in drivers support Codex CLI and PenguinHarness. Connect Claude Code, OpenCode, or another harness with a custom adapter. Switch access levels to see which traces are available and how gaps affect evaluation.",
       perspectiveLabel: "Access-level perspective",
       accessLevels: {
         white_box: "White box (white_box)",
@@ -133,7 +133,7 @@ export const en: Strings = {
       lanes: {
         harness: {
           title: "L1 External Harness",
-          subtitle: "Codex CLI / Claude Code / OpenCode / Custom",
+          subtitle: "Codex CLI / PenguinHarness / Custom",
           note: "Observation hooks emit empty stdout and exit 0 with zero blocking",
         },
         adapter: {
@@ -220,7 +220,7 @@ export const en: Strings = {
         l3Badge: "Collect, freeze, optimize, verify",
         harnessRuntime: {
           title: "Harness runtime",
-          line: "Codex / Claude Code / OpenCode / HTTP",
+          line: "Codex / PenguinHarness / HTTP",
         },
         observerHook: {
           title: "Observation hook",
@@ -776,9 +776,17 @@ export const en: Strings = {
     },
 
     quickstart: {
-      title: "Connect an external adapter in two steps",
+      title: "Run locally or connect an adapter",
+      local: {
+        title: "Start UEP and import a sample benchmark",
+        workbench:
+          "In PenguinHarness, install RSI Experiment Workbench from the App Center. Open the workbench and select Start local RSI.",
+        cli: "For standalone use, run these commands from the repository root with Node.js 24 and pnpm 9.15.0. They start the stack and import a benchmark without installing Codex hooks.",
+        guide: "Read the CLI guide",
+        guidePath: "docs/rsi/cli.md",
+      },
       step1: {
-        title: "Choose deployment topology and declare capabilities",
+        title: "For custom adapters, choose a connection mode",
         subtitle:
           "The L3 RSI server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374, using Bearer Token + JSON. Cross-host links must use a TLS reverse proxy or SSH tunnel.",
         modesLabel: "Connection modes",
@@ -799,8 +807,9 @@ export const en: Strings = {
         },
       },
       step2: {
-        title: "Verify the minimal /v1 contract",
+        title: "Explore /v1 examples",
         label: "Choose example",
+        excerpt: "These requests illustrate the wire format. Hashes and proof fields are abbreviated, so the writeback request cannot run as shown.",
         curl: "HTTP curl",
         typescript: "TypeScript skeleton",
         response: "Sample responses",

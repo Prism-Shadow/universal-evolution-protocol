@@ -1,6 +1,6 @@
 /**
  * RSI API on one page (/rsi-api): hero with the live protocol loop player, 3-lane architecture
- * and 6-step closed-loop perspective switcher, interactive contract browser, 2-step Adapter
+ * and 6-step closed-loop perspective switcher, interactive contract browser, local and Adapter
  * quickstart, and further reading links. Its own lazy chunk (see router.tsx).
  */
 import { S } from "../lib/strings";

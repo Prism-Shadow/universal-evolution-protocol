@@ -9,7 +9,7 @@ export const zh = {
   nav: {
     architecture: "架构闭环",
     contract: "协议契约",
-    quickstart: "快速接入",
+    quickstart: "快速开始",
     readOn: "延伸阅读",
     spec: "规范文档",
     github: "GitHub 仓库",
@@ -39,25 +39,24 @@ export const zh = {
     },
   },
   footer: {
-    tagline: "RSI API v1 — 跨 Agent Harness 的可验证自进化协议",
+    tagline: "UEP · RSI API v1 — 跨 Agent Harness 的可验证自进化协议",
     spec: "PRFC-0028 规范",
     penguin: "PenguinHarness",
     github: "GitHub",
   },
 
   rsiApi: {
-    title: "RSI API：跨 Harness 可验证自进化协议",
-    description:
-      "采集真实交互、诚实表达信息缺口、在隔离基准上证明更好后再原子写回：让任何外部 Agent 安全接入同一套自进化闭环。",
-    markName: "Recursive Self-Improvement API",
-    headline: "跨 Harness 的可验证自进化协议",
-    subline: "采集真实交互、诚实标注信息缺口，在隔离基准上证明更好后再原子写回。",
+    title: "UEP — 通用进化协议",
+    description: "用同一组基准任务对比新旧 Skill，检查是否有任务退步，并通过 RSI API v1 在写回前校验评测凭证。",
+    markName: "Universal Evolution Protocol",
+    headline: "让 Agent 的每一次改进，都有据可验",
+    subline: "用同一组任务对比新旧 Skill，看看哪些表现更好，哪些出现退步。写回前，UEP 会校验评测凭证，确认本地版本没有变化。",
     lineage: {
-      lead: "基于 ",
+      lead: "UEP 基于 ",
       link: "AMSP",
-      tail: " 轨迹信封，向外通过薄 Adapter 连接 Codex CLI、Claude Code、OpenCode 与任意自定义 Agent。",
+      tail: " 记录执行轨迹，通过 RSI API v1 接入不同的编程助手。",
     },
-    browseContract: "浏览协议契约",
+    startLocal: "本地快速开始",
     copyPrompt: "复制 Adapter 提示词",
     copied: "已复制",
     agentPrompt: (specUrl: string) =>
@@ -72,8 +71,8 @@ export const zh = {
       },
       pause: "暂停",
       play: "播放",
-      wireLabel: "协议通信 (/v1)",
-      stateLabel: "实时状态与门禁判定",
+      wireLabel: "模拟请求 (/v1)",
+      stateLabel: "模拟状态与写回判定",
       sourceLabel: "来源能力",
       accessLevels: {
         white_box: "白盒",
@@ -107,7 +106,7 @@ export const zh = {
       proofLabel: "VerificationProof 门禁",
       proofStepsCount: (passed: number, total: number) => `8 步校验 ${passed}/${total}`,
       scoreCompare: (v0: number, v1: number, delta: number) =>
-        `v0 ${v0.toFixed(1)} -> v1 ${v1.toFixed(1)} (+${delta.toFixed(1)})`,
+        `v0 ${v0.toFixed(1)} → v1 ${v1.toFixed(1)} (+${delta.toFixed(1)})`,
       conflictLabel: "乐观锁冲突拦截",
       conflictDetail: (expected: string, actual: string) =>
         `基线期望 ${expected}，当前实际 ${actual}`,
@@ -127,7 +126,7 @@ export const zh = {
     architecture: {
       title: "三层解耦架构与 6 步闭环",
       subtitle:
-        "外部 Harness 保持零阻塞运行，由薄 Adapter 翻译为统一的 /v1 契约，平台在物理隔离的 rsi_* 表空间与隔离 Runner 内完成基准冻结、离线优化与 VerificationProof 签发。切换接入层级查看各步可用性与轨迹数据完整度。",
+        "内置驱动支持 Codex CLI 和 PenguinHarness。Claude Code、OpenCode 等可通过自定义适配器接入。切换接入层级，查看哪些执行记录可用，以及缺失数据如何影响评测。",
       perspectiveLabel: "接入层级视角",
       accessLevels: {
         white_box: "白盒 white_box",
@@ -137,7 +136,7 @@ export const zh = {
       lanes: {
         harness: {
           title: "L1 外部 Harness",
-          subtitle: "Codex CLI / Claude Code / OpenCode / 自定义",
+          subtitle: "Codex CLI / PenguinHarness / 自定义",
           note: "观察型 Hook 空 stdout 且 exit 0，主流程零阻塞",
         },
         adapter: {
@@ -220,7 +219,7 @@ export const zh = {
         l3Badge: "采集、冻结、优化、验证",
         harnessRuntime: {
           title: "Harness 运行",
-          line: "Codex / Claude Code / OpenCode / HTTP",
+          line: "Codex / PenguinHarness / HTTP",
         },
         observerHook: {
           title: "观察型 Hook",
@@ -718,9 +717,16 @@ export const zh = {
     },
 
     quickstart: {
-      title: "两步接入外部 Adapter",
+      title: "本地运行与适配器接入",
+      local: {
+        title: "启动 UEP，导入示例基准",
+        workbench: "使用 PenguinHarness 时，在应用中心安装 RSI Experiment Workbench，打开工作台并点击「Start local RSI」。",
+        cli: "也可以独立运行。准备 Node.js 24 和 pnpm 9.15.0，在仓库根目录执行以下命令。示例会启动本地服务并导入基准，跳过 Codex Hook 安装。",
+        guide: "查看独立运行指南",
+        guidePath: "docs/rsi/standalone-v1.zh.md",
+      },
       step1: {
-        title: "选择连接拓扑并声明能力",
+        title: "接入自定义适配器时，选择连接方式",
         subtitle:
           "L3 RSI Server 绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374，使用 Bearer Token + JSON 通信；跨机部署必须走 TLS 反向代理或 SSH 隧道，禁止裸露公网。",
         modesLabel: "连接方向",
@@ -740,8 +746,9 @@ export const zh = {
         },
       },
       step2: {
-        title: "验证 /v1 最小契约",
+        title: "查看 /v1 接口示例",
         label: "选择验证方式",
+        excerpt: "以下请求仅展示报文结构。哈希与验证凭证已省略部分字段，无法直接用于写回。",
         curl: "HTTP curl",
         typescript: "TypeScript 骨架",
         response: "响应示例",

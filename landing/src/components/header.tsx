@@ -27,7 +27,7 @@ export function Header() {
           <a href="#" className="flex shrink-0 items-center gap-2.5">
             <RsiApiMark className="h-7 w-7 shrink-0" />
             <span className="text-[15px] font-semibold tracking-tight text-gray-900 dark:text-gray-100">
-              RSI API
+              UEP
             </span>
           </a>
           <nav aria-label="Section navigation" className="hidden items-center gap-1 md:flex">

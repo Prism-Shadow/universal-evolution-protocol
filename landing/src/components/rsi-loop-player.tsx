@@ -332,7 +332,7 @@ function AssembledState({ state }: { state: RsiReplayState }) {
           <p className="mt-0.5 font-medium text-emerald-700 tabular-nums dark:text-emerald-300">
             {P.proofStepsCount(state.proof.stepsPassed, state.proof.stepsTotal)}
           </p>
-          <p className="mt-0.5 font-mono text-gray-700 tabular-nums dark:text-gray-300">
+          <p className="mt-1.5 font-mono text-sm font-semibold text-gray-900 tabular-nums dark:text-gray-100">
             {P.scoreCompare(
               state.proof.baselineScore,
               state.proof.candidateScore,
@@ -391,7 +391,7 @@ function ScoreBar({ label, value, tone }: { label: string; value: number; tone: 
   return (
     <div className="grid grid-cols-[2.5ch_minmax(0,1fr)_5ch] items-center gap-x-2">
       <span className="text-gray-500 dark:text-gray-400">{label}</span>
-      <span className="h-1.5 overflow-hidden rounded-sm bg-gray-100 dark:bg-gray-800">
+      <span className="h-2 overflow-hidden rounded-sm bg-gray-100 dark:bg-gray-800">
         <span
           className={`amsp-bar block h-full rounded-sm ${tone}`}
           style={{ width: `${width}%` }}

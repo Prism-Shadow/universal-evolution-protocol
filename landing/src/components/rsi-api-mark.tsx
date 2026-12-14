@@ -1,9 +1,9 @@
 /**
- * The RSI API mark, sibling to AMSP (`components/amsp-mark.tsx`) and MMSP: the same 32-unit square
+ * The UEP mark, sibling to AMSP (`components/amsp-mark.tsx`) and MMSP: the same 32-unit square
  * of four 16-unit tiles with no gap, outer corners rounded at 7, and the two site blues (#4285f4
  * and #0b57d0). Where MMSP pairs blue with black on the main diagonal and AMSP sets its bright
- * blue on the anti-diagonal, RSI API sets bright blue on the main diagonal (`R` top-left and the
- * closed-loop verification mark bottom-right) and deep blue on `S` and `I`, overlapping the inner
+ * blue on the anti-diagonal, UEP sets bright blue on the main diagonal (`U` top-left and the
+ * closed-loop verification mark bottom-right) and deep blue on `E` and `P`, overlapping the inner
  * seam by half a unit so no hairline shows on light backgrounds.
  */
 export function RsiApiMark({ className = "h-8 w-8" }: { className?: string }) {
@@ -24,13 +24,13 @@ export function RsiApiMark({ className = "h-8 w-8" }: { className?: string }) {
         dominantBaseline="central"
       >
         <text x="8.5" y="8.5">
-          R
+          U
         </text>
         <text x="23.5" y="8.5">
-          S
+          E
         </text>
         <text x="8.5" y="23.5">
-          I
+          P
         </text>
       </g>
       <g fill="none" stroke="#fff" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
