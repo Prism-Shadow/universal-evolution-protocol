@@ -35,8 +35,8 @@ import type { AdapterClient } from "../../client/adapter-client.js";
 import type { RsiIngestService } from "../../service/ingest.js";
 import type { RsiSourceRow } from "../../store/types.js";
 import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
-import type { ExperimentModelClient } from "../model/client.js";
-import { DIAGNOSE_SYSTEM_PROMPT } from "./reference.js";
+import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
+import { DIAGNOSE_SYSTEM_PROMPT, summarizeDiagnoseInput } from "./reference.js";
 
 const DEFAULT_CONCURRENCY = 2;
 const POLL_INTERVAL_MS = 1_000;
@@ -1009,7 +1009,7 @@ export function createHarborExperimentDrivers(
         evidenceByCase.set(item.case_id, arr);
       }
 
-      const reply = await deps.model.completeJson({
+      const recorded = await recordedModelJson(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
         user: JSON.stringify({
           cases: ctx.baselineEval.case_scores.map((item) => ({
@@ -1025,7 +1025,14 @@ export function createHarborExperimentDrivers(
           })),
         }),
       });
-      return normalizeDiagnosisReplies(reply, new Set(statements.keys()), ctx.round);
+      return {
+        ...normalizeDiagnosisReplies(recorded.value, new Set(statements.keys()), ctx.round),
+        input_summary: summarizeDiagnoseInput(
+          ctx.round,
+          ctx.baselineEval.case_scores.map((item) => item.score),
+        ),
+        raw_reply: recorded.raw,
+      };
     },
 
     ...(deps.fallback?.proposeCandidate !== undefined

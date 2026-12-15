@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resolveConfig } from "../src/config.js";
 import {
   loadExperimentDrivers,
+  loadNamedExperimentDrivers,
   type ExperimentDriverContext,
 } from "../src/experiments/drivers/loader.js";
 import { startRsiServer } from "../src/server.js";
@@ -29,7 +30,8 @@ describe("experiment driver module loading", () => {
     const modulePath = path.join(dir, "drivers.mjs");
     await writeFile(
       modulePath,
-      `export function createExperimentDrivers() {
+      `export const algorithmName = "sample_algo";
+export function createExperimentDrivers() {
   return {
     async evaluateSide() { throw new Error("not used"); },
     async diagnoseDefects() { throw new Error("not used"); },
@@ -70,6 +72,16 @@ describe("experiment driver module loading", () => {
             holdout_eval: true,
             auto: true,
           },
+          experiment_algorithms: expect.arrayContaining([
+            expect.objectContaining({
+              name: "default",
+              stages: expect.objectContaining({ auto: true, diagnose: true, propose: true }),
+            }),
+            expect.objectContaining({
+              name: "sample_algo",
+              stages: expect.objectContaining({ auto: true, diagnose: true, propose: true }),
+            }),
+          ]),
         },
       });
     } finally {
@@ -194,5 +206,26 @@ describe("experiment driver module loading", () => {
     } finally {
       await started.close();
     }
+  });
+
+  it("names an external module from algorithmName, otherwise from the file name", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-drivers-"));
+    dirs.push(dir);
+    const ctx = {} as ExperimentDriverContext;
+    const body = `export function createExperimentDrivers() {
+  return { async diagnoseDefects() { return { clusters: [], summary: "" }; } };
+}
+`;
+    const named = path.join(dir, "penguin-lite.mjs");
+    await writeFile(named, `export const algorithmName = "penguin_lite";\n${body}`, "utf8");
+    expect((await loadNamedExperimentDrivers(named, ctx)).name).toBe("penguin_lite");
+
+    const fromFile = path.join(dir, "beta-algo.mjs");
+    await writeFile(fromFile, `export const algorithmName = "default";\n${body}`, "utf8");
+    expect((await loadNamedExperimentDrivers(fromFile, ctx)).name).toBe("beta-algo");
+
+    const fallback = path.join(dir, "1.mjs");
+    await writeFile(fallback, body, "utf8");
+    expect((await loadNamedExperimentDrivers(fallback, ctx)).name).toBe("external");
   });
 });

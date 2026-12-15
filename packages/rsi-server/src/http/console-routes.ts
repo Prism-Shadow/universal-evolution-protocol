@@ -17,6 +17,7 @@ import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import type { AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
+import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
 import { formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
 import { issuePublishGrant } from "../proof/issuer.js";
@@ -133,7 +134,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       scopes: [...auth.scopes],
       proof_keys: deps.proofKeys.listPublicKeys(),
       publisher_keys: deps.proofKeys.listPublisherPublicKeys(),
-      features: { experiment_stages: deps.experiments.stageAvailability() },
+      features: {
+        experiment_stages: deps.experiments.stageAvailability(),
+        experiment_algorithms: deps.experiments.listAlgorithms(),
+      },
     });
   });
 
@@ -1063,6 +1067,11 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             ? body.runs_per_case
             : fail(400, "invalid_request", "runs_per_case must be an integer.");
       const runtime = parseRuntime(body.runtime);
+      const algorithm =
+        body.algorithm === undefined ? undefined : requireString(body, "algorithm", fail, 64);
+      if (algorithm !== undefined && !isAlgorithmName(algorithm)) {
+        fail(400, "invalid_request", "algorithm must be a name of at most 64 characters.");
+      }
       const created = await deps.experiments.createExperiment(auth, {
         source_id: sourceId,
         benchmark_id: benchmarkId,
@@ -1076,6 +1085,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(gatePolicy !== undefined ? { gate_policy: gatePolicy } : {}),
         ...(runsPerCase !== undefined ? { runs_per_case: runsPerCase } : {}),
         ...(runtime !== undefined ? { runtime } : {}),
+        ...(algorithm !== undefined ? { algorithm } : {}),
       });
       return c.json({ experiment: created }, 201);
     },
@@ -1133,6 +1143,19 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         fail(400, "invalid_request", "round must be a positive integer.");
       }
       return c.json(deps.experiments.getRoundTimeline(auth, c.req.param("expId"), round));
+    },
+  );
+
+  app.get(
+    "/experiments/:expId/rounds/:round/attempts",
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    (c) => {
+      const auth = c.get("consoleAuth");
+      const round = parseNonNegativeInt(c.req.param("round") ?? "");
+      if (round === null || round < 1) {
+        fail(400, "invalid_request", "round must be a positive integer.");
+      }
+      return c.json(deps.experiments.getSupersededAttempts(auth, c.req.param("expId"), round));
     },
   );
 

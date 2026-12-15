@@ -16,7 +16,7 @@ import { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./co
 import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
 import { RunEventBus } from "./experiments/events.js";
-import { loadExperimentDrivers } from "./experiments/drivers/loader.js";
+import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
 import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
 import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
 import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
@@ -39,6 +39,7 @@ import { RsiRepo } from "./store/repo.js";
 export interface StartRsiServerOptions extends RsiServerOptions {
   now?: () => Date;
   experimentDrivers?: Partial<ExperimentDrivers>;
+  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   experimentEvalIsolation?: IsolationReport;
 }
 
@@ -115,22 +116,28 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       blobs: new RsiBlobStore(config.dataDir),
       now,
     });
-    const experimentDrivers =
-      opts.experimentDrivers ??
-      (config.experimentDriversModule !== undefined
-        ? await loadExperimentDrivers(config.experimentDriversModule, {
-            dataDir: config.dataDir,
-            repo,
-            benchmarks,
-            adapterClient,
-            proofKeys,
-            now,
-          })
-        : createDefaultExperimentDrivers(
-            config,
-            { adapterClient, benchmarks, ingest, now },
-            opts.experimentEvalIsolation,
-          ));
+    const algorithms: Record<string, Partial<ExperimentDrivers>> = {
+      ...(opts.experimentAlgorithms ?? {}),
+    };
+    let experimentDrivers = opts.experimentDrivers;
+    if (experimentDrivers === undefined && config.experimentDriversModule !== undefined) {
+      const named = await loadNamedExperimentDrivers(config.experimentDriversModule, {
+        dataDir: config.dataDir,
+        repo,
+        benchmarks,
+        adapterClient,
+        proofKeys,
+        now,
+      });
+      experimentDrivers = named.drivers;
+      if (algorithms[named.name] === undefined) algorithms[named.name] = named.drivers;
+    } else if (experimentDrivers === undefined) {
+      experimentDrivers = createDefaultExperimentDrivers(
+        config,
+        { adapterClient, benchmarks, ingest, now },
+        opts.experimentEvalIsolation,
+      );
+    }
     await backfillExperimentSplits(repo, benchmarks, now().toISOString());
     recoverInterruptedRuns(
       repo,
@@ -147,6 +154,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       eventBus,
       now,
       drivers: experimentDrivers,
+      algorithms,
       codexModel,
     });
     const app = createRsiApp({

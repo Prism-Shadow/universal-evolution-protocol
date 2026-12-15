@@ -295,6 +295,8 @@ describe("reference experiment drivers", () => {
     expect(reply.clusters).toMatchObject([
       { case_ids: ["CASE-1"], severity: "high", label: "Missing verification" },
     ]);
+    expect(reply.input_summary).toBe("round 1; diagnostic cases 1; mean score 40");
+    expect(reply.raw_reply).toContain("Missing checks");
     expect(systems[0]).toContain("NEVER copy case-specific identifiers");
     expect(systems[0]).not.toMatch(/\b(SQL|CTE|surrogate|timestamp)\b/i);
   });
@@ -323,6 +325,9 @@ describe("reference experiment drivers", () => {
     expect(reply.skill_bundle!.name).toBe("helper");
     expect(reply.skill_bundle!.content_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(reply.rationale).toContain("final check");
+    expect(reply.input_summary).toBe("round 1; skill bind_artifact; clusters 0; current files 1");
+    expect(reply.raw_reply).toContain("final check");
+    expect(reply.repairs).toEqual([]);
     expect(systems[0]).toContain("NEVER include case-specific identifiers");
     expect(systems[0]).not.toMatch(/\b(SQL|CTE|surrogate|timestamp)\b/i);
   });

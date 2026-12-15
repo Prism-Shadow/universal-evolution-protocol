@@ -1037,11 +1037,33 @@ function stageStatusOf(round, key) {
   return round?.stages?.[key]?.status ?? "pending";
 }
 
+function stageFeaturesFor(exp) {
+  const features = state?.session?.features ?? {};
+  const name = exp?.algorithm || "default";
+  const listed = (features.experiment_algorithms ?? []).find((item) => item.name === name);
+  return listed?.stages ?? features.experiment_stages ?? {};
+}
+
+function traceDetails(title, summary, raw) {
+  if (!summary && !raw) return "";
+  return `<details class="file-card"><summary>${esc(title)}</summary>${summary ? `<p>${esc(summary)}</p>` : ""}${raw ? `<pre>${esc(raw)}</pre>` : ""}</details>`;
+}
+
+function repairList(repairs) {
+  if (!Array.isArray(repairs) || !repairs.length) return "";
+  return repairs
+    .map(
+      (item) =>
+        `<article class="cluster"><div class="panel-top"><h3>${esc(item.cluster_id || "修复")}</h3></div><p>${esc(item.change || "")}</p><p class="muted">${esc(item.expected_behavior || "")}</p></article>`,
+    )
+    .join("");
+}
+
 function renderStageContent(exp, round) {
   const stage = STAGES[selectedStageIdx] ?? STAGES[0];
   const stageKey = stage.key;
   const st = stageStatusOf(round, stageKey);
-  const avail = state.session?.features?.experiment_stages ?? {};
+  const avail = stageFeaturesFor(exp);
   const canRunStage = Boolean(avail[stageKey]) && !exp.active_run;
 
   const activeRun = exp.active_run;
@@ -1085,7 +1107,8 @@ function renderStageContent(exp, round) {
               )
               .join("")
           : `<p class="muted">尚无诊断缺陷簇记录。</p>`
-      }`;
+      }
+      ${traceDetails("诊断输入与模型回复", round?.diagnose_input_summary, round?.diagnose_raw_reply)}`;
   } else if (stageKey === "propose") {
     const diff = round?.candidate_diff;
     const baseGen = round?.base_binding?.generation;
@@ -1102,6 +1125,8 @@ function renderStageContent(exp, round) {
       : [];
     detailHtml = `
       ${round?.propose_rationale ? `<p class="callout">${esc(round.propose_rationale)}</p>` : ""}
+      ${repairList(round?.propose_repairs)}
+      ${traceDetails("提案输入与模型回复", round?.propose_input_summary, round?.propose_raw_reply)}
       ${
         round?.candidate_hash
           ? `<dl class="specs">
@@ -1462,7 +1487,7 @@ function renderWorkbench() {
   const exps = state.experiments ?? [];
   const exp = state.active_experiment;
   const round = activeRound(exp);
-  const avail = state.session?.features?.experiment_stages ?? {};
+  const avail = stageFeaturesFor(exp);
 
   if (!exp) {
     const readiness = deriveReadiness(state);
@@ -1508,6 +1533,7 @@ function renderWorkbench() {
       <label class="label">Target (${esc(exp.target_kind || "skill")} / ${esc(exp.operation || "bind_artifact")})<input type="text" readonly value="${esc(exp.target_id || `skill:${exp.skill_name}`)}"></label>
       <label class="label">Source<input type="text" readonly value="${esc(exp.source_id)}"></label>
       <label class="label">评测环境 / 门禁<input type="text" readonly value="${esc(`${exp.eval_environment} / ${exp.gate_policy}`)}"></label>
+      <label class="label">RSI 算法<input type="text" readonly value="${esc(exp.algorithm || "default")}"></label>
     </div>`;
 
   workbench.innerHTML = `
@@ -1869,6 +1895,19 @@ benchForm?.addEventListener("submit", async (ev) => {
   }
 });
 
+function fillAlgorithmSelect(selected = "default") {
+  const select = field("exp-algorithm");
+  if (!select) return;
+  const listed = state?.session?.features?.experiment_algorithms;
+  const names =
+    Array.isArray(listed) && listed.length ? listed.map((item) => item.name).filter(Boolean) : ["default"];
+  if (!names.includes("default")) names.unshift("default");
+  const current = names.includes(selected) ? selected : "default";
+  select.innerHTML = names
+    .map((name) => option(name, name === "default" ? "default（当前实现）" : name, name === current))
+    .join("");
+}
+
 function openExpDialog(presetSkill, benchmarkId) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
@@ -1891,6 +1930,7 @@ function openExpDialog(presetSkill, benchmarkId) {
     )
     .join("");
   field("exp-target-kind").value = "skill";
+  fillAlgorithmSelect("default");
   field("exp-source").disabled = Boolean(canvasView && !field("astra").hidden);
   syncExpSkillFields(typeof presetSkill === "string" ? presetSkill : "");
   field("exp-error").hidden = true;
@@ -2076,6 +2116,7 @@ expForm?.addEventListener("submit", async (ev) => {
         eval_environment: field("exp-env").value || undefined,
         gate_policy: field("exp-gate").value,
         runs_per_case: Number(field("exp-runs").value || 2),
+        algorithm: field("exp-algorithm")?.value || "default",
       },
     });
     const expId = res?.experiment?.exp_id;
@@ -2266,7 +2307,7 @@ if (isBrowser) {
       const nextIdx = Number(stageBtn.dataset.stageIdx);
       const exp = state?.active_experiment;
       const round = activeRound(exp);
-      const avail = state?.session?.features?.experiment_stages ?? {};
+      const avail = stageFeaturesFor(exp);
       const nextAction = deriveRoundNextAction(exp, round, avail);
       userStageSelection = {
         stateKey: `${exp?.exp_id ?? ""}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`,
@@ -2365,7 +2406,7 @@ if (isBrowser) {
       const exp = state?.active_experiment;
       if (!exp) return;
       const round = activeRound(exp);
-      const avail = state?.session?.features?.experiment_stages ?? {};
+      const avail = stageFeaturesFor(exp);
       let stageKey = "auto";
       if (act === "run-stage") {
         stageKey = STAGES[selectedStageIdx]?.key ?? "diagnose_eval";

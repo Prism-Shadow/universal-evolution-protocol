@@ -28,6 +28,7 @@ export interface RsiAppDeps {
   eventBus?: RunEventBus;
   experiments?: ExperimentEngine;
   experimentDrivers?: Partial<ExperimentDrivers>;
+  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   codexModel?: string;
   now?: () => Date;
 }
@@ -52,6 +53,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       eventBus,
       now,
       drivers: deps.experimentDrivers,
+      algorithms: deps.experimentAlgorithms,
     });
 
   const app = new Hono();

@@ -263,6 +263,7 @@ export async function openStack(
     adapterClient?: AdapterClient;
     proofKeys?: ProofKeyStore;
     experimentDrivers?: Partial<ExperimentDrivers> | null;
+    experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   } = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), "rsi-server-"));
@@ -271,7 +272,7 @@ export async function openStack(
   const blobs = new RsiBlobStore(dir);
   const ingest = new RsiIngestService({ repo, blobs, now });
   const eventBus = new RunEventBus();
-  const { experimentDrivers, ...appExtra } = extra;
+  const { experimentDrivers, experimentAlgorithms, ...appExtra } = extra;
   const app = createRsiApp({
     repo,
     ingest,
@@ -283,6 +284,7 @@ export async function openStack(
     ...(experimentDrivers === null
       ? {}
       : { experimentDrivers: { ...fakeExperimentDrivers(), ...experimentDrivers } }),
+    ...(experimentAlgorithms !== undefined ? { experimentAlgorithms } : {}),
   });
   return {
     dir,

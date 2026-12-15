@@ -4,6 +4,7 @@ import type { BenchmarkStore } from "../../benchmarks/store.js";
 import type { AdapterClient } from "../../client/adapter-client.js";
 import type { ProofKeyStore } from "../../proof/key-store.js";
 import type { RsiRepo } from "../../store/repo.js";
+import { externalAlgorithmName } from "../algorithms.js";
 import type { ExperimentDrivers } from "../engine.js";
 
 export interface ExperimentDriverContext {
@@ -25,14 +26,20 @@ const KNOWN_DRIVERS = [
   "proposeCandidate",
 ] as const satisfies ReadonlyArray<keyof ExperimentDrivers>;
 
+export interface NamedExperimentDrivers {
+  name: string;
+  drivers: Partial<ExperimentDrivers>;
+}
+
 /**
  * Loads a trusted operator-configured module. The module must export
  * `createExperimentDrivers(ctx)` (or a default factory) returning driver functions.
+ * An optional `algorithmName` string registers that module under a stable name.
  */
-export async function loadExperimentDrivers(
+export async function loadNamedExperimentDrivers(
   modulePath: string,
   ctx: ExperimentDriverContext,
-): Promise<Partial<ExperimentDrivers>> {
+): Promise<NamedExperimentDrivers> {
   const resolved = path.resolve(modulePath);
   let mod: unknown;
   try {
@@ -66,5 +73,12 @@ export async function loadExperimentDrivers(
   if (recognized === 0) {
     throw new Error(`Experiment drivers module ${resolved} returned no drivers.`);
   }
-  return drivers;
+  return { name: externalAlgorithmName(record.algorithmName, resolved), drivers };
+}
+
+export async function loadExperimentDrivers(
+  modulePath: string,
+  ctx: ExperimentDriverContext,
+): Promise<Partial<ExperimentDrivers>> {
+  return (await loadNamedExperimentDrivers(modulePath, ctx)).drivers;
 }

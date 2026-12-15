@@ -22,7 +22,7 @@ import {
 import type { AdapterClient } from "../../client/adapter-client.js";
 import type { BenchmarkStore } from "../../benchmarks/store.js";
 import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
-import type { ExperimentModelClient } from "../model/client.js";
+import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 
 export interface ReferenceDriverDeps {
   adapterClient: Pick<AdapterClient, "pullSkills" | "runEval" | "getEvalJob"> &
@@ -102,6 +102,24 @@ export const PROPOSE_TEXT_SYSTEM_PROMPT = [
   'Return ONLY JSON {"rationale": <string>, "replacement_text": <string>}.',
   "Conserve any {{var}} placeholders and NEVER include case-specific identifiers, field or file names, domain nouns, or literal values, not even as parenthetical examples.",
 ].join(" ");
+
+export function summarizeDiagnoseInput(round: number, scores: readonly number[]): string {
+  const mean =
+    scores.length === 0
+      ? 0
+      : Math.round((scores.reduce((sum, score) => sum + score, 0) / scores.length) * 100) / 100;
+  return `round ${round}; diagnostic cases ${scores.length}; mean score ${mean}`;
+}
+
+export function summarizeProposeInput(input: {
+  round: number;
+  targetKind: string;
+  operation: string;
+  clusterCount: number;
+  fileCount: number;
+}): string {
+  return `round ${input.round}; ${input.targetKind} ${input.operation}; clusters ${input.clusterCount}; current files ${input.fileCount}`;
+}
 
 function coversClusters(
   repairs: NonNullable<ProposalReply["repairs"]>,
@@ -484,7 +502,7 @@ export function createReferenceExperimentDrivers(
           rubric: detail.case.rubric,
         });
       }
-      const reply = await deps.model.completeJson<DiagnosisReply>({
+      const recorded = await recordedModelJson<DiagnosisReply>(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
         user: JSON.stringify({
           cases: ctx.baselineEval.case_scores.map((item) => ({
@@ -493,6 +511,7 @@ export function createReferenceExperimentDrivers(
           })),
         }),
       });
+      const reply = recorded.value;
       const clusters: DiagnosticCluster[] = (reply.clusters ?? []).map((cluster, index) => ({
         cluster_id: `cluster-r${ctx.round}-${index + 1}`,
         label: String(cluster.label),
@@ -500,7 +519,15 @@ export function createReferenceExperimentDrivers(
         case_ids: cluster.case_ids.filter((caseId) => statements.has(caseId)),
         evidence_summary: String(cluster.evidence_summary),
       }));
-      return { clusters, summary: String(reply.summary) };
+      return {
+        clusters,
+        summary: String(reply.summary),
+        input_summary: summarizeDiagnoseInput(
+          ctx.round,
+          ctx.baselineEval.case_scores.map((item) => item.score),
+        ),
+        raw_reply: recorded.raw,
+      };
     },
 
     async proposeCandidate(ctx) {
@@ -508,8 +535,15 @@ export function createReferenceExperimentDrivers(
       const operation = ctx.experiment.operation ?? "bind_artifact";
       const targetId = ctx.experiment.targetId ?? `skill:${ctx.experiment.skillName}`;
 
+      const proposeSummary = summarizeProposeInput({
+        round: ctx.round,
+        targetKind,
+        operation,
+        clusterCount: ctx.clusters.length,
+        fileCount: ctx.baseBundle?.files.length ?? 0,
+      });
       if (operation === "replace_text") {
-        const reply = await deps.model.completeJson<ProposalReply>({
+        const recorded = await recordedModelJson<ProposalReply>(deps.model, {
           system: PROPOSE_TEXT_SYSTEM_PROMPT,
           user: JSON.stringify({
             target_kind: targetKind,
@@ -518,6 +552,7 @@ export function createReferenceExperimentDrivers(
             clusters: ctx.clusters,
           }),
         });
+        const reply = recorded.value;
         const nextText =
           typeof reply.replacement_text === "string"
             ? reply.replacement_text
@@ -537,11 +572,13 @@ export function createReferenceExperimentDrivers(
             value: nextText,
           },
           rationale: String(reply.rationale ?? ""),
+          input_summary: proposeSummary,
+          raw_reply: recorded.raw,
         };
       }
 
       if (operation === "set_parameter" || targetKind === "loop") {
-        const reply = await deps.model.completeJson<ProposalReply>({
+        const recorded = await recordedModelJson<ProposalReply>(deps.model, {
           system:
             'You tune a Loop parameter. Return ONLY JSON {"rationale": <string>, "parameter_value": <number|string|boolean>}.',
           user: JSON.stringify({
@@ -553,6 +590,7 @@ export function createReferenceExperimentDrivers(
             clusters: ctx.clusters,
           }),
         });
+        const reply = recorded.value;
         const nextVal =
           reply.parameter_value !== undefined ? reply.parameter_value : reply.value;
         if (nextVal === undefined) {
@@ -568,10 +606,12 @@ export function createReferenceExperimentDrivers(
             value: nextVal,
           },
           rationale: String(reply.rationale ?? ""),
+          input_summary: proposeSummary,
+          raw_reply: recorded.raw,
         };
       }
 
-      const reply = await deps.model.completeJson<ProposalReply>({
+      const recorded = await recordedModelJson<ProposalReply>(deps.model, {
         system: PROPOSE_SKILL_SYSTEM_PROMPT,
         user: JSON.stringify({
           skill_name: ctx.experiment.skillName,
@@ -579,6 +619,7 @@ export function createReferenceExperimentDrivers(
           clusters: ctx.clusters,
         }),
       });
+      const reply = recorded.value;
       const repairs = reply.repairs ?? [];
       if (!coversClusters(repairs, ctx.clusters)) {
         throw new RsiError(
@@ -628,7 +669,13 @@ export function createReferenceExperimentDrivers(
         String(reply.rationale ?? ""),
         ...repairs.map((repair) => `[${repair.cluster_id}] ${repair.change} → ${repair.expected_behavior}`),
       ].join("\n");
-      return { skill_bundle: skillBundle, rationale };
+      return {
+        skill_bundle: skillBundle,
+        rationale,
+        repairs,
+        input_summary: proposeSummary,
+        raw_reply: recorded.raw,
+      };
     },
   };
 }
