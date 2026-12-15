@@ -94,6 +94,20 @@ describe("Astra live trajectory", () => {
         false,
       ),
     ).toEqual([0, 60.25]);
+    const preHoldout = {
+      stages: {
+        diagnose_eval: { status: "completed" },
+        diagnose: { status: "completed" },
+        propose: { status: "completed" },
+        holdout_eval: { status: "pending" },
+      },
+      diagnostic_baseline_score: 50,
+      diagnostic_candidate_score: 85,
+      baseline_score: 50,
+      candidate_score: 85,
+    };
+    expect(trajectory.scores(preHoldout, false)).toEqual([50, 85]);
+    expect(trajectory.scores(preHoldout, true)).toEqual([null, null]);
     expect(scoreText(60.25)).toBe("60.25 分");
     expect(scoreText(0)).toBe("0 分");
     expect(scoreText(null)).toBe("—");

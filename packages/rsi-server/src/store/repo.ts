@@ -858,7 +858,6 @@ export class RsiRepo {
   }
 
   listRoundRuns(expId: string, round: number): RsiExperimentRunRow[] {
-    // The generated run ids are random. Preserve insert order for timestamp ties.
     return this.all(
       "SELECT * FROM rsi_experiment_runs WHERE exp_id = ? AND round = ? ORDER BY created_at, rowid",
       expId,

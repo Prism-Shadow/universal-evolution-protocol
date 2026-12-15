@@ -1,10 +1,6 @@
-// Stage state is authoritative for results. Event clocks only describe things
-// that happened. An automatic run and several manual runs share a round.
 const trajectory = (() => {
   const id = (e) => e.run_id + ":" + e.seq;
 
-  // The history request can finish after the live stream starts replaying.
-  // Prefer persisted timestamps and keep repeated attempts as distinct events.
   function merge(history, live) {
     const events = new Map();
     for (const e of [...history, ...live]) {
@@ -63,18 +59,16 @@ const trajectory = (() => {
     };
   }
 
-  // Remember which execution produced each stage. Never show a new candidate,
-  // score or proof as evidence for a superseded attempt.
   function describe(events) {
-    const latest = new Map();
+    const activeRunByStage = new Map();
     let stage;
     const entries = events.map((e) => {
       if (e.event === "run.started") stage = undefined;
       if (e.event === "stage.started") {
         stage = e.stage;
         const index = STAGES.findIndex((s) => s.key === stage);
-        if (index >= 0) for (const s of STAGES.slice(index)) latest.delete(s.key);
-        latest.set(stage, e.run_id);
+        if (index >= 0) for (const s of STAGES.slice(index)) activeRunByStage.delete(s.key);
+        activeRunByStage.set(stage, e.run_id);
       }
       const key = e.stage === "auto" || !e.stage ? stage : e.stage;
       const index = STAGES.findIndex((s) => s.key === key);
@@ -93,19 +87,17 @@ const trajectory = (() => {
         }[e.event] ?? "运行事件";
       return { ...e, id: id(e), key, index, label };
     });
-    for (const e of entries) e.current = latest.get(e.key) === e.run_id;
+    for (const e of entries) e.current = activeRunByStage.get(e.key) === e.run_id;
     return entries;
   }
 
   function scores(round, holdout) {
     const prefix = holdout ? "holdout" : "diagnostic";
-    // Older servers only return one pair of scores. Once holdout succeeds,
-    // that pair must no longer be interpreted as the diagnostic scores.
-    const fallback = (round.stages.holdout_eval?.status === "completed") === holdout;
+    const legacyMatchesSplit = (round.stages.holdout_eval?.status === "completed") === holdout;
     return ["baseline", "candidate"].map((side) => {
       const field = prefix + "_" + side + "_score";
       if (field in round) return round[field];
-      return fallback ? round[side + "_score"] : null;
+      return legacyMatchesSplit ? round[side + "_score"] : null;
     });
   }
 

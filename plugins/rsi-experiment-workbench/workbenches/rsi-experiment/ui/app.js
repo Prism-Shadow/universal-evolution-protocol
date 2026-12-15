@@ -1062,9 +1062,14 @@ function renderStageContent(exp, round) {
 
   let detailHtml = "";
   if (stageKey === "diagnose_eval") {
+    const diagBase =
+      typeof trajectory !== "undefined" && round
+        ? trajectory.scores(round, false)[0]
+        : (round?.diagnostic_baseline_score ??
+          (round?.stages?.holdout_eval?.status === "completed" ? null : round?.baseline_score));
     detailHtml = `
       <div class="metrics">
-        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(round?.diagnostic_baseline_score ?? (round?.stages?.holdout_eval?.status === "completed" ? null : round?.baseline_score))}</strong></div>
+        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(diagBase)}</strong></div>
         <div class="metric"><p class="muted">Split 状态</p><strong>${exp.split_locked ? "已锁定" : "可调整"}</strong></div>
       </div>
       ${renderCaseComparisons(exp, round, "diagnostic")}`;
@@ -1137,10 +1142,19 @@ function renderStageContent(exp, round) {
     const targetProof = round?.target_proof_ref;
     const regressions = round?.regressions ?? [];
     const targetLabel = exp.target_id || exp.skill_name || "Target";
+    const [holdoutBase, holdoutCand] =
+      typeof trajectory !== "undefined" && round
+        ? trajectory.scores(round, true)
+        : [
+            round?.holdout_baseline_score ??
+              (round?.stages?.holdout_eval?.status === "completed" ? round?.baseline_score : null),
+            round?.holdout_candidate_score ??
+              (round?.stages?.holdout_eval?.status === "completed" ? round?.candidate_score : null),
+          ];
     detailHtml = `
       <div class="metrics">
-        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(round?.baseline_score)}</strong></div>
-        <div class="metric"><p class="muted">候选均分</p><strong>${scoreText(round?.candidate_score)}</strong></div>
+        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(holdoutBase)}</strong></div>
+        <div class="metric"><p class="muted">候选均分</p><strong>${scoreText(holdoutCand)}</strong></div>
         <div class="metric"><p class="muted">Delta</p><strong>${round?.delta ? scoreText(round.delta.score) : "—"}</strong></div>
         <div class="metric"><p class="muted">门禁结论</p><strong>${badge(gate, gateBadgeType)}</strong></div>
       </div>
@@ -1872,6 +1886,13 @@ benchForm?.addEventListener("submit", async (ev) => {
 function openExpDialog(presetSkill, benchmarkId) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
+  const usableBenches = benchmarks.filter((b) => !(b.case_ids?.length < 2));
+  const benchList = usableBenches.length ? usableBenches : benchmarks;
+  const targetBenchId =
+    benchmarkId ||
+    (benchList.some((b) => b.benchmark_id === state.selection?.selected_benchmark_id)
+      ? state.selection?.selected_benchmark_id
+      : benchList[0]?.benchmark_id);
   field("exp-source").innerHTML = sources
     .map((s) =>
       option(
@@ -1881,12 +1902,12 @@ function openExpDialog(presetSkill, benchmarkId) {
       ),
     )
     .join("");
-  field("exp-benchmark").innerHTML = benchmarks
+  field("exp-benchmark").innerHTML = benchList
     .map((b) =>
       option(
         b.benchmark_id,
         `${b.benchmark_id} (${b.case_ids.length} 题)`,
-        b.benchmark_id === (benchmarkId || state.selection?.selected_benchmark_id),
+        b.benchmark_id === targetBenchId,
       ),
     )
     .join("");

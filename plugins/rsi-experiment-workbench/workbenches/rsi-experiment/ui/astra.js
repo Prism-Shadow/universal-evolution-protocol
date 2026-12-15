@@ -1,5 +1,3 @@
-// The diagram, the experiment inspector and the detailed console share app.js's
-// selection, dialogs, mutation handlers and single EventSource subscription.
 function createAstra() {
   const $ = field;
   const diagram = createDiagram(go);
@@ -43,10 +41,11 @@ function createAstra() {
   const item = (glyph, title, desc, ...actions) =>
     `<div>${glyph}<div class="grow"><b>${esc(title)}</b><small>${esc(desc)}</small></div><div class="actions">${actions.join("")}</div></div>`;
   const source = () => state.sources?.find((s) => s.source_id === state.selection?.selected_source_id);
+  const readyBenches = () => (state.benchmarks ?? []).filter((b) => !(b.case_ids?.length < 2));
   const display = (s) =>
-    s.harness_type === "codex" || s.harness_type === "codex_cli"
+    s?.harness_type === "codex" || s?.harness_type === "codex_cli"
       ? "Codex CLI"
-      : s.harness_type || s.source_id;
+      : s?.harness_type || s?.source_id || "";
   const targetName = (exp) => exp.target_id || exp.skill_name;
   const canRun = () => state.session?.scopes?.includes("experiment:run") !== false;
   const clock = (ts) => {
@@ -75,7 +74,7 @@ function createAstra() {
   function next() {
     if (!state.session || !source()) return ["连接环境", "harness"];
     if (state.active_experiment) return ["查看实验", "core"];
-    if (!state.benchmarks?.length) return ["导入题库", "bench"];
+    if (!readyBenches().length) return ["导入题库", "bench"];
     return ["选择实验目标", "target"];
   }
 
@@ -85,6 +84,7 @@ function createAstra() {
     const count = state.sources?.length ?? 0;
     const sessions = state.recent_sessions;
     const benches = state.benchmarks ?? [];
+    const usableBenches = readyBenches();
     const resources = targets();
     const [label] = next();
     $("next").hidden = false;
@@ -129,7 +129,7 @@ function createAstra() {
             ? sessions.length + " 条近期会话"
             : "查看会话",
       ],
-      bench: [benches.length, benches.length ? benches.length + " 套题库" : "导入题库"],
+      bench: [usableBenches.length, benches.length ? benches.length + " 套题库" : "导入题库"],
       target: [resources.length, resources.length ? resources.length + " 个目标" : "选择目标"],
       core: [exp, phase],
       gate: [round?.gate_status === "approved" || round?.deployed, gateLabel(round)],
@@ -275,7 +275,11 @@ function createAstra() {
               "从文件导入或使用两道入门题，创建实验前可以检查题集。",
               command("导入入门题库", "import-starter-bench", "primary"),
             ),
-        command("导入题库", "open-benchmark") + btn("从会话提取", "trace"),
+        (rows && !readyBenches().length
+          ? command("导入入门题库", "import-starter-bench", "primary")
+          : "") +
+          command("导入题库", "open-benchmark") +
+          btn("从会话提取", "trace"),
       );
       return;
     }
@@ -345,14 +349,11 @@ function createAstra() {
 
   function syncTrail(exp, round) {
     const key = JSON.stringify([selectionKey, round.round]);
-    if (trail?.key !== key) trail = { key, round: round.round, events: [], pin: null };
+    if (trail?.key !== key) {
+      trail = { key, expId: exp.exp_id, round: round.round, events: [], pin: null };
+    }
     const run = exp.active_run?.round === round.round ? exp.active_run : null;
-    const revision = JSON.stringify([run?.run_id, round.stages, round.status, exp.updated_at]);
-    if (trail.revision === revision) return;
-    trail.revision = revision;
-    // An active stream replays from seq 1. One history read on entry and
-    // another on termination are enough, regardless of the number of cases.
-    const request = run?.run_id || revision;
+    const request = run?.run_id ?? JSON.stringify([round.stages, round.status, exp.updated_at]);
     if (trail.request === request) return;
     trail.request = request;
     trail.loading = true;
@@ -422,10 +423,10 @@ function createAstra() {
   }
 
   function changes(r) {
-    const changes = r.candidate_diff;
-    const paths = changes
+    const diff = r.candidate_diff;
+    const paths = diff
       ? ["added", "modified", "removed"].flatMap((k, i) =>
-          (changes[k] ?? []).map((p) => ["＋ ", "~ ", "− "][i] + p),
+          (diff[k] ?? []).map((p) => ["＋ ", "~ ", "− "][i] + p),
         )
       : [];
     return (
@@ -638,8 +639,6 @@ function createAstra() {
       presetBench = presetTarget = "";
       trail = null;
     }
-    // The detailed console shares the SSE subscription and can switch experiments.
-    // Invalidate the previous selection before accepting events for the new one.
     if (view === "classic") return;
     const round = exp?.rounds?.find((r) => r.round === roundNumber) ?? activeRound(exp);
     if (trail?.round !== round?.round) trail = null;
@@ -717,7 +716,7 @@ function createAstra() {
 
   function configure() {
     if (!source()) return navigate("harness");
-    if (!state.benchmarks?.length) return navigate("bench");
+    if (!readyBenches().length) return navigate("bench");
     openExpDialog(presetTarget, presetBench || undefined);
   }
 
@@ -762,15 +761,15 @@ function createAstra() {
       return configure();
     }
     if (to === "event" || to === "follow" || to === "phase") {
+      if (!trail) return;
       const e =
         to === "phase"
           ? trail.events.findLast((e) => e.stage === STAGES[id].key && e.event.startsWith("stage."))
           : trail.events[id];
       trail.pin = e ? trajectory.id(e) : null;
-      if (to === "phase") $("eventList").scrollTop = 0;
       render();
       if (to === "phase")
-        $("eventList").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+        $("eventList")?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
       return;
     }
     if (to === "history" || to === "map") presetTarget = presetBench = "";
@@ -809,8 +808,22 @@ function createAstra() {
   $("astra")
     .querySelectorAll("[data-icon]")
     .forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
+  const applyTheme = (dark) => {
+    $("astra").classList.toggle("dark", dark);
+    $("theme").innerHTML = icon(dark ? "sun" : "moon");
+  };
+  try {
+    const savedTheme = localStorage.getItem("rsi-wb-theme");
+    applyTheme(
+      savedTheme ? savedTheme === "dark" : document.documentElement.classList.contains("dark"),
+    );
+  } catch {}
   $("theme").onclick = () => {
-    $("theme").innerHTML = icon($("astra").classList.toggle("dark") ? "sun" : "moon");
+    const dark = !$("astra").classList.contains("dark");
+    applyTheme(dark);
+    try {
+      localStorage.setItem("rsi-wb-theme", dark ? "dark" : "light");
+    } catch {}
   };
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-astra]");
@@ -843,7 +856,13 @@ function createAstra() {
       navigate("core");
     },
     ingest(run, e) {
-      if (trail?.round !== run.round || !Number.isInteger(e.seq) || e.seq < 1) return;
+      if (
+        trail?.expId !== state?.active_experiment?.exp_id ||
+        trail?.round !== run.round ||
+        !Number.isInteger(e.seq) ||
+        e.seq < 1
+      )
+        return;
       const last = trail.events.at(-1);
       if (last?.run_id === e.run_id && last.seq >= e.seq) return;
       trail.events.push(e);
