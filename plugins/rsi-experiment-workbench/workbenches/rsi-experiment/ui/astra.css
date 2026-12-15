@@ -1913,10 +1913,21 @@
   #quick {
     gap: 8px;
   }
-  #round-select {
+  #round-select,
+  #sessions-skill-filter {
     width: auto;
     font-size: 13px;
     padding: 7px 12px;
+  }
+  .sessionDetail {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  #split-panel select {
+    flex: 1;
+    font-size: 13px;
+    padding: 7px 10px;
   }
   #canvasHead #next {
     color: var(--hot);

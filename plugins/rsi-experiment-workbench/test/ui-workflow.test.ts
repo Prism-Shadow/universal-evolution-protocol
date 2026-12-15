@@ -271,18 +271,22 @@ describe("RSI workbench round progression state machine", () => {
 });
 
 describe("UI assets contract", () => {
-  it("keeps required DOM hooks in index.html and removes global escape shadowing", () => {
+  it("keeps required Astra DOM hooks in index.html and removes legacy #classic workbench", () => {
     const uiDir = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       "../workbenches/rsi-experiment/ui",
     );
     const html = readFileSync(path.join(uiDir, "index.html"), "utf8");
+    const astraJs = readFileSync(path.join(uiDir, "astra.js"), "utf8");
     const js = readFileSync(path.join(uiDir, "app.js"), "utf8");
 
     for (const id of [
-      "environment",
-      "workbench",
-      "header-meta",
+      "astra",
+      "canvas",
+      "page",
+      "board",
+      "wires",
+      "nodes",
       "l3-dialog",
       "source-dialog",
       "benchmark-dialog",
@@ -290,33 +294,101 @@ describe("UI assets contract", () => {
       "exp-target-kind",
       "exp-skill-select",
       "extract-bench-dialog",
+      "agent-onboard-dialog",
       "override-dialog",
       "case-drawer",
       "target-drawer",
+      "notice",
     ]) {
       expect(html).toContain(`id="${id}"`);
     }
 
+    for (const legacy of ['id="classic"', 'id="environment"', 'id="workbench"', 'data-astra="classic"']) {
+      expect(html).not.toContain(legacy);
+    }
+
     expect(js).not.toMatch(/\bconst escape\s*=/);
-    expect(js).toContain("sessions-select-all");
-    expect(js).toContain("tech-details");
+    expect(astraJs).not.toContain('"classic"');
+    for (const hook of [
+      "sessions-select-all",
+      "sessions-skill-filter",
+      "extract-bench-btn",
+      "deploy-round",
+      "open-override",
+      "export-proof-bundle",
+      "rollback-skill",
+      "swap-split",
+    ]) {
+      expect(astraJs).toContain(hook);
+    }
   });
 
   it("defers in-flight refresh rendering while a main DOM select has focus and flushes on focusout", async () => {
-    const appPath = path.join(
+    const uiDir = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
-      "../workbenches/rsi-experiment/ui/app.js",
+      "../workbenches/rsi-experiment/ui",
     );
-    const code = readFileSync(appPath, "utf8");
+    const code = [
+      readFileSync(path.join(uiDir, "diagram.js"), "utf8"),
+      readFileSync(path.join(uiDir, "trajectory.js"), "utf8"),
+      readFileSync(path.join(uiDir, "astra.js"), "utf8"),
+      readFileSync(path.join(uiDir, "app.js"), "utf8"),
+    ].join("\n");
 
-    const elements = new Map<string, { innerHTML: string; textContent: string; hidden: boolean }>();
-    for (const id of ["environment", "workbench", "header-meta", "notice"]) {
-      elements.set(id, { innerHTML: "", textContent: "", hidden: false });
+    const makeEl = () => ({
+      innerHTML: "",
+      textContent: "",
+      hidden: false,
+      scrollTop: 0,
+      clientHeight: 200,
+      offsetHeight: 40,
+      offsetTop: 0,
+      style: {},
+      dataset: {},
+      classList: {
+        toggle: () => {},
+        add: () => {},
+        remove: () => {},
+        contains: () => false,
+      },
+      setAttribute: () => {},
+      getAttribute: () => null,
+      addEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      animate: () => ({ finished: Promise.resolve() }),
+      getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 100 }),
+    });
+
+    const elements = new Map<string, ReturnType<typeof makeEl>>();
+    for (const id of [
+      "astra",
+      "canvas",
+      "page",
+      "board",
+      "wires",
+      "nodes",
+      "viewport",
+      "zoom",
+      "next",
+      "status",
+      "project",
+      "shortcuts",
+      "suggestion",
+      "quick",
+      "orb",
+      "theme",
+      "notice",
+    ]) {
+      elements.set(id, makeEl());
     }
+    elements.get("shortcuts")!.hidden = true;
+
     const listeners = new Map<string, Array<(ev: unknown) => void>>();
     const body = { tagName: "BODY", closest: () => null };
     const doc = {
       body,
+      documentElement: makeEl(),
       activeElement: body as unknown,
       getElementById: (id: string) => elements.get(id) ?? null,
       addEventListener: (name: string, fn: (ev: unknown) => void) => {
@@ -324,6 +396,7 @@ describe("UI assets contract", () => {
         list.push(fn);
         listeners.set(name, list);
       },
+      querySelector: () => null,
       querySelectorAll: () => [],
     };
 
@@ -332,7 +405,7 @@ describe("UI assets contract", () => {
     const makeState = (sessionId: string) => ({
       configured: true,
       connection: { l3_url: "http://127.0.0.1:7373" },
-      selection: {},
+      selection: { selected_source_id: "src-1" },
       session: { project_id: "default_project", features: { experiment_stages: {} } },
       sources: [{ source_id: "src-1", harness_type: "codex", access_level: "gray_box" }],
       benchmarks: [],
@@ -361,15 +434,21 @@ describe("UI assets contract", () => {
       Promise,
       setTimeout,
       clearTimeout,
+      requestAnimationFrame: (fn: () => void) => {
+        fn();
+        return 1;
+      },
       setInterval: (fn: () => void) => {
         pollCallbacks.push(fn);
         return 1;
       },
       clearInterval: () => {},
+      matchMedia: () => ({ matches: true }),
+      history: { replaceState: () => {} },
       document: doc,
-      location: { pathname: "/workbenches/rsi-experiment/ui/index.html" },
+      location: { pathname: "/workbenches/rsi-experiment/ui/index.html", search: "", hash: "#trace" },
       localStorage: {
-        getItem: () => JSON.stringify({ activeView: "sessions" }),
+        getItem: () => null,
         setItem: () => {},
       },
       window: { addEventListener: () => {} },
@@ -379,9 +458,8 @@ describe("UI assets contract", () => {
         }),
     };
     sandbox.globalThis = sandbox;
-    vm.runInNewContext(code, sandbox, { filename: appPath });
+    vm.runInNewContext(code, sandbox, { filename: "astra-bundle.js" });
 
-    // Initial refresh resolves and renders sessions view
     expect(pendingFetches).toHaveLength(1);
     pendingFetches.shift()?.({
       ok: true,
@@ -390,20 +468,17 @@ describe("UI assets contract", () => {
     });
     await new Promise((r) => setTimeout(r, 10));
 
-    const wb = elements.get("workbench")!;
-    expect(wb.innerHTML).toContain("sessions-skill-filter");
-    expect(wb.innerHTML).toContain("sess-initial");
+    const page = elements.get("page")!;
+    expect(page.innerHTML).toContain("sessions-skill-filter");
+    expect(page.innerHTML).toContain("sess-initial");
 
-    // Start background poll while user is not focused on select yet
     expect(pollCallbacks).toHaveLength(1);
     pollCallbacks[0]!();
     expect(pendingFetches).toHaveLength(1);
 
-    // User opens the Skill filter <select> while /state fetch is still in flight
     doc.activeElement = { tagName: "SELECT", closest: () => null };
-    const htmlBeforeResolve = wb.innerHTML;
+    const htmlBeforeResolve = page.innerHTML;
 
-    // /state resolves with changed recent_sessions; DOM must NOT be overwritten
     pendingFetches.shift()?.({
       ok: true,
       status: 200,
@@ -411,10 +486,9 @@ describe("UI assets contract", () => {
     });
     await new Promise((r) => setTimeout(r, 10));
 
-    expect(wb.innerHTML).toBe(htmlBeforeResolve);
-    expect(wb.innerHTML).not.toContain("sess-updated");
+    expect(page.innerHTML).toBe(htmlBeforeResolve);
+    expect(page.innerHTML).not.toContain("sess-updated");
 
-    // User closes/leaves the <select>; focusout triggers deferred refresh
     doc.activeElement = body;
     for (const fn of listeners.get("focusout") ?? []) {
       fn({});
@@ -429,6 +503,6 @@ describe("UI assets contract", () => {
     });
     await new Promise((r) => setTimeout(r, 10));
 
-    expect(wb.innerHTML).toContain("sess-updated");
+    expect(page.innerHTML).toContain("sess-updated");
   });
 });
