@@ -121,7 +121,7 @@ export function summarizeProposeInput(input: {
   return `round ${input.round}; ${input.targetKind} ${input.operation}; clusters ${input.clusterCount}; current files ${input.fileCount}`;
 }
 
-function coversClusters(
+export function coversClusters(
   repairs: NonNullable<ProposalReply["repairs"]>,
   clusters: readonly DiagnosticCluster[],
 ): boolean {
@@ -132,6 +132,56 @@ function coversClusters(
     return typeof repair?.change === "string" && repair.change.trim() !== "" &&
       typeof repair.expected_behavior === "string" && repair.expected_behavior.trim() !== "";
   });
+}
+
+export function buildValidatedSkillBundle(
+  skillName: string,
+  rawFiles: unknown,
+  baseBundle: SkillBundle | null,
+): SkillBundle {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new RsiError("skill_invalid_format", "The model returned no Skill files.", {
+      phase: "push",
+    });
+  }
+  const files = rawFiles.map((entry) => {
+    const file = (typeof entry === "object" && entry !== null ? entry : {}) as {
+      rel_path?: unknown;
+      content?: unknown;
+      encoding?: unknown;
+    };
+    if (typeof file.rel_path !== "string" || typeof file.content !== "string") {
+      throw new RsiError("skill_invalid_format", "The model returned an invalid Skill file.", {
+        phase: "push",
+      });
+    }
+    const encoding: "utf8" | "base64" = file.encoding === "base64" ? "base64" : "utf8";
+    return { rel_path: file.rel_path, content: file.content, encoding };
+  });
+  const content_sha256 = computeSkillBundleSha256(
+    files.map((file) => ({
+      rel_path: file.rel_path,
+      bytes: Buffer.from(file.content, file.encoding),
+    })),
+  );
+  const skillBundle: SkillBundle = {
+    name: skillName,
+    kind: "skill",
+    content_sha256,
+    files,
+  };
+  const decoded = validateAndDecodeSkillBundle(skillBundle);
+  if (!decoded.ok) {
+    throw new RsiError(
+      "skill_invalid_format",
+      `The proposed Skill bundle is invalid: ${decoded.reason}.`,
+      { phase: "push" },
+    );
+  }
+  if (content_sha256 === baseBundle?.content_sha256) {
+    throw new RsiError("skill_invalid_format", "The proposed Skill is unchanged.", { phase: "push" });
+  }
+  return skillBundle;
 }
 
 function evalCoverage(sessions: number): ProofDataCoverage {
@@ -628,43 +678,11 @@ export function createReferenceExperimentDrivers(
           { phase: "push" },
         );
       }
-      if (!Array.isArray(reply.files) || reply.files.length === 0) {
-        throw new RsiError("skill_invalid_format", "The model returned no Skill files.", {
-          phase: "push",
-        });
-      }
-      const files = reply.files.map((file) => {
-        if (typeof file.rel_path !== "string" || typeof file.content !== "string") {
-          throw new RsiError("skill_invalid_format", "The model returned an invalid Skill file.", {
-            phase: "push",
-          });
-        }
-        const encoding: "utf8" | "base64" = file.encoding === "base64" ? "base64" : "utf8";
-        return { rel_path: file.rel_path, content: file.content, encoding };
-      });
-      const content_sha256 = computeSkillBundleSha256(
-        files.map((file) => ({
-          rel_path: file.rel_path,
-          bytes: Buffer.from(file.content, file.encoding),
-        })),
+      const skillBundle = buildValidatedSkillBundle(
+        ctx.experiment.skillName,
+        reply.files,
+        ctx.baseBundle,
       );
-      const skillBundle: SkillBundle = {
-        name: ctx.experiment.skillName,
-        kind: "skill",
-        content_sha256,
-        files,
-      };
-      const decoded = validateAndDecodeSkillBundle(skillBundle);
-      if (!decoded.ok) {
-        throw new RsiError(
-          "skill_invalid_format",
-          `The proposed Skill bundle is invalid: ${decoded.reason}.`,
-          { phase: "push" },
-        );
-      }
-      if (content_sha256 === ctx.baseBundle?.content_sha256) {
-        throw new RsiError("skill_invalid_format", "The proposed Skill is unchanged.", { phase: "push" });
-      }
       const rationale = [
         String(reply.rationale ?? ""),
         ...repairs.map((repair) => `[${repair.cluster_id}] ${repair.change} → ${repair.expected_behavior}`),

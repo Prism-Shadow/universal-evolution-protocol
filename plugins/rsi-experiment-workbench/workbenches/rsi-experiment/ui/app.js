@@ -1895,6 +1895,12 @@ benchForm?.addEventListener("submit", async (ev) => {
   }
 });
 
+const ALGORITHM_LABELS = {
+  default: "default（UEP 聚类契约修复）",
+  reflexion: "reflexion（Reflexion 文本梯度反射）",
+  gepa: "gepa（GEPA 帕累托多候选演化）",
+};
+
 function fillAlgorithmSelect(selected = "default") {
   const select = field("exp-algorithm");
   if (!select) return;
@@ -1904,7 +1910,7 @@ function fillAlgorithmSelect(selected = "default") {
   if (!names.includes("default")) names.unshift("default");
   const current = names.includes(selected) ? selected : "default";
   select.innerHTML = names
-    .map((name) => option(name, name === "default" ? "default（当前实现）" : name, name === current))
+    .map((name) => option(name, ALGORITHM_LABELS[name] || name, name === current))
     .join("");
 }
 

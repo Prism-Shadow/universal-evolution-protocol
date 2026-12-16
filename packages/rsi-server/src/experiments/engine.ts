@@ -1046,20 +1046,28 @@ export class ExperimentEngine {
     if (!this.stateOf(row).rounds[String(round)]) {
       throw new ConsoleError(404, "not_found", "Round not found.");
     }
-    const events = this.deps.repo.listRoundRuns(expId, round)
-      .flatMap((run) => (run.events as RunEventRecord[]).map(({ seq, ts, event, data }) => ({
-        run_id: run.runId,
-        seq, ts, event,
-        stage: data.stage ?? run.stage,
-        side: data.side,
-        gate_status: data.gate_status,
-        proof_sha256: data.proof_sha256,
-        code: data.code,
-        ...(event === "case.completed" &&
-        (data.stage === "diagnose_eval" || data.stage === "propose" || data.stage === "holdout_eval")
-          ? { case_id: data.case_id, score: data.score }
-          : {}),
-      })));
+    const events = this.deps.repo
+      .listRoundRuns(expId, round)
+      .flatMap((run) =>
+        (run.events as RunEventRecord[]).map(({ seq, ts, event, data }) => {
+          const stage = data.stage ?? run.stage;
+          return {
+            run_id: run.runId,
+            seq,
+            ts,
+            event,
+            stage,
+            side: data.side,
+            gate_status: data.gate_status,
+            proof_sha256: data.proof_sha256,
+            code: data.code,
+            ...(event === "case.completed" &&
+            (stage === "diagnose_eval" || stage === "propose" || stage === "holdout_eval")
+              ? { case_id: data.case_id, score: data.score }
+              : {}),
+          };
+        }),
+      );
     return { exp_id: expId, round, events };
   }
 

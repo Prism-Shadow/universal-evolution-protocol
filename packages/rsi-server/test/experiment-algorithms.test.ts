@@ -2,8 +2,25 @@
  * Named RSI algorithms select diagnose and propose per experiment.
  * Evaluation, stage order, and gate policy stay on the process drivers.
  */
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { computeSkillBundleSha256, type SkillBundle } from "@prismshadow/rsi-protocol";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ExperimentDrivers } from "../src/experiments/engine.js";
+import {
+  BUILTIN_EXPERIMENT_ALGORITHMS,
+  GEPA_EXPERIMENT_ALGORITHM,
+  REFLEXION_EXPERIMENT_ALGORITHM,
+} from "../src/experiments/algorithms.js";
+import {
+  createBuiltinExperimentAlgorithms,
+  GEPA_DIAGNOSE_SYSTEM_PROMPT,
+  GEPA_PROPOSE_SKILL_SYSTEM_PROMPT,
+  REFLEXION_DIAGNOSE_SYSTEM_PROMPT,
+  REFLEXION_PROPOSE_SKILL_SYSTEM_PROMPT,
+} from "../src/experiments/drivers/builtin-algorithms.js";
+import type { ExperimentDrivers, SideEvalOutput } from "../src/experiments/engine.js";
+import type { RsiExperimentRow, RsiSourceRow } from "../src/store/types.js";
 import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
 
 function bearer(token: string, json = false): Record<string, string> {
@@ -283,5 +300,254 @@ describe("per-experiment RSI algorithms", () => {
     const legacy = await overview(unnamed);
     expect(legacy.experiment.algorithm).toBe("default");
     expect(legacy.experiment.rounds[0]?.algorithm).toBe("default");
+  });
+
+  it("executes built-in reflexion and gepa algorithms with Harbor evidence and Pareto candidate selection", async () => {
+    expect(BUILTIN_EXPERIMENT_ALGORITHMS).toEqual(["default", "reflexion", "gepa"]);
+    for (const prompt of [
+      REFLEXION_DIAGNOSE_SYSTEM_PROMPT,
+      REFLEXION_PROPOSE_SKILL_SYSTEM_PROMPT,
+      GEPA_DIAGNOSE_SYSTEM_PROMPT,
+      GEPA_PROPOSE_SKILL_SYSTEM_PROMPT,
+    ]) {
+      expect(prompt).toContain("NEVER");
+      expect(prompt).not.toMatch(/\b(SQL|CTE|surrogate|timestamp)\b/i);
+    }
+
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "rsi-builtin-algo-"));
+    try {
+      await writeFile(
+        path.join(tempDir, "uep-trial-summaries.json"),
+        JSON.stringify([
+          {
+            case_id: "CASE-FAIL",
+            session_id: "sess-fail-1",
+            score: 0,
+            tool_calls: 4,
+            verifier_tail: "AssertionError: output mismatch",
+            last_agent_message: "Done.",
+          },
+          {
+            case_id: "CASE-PASS",
+            session_id: "sess-pass-1",
+            score: 100,
+            tool_calls: 2,
+            verifier_tail: "PASS",
+            last_agent_message: "Verified.",
+          },
+        ]),
+        "utf8",
+      );
+
+      const promptsSeen: Array<{ system: string; user: string }> = [];
+      const baseContent = "---\nname: helper\ndescription: test\n---\n# Helper\nBase rule.\n";
+      const baseBundle: SkillBundle = {
+        name: "helper",
+        kind: "skill",
+        content_sha256: computeSkillBundleSha256([
+          { rel_path: "SKILL.md", bytes: Buffer.from(baseContent, "utf8") },
+        ]),
+        files: [{ rel_path: "SKILL.md", encoding: "utf8", content: baseContent }],
+      };
+
+      const builtins = createBuiltinExperimentAlgorithms({
+        benchmarks: {
+          async getCaseDetail(_projectId, _benchmarkId, caseId) {
+            return {
+              case: {
+                case_id: caseId,
+                title: caseId,
+                statement: `Solve ${caseId}`,
+                rubric: `Verify ${caseId}`,
+              },
+              workspace: [],
+            };
+          },
+        },
+        model: {
+          async completeJson<T>(args: { system: string; user: string }): Promise<T> {
+            promptsSeen.push(args);
+            const parsedUser = JSON.parse(args.user) as Record<string, unknown>;
+            if (args.system === REFLEXION_DIAGNOSE_SYSTEM_PROMPT) {
+              return {
+                summary: "Reflexion textual gradient summary",
+                critiques: [
+                  {
+                    case_id: "CASE-FAIL",
+                    label: "Missing self-verification step",
+                    severity: "high",
+                    textual_gradient: "Add an explicit post-execution output check before finishing.",
+                  },
+                ],
+              } as T;
+            }
+            if (args.system === REFLEXION_PROPOSE_SKILL_SYSTEM_PROMPT) {
+              return {
+                rationale: "Applied textual gradient to enforce output verification",
+                files: [
+                  {
+                    rel_path: "SKILL.md",
+                    encoding: "utf8",
+                    content: `${baseContent}\n## Verification\nAlways verify outputs before completion.\n`,
+                  },
+                ],
+              } as T;
+            }
+            if (args.system === GEPA_DIAGNOSE_SYSTEM_PROMPT) {
+              expect(parsedUser.passing_anchors).toHaveLength(1);
+              expect(parsedUser.failing_cases).toHaveLength(1);
+              return {
+                summary: "GEPA contrastive diagnosis",
+                preserved_invariants: ["Preserve concise structured steps"],
+                clusters: [
+                  {
+                    label: "Boundary verification gap",
+                    severity: "high",
+                    case_ids: ["CASE-FAIL"],
+                    evidence_summary: "Verify output constraints prior to final response.",
+                  },
+                ],
+              } as T;
+            }
+            if (args.system === GEPA_PROPOSE_SKILL_SYSTEM_PROMPT) {
+              return {
+                selected_variant_id: "v2",
+                rationale: "Selected Pareto-optimal checklist candidate",
+                candidates: [
+                  {
+                    variant_id: "v1",
+                    strategy: "minimal-guard",
+                    rationale: "Minimal edit",
+                    scores: { coverage: 70, non_regression: 90, conciseness: 95 },
+                    repairs: [
+                      {
+                        cluster_id: "gepa-r1-1",
+                        change: "Add minimal note",
+                        expected_behavior: "Checks output",
+                      },
+                    ],
+                    files: [
+                      {
+                        rel_path: "SKILL.md",
+                        encoding: "utf8",
+                        content: `${baseContent}\nCheck output.\n`,
+                      },
+                    ],
+                  },
+                  {
+                    variant_id: "v2",
+                    strategy: "pareto-checklist",
+                    rationale: "Balanced coverage and non-regression guardrails",
+                    scores: { coverage: 95, non_regression: 95, conciseness: 90 },
+                    repairs: [
+                      {
+                        cluster_id: "gepa-r1-1",
+                        change: "Add invariant-preserving verification checklist",
+                        expected_behavior: "Validates output contract without altering passing workflow",
+                      },
+                    ],
+                    files: [
+                      {
+                        rel_path: "SKILL.md",
+                        encoding: "utf8",
+                        content: `${baseContent}\n## Pareto Checklist\nValidate all output invariants before completion.\n`,
+                      },
+                    ],
+                  },
+                ],
+              } as T;
+            }
+            throw new Error(`Unexpected system prompt: ${args.system}`);
+          },
+        },
+      });
+
+      const exp = {
+        expId: "exp_builtin",
+        projectId: "p1",
+        benchmarkId: "bench-1",
+        skillName: "helper",
+        targetKind: "skill",
+        operation: "bind_artifact",
+        targetId: "skill:helper",
+      } as unknown as RsiExperimentRow;
+      const source = { sourceId: "src-1" } as unknown as RsiSourceRow;
+      const baselineEval: SideEvalOutput = {
+        agent_state_version: baseBundle.content_sha256,
+        summary: tempDir,
+        summary_title: "harbor diagnostic",
+        metrics: {
+          score: 50,
+          tokens: { input: 10, output: 10 },
+        },
+        data_coverage: {
+          sessions: 2,
+          excluded_sessions: 0,
+          domains: {
+            messages: { available: 2, partial: 0, unavailable: 0, unknown: 0 },
+            tool_calls: { available: 2, partial: 0, unavailable: 0, unknown: 0 },
+            skill_usage: { available: 2, partial: 0, unavailable: 0, unknown: 0 },
+            subagents: { available: 0, partial: 0, unavailable: 0, unknown: 2 },
+            raw_log: { available: 2, partial: 0, unavailable: 0, unknown: 0 },
+          },
+        },
+        case_scores: [
+          { case_id: "CASE-FAIL", score: 0, cost: null, duration_ms: 10, runs: [] },
+          { case_id: "CASE-PASS", score: 100, cost: null, duration_ms: 10, runs: [] },
+        ],
+      };
+
+      const reflexionDiag = await builtins[REFLEXION_EXPERIMENT_ALGORITHM]!.diagnoseDefects({
+        experiment: exp,
+        source,
+        round: 1,
+        baselineEval,
+      });
+      expect(reflexionDiag.input_summary).toContain("reflexion: round 1; diagnostic cases 2; mean score 50");
+      expect(reflexionDiag.clusters).toEqual([
+        {
+          cluster_id: "reflexion-r1-1",
+          label: "Missing self-verification step",
+          severity: "high",
+          case_ids: ["CASE-FAIL"],
+          evidence_summary: "Add an explicit post-execution output check before finishing.",
+        },
+      ]);
+      expect(promptsSeen[0]?.user).toContain("AssertionError: output mismatch");
+
+      const reflexionProp = await builtins[REFLEXION_EXPERIMENT_ALGORITHM]!.proposeCandidate({
+        experiment: exp,
+        source,
+        round: 1,
+        baseBundle,
+        clusters: reflexionDiag.clusters,
+      });
+      expect(reflexionProp.skill_bundle?.files[0]?.content).toContain("Always verify outputs");
+      expect(reflexionProp.repairs).toHaveLength(1);
+      expect(reflexionProp.input_summary).toContain("reflexion: round 1");
+
+      const gepaDiag = await builtins[GEPA_EXPERIMENT_ALGORITHM]!.diagnoseDefects({
+        experiment: exp,
+        source,
+        round: 1,
+        baselineEval,
+      });
+      expect(gepaDiag.summary).toContain("[Invariants: Preserve concise structured steps]");
+      expect(gepaDiag.input_summary).toContain("gepa: round 1; diagnostic cases 2; mean score 50 (pass=1, fail=1)");
+      expect(gepaDiag.clusters[0]?.cluster_id).toBe("gepa-r1-1");
+
+      const gepaProp = await builtins[GEPA_EXPERIMENT_ALGORITHM]!.proposeCandidate({
+        experiment: exp,
+        source,
+        round: 1,
+        baseBundle,
+        clusters: gepaDiag.clusters,
+      });
+      expect(gepaProp.skill_bundle?.files[0]?.content).toContain("Pareto Checklist");
+      expect(gepaProp.rationale).toContain("[GEPA v2 · pareto-checklist]");
+      expect(gepaProp.input_summary).toContain("candidates 2; selected v2");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });
