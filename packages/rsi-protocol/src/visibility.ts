@@ -66,6 +66,16 @@ const EVENT_MSG_DOMAIN: Record<string, RecordDomain> = {
   subagent: "subagents",
 };
 
+/** Accept normalized records from an SDK callback only when the envelope matches a known payload. */
+export function isKnownTraceRecord(record: AmspRecord): boolean {
+  const payload = record?.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  if (record.type === "session_meta") return !("type" in payload) && "session_id" in payload;
+  if (!("type" in payload) || typeof payload.type !== "string") return false;
+  return (record.type === "model_msg" && Object.hasOwn(MODEL_MSG_DOMAIN, payload.type)) ||
+    (record.type === "event_msg" && Object.hasOwn(EVENT_MSG_DOMAIN, payload.type));
+}
+
 /** A record type this version does not know is held back with the raw log rather than leaked. */
 function domainOf(record: AmspRecord): RecordDomain {
   const payloadType = (record.payload as { type?: unknown }).type;

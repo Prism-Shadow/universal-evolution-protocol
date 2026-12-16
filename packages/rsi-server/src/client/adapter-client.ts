@@ -38,6 +38,26 @@ const DEFAULT_MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const TRACE_PULL_MAX_RESPONSE_BYTES = 68 * 1024 * 1024;
 const EVAL_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
+export async function getBoundAdapterInfo(client: Pick<AdapterClient, "getInfo">, source: RsiSourceRow) {
+  const info = await client.getInfo(source);
+  const binding = info?.extensions?.binding;
+  if (
+    info?.source_id !== source.sourceId ||
+    (info.protocol_version !== undefined && info.protocol_version !== "v1") ||
+    (info.harness_type !== undefined && info.harness_type !== source.harnessType) ||
+    (binding !== undefined && (
+      binding?.project_id !== source.projectId ||
+      (binding.agent_id !== source.agentId &&
+        !(source.agentId === null && binding.agent_id === "default_agent"))
+    ))
+  ) {
+    throw new RsiError("source_unavailable", "Adapter discovery did not match the registered source.", {
+      phase: "discovery",
+    });
+  }
+  return info;
+}
+
 export interface AdapterClientOptions {
   masterKey: Buffer;
   ssrfPolicy?: SsrfPolicy;

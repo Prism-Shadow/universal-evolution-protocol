@@ -112,7 +112,7 @@ Benchmark-specific flags:
 
 With `auto`, a machine without Codex CLI still gets a full Penguin-backed stack. Force `penguin` on mixed environments when you do not want Codex hooks or the Codex adapter profile.
 
-When the resolved driver is `codex`, `up` defaults to installing observation hooks unless you pass `--no-install-hooks`.
+When the resolved driver is `codex`, `up` defaults to installing observation hooks unless you pass `--no-install-hooks`. Skipping hooks still allows discovery and synchronization of recent sessions from the configured Codex home to local L3.
 
 ---
 
@@ -132,6 +132,10 @@ Override L3 admin token for automation with `RSI_ADMIN_TOKEN` (still prefer owne
 ## Workbench handoff
 
 After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. The RSI Experiment Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
+
+From an external harness, use [UEP Skill V0](../../skills/uep/SKILL.md) or run `node skills/uep/scripts/uep.mjs list` in the repository root. Set `PENGUIN_RSI_HANDOFF_FILE` in both clients for a custom handoff path. The helper reads the credential locally and reports only experiment summaries. If a running service or its credentials do not match, check service ports and the project, source, agent and driver settings before retrying.
+
+The CLI preserves scoped credentials. If the L3 URL, project, agent, source or driver changes, choose a separate `--handoff-file` for the new binding. An invalid or revoked credential will stop startup instead of being replaced with full permissions.
 
 In PenguinHarness you can also open the workbench and choose **Start local RSI** (same orchestration as `penguin rsi up`).
 

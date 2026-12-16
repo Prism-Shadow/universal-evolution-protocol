@@ -3,6 +3,7 @@ export {
   ACCESS_LEVELS,
   CONNECTION_MODES,
   DOMAIN_STATES,
+  GAP_REASONS,
   HARNESS_TYPES,
   HOOK_DELIVERY_MODES,
   HOOK_EVENTS,
@@ -67,7 +68,7 @@ export {
   type ProofPublicKeyInput,
   type SignProofOptions,
 } from "./signature.js";
-export { DOMAIN_NAMES, filterSnapshotByVisibility } from "./visibility.js";
+export { DOMAIN_NAMES, filterSnapshotByVisibility, isKnownTraceRecord } from "./visibility.js";
 export { arbitrateRevisionPush, type RevisionDecision, type StoredRevision } from "./merge.js";
 export {
   readSkillFrontmatterName,

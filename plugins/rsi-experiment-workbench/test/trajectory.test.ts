@@ -120,6 +120,10 @@ describe("Astra live trajectory", () => {
   });
 
   it("distinguishes a terminated execution from a completed but rejected verification", () => {
+    const earlyFailure = { latest_run: { round: 2, status: "failed" } };
+    const unstarted = { round: 2, stages: {} };
+    expect(trajectory.progress(earlyFailure, unstarted, []).failed).toBe(true);
+    expect(trajectory.progress(earlyFailure, { ...unstarted, round: 1 }, []).failed).toBe(false);
     expect(trajectory.progress({}, round, [{ event: "run.failed" }])).toMatchObject({
       failed: true,
       done: false,

@@ -2,9 +2,9 @@
 
 [中文版](README.zh.md)
 
-**RSI API** (*Recursive Self-Improvement API*, wire prefix `/v1` on standalone L2/L3 processes; legacy showcase text may still say `/api/rsi/v1`) is a cross-harness protocol for verifiable self-improvement of coding agents. It connects external agent harnesses (Codex CLI, Claude Code, OpenCode, and custom HTTP adapters) to an offline optimization and evaluation platform so Skills are only written back after objective benchmark proof clears a deterministic gate.
+**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI and Penguin are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on diagnostic and holdout cases, records the gate decision and requires separate authorization for writeback.
 
-- [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/)
+- [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill V0](skills/uep/SKILL.md)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
 - **Interactive Protocol Showcase**: [https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/) *(source in [`landing/`](landing/))*
 - **Related Ecosystem**: [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
@@ -85,7 +85,7 @@ node packages/rsi-stack/dist/bin.js up --no-install-hooks
 node packages/rsi-stack/dist/bin.js status
 ```
 
-Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin disk reader when Codex is absent.
+Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin driver when Codex is absent. From an external harness, run `node skills/uep/scripts/uep.mjs list` to inspect the local stack. The helper requires Node 24. `--no-install-hooks` still allows local session synchronization.
 
 ## Workspace packages
 

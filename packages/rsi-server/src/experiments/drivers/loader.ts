@@ -21,6 +21,7 @@ export type ExperimentDriverFactory = (
 ) => Partial<ExperimentDrivers> | Promise<Partial<ExperimentDrivers>>;
 
 const KNOWN_DRIVERS = [
+  "checkEvaluation",
   "evaluateSide",
   "diagnoseDefects",
   "proposeCandidate",
@@ -68,7 +69,7 @@ export async function loadNamedExperimentDrivers(
     if (typeof value !== "function") {
       throw new Error(`Experiment driver "${name}" from ${resolved} is not a function.`);
     }
-    recognized += 1;
+    if (name !== "checkEvaluation") recognized += 1;
   }
   if (recognized === 0) {
     throw new Error(`Experiment drivers module ${resolved} returned no drivers.`);

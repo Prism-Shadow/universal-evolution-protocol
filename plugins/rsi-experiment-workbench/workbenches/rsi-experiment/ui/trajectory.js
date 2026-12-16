@@ -48,10 +48,12 @@ const trajectory = (() => {
         : step === 0 || step === 2
           ? exp.split?.diagnostic?.length
           : null;
-    const failed =
-      !run &&
-      (round.stages[key]?.status === "failed" ||
-        (events.at(-1)?.event === "run.failed" && pending !== -1));
+    // A run can fail before its first stage is recorded, including between two polls.
+    const runFailed = exp.latest_run?.round === round.round
+      ? exp.latest_run.status === "failed"
+      : events.at(-1)?.event === "run.failed";
+    const failed = !run && pending !== -1 &&
+      (round.status === "failed" || round.stages[key]?.status === "failed" || runFailed);
     return {
       step,
       run,

@@ -796,7 +796,7 @@ export class RsiRepo {
     );
   }
 
-  listExperiments(opts: ListExperimentsOptions = {}): RsiExperimentRow[] {
+  listExperiments(opts: ListExperimentsOptions = {}): Array<RsiExperimentRow & { activeRunId: string | null }> {
     const clauses: string[] = [];
     const args: SQLInputValue[] = [];
     if (opts.projectId !== undefined) {
@@ -813,9 +813,11 @@ export class RsiRepo {
     }
     const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`;
     return this.all(
-      `SELECT * FROM rsi_experiments ${where} ORDER BY updated_at DESC, exp_id DESC`,
+      `SELECT e.*, (SELECT run_id FROM rsi_experiment_runs
+          WHERE exp_id = e.exp_id AND status IN ('queued', 'running') LIMIT 1) AS active_run_id
+       FROM rsi_experiments e ${where} ORDER BY updated_at DESC, exp_id DESC`,
       ...args,
-    ).map(experimentOf);
+    ).map((r) => ({ ...experimentOf(r), activeRunId: r.active_run_id as string | null }));
   }
 
   upsertExperimentRun(row: RsiExperimentRunRow): RsiExperimentRunRow {
@@ -850,9 +852,24 @@ export class RsiRepo {
     return r ? experimentRunOf(r) : null;
   }
 
+  /** Polling needs the active run or one round's latest attempt, never its event payloads. */
+  getRunSummary(expId: string, selector: "active" | number) {
+    const active = selector === "active";
+    const r = this.get(
+      `SELECT run_id, round, stage, status, json_array_length(events_json) AS events_count
+       FROM rsi_experiment_runs WHERE exp_id = ? AND ${active ? "status IN ('queued', 'running')" : "round = ?"}
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      expId, ...(active ? [] : [selector]),
+    );
+    return r ? {
+      run_id: r.run_id as string, round: r.round as number, stage: r.stage as string,
+      status: r.status as string, events_count: r.events_count as number,
+    } : null;
+  }
+
   listExperimentRuns(expId: string): RsiExperimentRunRow[] {
     return this.all(
-      "SELECT * FROM rsi_experiment_runs WHERE exp_id = ? ORDER BY created_at DESC, run_id DESC",
+      "SELECT * FROM rsi_experiment_runs WHERE exp_id = ? ORDER BY created_at DESC, rowid DESC",
       expId,
     ).map(experimentRunOf);
   }

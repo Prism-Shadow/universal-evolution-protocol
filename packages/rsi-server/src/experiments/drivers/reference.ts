@@ -8,6 +8,7 @@ import {
   type EvalJobAccepted,
   type EvalRunRequest,
   type EvalRunResult,
+  type HarnessInfo,
   type EvalSubject,
   type ProofDataCoverage,
   type SkillBundle,
@@ -473,28 +474,54 @@ async function evaluateCases(
 export function createReferenceExperimentDrivers(
   deps: ReferenceDriverDeps,
 ): Partial<ExperimentDrivers> {
+  function requireMirror() {
+    const mirror = deps.platformMirror;
+    if (!mirror?.backend || !mirror.codexHomeSource) {
+      throw new RsiError(
+        "unsupported_capability",
+        "Platform mirror evaluation requires Docker with the eval image and a Codex home on the L3 host.",
+        { phase: "eval" },
+      );
+    }
+    return { ...mirror, backend: mirror.backend, codexHomeSource: mirror.codexHomeSource };
+  }
+
+  function checkCell(info?: HarnessInfo) {
+    const remote = info?.extensions?.codex_cell;
+    if (deps.codexCell && (remote?.model !== deps.codexCell.model || remote.version !== deps.codexCell.version)) {
+      throw new RsiError("unsupported_capability", "L2 Codex version or model differs from L3.", {
+        phase: "eval",
+      });
+    }
+  }
+
   return {
+    async checkEvaluation({ experiment, source, info }) {
+      if (experiment.evalEnvironment === "platform_mirror") {
+        requireMirror();
+        return;
+      }
+      // The adapter client enforces the registered flag. Live discovery can also
+      // withdraw eval.run, e.g. when the host no longer has a working container.
+      if (!info || !source.capabilities.eval.run || info.capabilities?.eval?.run === false) {
+        throw new RsiError("unsupported_capability", "Target harness evaluation requires L2 eval.run.", {
+          phase: "eval",
+        });
+      }
+      checkCell(info);
+    },
     async evaluateSide(ctx) {
       let allowPull = ctx.source.connectionModes.includes("pull");
       let execute: (request: EvalRunRequest, baseAsset?: TargetAsset) => Promise<EvalRunResult>;
       if (ctx.experiment.evalEnvironment === "platform_mirror") {
-        const mirror = deps.platformMirror;
-        const backend = mirror?.backend ?? null;
-        const codexHomeSource = mirror?.codexHomeSource;
-        if (mirror === undefined || backend === null || codexHomeSource === undefined) {
-          throw new RsiError(
-            "unsupported_capability",
-            "Platform mirror evaluation requires Docker with the eval image and a Codex home on the L3 host.",
-            { phase: "eval" },
-          );
-        }
+        const mirror = requireMirror();
         allowPull &&= ctx.source.endpointUrl !== null;
         const runCell = mirror.runCell ?? runEvaluation;
         execute = (request, baseAsset) =>
           runCell({
             stateDir: mirror.stateDir,
-            backend,
-            codexHomeSource,
+            backend: mirror.backend,
+            codexHomeSource: mirror.codexHomeSource,
             ...(baseAsset ? { subjectContext: { baseAsset } } : {}),
             request: { ...request, timeout_s: mirror.timeoutS ?? EVAL_LIMITS.defaultTimeoutS },
           });
@@ -506,15 +533,7 @@ export function createReferenceExperimentDrivers(
             { phase: "eval" },
           );
         }
-        if (deps.codexCell) {
-          const info = await deps.adapterClient.getInfo?.(ctx.source);
-          const remote = info?.extensions?.codex_cell;
-          if (remote?.model !== deps.codexCell.model || remote.version !== deps.codexCell.version) {
-            throw new RsiError("unsupported_capability", "L2 Codex version or model differs from L3.", {
-              phase: "eval",
-            });
-          }
-        }
+        if (deps.codexCell) checkCell(await deps.adapterClient.getInfo?.(ctx.source));
         execute = (request) => runEval(deps, ctx.source, request);
       }
 

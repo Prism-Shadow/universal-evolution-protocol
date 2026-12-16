@@ -323,7 +323,7 @@ describe("UI assets contract", () => {
     }
   });
 
-  it("defers in-flight refresh rendering while a main DOM select has focus and flushes on focusout", async () => {
+  function openWorkbench(hash = "#trace", globals = {}) {
     const uiDir = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       "../workbenches/rsi-experiment/ui",
@@ -345,7 +345,7 @@ describe("UI assets contract", () => {
       offsetHeight: 40,
       offsetTop: 0,
       style: {},
-      dataset: {},
+      dataset: {} as Record<string, string>,
       classList: {
         toggle: () => {},
         add: () => {},
@@ -374,6 +374,8 @@ describe("UI assets contract", () => {
       "next",
       "status",
       "project",
+      "running",
+      "enginePanel",
       "shortcuts",
       "suggestion",
       "quick",
@@ -403,11 +405,12 @@ describe("UI assets contract", () => {
 
     const pollCallbacks: Array<() => void> = [];
     const pendingFetches: Array<(res: unknown) => void> = [];
+    const requests: Array<{ url: string; init: RequestInit }> = [];
     const makeState = (sessionId: string) => ({
       configured: true,
       connection: { l3_url: "http://127.0.0.1:7373" },
       selection: { selected_source_id: "src-1" },
-      session: { project_id: "default_project", features: { experiment_stages: {} } },
+      session: { project_id: "default_project", scopes: ["experiment:read"], features: { experiment_stages: {} } },
       sources: [{ source_id: "src-1", harness_type: "codex", access_level: "gray_box" }],
       benchmarks: [],
       experiments: [],
@@ -423,6 +426,7 @@ describe("UI assets contract", () => {
 
     const sandbox: Record<string, unknown> = {
       URL,
+      URLSearchParams,
       Set,
       Map,
       JSON,
@@ -433,10 +437,12 @@ describe("UI assets contract", () => {
       Boolean,
       Date,
       Promise,
+      AbortController,
       setTimeout,
       clearTimeout,
+      cancelAnimationFrame: () => {},
       requestAnimationFrame: (fn: () => void) => {
-        fn();
+        queueMicrotask(fn);
         return 1;
       },
       setInterval: (fn: () => void) => {
@@ -447,27 +453,38 @@ describe("UI assets contract", () => {
       matchMedia: () => ({ matches: true }),
       history: { replaceState: () => {} },
       document: doc,
-      location: { pathname: "/workbenches/rsi-experiment/ui/index.html", search: "", hash: "#trace" },
+      location: { pathname: "/workbenches/rsi-experiment/ui/index.html", search: "", hash },
       localStorage: {
         getItem: () => null,
         setItem: () => {},
       },
       window: { addEventListener: () => {} },
-      fetch: () =>
+      fetch: (url: string, init: RequestInit) =>
         new Promise((resolve) => {
+          requests.push({ url, init });
           pendingFetches.push(resolve);
         }),
+      ...globals,
     };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(code, sandbox, { filename: "astra-bundle.js" });
+    const reply = async (payload: unknown) => {
+      pendingFetches.shift()!(Response.json(payload));
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const click = (astra: string) => {
+      const closest = (selector: string) => selector === "[data-astra]" ? { dataset: { astra } } : null;
+      for (const listener of listeners.get("click") ?? []) listener({ target: { closest } });
+    };
+    const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
+    return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection };
+  }
+
+  it("defers in-flight refresh rendering while a main DOM select has focus and flushes on focusout", async () => {
+    const { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, reply } = openWorkbench();
 
     expect(pendingFetches).toHaveLength(1);
-    pendingFetches.shift()?.({
-      ok: true,
-      status: 200,
-      json: async () => makeState("sess-initial"),
-    });
-    await new Promise((r) => setTimeout(r, 10));
+    await reply(makeState("sess-initial"));
 
     const page = elements.get("page")!;
     expect(page.innerHTML).toContain("sessions-skill-filter");
@@ -480,12 +497,7 @@ describe("UI assets contract", () => {
     doc.activeElement = { tagName: "SELECT", closest: () => null };
     const htmlBeforeResolve = page.innerHTML;
 
-    pendingFetches.shift()?.({
-      ok: true,
-      status: 200,
-      json: async () => makeState("sess-updated"),
-    });
-    await new Promise((r) => setTimeout(r, 10));
+    await reply(makeState("sess-updated"));
 
     expect(page.innerHTML).toBe(htmlBeforeResolve);
     expect(page.innerHTML).not.toContain("sess-updated");
@@ -497,14 +509,196 @@ describe("UI assets contract", () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(pendingFetches).toHaveLength(1);
-    pendingFetches.shift()?.({
-      ok: true,
-      status: 200,
-      json: async () => makeState("sess-updated"),
-    });
-    await new Promise((r) => setTimeout(r, 10));
+    await reply(makeState("sess-updated"));
 
     expect(page.innerHTML).toContain("sess-updated");
+  });
+
+  it("keeps checked traces on their source when another source starts a run mid-poll", async () => {
+    const { listeners, elements, makeState, reply, pollCallbacks, requests } = openWorkbench();
+    const state = makeState("reviewing");
+    await reply(state);
+    pollCallbacks[0]!();
+    for (const change of listeners.get("change") ?? []) {
+      change({ target: { id: "sessions-select-all", checked: true } });
+    }
+    await reply({ ...makeState("other"), selection: { selected_source_id: "src-2" } });
+    pollCallbacks[0]!();
+    expect(requests.at(-1)!.url).toContain("source_id=src-1");
+    await reply({ ...state, running_exp_ids: ["external"] });
+    expect(elements.get("page")!.innerHTML).toContain("从已选会话提取题库 (1)");
+    expect(elements.get("running")!.dataset.astra).toBe("experiment/external");
+  });
+
+  it("keeps evaluation, approved deployment, override and rollback permissions separate", async () => {
+    const { elements, makeState, reply, pollCallbacks } = openWorkbench("#gate");
+    const stages = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const state = makeState("session");
+    const show = async (scopes: string[], gate = "approved", deployed = false) => {
+      const round = {
+        round: 1, stages, candidate_hash: "hash", gate_status: gate,
+        proof_sha256: gate === "approved" ? "proof" : null,
+        deployed: deployed ? { backup_id: "backup" } : null,
+      };
+      await reply({
+        ...state, session: { ...state.session, scopes: ["experiment:read", ...scopes] },
+        active_experiment: { exp_id: "exp", current_round: 1, rounds: [round] },
+      });
+      const html = elements.get("page")!.innerHTML;
+      pollCallbacks[0]!();
+      return html;
+    };
+    const runner = await show(["experiment:run"]);
+    expect(runner).toContain("next-round");
+    expect(runner).not.toContain("deploy-round");
+    const deploy = ["skills:deploy_approved"];
+    expect(await show(deploy)).toContain("deploy-round");
+    expect(await show(deploy, "rejected")).not.toContain("open-override");
+    expect(await show([...deploy, "skills:override"], "rejected")).toContain("open-override");
+    expect(await show(deploy, "approved", true)).not.toContain("rollback-skill");
+    expect(await show(["skills:rollback"], "approved", true)).toContain("rollback-skill");
+  });
+
+  it("restores a pinned event after an L3 outage and exports the displayed round", async () => {
+    const { listeners, elements, makeState, reply, click, pollCallbacks, requests } = openWorkbench("#core");
+    const stages = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const round = { round: 1, proof_sha256: "proof-one", gate_status: "approved", stages };
+    const exp = { exp_id: "exp", current_round: 1, rounds: [round] };
+    const state = { ...makeState("session"), active_experiment: exp };
+    await reply(state);
+    await reply({ exp_id: "exp", round: 1, events: [{ run_id: "r1", seq: 1, event: "run.started" }] });
+    await reply({ attempts: [] });
+    click("event/0");
+    click("gate");
+    pollCallbacks[0]!();
+    await reply({
+      ...state,
+      session: null,
+      active_experiment: null,
+      connection: { ...state.connection, error: "L3 unreachable: timeout" },
+    });
+    const page = elements.get("page")!;
+    expect(page.innerHTML).not.toContain("export-proof-bundle");
+    pollCallbacks[0]!();
+    expect(requests.at(-1)!.url).toContain("/state?exp_id=exp");
+    await reply({ ...state, active_experiment: {
+      ...exp, current_round: 2, rounds: [round, { ...round, round: 2, proof_sha256: "proof-two" }],
+    } });
+    expect(page.innerHTML).toContain("proof-one");
+    const shown = page.innerHTML.match(/data-action="export-proof-bundle" data-round="(\d+)"/)?.[1];
+    expect(shown).toBe("1");
+    const closest = (selector: string) => selector === "button[data-action]"
+      ? { dataset: { action: "export-proof-bundle", round: shown } } : null;
+    for (const listener of listeners.get("click") ?? []) listener({ target: { closest } });
+    expect(requests.at(-1)!.url).toMatch(/\/experiments\/exp\/rounds\/1\/proof-bundle$/);
+  });
+
+  it("offers live runs without navigating, and selects by experiment ID after the list changes", async () => {
+    const { elements, makeState, reply, click, pollCallbacks, requests } = openWorkbench();
+    const state = {
+      ...makeState("reviewing"),
+      experiments: [{ exp_id: "external" }, { exp_id: "other" }],
+      running_exp_ids: ["external"],
+    };
+    await reply(state);
+    const hint = elements.get("running")!;
+    expect(hint.hidden).toBe(false);
+    expect(hint.dataset.astra).toBe("experiment/external");
+    expect(elements.get("page")!.innerHTML).toContain("reviewing");
+    pollCallbacks[0]!();
+    await reply({ ...state, running_exp_ids: ["external", "other"] });
+    expect(hint.dataset.astra).toBe("history");
+    click(hint.dataset.astra!);
+    expect(elements.get("page")!.innerHTML).toContain('data-astra="experiment/external"');
+    pollCallbacks[0]!();
+    await reply({ ...state, experiments: [...state.experiments].reverse() });
+    click("experiment/external");
+    pollCallbacks[0]!();
+    expect(requests.filter((r) => r.init.method !== "GET")).toHaveLength(1);
+    expect(requests.at(-1)!.url).toMatch(/\/selection$/);
+    expect(JSON.parse(String(requests.at(-1)!.init.body))).toEqual({ selected_exp_id: "external" });
+  });
+
+  it("recovers a missing SSE tail without duplicating runs or resubscribing after completion", async () => {
+    const streams: EventSourceStub[] = [];
+    class EventSourceStub {
+      listeners = new Map<string, (event: unknown) => void>();
+      readyState = 1;
+      onerror = () => {};
+      constructor(readonly url: string) { streams.push(this); }
+      addEventListener(name: string, fn: (event: unknown) => void) { this.listeners.set(name, fn); }
+      emit(type: string, seq: number, payload = {}) {
+        this.listeners.get(type)!({ type, lastEventId: String(seq), data: JSON.stringify(payload) });
+      }
+      close() { this.readyState = 2; }
+    }
+    const { elements, makeState, reply, pollCallbacks, requests, pendingFetches, click, refreshSelection } =
+      openWorkbench("#core", { EventSource: EventSourceStub });
+    const run = { run_id: "run_1", stage: "auto", round: 1, status: "running", events_count: 2 };
+    const exp = {
+      exp_id: "external", current_round: 1, active_run: run,
+      split: { diagnostic: ["one", "two"], holdout: ["three"] },
+      rounds: [{ round: 1, stages: { diagnose_eval: { status: "running" } } }],
+    };
+    const state = { ...makeState("s"), active_experiment: exp, running_exp_ids: ["external"] };
+    const timeline = {
+      exp_id: exp.exp_id, round: 1, events: [
+        { run_id: run.run_id, seq: 1, event: "run.started", stage: "auto" },
+        { run_id: run.run_id, seq: 2, event: "stage.started", stage: "diagnose_eval" },
+      ],
+    };
+    await reply(makeState("s"));
+    pollCallbacks[0]!();
+    await reply(state);
+    await reply(timeline);
+    await reply({ attempts: [] });
+    const page = elements.get("page")!;
+    expect(page.innerHTML).toContain("2 条事件");
+    const stream = streams[0]!;
+    expect(stream.url).toMatch(/\/runs\/run_1\/events$/);
+    stream.onerror();
+    pollCallbacks[0]!();
+    expect(requests.at(-1)!.url).toContain("current_exp_id=external");
+    await reply({ ...state, active_experiment: { ...exp, active_run: { ...run, events_count: 3 } } });
+    const item = { run_id: run.run_id, seq: 3, event: "case.completed", stage: "diagnose_eval", case_id: "one" };
+    expect(pendingFetches).toHaveLength(1);
+    await reply({ ...timeline, events: [...timeline.events, item] });
+    expect(page.innerHTML).toContain("已完成 1 / 2 项");
+    stream.emit(item.event, item.seq, item);
+    stream.emit(item.event, 4, { ...item, case_id: "two" });
+    click("event/0");
+    pollCallbacks[0]!();
+    expect(requests.at(-1)!.url).toContain("/state?exp_id=external");
+    await reply({ ...state, active_experiment: { ...exp, active_run: { ...run, events_count: 4 } } });
+    expect(page.innerHTML).toContain("4 条事件");
+    expect(pendingFetches).toHaveLength(0);
+    pollCallbacks[0]!();
+    const stale = pendingFetches.shift()!;
+    stream.emit("run.completed", 5);
+    await reply({ ...state, active_experiment: { ...exp, active_run: null }, running_exp_ids: [] });
+    stale(Response.json(state));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(streams).toHaveLength(1);
+    expect(stream.readyState).toBe(2);
+    expect(requests.every((r) => r.init.method === "GET")).toBe(true);
+    // An external start in the same experiment must not release a pinned event.
+    await reply(timeline);
+    await reply({ attempts: [] });
+    pollCallbacks[0]!();
+    await reply({ ...state, active_experiment: {
+      ...exp, current_round: 2, rounds: [...exp.rounds, { ...exp.rounds[0], round: 2 }],
+      active_run: { ...run, run_id: "run_2", round: 2 },
+    } });
+    expect(elements.get("running")!.hidden).toBe(false);
+    expect(requests.some((r) => r.url.includes("rounds/2/timeline"))).toBe(false);
+    // An old run ending during the post-create refresh cannot cancel the new selection.
+    const selection = refreshSelection();
+    const signal = requests.at(-1)!.init.signal;
+    streams[1]!.emit("run.completed", 3);
+    expect(signal?.aborted).toBe(false);
+    expect(pendingFetches).toHaveLength(1);
+    await reply(makeState("new"));
+    await selection;
   });
 });
 

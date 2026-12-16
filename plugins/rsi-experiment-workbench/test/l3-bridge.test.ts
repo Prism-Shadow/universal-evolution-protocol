@@ -254,6 +254,66 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(resolveLocalHandoffPath()).toBe(handoffFile);
   });
 
+  it("follows a single external run without persisting it or replacing the user's choice", async () => {
+    const { dir, main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "read_only");
+    const experiments: Array<{ exp_id: string; status: string; active_run_id?: string | null }> = [
+      { exp_id: "latest", status: "running", active_run_id: null },
+      { exp_id: "external", status: "ready", active_run_id: "run_1" },
+    ];
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      const route = url.pathname.slice("/console/v1".length);
+      calls.push(`${init.method} ${route}`);
+      if (route === "/session") return Response.json({ scopes: ["experiment:read"] });
+      if (route === "/experiments") return Response.json({ experiments });
+      if (route === "/sessions") {
+        return Response.json({ sessions: [{ source_id: url.searchParams.get("source_id") }] });
+      }
+      const exp = experiments.find((e) => route === "/experiments/" + e.exp_id);
+      if (!exp) return Response.json({});
+      const active_run = exp.active_run_id ? { run_id: exp.active_run_id, status: "running" } : null;
+      return Response.json({ experiment: { ...exp, active_run, source_id: "src-2" } });
+    });
+    const state = async (query = {}) => (await main.handle(req({ query }))).body;
+    const select = (selected_exp_id: string | null) => main.handle(req({
+      method: "POST", path: "/workbench/selection", body: { selected_exp_id },
+    }));
+    expect(await state({ current_exp_id: "latest" })).toMatchObject({
+      running_exp_ids: ["external"],
+      active_experiment: { exp_id: "external", active_run: { run_id: "run_1" } },
+      recent_sessions: [{ source_id: "src-2" }],
+    });
+    expect(calls.filter((c) => c.includes("/experiments/"))).toEqual(["GET /experiments/external"]);
+    expect(await state({ source_id: "src-1" })).toMatchObject({
+      running_exp_ids: ["external"],
+      selection: { selected_source_id: "src-1" },
+      recent_sessions: [{ source_id: "src-1" }],
+    });
+    await select("missing-on-this-server");
+    expect(await state()).toMatchObject({ active_experiment: { exp_id: "external" } });
+    experiments.unshift({ exp_id: "legacy", status: "queued" });
+    expect(await state()).toMatchObject({
+      running_exp_ids: ["legacy", "external"], active_experiment: null,
+    });
+    expect(await state({ current_exp_id: "external" })).toMatchObject({
+      active_experiment: { exp_id: "external" },
+    });
+    experiments.pop();
+    expect(await state()).toMatchObject({ active_experiment: { exp_id: "legacy" } });
+    await select("latest");
+    expect(await state({ exp_id: "missing" })).toMatchObject({ active_experiment: { exp_id: "latest" } });
+    expect(await state({ exp_id: "legacy" })).toMatchObject({ active_experiment: { exp_id: "legacy" } });
+    expect(await state()).toMatchObject({ active_experiment: { exp_id: "latest" } });
+    await select(null);
+    expect(await state()).toMatchObject({ active_experiment: null, running_exp_ids: ["legacy"] });
+    expect(JSON.parse(readFileSync(path.join(dir, "ui-state.json"), "utf8"))).toEqual({ selected_exp_id: null });
+    expect(new Set(calls.filter((c) => !c.startsWith("GET ")))).toEqual(
+      new Set(["POST /sources/src-1/targets/list", "POST /sources/src-2/targets/list"]),
+    );
+  });
+
   it("rejects non-loopback l3_url in workbench handoff", async () => {
     const { dir, main } = makeHandler();
     const handoffFile = path.join(dir, "remote-handoff.json");

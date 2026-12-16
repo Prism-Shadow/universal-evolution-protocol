@@ -5,10 +5,19 @@
  * - propose treats only a skill_not_found pull failure as an absent baseline; every other pull
  *   failure fails the stage and the run with its original error code.
  */
+import { serve } from "@hono/node-server";
 import { RsiError } from "@prismshadow/rsi-protocol";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { Hono } from "hono";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { BenchmarkStore } from "../src/benchmarks/store.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
+import type { ExperimentState } from "../src/experiments/engine.js";
 import { admin, NOW, openStack } from "./helpers.js";
 
 function bearer(token: string, json = false): Record<string, string> {
@@ -122,6 +131,158 @@ const RUNS_PER_CASE_ERROR = {
 };
 
 describe("experiment run boundaries", () => {
+  it("operates a fresh round through the portable UEP skill without rerunning or deploying", async () => {
+    const sourceId = "local";
+    const benchmarkId = "bench-local";
+    const stack = await openStack(() => NOW, {
+      adapterClient: {
+        async getInfo() { return { source_id: sourceId, harness_type: "codex" }; },
+        async pullSkills() { return { skills: [] }; },
+      } as unknown as AdapterClient,
+    });
+    const server = serve({ fetch: stack.app.fetch, hostname: "127.0.0.1", port: 0 });
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing server address");
+      const { token } = await bootstrap(stack.app, {
+        sourceId, benchmarkId, connectionModes: ["pull"], endpointUrl: "https://adapter.example.invalid",
+      });
+      const file = path.join(stack.dir, "handoff.json");
+      const handoff = {
+        version: 1, driver: "codex", project_id: "p1", agent_id: null, source_id: sourceId,
+        l3_url: `http://127.0.0.1:${address.port}`, console_token: token,
+      };
+      await writeFile(file, JSON.stringify(handoff), { mode: 0o600 });
+      const script = fileURLToPath(new URL("../../../skills/uep/scripts/uep.mjs", import.meta.url));
+      async function skill(...args: string[]) {
+        const { stdout } = await promisify(execFile)(process.execPath, [script, ...args, "--handoff-file", file]);
+        expect(stdout).not.toContain(token);
+        return JSON.parse(stdout);
+      }
+      expect(await skill("list")).toMatchObject({ experiments: [], benchmarks: [benchmarkId] });
+      await expect(skill("create", sourceId, "helper", benchmarkId, "--runs", "bad"))
+        .rejects.toThrow("2 to 50");
+      const { exp_id } = await skill("create", sourceId, "helper", benchmarkId, "--runs", "2");
+      const start = () => skill("start", exp_id, "1");
+      const { run_id } = await start();
+      await readSse(await stack.app.request(`/console/v1/runs/${run_id}/events`, { headers: bearer(token) }));
+      const result = await skill("show", exp_id);
+      expect(result).toMatchObject({
+        run_id, run_status: "completed", gate_status: "approved", status: "awaiting_deploy",
+        stage: null, proof_issued: true, regressions: 0,
+      });
+      expect(result).not.toHaveProperty("case_comparisons");
+      expect(await start()).toEqual(result);
+      expect(stack.repo.listExperimentRuns(exp_id)).toHaveLength(1);
+      const snapshot = await new BenchmarkStore(stack.dir).readExperimentSidecar("p1", benchmarkId, exp_id);
+      expect(snapshot).toMatchObject({ active_run: null, status: "awaiting_deploy" });
+      expect(snapshot).not.toHaveProperty("latest_run");
+      await writeFile(file, JSON.stringify({ ...handoff, agent_id: "another" }));
+      await expect(skill("list")).rejects.toThrow("binding mismatch");
+    } finally {
+      server.close();
+      await stack.close();
+    }
+  }, 20_000);
+
+  it("refuses to auto-start an old round or retry a run that failed before the first stage", async () => {
+    const checkEvaluation = vi.fn(async () => {}).mockRejectedValueOnce(
+      new RsiError("unsupported_capability", "Offline", { phase: "eval" }),
+    );
+    const stack = await openStack(() => NOW, { experimentDrivers: { checkEvaluation } });
+    try {
+      const { token } = await bootstrap(stack.app, { sourceId: "src-first", benchmarkId: "bench-first" });
+      const created = await createExperiment(stack.app, token, {
+        source_id: "src-first", benchmark_id: "bench-first", skill_name: "helper",
+      });
+      const { experiment } = await created.json() as { experiment: { exp_id: string } };
+      const expId = experiment.exp_id;
+      const path = `/console/v1/experiments/${expId}`;
+      const post = (route: string) => stack.app.request(path + "/rounds/" + route, {
+        method: "POST", headers: bearer(token),
+      });
+      expect((await post("next")).status).toBe(200);
+      expect((await post("1/start")).status).toBe(409);
+      expect(await (await post("2/start")).json()).toMatchObject({
+        error: { code: "unsupported_capability" },
+      });
+      expect(stack.repo.listExperimentRuns(expId)).toHaveLength(0);
+      const read = vi.spyOn(BenchmarkStore.prototype, "getBenchmarkDetail")
+        .mockRejectedValueOnce(new Error("Benchmark unavailable"));
+      let runId: string;
+      try {
+        const run = await post("2/start");
+        expect(run.status).toBe(202);
+        runId = ((await run.json()) as { run_id: string }).run_id;
+        await readSse(await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }));
+      } finally {
+        read.mockRestore();
+      }
+      expect(stack.repo.getExperiment(expId)?.status).toBe("failed");
+      expect((await post("2/start")).status).toBe(409);
+      const overview = await stack.app.request(path, { headers: bearer(token) });
+      expect(await overview.json()).toMatchObject({
+        experiment: { status: "failed", active_run: null, latest_run: { run_id: runId, round: 2, status: "failed" } },
+      });
+      expect(stack.repo.listExperimentRuns(expId)).toHaveLength(1);
+      // A manual retry of an older round must not replace the current round's last result.
+      const prior = stack.repo.getExperimentRun(runId)!;
+      stack.repo.upsertExperimentRun({ ...prior, runId: "previous", round: 1, status: "running" });
+      expect(await (await stack.app.request(path, { headers: bearer(token) })).json()).toMatchObject({
+        experiment: {
+          active_run: { run_id: "previous", round: 1 },
+          latest_run: { run_id: runId, round: 2, events_count: prior.events.length },
+        },
+      });
+    } finally {
+      await stack.close();
+    }
+  });
+
+  it("withholds approval, export and deployment if saving a successful holdout fails", async () => {
+    const pushSkills = vi.fn();
+    const stack = await openStack(() => NOW, {
+      adapterClient: { pushSkills, pullSkills: async () => ({ skills: [] }) } as unknown as AdapterClient,
+    });
+    const saved = vi.spyOn(BenchmarkStore.prototype, "writeExperimentSidecar")
+      .mockImplementation(async (_project, _benchmark, _exp, overview) => {
+        if (overview.status === "awaiting_deploy") throw new Error("Save failed");
+      });
+    try {
+      const { token } = await bootstrap(stack.app, {
+        sourceId: "src-save", benchmarkId: "bench-save", connectionModes: ["pull"],
+        endpointUrl: "https://adapter.example.invalid",
+      });
+      const created = await createExperiment(stack.app, token, {
+        source_id: "src-save", benchmark_id: "bench-save", skill_name: "helper",
+      });
+      const { experiment } = await created.json() as { experiment: { exp_id: string } };
+      const expId = experiment.exp_id;
+      const runId = await startAutoRun(stack.app, token, expId);
+      const events = await readSse(await stack.app.request(`/console/v1/runs/${runId}/events`, {
+        headers: bearer(token),
+      }));
+      expect(events.at(-1)).toMatchObject({ event: "run.failed", data: { message: "Save failed" } });
+      expect(events.some((event) => event.event === "proof.issued")).toBe(false);
+      const round = (stack.repo.getExperiment(expId)!.state as unknown as ExperimentState).rounds["1"]!;
+      expect(round.status).toBe("failed");
+      expect(round.verification_proof).toBeUndefined();
+      expect(round.gate_status).toBeUndefined();
+      for (const action of ["proof-bundle", "deploy"]) {
+        const response = await stack.app.request(`/console/v1/experiments/${expId}/rounds/1/${action}`, {
+          method: "POST", headers: bearer(token, true),
+          body: JSON.stringify({ candidate_hash: round.candidate_hash }),
+        });
+        expect(response.status).toBe(409);
+      }
+      expect(pushSkills).not.toHaveBeenCalled();
+    } finally {
+      saved.mockRestore();
+      await stack.close();
+    }
+  });
+
   it("rejects an explicit runs_per_case above 50", async () => {
     const stack = await openStack(() => NOW);
     try {
@@ -207,6 +368,7 @@ describe("experiment run boundaries", () => {
         };
       };
       expect(ovJson.experiment.rounds[0]?.stages.propose).toMatchObject({ status: "failed" });
+      expect(ovJson.experiment.rounds[0]).toMatchObject({ status: "failed" });
     } finally {
       await stack.close();
     }

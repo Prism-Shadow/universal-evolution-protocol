@@ -1,4 +1,4 @@
-import type { TracesPullResponse } from "@prismshadow/rsi-protocol";
+import type { HarnessInfo, TracesPullResponse } from "@prismshadow/rsi-protocol";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -36,7 +36,30 @@ function trace(text: string): TraceData {
   };
 }
 
-it("shares overlapping pulls and never allocates a revision for an oversized trace", async () => {
+it("keeps a stable snapshot and rejects mislabelled records and gaps before assigning revisions", async () => {
+  const data = trace("first");
+  const record = Object.assign(data.records[0]!, { raw_path: "/private" });
+  data.gaps = [Object.assign({ domain: "raw_log", reason: "policy" } as const, { raw: "private" })];
+  const driver = createTraceDriver({
+    id: "test", version: "1", visibility, read: async () => data,
+    list: async () => ({ sessions: [], hasMore: false }),
+  }, "test-local");
+  const assign = vi.fn(() => 1);
+  const pull = () => driver.pullTrace({ session_id: "s1" }, assign);
+  const { snapshot } = await pull();
+  Object.assign(record.payload, { text: "changed" });
+  expect(snapshot.records[0]).toMatchObject({ payload: { text: "first" } });
+  expect(snapshot.records[0]).not.toHaveProperty("raw_path");
+  expect(snapshot.gaps).toContainEqual({ domain: "raw_log", reason: "policy" });
+  record.type = "event_msg";
+  await expect(pull()).rejects.toMatchObject({ code: "source_unavailable" });
+  record.type = "model_msg";
+  data.gaps = ["bad"] as unknown as TraceData["gaps"];
+  await expect(pull()).rejects.toMatchObject({ code: "source_unavailable" });
+  expect(assign).toHaveBeenCalledTimes(1);
+});
+
+it("shares overlapping pulls and skips revision allocation for oversized or late reads", async () => {
   const read = vi.fn(async () => trace("hello"));
   const driver = createTraceDriver({
     id: "test", version: "1", visibility, read,
@@ -53,6 +76,12 @@ it("shares overlapping pulls and never allocates a revision for an oversized tra
   expect(a).toEqual(b);
   expect(read).toHaveBeenCalledTimes(2);
   expect(assign).toHaveBeenCalledTimes(1);
+
+  // Even a resolved callback resumes on the next microtask, after close().
+  const late = pull();
+  driver.close();
+  await expect(late).rejects.toMatchObject({ code: "source_unavailable" });
+  expect(assign).toHaveBeenCalledTimes(1);
 });
 
 it("serves a read-only external source and persists revisions across restarts", async () => {
@@ -60,25 +89,30 @@ it("serves a read-only external source and persists revisions across restarts", 
   const options = { sourceId: "test-local", token: "test-token", stateDir };
   let text = "hello";
   let listed = "s1";
-  const adapter: TraceAdapter = {
-    id: "example.test",
-    version: "0.1",
-    visibility,
-    async list({ page, pageSize }) {
+  class Source implements TraceAdapter {
+    constructor(readonly id = "example.test") {}
+    version = "0.1";
+    visibility = { ...visibility, private_setting: true };
+    status: TraceData["status"] = "completed";
+    updated = timestamp;
+
+    async list({ page, pageSize }: Parameters<TraceAdapter["list"]>[0]) {
       expect([page, pageSize]).toEqual([1, 50]);
       return {
         sessions: [{
-          session_id: listed, status: "completed", started_at: timestamp, source_updated_at: timestamp,
+          session_id: listed, status: this.status, started_at: timestamp, source_updated_at: this.updated,
         }],
         hasMore: false,
       };
-    },
-    async read(id) {
-      return id === "s1" ? trace(text) : null;
-    },
-  };
+    }
+
+    async read(id: string) {
+      return id === "s1" ? { ...trace(text), status: this.status, updated_at: this.updated } : null;
+    }
+  }
+  const adapter = new Source();
   await expect(startTraceAdapter(adapter, { ...options, sourceId: "" })).rejects.toThrow("sourceId");
-  await expect(startTraceAdapter({ ...adapter, id: " " }, options)).rejects.toThrow("Adapter id");
+  await expect(startTraceAdapter(new Source(" "), options)).rejects.toThrow("Adapter id");
   let server = await startTraceAdapter(adapter, options);
   async function request(route: string, status: number, body?: object) {
     const res = await fetch(server.url + "/v1/" + route, {
@@ -99,7 +133,11 @@ it("serves a read-only external source and persists revisions across restarts", 
     const recovered = await startTraceAdapter(adapter, retry);
     await recovered.close();
     expect((await fetch(server.url + "/v1/info")).status).toBe(401);
-    expect(await request("info", 200)).toMatchObject({
+    adapter.visibility.messages = "unavailable";
+    adapter.visibility = { ...adapter.visibility, tool_calls: "available" };
+    const info = (await request("info", 200)) as HarnessInfo;
+    expect(info.default_visibility).toEqual(visibility);
+    expect(info).toMatchObject({
       source_id: "test-local", harness_type: "custom", connection_modes: ["pull"],
       extensions: { adapter: { version: "1", id: "example.test", implementation_version: "0.1" } },
       capabilities: { skills: { pull: false, push: false }, eval: { run: false } },
@@ -108,6 +146,14 @@ it("serves a read-only external source and persists revisions across restarts", 
     expect(await request("traces/list", 200, {})).toMatchObject({
       sessions: [{ source_id: "test-local", harness_type: "custom", session_id: "s1" }],
     });
+    adapter.status = "failed" as TraceData["status"]; // Invalid JS callback output.
+    await request("traces/list", 503, {});
+    await request("traces/pull", 503, { session_id: "s1" });
+    adapter.status = "completed";
+    adapter.updated = "";
+    await request("traces/list", 503, {});
+    await request("traces/pull", 503, { session_id: "s1" });
+    adapter.updated = timestamp;
     listed = "../bad";
     await request("traces/list", 503, {});
     await request("traces/pull", 400, { session_id: "../oops" });
@@ -128,7 +174,7 @@ it("serves a read-only external source and persists revisions across restarts", 
     expect(second.snapshot.revision).toBe(2);
     expect(second.snapshot.content_sha256).not.toEqual(first.snapshot.content_sha256);
     await server.close();
-    server = await startTraceAdapter(adapter, options);
+    server = await startTraceAdapter(new Source(), options);
     expect(await pull()).toEqual(second);
   } finally {
     await server.close();

@@ -50,7 +50,8 @@ function createAstra() {
       ? "Codex CLI"
       : s?.harness_type || s?.source_id || "";
   const targetName = (exp) => exp.target_id || exp.skill_name;
-  const canRun = () => state.session?.scopes?.includes("experiment:run") !== false;
+  const hasScope = (scope) => state.session?.scopes?.includes(scope) === true;
+  const canRun = () => hasScope("experiment:run");
   const clock = (ts) => {
     const d = new Date(ts);
     return Number.isFinite(d.getTime()) ? d.toLocaleTimeString("zh-CN", { hour12: false }) : "—";
@@ -393,15 +394,17 @@ function createAstra() {
   }
 
   function historyPage() {
+    const running = new Set(state.running_exp_ids);
     const rows = (state.experiments ?? [])
-      .map((e, i) =>
+      .map((e) =>
         item(
           art("core"),
           targetName(e),
           [e.source_id, e.benchmark_id, "第 " + e.current_round + " 轮", e.exp_id].join(" · "),
           pill(
-            {
-              running: "运行中",
+            running.has(e.exp_id) ? "运行中" : {
+              running: "已停止",
+              queued: "已停止",
               failed: "失败",
               created: "已创建",
               ready: "待继续",
@@ -409,8 +412,9 @@ function createAstra() {
               gate_rejected: "未通过验证",
               deployed: "已写回",
             }[e.status] || e.status,
+            running.has(e.exp_id) ? "ready" : "",
           ),
-          btn("查看轨迹", "experiment/" + i, "arrow"),
+          btn("查看轨迹", "experiment/" + e.exp_id, "arrow"),
         ),
       )
       .join("");
@@ -424,20 +428,42 @@ function createAstra() {
     );
   }
 
+  function showRunning(exp, round) {
+    const ids = state.running_exp_ids ?? [];
+    const button = $("running");
+    const following = (view === "map" || view === "core") &&
+      ids[0] === exp?.exp_id && exp?.active_run?.round === round?.round;
+    button.hidden = !ids.length || view === "history" || (ids.length === 1 && following);
+    if (button.hidden) return;
+    button.textContent = ids.length + " 个运行中";
+    button.dataset.astra = ids.length === 1 ? "experiment/" + ids[0] : "history";
+    button.title = ids.length === 1 ? "查看运行轨迹 · " + ids[0] : "查看运行记录";
+  }
+
   function syncTrail(exp, round) {
     const key = JSON.stringify([selectionKey, round.round]);
     if (trail?.key !== key) {
       trail = { key, expId: exp.exp_id, round: round.round, events: [], pin: null };
     }
+    // Outside the engine, live events and the polled stage are enough to draw the map.
+    if (view !== "core") return;
     const run = exp.active_run?.round === round.round ? exp.active_run : null;
-    const request = run?.run_id ?? JSON.stringify([round.stages, round.status, exp.updated_at]);
-    if (trail.request === request) return;
+    const latest = round.round === exp.current_round ? exp.latest_run?.run_id ?? exp.updated_at : null;
+    const request = run?.run_id ?? JSON.stringify([round.stages, round.status, latest]);
+    const sameRun = trail.request === request;
+    // If SSE lags, recover a missing tail once per observed count, without refetching attempts.
+    if (sameRun) {
+      if (!run || trail.loading || trail.syncedCount === run.events_count) return;
+      const last = trail.events.at(-1);
+      if (last?.run_id === run.run_id && last.seq >= run.events_count) return;
+    }
     trail.request = request;
+    trail.syncedCount = run?.events_count;
     trail.loading = true;
     const pending = trail;
     Promise.all([
       api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/timeline`),
-      api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/attempts`).catch(
+      sameRun ? null : api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/attempts`).catch(
         () => null,
       ),
     ])
@@ -446,7 +472,7 @@ function createAstra() {
         if (res?.exp_id !== exp.exp_id || res.round !== round.round || !Array.isArray(res.events))
           throw new Error("invalid_timeline");
         pending.events = trajectory.merge(res.events, pending.events);
-        pending.attempts = Array.isArray(attempts?.attempts) ? attempts.attempts : [];
+        if (!sameRun) pending.attempts = Array.isArray(attempts?.attempts) ? attempts.attempts : [];
         pending.error = false;
       })
       .catch(() => {
@@ -657,19 +683,20 @@ function createAstra() {
     const current = r.round === exp.current_round;
     const isPushOnly =
       Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
-    const canDeploy = current && !isPushOnly && r.candidate_hash && !r.deployed && canRun();
-    const canRollback =
-      current &&
-      !isPushOnly &&
-      (r.deployed?.backup_id || r.write_receipt?.restore_ref) &&
-      canRun();
+    const writable = current && !isPushOnly && !exp.active_run;
+    const canDeploy = writable && r.candidate_hash && !r.deployed && r.status !== "failed" &&
+      r.stages?.holdout_eval?.status === "completed" && hasScope("skills:deploy_approved");
+    const canRollback = writable && (r.deployed?.backup_id || r.write_receipt?.restore_ref) &&
+      hasScope("skills:rollback");
     const controls =
       btn("运行轨迹", "core", "history") +
-      (r.proof_sha256 ? command("导出证明包", "export-proof-bundle") : "") +
-      (canDeploy && r.gate_status === "approved"
+      (r.proof_sha256
+        ? `<button class="btn" data-action="export-proof-bundle" data-round="${esc(r.round)}">导出证明包</button>`
+        : "") +
+      (canDeploy && r.gate_status === "approved" && r.proof_sha256
         ? command("写回候选版本", "deploy-round", "primary")
         : "") +
-      (canDeploy && r.gate_status === "rejected"
+      (canDeploy && r.gate_status === "rejected" && hasScope("skills:override")
         ? command("强制覆盖写回…", "open-override")
         : "") +
       (canRollback ? command("回滚本轮写回", "rollback-skill") : "") +
@@ -682,7 +709,7 @@ function createAstra() {
         : "");
     const deployStatus = r.deployed
       ? `<p class="good">已写回目标环境 · 请求号 <code>${esc(r.deployed.request_id)}</code>${r.deployed.backup_id ? ` · 备份 <code>${esc(r.deployed.backup_id)}</code>` : ""}</p>`
-      : "<p>运行实验不会自动写回目标环境，验证通过后可在右上角审核写回。</p>";
+      : "<p>运行实验不会自动写回目标环境。写回需要单独授权。</p>";
     sheet(
       names.gate,
       [targetName(exp), exp.benchmark_id, "第 " + r.round + " 轮"].join(" · "),
@@ -754,6 +781,7 @@ function createAstra() {
       </div></section>`;
     const caseMap = new Map((state.active_benchmark?.cases ?? []).map((c) => [c.case_id, c]));
     const editableSplit =
+      canRun() &&
       !exp.split_locked &&
       !exp.active_run &&
       exp.split?.diagnostic?.length &&
@@ -808,12 +836,14 @@ function createAstra() {
       presetBench = presetTarget = "";
       trail = null;
     }
-    const round = exp?.rounds?.find((r) => r.round === roundNumber) ?? activeRound(exp);
-    if (trail?.round !== round?.round) trail = null;
     const isLab = view === "core" || view === "gate";
+    const displayedRound = roundNumber ?? (isLab && trail?.pin ? trail.round : exp?.active_run?.round);
+    const round = exp?.rounds?.find((r) => r.round === displayedRound) ?? activeRound(exp);
+    if (trail?.round !== round?.round) trail = null;
     if (round && (isLab || exp.active_run)) syncTrail(exp, round);
     $("astra").classList.toggle("rejected", round?.gate_status === "rejected");
     const p = round && trajectory.progress(exp, round, trail?.events || []);
+    showRunning(exp, round);
     $("project").textContent = state.session?.project_id || "RSI";
     $("canvas").hidden = view !== "map";
     $("page").hidden = view === "map";
@@ -874,9 +904,7 @@ function createAstra() {
 
   async function select(body, to) {
     if (actionPending) return;
-    await runAction(async () => {
-      await api("/selection", { body });
-    });
+    await runAction(() => api("/selection", { body }), true);
     if (Object.entries(body).every(([k, v]) => state.selection?.[k] === v)) navigate(to);
     else announce("未能切换到所选资源，请刷新后重试。");
   }
@@ -890,7 +918,8 @@ function createAstra() {
   function go(action) {
     const [to, id] = action.split("/");
     if (to === "refresh" || to === "reload") {
-      if (to === "reload") trail = null;
+      if (actionPending) return;
+      if (to === "reload" && trail) trail.request = undefined;
       signature = "";
       return void refresh(true);
     }
@@ -905,8 +934,12 @@ function createAstra() {
         { selected_source_id: state.sources[id].source_id, selected_exp_id: null },
         "target",
       );
-    if (to === "experiment")
-      return void select({ selected_exp_id: state.experiments[id].exp_id }, "core");
+    if (to === "experiment") {
+      if (!state.experiments?.some((e) => e.exp_id === id) || actionPending) return;
+      roundNumber = null;
+      if (trail) trail.pin = null;
+      return void select({ selected_exp_id: id }, "core");
+    }
     if (to === "suite") {
       presetBench = state.benchmarks[id].benchmark_id;
       if (!presetTarget) return navigate("target");
@@ -1022,12 +1055,19 @@ function createAstra() {
     }
   });
   return {
+    reviewingHistory() {
+      return (view === "core" || view === "gate") && (roundNumber !== null || !!trail?.pin);
+    },
+    reviewingTraces() {
+      return view === "trace" && (selectedSessionKeys.size > 0 || expandedSessionDetails.size > 0);
+    },
     render() {
       waiting = false;
       render();
     },
     nextRound() {
       roundNumber = null;
+      if (trail) trail.pin = null;
       if (view === "core") history.replaceState(null, "", "#core");
     },
     created() {

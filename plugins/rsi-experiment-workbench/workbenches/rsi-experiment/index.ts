@@ -45,6 +45,29 @@ function parseRecentSessions(payload: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
+function selectExperiment(
+  experiments: Array<Record<string, unknown>>,
+  selection: UiSelection,
+  query: WorkbenchRequest["query"],
+) {
+  const runningIds = experiments.flatMap((exp) => {
+    // Older L3 summaries only carry stage status. An explicit null means no live run.
+    const running = exp.active_run_id === undefined
+      ? exp.status === "running" || exp.status === "queued"
+      : typeof exp.active_run_id === "string" && exp.active_run_id.length > 0;
+    return running && typeof exp.exp_id === "string" ? [exp.exp_id] : [];
+  });
+  const listed = (id?: string | null) =>
+    id && experiments.some((e) => e.exp_id === id) ? id : null;
+  let activeExpId = listed(query.exp_id) ?? listed(selection.selected_exp_id);
+  // An explicit null clears the experiment while the user chooses a source.
+  if (!activeExpId && selection.selected_exp_id !== null) {
+    activeExpId = runningIds.length > 1 ? listed(query.current_exp_id)
+      : runningIds[0] ?? (typeof experiments[0]?.exp_id === "string" ? experiments[0].exp_id : null);
+  }
+  return { runningIds, activeExpId };
+}
+
 function extractErrorMessage(payload: unknown, fallback: string): string {
   if (
     isPlainObject(payload) &&
@@ -798,13 +821,9 @@ export default {
                         ? (experimentsRes.payload.experiments as Array<Record<string, unknown>>)
                         : [];
 
-                    const requestedExpId = request.query.exp_id || selection.selected_exp_id || "";
-                    const activeExpSummary =
-                      experiments.find((e) => e.exp_id === requestedExpId) ??
-                      (selection.selected_exp_id === null ? null : experiments[0]) ??
-                      null;
-                    const activeExpId =
-                      typeof activeExpSummary?.exp_id === "string" ? activeExpSummary.exp_id : null;
+                    const { runningIds, activeExpId } = selectExperiment(
+                      experiments, selection, request.query,
+                    );
 
                     let activeExperiment: Record<string, unknown> | null = null;
                     if (activeExpId && encodeSeg(activeExpId)) {
@@ -950,6 +969,7 @@ export default {
                         sources,
                         benchmarks,
                         experiments,
+                        running_exp_ids: runningIds,
                         active_experiment: activeExperiment,
                         active_benchmark: activeBenchmark,
                         active_source_health: activeSourceHealth,

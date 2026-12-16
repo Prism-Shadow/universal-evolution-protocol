@@ -1,6 +1,6 @@
 import type { RsiRepo } from "../store/repo.js";
 import type { RsiExperimentRunRow } from "../store/types.js";
-import { AUTO_STAGE_ORDER, type ExperimentState } from "./engine.js";
+import { AUTO_STAGE_ORDER, markRoundFailed, type ExperimentState } from "./engine.js";
 
 function isStageSlot(value: string): value is (typeof AUTO_STAGE_ORDER)[number] {
   return (AUTO_STAGE_ORDER as readonly string[]).includes(value);
@@ -44,7 +44,7 @@ export function recoverInterruptedRuns(
             }
           }
         }
-        round.status = "failed";
+        markRoundFailed(round);
       }
       exp.status = "failed";
       exp.updatedAt = at;

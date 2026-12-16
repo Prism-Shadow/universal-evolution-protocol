@@ -9,6 +9,7 @@ import {
   computeSkillBundleSha256,
   EVAL_LIMITS,
   type EvalRunResult,
+  type HarnessInfo,
   type SkillBundle,
 } from "@prismshadow/rsi-protocol";
 import type { RunEvaluationInput } from "@prismshadow/rsi-eval-cell";
@@ -117,6 +118,24 @@ function model(overrides: Partial<ExperimentModelClient> = {}): ExperimentModelC
 }
 
 describe("reference experiment drivers", () => {
+  it("checks target availability without sending eval requests or requiring L2 for a mirror", async () => {
+    const { checkEvaluation } = createReferenceExperimentDrivers({
+      adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() },
+      benchmarks: { getCaseDetail: vi.fn() },
+      model: model(),
+      platformMirror: { stateDir: "/unused", backend: platformBackend, codexHomeSource: "/unused" },
+    });
+    const target = source("src-1", "p1", { connectionModes: ["pull"] });
+    target.capabilities = { ...target.capabilities, eval: { run: true } };
+    const ctx = { experiment: experiment(), source: target };
+    const info = { capabilities: { eval: { run: false } } } as HarnessInfo;
+    await expect(checkEvaluation!({ ...ctx, info })).rejects.toThrow("eval.run");
+    info.capabilities.eval.run = true;
+    await expect(checkEvaluation!({ ...ctx, info })).resolves.toBeUndefined();
+    ctx.experiment.evalEnvironment = "platform_mirror";
+    await expect(checkEvaluation!(ctx)).resolves.toBeUndefined();
+  });
+
   it("evaluates every case run through eval.run and grades the final output", async () => {
     const baseline = skillBundle("helper", "baseline");
     const runEval = vi.fn(async () => ({ job_id: "job-1", state: "queued" as const }));
@@ -376,9 +395,15 @@ describe("reference experiment drivers", () => {
       benchmarks: { getCaseDetail: vi.fn() } as never,
       model: model(),
     });
+    const target = source("src-1", "p1", { connectionModes: ["pull"] });
+    target.capabilities = { ...target.capabilities, eval: { run: true } };
+    await expect(drivers.checkEvaluation!({
+      experiment: experiment(), source: target,
+      info: { extensions: { codex_cell: { version: "0.173.0", model: "luna" } } } as HarnessInfo,
+    })).rejects.toThrow(/version or model/);
     await expect(drivers.evaluateSide!({
       experiment: experiment(),
-      source: source("src-1", "p1", { connectionModes: ["pull"] }),
+      source: target,
       round: 1,
       splitName: "holdout",
       side: "candidate",

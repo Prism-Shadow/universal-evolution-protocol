@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-**RSI API**（*Recursive Self-Improvement API*，独立 L2/L3 进程路由前缀 `/v1`；展示页文案中可能仍出现历史前缀 `/api/rsi/v1`）是一套面向编码 Agent 的跨 Harness 可验证自进化协议，用于将外部 Agent Harness（Codex CLI、Claude Code、OpenCode 及自定义 HTTP Adapter）接入离线评测与自进化平台，确保候选 Skill 仅在隔离基准上经客观证明优于基线并通过确定性闸门后，才允许备份并原子写回。
+**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI 和 Penguin 两种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用诊断集生成并评测候选，再用留出集决定是否通过门禁。写回需要单独授权。
 
-- [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/)
+- [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill V0](skills/uep/SKILL.md)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
 - **交互式协议展示页**：[https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/)（源码位于 [`landing/`](landing/)）
 - **相关生态**：[PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
@@ -87,7 +87,7 @@ node packages/rsi-stack/dist/bin.js up --no-install-hooks
 node packages/rsi-stack/dist/bin.js status
 ```
 
-栈就绪后可执行 `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 磁盘读取驱动。
+栈就绪后可执行 `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 驱动。外部 Harness 可通过 `node skills/uep/scripts/uep.mjs list` 查看本机实验。脚本需要 Node.js 24。`--no-install-hooks` 仍允许本机会话同步。
 
 ## 工作区包
 

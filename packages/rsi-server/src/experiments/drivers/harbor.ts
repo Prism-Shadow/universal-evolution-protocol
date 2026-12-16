@@ -34,7 +34,7 @@ import type { BenchmarkStore } from "../../benchmarks/store.js";
 import type { AdapterClient } from "../../client/adapter-client.js";
 import type { RsiIngestService } from "../../service/ingest.js";
 import type { RsiSourceRow } from "../../store/types.js";
-import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
+import type { DiagnosticCluster, EvaluationContext, ExperimentDrivers, SideEvalOutput } from "../engine.js";
 import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 import { collectDiagnosticCases } from "./builtin-algorithms.js";
 import { DIAGNOSE_SYSTEM_PROMPT, summarizeDiagnoseInput } from "./reference.js";
@@ -270,14 +270,7 @@ function nonEmptyStr(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
-async function resolveSkillForSide(
-  deps: HarborDriverDeps,
-  ctx: Parameters<ExperimentDrivers["evaluateSide"]>[0],
-): Promise<{ bundle: SkillBundle | null; version: string }> {
-  if (ctx.side === "candidate") {
-    const bundle = ctx.skillBundle ?? null;
-    return { bundle, version: bundle?.content_sha256 ?? "absent" };
-  }
+function canPullBaseline(ctx: EvaluationContext): boolean {
   const allowPull =
     ctx.source.connectionModes.includes("pull") && ctx.source.endpointUrl !== null;
   if (ctx.experiment.evalEnvironment !== "platform_mirror" && !allowPull) {
@@ -287,6 +280,18 @@ async function resolveSkillForSide(
       { phase: "eval" },
     );
   }
+  return allowPull;
+}
+
+async function resolveSkillForSide(
+  deps: HarborDriverDeps,
+  ctx: Parameters<ExperimentDrivers["evaluateSide"]>[0],
+): Promise<{ bundle: SkillBundle | null; version: string }> {
+  if (ctx.side === "candidate") {
+    const bundle = ctx.skillBundle ?? null;
+    return { bundle, version: bundle?.content_sha256 ?? "absent" };
+  }
+  const allowPull = canPullBaseline(ctx);
   if (ctx.splitName === "holdout") {
     return { bundle: ctx.skillBundle, version: ctx.skillBundle?.content_sha256 ?? "absent" };
   }
@@ -657,6 +662,25 @@ function normalizeDiagnosisReplies(
   return { clusters, summary: String(rec.summary ?? "") };
 }
 
+function assertHarborTarget(ctx: EvaluationContext) {
+  if (ctx.source.harnessType !== "codex") {
+    throw new RsiError(
+      "unsupported_capability",
+      `Harbor evaluation currently supports codex sources only (got ${ctx.source.harnessType}).`,
+      { phase: "eval" },
+    );
+  }
+  const targetKind = ctx.experiment.targetKind ?? "skill";
+  const operation = ctx.experiment.operation ?? "bind_artifact";
+  if (targetKind !== "skill" || operation !== "bind_artifact") {
+    throw new RsiError(
+      "unsupported_capability",
+      "Harbor evaluation currently supports skill targets with bind_artifact only.",
+      { phase: "eval" },
+    );
+  }
+}
+
 export function createHarborExperimentDrivers(
   deps: HarborDriverDeps,
 ): Partial<ExperimentDrivers> {
@@ -665,39 +689,41 @@ export function createHarborExperimentDrivers(
   const concurrency = resolveConcurrency(deps.concurrency);
   const runJob = deps.runHarborJob ?? defaultRunHarborJob;
 
+  function fallbackFor(benchmarkId: string) {
+    if (!deps.fallback?.evaluateSide) {
+      throw new RsiError(
+        "unsupported_capability",
+        `Benchmark ${benchmarkId} is not a Harbor benchmark and no fallback evaluateSide driver is configured.`,
+        { phase: "eval" },
+      );
+    }
+    return deps.fallback;
+  }
+
   return {
+    async checkEvaluation(ctx) {
+      const { projectId, benchmarkId, runtime } = ctx.experiment;
+      if (await deps.benchmarks.readHarborConfig(projectId, benchmarkId) === null) {
+        return fallbackFor(benchmarkId).checkEvaluation?.(ctx);
+      }
+      assertHarborTarget(ctx);
+      canPullBaseline(ctx);
+      if (runtime.model_id === "default-model") {
+        throw new RsiError("unsupported_capability", "Harbor requires an explicit evaluation model.", {
+          phase: "eval",
+        });
+      }
+    },
     async evaluateSide(ctx) {
       const harborConfig: HarborBenchmarkConfig | null = await deps.benchmarks.readHarborConfig(
         ctx.experiment.projectId,
         ctx.experiment.benchmarkId,
       );
       if (harborConfig === null) {
-        if (deps.fallback?.evaluateSide !== undefined) {
-          return deps.fallback.evaluateSide(ctx);
-        }
-        throw new RsiError(
-          "unsupported_capability",
-          `Benchmark ${ctx.experiment.benchmarkId} is not a Harbor benchmark and no fallback evaluateSide driver is configured.`,
-          { phase: "eval" },
-        );
+        return fallbackFor(ctx.experiment.benchmarkId).evaluateSide!(ctx);
       }
 
-      if (ctx.source.harnessType !== "codex") {
-        throw new RsiError(
-          "unsupported_capability",
-          `Harbor evaluation currently supports codex sources only (got ${ctx.source.harnessType}).`,
-          { phase: "eval" },
-        );
-      }
-      const targetKind = ctx.experiment.targetKind ?? "skill";
-      const operation = ctx.experiment.operation ?? "bind_artifact";
-      if (targetKind !== "skill" || operation !== "bind_artifact") {
-        throw new RsiError(
-          "unsupported_capability",
-          "Harbor evaluation currently supports skill targets with bind_artifact only.",
-          { phase: "eval" },
-        );
-      }
+      assertHarborTarget(ctx);
 
       const { bundle, version } = await resolveSkillForSide(deps, ctx);
       const jobsRoot = path.join(path.resolve(deps.dataDir), "harbor-jobs", ctx.experiment.expId);

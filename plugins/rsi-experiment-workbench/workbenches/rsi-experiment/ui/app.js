@@ -725,19 +725,18 @@ function resolveSelectedStageIdx(exp, round, nextAction) {
   return userStageSelection.idx;
 }
 
+function closeSseSubscription() {
+  activeEventSource?.close();
+  activeEventSource = null;
+  subscribedRunId = null;
+}
+
 function syncSseSubscription() {
   const run = state?.active_experiment?.active_run;
   const runId = run && (run.status === "queued" || run.status === "running") ? run.run_id : null;
-  if (!runId) {
-    if (activeEventSource) {
-      activeEventSource.close();
-      activeEventSource = null;
-      subscribedRunId = null;
-    }
-    return;
-  }
   if (subscribedRunId === runId && activeEventSource) return;
-  if (activeEventSource) activeEventSource.close();
+  closeSseSubscription();
+  if (!runId) return;
   subscribedRunId = runId;
   const es = new EventSource(`${API_BASE}/runs/${encodeURIComponent(runId)}/events`);
   activeEventSource = es;
@@ -752,10 +751,8 @@ function syncSseSubscription() {
       canvasView.ingest(run, data);
     }
     if (ev.type === "run.completed" || ev.type === "run.failed") {
-      es.close();
-      activeEventSource = null;
-      subscribedRunId = null;
-      void refresh(true);
+      closeSseSubscription();
+      if (!actionPending && !refreshInFlight?.selectionChanged && !isUserEditingMainDom()) void refresh(true);
     }
   };
   for (const name of [
@@ -772,10 +769,7 @@ function syncSseSubscription() {
   }
   es.onerror = () => {
     if (es !== activeEventSource) return;
-    if (es.readyState === EventSource.CLOSED) {
-      activeEventSource = null;
-      subscribedRunId = null;
-    }
+    if (es.readyState === EventSource.CLOSED) closeSseSubscription();
     canvasView?.interrupted();
   };
 }
@@ -818,6 +812,7 @@ function render() {
 }
 
 function isUserEditingMainDom() {
+  if (document.querySelector("dialog[open]")) return true;
   const active = document.activeElement;
   if (!active || active === document.body) return false;
   if (active.closest("dialog, #assistant")) return false;
@@ -825,23 +820,43 @@ function isUserEditingMainDom() {
   return tag === "input" || tag === "select" || tag === "textarea";
 }
 
-async function refresh(force = false) {
-  if (refreshInFlight) {
-    if (!force) return;
-    await refreshInFlight;
-    return refresh(true);
-  }
+function statePath() {
+  const query = new URLSearchParams();
+  const id = state?.active_experiment?.exp_id;
+  if (id) query.set(canvasView?.reviewingHistory() ? "exp_id" : "current_exp_id", id);
+  const source = state?.selection?.selected_source_id;
+  if (source && canvasView?.reviewingTraces()) query.set("source_id", source);
+  return query.size ? `/state?${query}` : "/state";
+}
+
+async function refresh(force = false, selectionChanged = false) {
+  if (!force && (refreshInFlight || actionPending)) return;
   if (!force && isUserEditingMainDom()) {
     deferredRefresh = true;
     return;
   }
-  let finish;
-  refreshInFlight = new Promise((resolve) => { finish = resolve; });
+  // A terminal event or user action invalidates any earlier poll still in transit.
+  refreshInFlight?.controller.abort();
+  const controller = new AbortController();
+  refreshInFlight = { controller, selectionChanged };
   try {
-    const next = await api("/state");
+    const path = selectionChanged ? "/state" : statePath();
+    const next = await api(path, { signal: controller.signal });
+    if (controller.signal.aborted || (!force && actionPending) || (!selectionChanged && path !== statePath())) return;
     if (!force && isUserEditingMainDom()) {
       deferredRefresh = true;
       return;
+    }
+    // The bridge reports temporary L3 outages in a successful /state response.
+    // Keep the review position for retry, but hide the stale controls.
+    const connection = next.connection;
+    if (
+      !selectionChanged && !next.session && connection?.error &&
+      connection.l3_url === state?.connection?.l3_url &&
+      (!connection.status || connection.status >= 500) &&
+      (canvasView?.reviewingHistory() || canvasView?.reviewingTraces())
+    ) {
+      throw new Error(connection.error);
     }
     const nextSig = JSON.stringify(next);
     if (nextSig !== signature) {
@@ -870,25 +885,26 @@ async function refresh(force = false) {
     }
     deferredRefresh = false;
   } catch (err) {
+    if (controller.signal.aborted) return;
     if (!force && isUserEditingMainDom()) {
       deferredRefresh = true;
       return;
     }
     signature = "";
+    closeSseSubscription();
     canvasView?.unavailable();
   } finally {
-    refreshInFlight = null;
-    finish();
+    if (refreshInFlight?.controller === controller) refreshInFlight = null;
   }
 }
 
-async function runAction(fn) {
+async function runAction(fn, selectionChanged = false) {
   if (actionPending) return;
   actionPending = true;
   try {
     await fn();
     signature = "";
-    await refresh(true);
+    await refresh(true, selectionChanged);
   } catch (err) {
     announce(err.message);
   } finally {
@@ -1394,7 +1410,7 @@ expForm?.addEventListener("submit", async (ev) => {
     expDialog.close();
     announce(`已创建实验 ${expId || ""}`);
     signature = "";
-    await refresh(true);
+    await refresh(true, true);
     if (expId && state?.active_experiment?.exp_id === expId) canvasView?.created();
   } catch (err) {
     field("exp-error").textContent = err.message;
@@ -1690,8 +1706,8 @@ if (isBrowser) {
     }
     if (act === "export-proof-bundle") {
       const exp = state?.active_experiment;
-      const round = activeRound(exp);
-      if (!exp || !round) return;
+      const round = exp?.rounds?.find((r) => r.round === Number(btn.dataset.round));
+      if (!round?.proof_sha256) return;
       return void runAction(async () => {
         const bundle = await api(
           `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/proof-bundle`,
@@ -1834,7 +1850,7 @@ if (isBrowser) {
   }, 1500);
   window.addEventListener("beforeunload", () => {
     if (pollTimer) clearInterval(pollTimer);
-    if (activeEventSource) activeEventSource.close();
+    closeSseSubscription();
   });
 }
 

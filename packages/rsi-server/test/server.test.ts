@@ -135,12 +135,15 @@ describe("experiment run recovery on start", () => {
           rounds: {
             "1": {
               round: 1,
-              status: "diagnose_eval_done",
+              status: "awaiting_deploy",
+              gate_status: "approved",
+              verification_proof: { proof_sha256: "interrupted" },
+              target_proof_ref: { proof_sha256: "interrupted" },
               stages: {
                 diagnose_eval: { status: "completed" },
-                diagnose: { status: "pending" },
-                propose: { status: "pending" },
-                holdout_eval: { status: "pending" },
+                diagnose: { status: "completed" },
+                propose: { status: "completed" },
+                holdout_eval: { status: "completed" },
               },
             },
           },
@@ -190,6 +193,10 @@ describe("experiment run recovery on start", () => {
           });
         }
         expect(repo.getExperiment("exp-stale")?.status).toBe("failed");
+        const state = repo.getExperiment("exp-stale")?.state;
+        for (const field of ["verification_proof", "target_proof_ref", "gate_status"]) {
+          expect(state).not.toHaveProperty(["rounds", "1", field]);
+        }
         expect(repo.getExperimentRun("run-stale-completed")).toMatchObject({
           status: "completed",
           error: null,

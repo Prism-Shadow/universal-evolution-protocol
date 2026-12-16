@@ -24,7 +24,7 @@ node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-code
 node packages/rsi-stack/dist/bin.js down --driver penguin --json
 ```
 
-这里选用内置的 Penguin 磁盘读取驱动以验证服务和题库，无宿主数据时不会产生真实会话。它不提供 eval.run。评测能力须通过来源发现确认。已安装独立 CLI 时可用 `uep-rsi` 替代 `node packages/rsi-stack/dist/bin.js`。
+这里选用内置的 Penguin 磁盘读取驱动以验证服务和题库，无宿主数据时不会产生真实会话。Penguin 的 `eval.run` 取决于 L2 的 Docker 隔离环境和评测镜像，启动前请通过来源发现确认实际能力。已安装独立 CLI 时可用 `uep-rsi` 替代 `node packages/rsi-stack/dist/bin.js`。
 
 自定义端口、数据目录、来源、项目或 Agent 时，在 up、status 和 down 中沿用同一组参数。使用自定义 L3 数据目录时，导入命令也要通过 `--handoff-file` 指向该目录的 `workbench-handoff.json`。该文件由独立 CLI 使用，内含令牌，不要提交到版本库。
 

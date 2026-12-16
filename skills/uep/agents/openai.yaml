@@ -1,0 +1,4 @@
+interface:
+  display_name: "UEP"
+  short_description: "Run and inspect local UEP experiments"
+  default_prompt: "Use $uep to check the progress and verification result of my local UEP experiment."

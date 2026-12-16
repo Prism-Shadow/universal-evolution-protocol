@@ -61,6 +61,23 @@ function tempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+const readOnlySession = {
+  project_id: "default_project",
+  agent_id: null,
+  scopes: ["experiment:read"],
+  proof_keys: [{ kid: "k1", public_key: "abc" }],
+};
+const savedHandoff = JSON.stringify({
+  version: 1,
+  l3_url: "http://127.0.0.1:7373",
+  console_token: "existing-console",
+  project_id: "default_project",
+  agent_id: null,
+  source_id: "codex-local",
+  driver: "codex",
+  updated_at: "2026-01-01T00:00:00.000Z",
+});
+
 function baseEffects(
   root: string,
   over: Partial<RsiStackEffects> & {
@@ -120,9 +137,7 @@ function baseEffects(
       return new Response(JSON.stringify({ secret: "console-secret" }), { status: 201 });
     }
     if (url.endsWith("/console/v1/session") && method === "GET") {
-      return new Response(JSON.stringify({ proof_keys: [{ kid: "k1", public_key: "abc" }] }), {
-        status: 200,
-      });
+      return Response.json(readOnlySession);
     }
     if (url.includes("/console/v1/sources/") && url.endsWith("/health") && method === "GET") {
       return new Response(JSON.stringify({ active_skills: [{ name: "a" }] }), { status: 200 });
@@ -188,6 +203,14 @@ function baseEffects(
   });
 
   return fx;
+}
+
+function handoffFixture(root: string, handoff: string | null = savedHandoff) {
+  const l3DataDir = path.join(root, "l3");
+  const handoffFile = path.join(l3DataDir, "workbench-handoff.json");
+  const opts = { l3DataDir, l2StateDir: path.join(root, "l2"), handoffFile, installHooks: false };
+  const inner = baseEffects(root, { files: handoff === null ? {} : { [handoffFile]: handoff } });
+  return { opts, inner };
 }
 
 describe("resolveRsiBinary", () => {
@@ -300,54 +323,83 @@ describe("rsiUp", () => {
     expect(creds).toContain("control-secret");
   });
 
-  it("reuses a valid handoff and does not include secrets in the result", async () => {
-    const l3Dir = path.join(root, "l3");
-    const l2Dir = path.join(root, "l2");
-    const handoffPath = path.join(l3Dir, "workbench-handoff.json");
-    const existingHandoff = {
-      version: 1,
-      l3_url: "http://127.0.0.1:7373",
-      console_token: "existing-console",
-      project_id: "default_project",
-      agent_id: null,
-      source_id: "codex-local",
-      driver: "codex",
-      updated_at: "2026-01-01T00:00:00.000Z",
-    };
-    let consoleMinted = 0;
-    const inner = baseEffects(root, {
-      files: {
-        [path.join(l3Dir, "admin-token")]: "admin-secret\n",
-        [handoffPath]: `${JSON.stringify(existingHandoff)}\n`,
-        [path.join(l2Dir, "local-credentials.json")]: JSON.stringify({
-          version: 1,
-          source_id: "codex-local",
-          ingest_token: "ingest-secret",
-          control_token: "control-secret",
-          updated_at: "2026-01-01T00:00:00.000Z",
-        }),
-      },
-    });
-    const fx: RsiStackEffects = {
-      ...inner,
-      fetch: async (input, init) => {
-        if (String(input).endsWith("/admin/v1/console-tokens")) consoleMinted += 1;
-        return inner.fetch(input, init);
-      },
-    };
-    const result = await rsiUp(
-      {
-        driver: "codex",
-        l3DataDir: l3Dir,
-        l2StateDir: l2Dir,
-        handoffFile: handoffPath,
-        installHooks: false,
-      },
-      fx,
-    );
+  it("reuses a read-only handoff and gets proof keys from the same session without redirects", async () => {
+    const { opts, inner } = handoffFixture(root);
+    const fetch = vi.fn(inner.fetch);
+    const result = await rsiUp(opts, { ...inner, fetch });
     expect(result.ok).toBe(true);
-    expect(consoleMinted).toBe(0);
+    const requests = fetch.mock.calls.map(([url]) => String(url));
+    expect(requests.some((url) => url.endsWith("/admin/v1/console-tokens"))).toBe(false);
+    expect(requests.filter((url) => url.endsWith("/console/v1/session"))).toHaveLength(1);
+    expect(fetch.mock.calls.every(([, init]) => init?.redirect === "error")).toBe(true);
+    expect(await inner.readTextFile(opts.handoffFile)).toContain("existing-console");
+    expect(await inner.readTextFile(path.join(opts.l2StateDir, "trusted-proof-keys.json"))).toContain("abc");
     expect(JSON.stringify(result)).not.toContain("existing-console");
+  });
+
+  it.each([
+    ["network failure", () => { throw new Error("existing-console"); }],
+    ["temporary HTTP failure", () => new Response(null, { status: 503 })],
+    ["revoked token", () => new Response(null, { status: 401 })],
+    ["invalid JSON", () => new Response("existing-console")],
+    ["another project", () => Response.json({ ...readOnlySession, project_id: "other" })],
+    ["another agent", () => Response.json({ ...readOnlySession, agent_id: "other" })],
+    ["missing read scope", () => Response.json({ ...readOnlySession, scopes: ["experiment:run"] })],
+  ] as const)("preserves scoped credentials on %s and reports an invalid handoff", async (_, reply) => {
+    const { opts, inner } = handoffFixture(root);
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) =>
+      String(input).endsWith("/console/v1/session") ? reply() : inner.fetch(input, init),
+    );
+    const fx = { ...inner, fetch, writeFileAtomic: vi.fn(inner.writeFileAtomic) };
+    const result = await rsiUp(opts, fx);
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("Console handoff");
+    expect(JSON.stringify(result)).not.toContain("existing-console");
+    const status = await rsiStatus(opts, fx);
+    expect(status.handoff).toEqual({ present: true, valid: false });
+    expect(status.session_count).toBeUndefined();
+    expect(status.active_skills).toBeUndefined();
+    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+    expect(fx.writeFileAtomic).not.toHaveBeenCalled();
+  });
+
+  it("does not save a new handoff until the issued token's binding is verified", async () => {
+    const { opts, inner } = handoffFixture(root, null);
+    const result = await rsiUp(opts, {
+      ...inner,
+      fetch: async (input, init) => String(input).endsWith("/console/v1/session")
+        ? Response.json({ ...readOnlySession, agent_id: "other" })
+        : inner.fetch(input, init),
+    });
+    expect(result.ok).toBe(false);
+    expect(await inner.readTextFile(opts.handoffFile)).toBeNull();
+    expect(await inner.readTextFile(path.join(opts.l2StateDir, "trusted-proof-keys.json"))).toBeNull();
+  });
+
+  it.each([
+    { source_id: "" }, { driver: "unrecognized" }, { l3_url: "" },
+    { l3_url: "http://127.0.0.1:7733" }, { source_id: "other" }, { project_id: "other" },
+  ])("does not replace an invalid or mismatched handoff %j", async (patch) => {
+    const text = JSON.stringify({ ...JSON.parse(savedHandoff), ...patch });
+    const { opts, inner } = handoffFixture(root, text);
+    const fetch = vi.fn(inner.fetch);
+    const fx = { ...inner, fetch };
+    expect((await rsiUp(opts, fx)).ok).toBe(false);
+    expect((await rsiStatus(opts, fx)).handoff.valid).toBe(false);
+    expect(await inner.readTextFile(opts.handoffFile)).toBe(text);
+    expect(fetch.mock.calls.some(([url]) => /\/console\/|\/console-tokens/.test(String(url)))).toBe(false);
+  });
+
+  it("omits token response contents from errors", async () => {
+    const { opts, inner } = handoffFixture(root, null);
+    const result = await rsiUp(opts, {
+      ...inner,
+      fetch: async (input, init) => String(input).endsWith("/console-tokens")
+        ? new Response("sensitive-token-fragment") : inner.fetch(input, init),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("mint console");
+    expect(result.detail).not.toContain("sensitive");
   });
 
   it("keeps retries read-only if a running L2 belongs to a previous L3", async () => {
@@ -812,33 +864,54 @@ describe("rsiStatus", () => {
   });
 
   it("reports health and session count when handoff is valid", async () => {
-    const l3Dir = path.join(root, "l3");
-    const l2Dir = path.join(root, "l2");
-    const handoffPath = path.join(l3Dir, "workbench-handoff.json");
-    const fx = baseEffects(root, {
-      files: {
-        [path.join(l3Dir, "admin-token")]: "admin-secret\n",
-        [handoffPath]: JSON.stringify({
-          version: 1,
-          l3_url: "http://127.0.0.1:7373",
-          console_token: "console-secret",
-          project_id: "default_project",
-          agent_id: null,
-          source_id: "codex-local",
-          driver: "codex",
-          updated_at: "2026-01-01T00:00:00.000Z",
-        }),
-      },
-    });
-    const status = await rsiStatus(
-      { l3DataDir: l3Dir, l2StateDir: l2Dir, handoffFile: handoffPath },
-      fx,
-    );
+    const { opts, inner } = handoffFixture(root);
+    const status = await rsiStatus(opts, inner);
     expect(status.l3.healthy).toBe(true);
     expect(status.l2.healthy).toBe(true);
     expect(status.handoff.valid).toBe(true);
     expect(status.active_skills).toBe(1);
     expect(status.session_count).toBe(3);
+  });
+
+  it.each([
+    { service: "other-app", protocol_version: "v1" },
+    { service: "rsi-server", protocol_version: "v2" },
+  ])("does not send Console credentials to $service $protocol_version", async (health) => {
+    const { opts, inner } = handoffFixture(root);
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) =>
+      String(input).endsWith(":7373/healthz") ? Response.json({ ok: true, ...health }) : inner.fetch(input, init),
+    );
+    const status = await rsiStatus(opts, { ...inner, fetch });
+    expect(status.l3.healthy).toBe(false);
+    expect(status.handoff).toEqual({ present: true, valid: false });
+    const requests = fetch.mock.calls.filter(([url]) => String(url).includes(":7373/"));
+    expect(requests).toHaveLength(1);
+    expect(new Headers(requests[0]?.[1]?.headers).has("authorization")).toBe(false);
+  });
+
+  it("skips both direct and server-mediated probes of an unrelated L2 listener", async () => {
+    const { opts, inner } = handoffFixture(root);
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) =>
+      String(input).endsWith(":7374/healthz")
+        ? Response.json({ ok: true, service: "other-app", protocol_version: "v1" })
+        : inner.fetch(input, init),
+    );
+    const status = await rsiStatus(opts, { ...inner, fetch });
+    expect(status.l2.healthy).toBe(false);
+    expect(status.handoff.valid).toBe(true);
+    expect(status.session_count).toBe(3);
+    expect(fetch.mock.calls.some(([url]) => /\/(info|health)$/.test(String(url)))).toBe(false);
+  });
+
+  it("withholds credentials when a live server lock points to another port", async () => {
+    const { opts, inner } = handoffFixture(root);
+    await inner.writeFileAtomic(path.join(opts.l3DataDir, "server.lock"),
+      JSON.stringify({ pid: 42, host: "127.0.0.1", port: 7245 }));
+    const fetch = vi.fn(inner.fetch);
+    const status = await rsiStatus(opts, { ...inner, fetch, isPidAlive: (pid) => pid === 42 });
+    expect(status.handoff.valid).toBe(false);
+    expect(status.l3.healthy).toBe(false);
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("/console/"))).toBe(false);
   });
 
   it("does not report a dead lock PID as the running pid", async () => {

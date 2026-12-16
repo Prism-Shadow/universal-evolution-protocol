@@ -18,6 +18,7 @@ import {
   type EvalWorkspaceDiff,
   type EvalWorkspaceFileOutput,
   type GatePolicy,
+  type HarnessInfo,
   type ProofDataCoverage,
   type ProofMetrics,
   type ProofOverride,
@@ -41,7 +42,7 @@ import type {
   BenchmarkStore,
   BenchmarkSummary,
 } from "../benchmarks/store.js";
-import type { AdapterClient } from "../client/adapter-client.js";
+import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
 import { errorCodeOf, recordAudit, targetReplicaView } from "../http/shared.js";
@@ -53,7 +54,9 @@ import {
 } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiRepo } from "../store/repo.js";
-import type { RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow } from "../store/types.js";
+import type {
+  RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
+} from "../store/types.js";
 import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
 
@@ -102,10 +105,15 @@ export interface SideEvalOutput {
   summary?: string;
 }
 
+export interface EvaluationContext {
+  experiment: RsiExperimentRow;
+  source: RsiSourceRow;
+}
+
 export interface ExperimentDrivers {
-  evaluateSide: (ctx: {
-    experiment: RsiExperimentRow;
-    source: RsiSourceRow;
+  /** Read-only readiness check before consuming a fresh round. Custom evaluators opt in. */
+  checkEvaluation?: (ctx: EvaluationContext & { info?: HarnessInfo }) => Promise<void>;
+  evaluateSide: (ctx: EvaluationContext & {
     round: number;
     splitName: "diagnostic" | "holdout";
     side: "baseline" | "candidate";
@@ -116,9 +124,7 @@ export interface ExperimentDrivers {
     baseAsset?: TargetAsset;
     onCaseDone?: (caseId: string, score: number) => void;
   }) => Promise<SideEvalOutput>;
-  diagnoseDefects: (ctx: {
-    experiment: RsiExperimentRow;
-    source: RsiSourceRow;
+  diagnoseDefects: (ctx: EvaluationContext & {
     round: number;
     baselineEval: SideEvalOutput;
   }) => Promise<{
@@ -127,9 +133,7 @@ export interface ExperimentDrivers {
     input_summary?: string;
     raw_reply?: string;
   }>;
-  proposeCandidate: (ctx: {
-    experiment: RsiExperimentRow;
-    source: RsiSourceRow;
+  proposeCandidate: (ctx: EvaluationContext & {
     round: number;
     baseBundle: SkillBundle | null;
     baseAsset?: TargetAsset;
@@ -370,6 +374,15 @@ function emptyRoundState(round: number): ExperimentRoundState {
       holdout_eval: { status: "pending" },
     },
   };
+}
+
+/** A failed or interrupted round cannot retain a deployable approval. */
+export function markRoundFailed(round: ExperimentRoundState): void {
+  round.status = "failed";
+  delete round.gate_status;
+  delete round.gate_reasons;
+  delete round.verification_proof;
+  delete round.target_proof_ref;
 }
 
 /** Rebuild from the upstream inputs only. Failed or interrupted retries must not retain approval. */
@@ -868,7 +881,7 @@ export class ExperimentEngine {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    const overview = this.buildOverview(row, source, benchmark.split, []);
+    const overview = { ...this.buildOverview(row, source, benchmark.split), latest_run: null };
     row.etag = computeEtag(overview);
     const saved = this.deps.repo.upsertExperiment(row);
     await this.deps.benchmarks.writeExperimentSidecar(
@@ -946,6 +959,7 @@ export class ExperimentEngine {
       scope: row.scope ?? "default",
       operation: row.operation ?? "bind_artifact",
       current_round: row.currentRound,
+      active_run_id: row.activeRunId,
       status: row.status,
       algorithm: this.algorithmOf(row),
       updated_at: row.updatedAt,
@@ -1034,8 +1048,14 @@ export class ExperimentEngine {
     const split =
       this.stateOf(row).split ??
       (await this.deps.benchmarks.readSplit(row.projectId, row.benchmarkId));
-    const runs = this.deps.repo.listExperimentRuns(row.expId);
-    const overview = this.buildOverview(row, source, split, runs);
+    // Only live reads include run state. A stage snapshot is saved before its
+    // terminal event and must not advertise that run as active indefinitely.
+    const active = this.deps.repo.getRunSummary(expId, "active");
+    const overview = {
+      ...this.buildOverview(row, source, split),
+      active_run: active,
+      latest_run: active?.round === row.currentRound ? active : this.deps.repo.getRunSummary(expId, row.currentRound),
+    };
     return { etag: computeEtag(overview), overview };
   }
 
@@ -1157,6 +1177,7 @@ export class ExperimentEngine {
     expId: string,
     round: number,
     stage: string,
+    mode: "allow_rerun" | "first_start" = "allow_rerun",
   ): Promise<{ run_id: string; status: "queued" }> {
     return this.withExperimentLock(expId, async () => {
       if (!VALID_STAGES.includes(stage as ExperimentStage)) {
@@ -1167,12 +1188,21 @@ export class ExperimentEngine {
       if (this.deps.codexModel && await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId)) {
         throw new ConsoleError(409, "unsupported_capability", "Harbor uses its own runner outside the Codex cell.");
       }
-      this.assertNoActiveRun(expId);
       if (!Number.isInteger(round) || round < 1 || round > row.currentRound) {
         throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
       }
 
-      if (this.stateOf(row).rounds[String(round)]?.deployed) {
+      const current = this.stateOf(row).rounds[String(round)];
+      // An early failure can leave every stage pending. Check run history under the same
+      // lock as insertion so a retried Skill call cannot replace a completed or failed run.
+      this.assertNoActiveRun(expId, mode === "first_start" ? round : undefined);
+      if (mode === "first_start" && (
+        round !== row.currentRound || current?.status !== "pending" ||
+        AUTO_STAGE_ORDER.some((slot) => current.stages[slot]?.status !== "pending")
+      )) {
+        throw new ConsoleError(409, "stage_precondition_failed", "Only a new current round can start.");
+      }
+      if (current?.deployed) {
         throw new ConsoleError(409, "stage_precondition_failed", "Start a new round after deployment.");
       }
 
@@ -1193,6 +1223,16 @@ export class ExperimentEngine {
       }
 
       await this.loadCurrentBenchmark(row);
+      if (mode === "first_start") {
+        const source = this.experimentSource(auth, row);
+        const info = source.connectionModes.includes("pull") && source.endpointUrl
+          ? await getBoundAdapterInfo(this.deps.adapterClient, source)
+          : undefined;
+        if (!isUnifiedTargetExperiment(row) && info?.capabilities?.skills?.pull === false) {
+          throw new ConsoleError(409, "unsupported_capability", "The source cannot read Skills.");
+        }
+        await drivers.checkEvaluation?.({ experiment: row, source, info });
+      }
 
       const runId = `run_${randomBytes(10).toString("base64url")}`;
       const nowIso = this.deps.now().toISOString();
@@ -1295,6 +1335,9 @@ export class ExperimentEngine {
         "candidate_hash does not match the evaluated candidate of this round.",
       );
     }
+    if (roundState.status === "failed") {
+      throw new ConsoleError(409, "round_not_evaluated", "A failed round cannot be deployed.");
+    }
     if (!source.connectionModes.includes("pull")) {
       throw new ConsoleError(
         409,
@@ -1360,6 +1403,7 @@ export class ExperimentEngine {
       roundState.gate_status = "overridden";
     } else {
       if (
+        roundState.stages.holdout_eval.status !== "completed" ||
         roundState.verification_proof === undefined ||
         roundState.verification_proof.gate_decision !== "approved"
       ) {
@@ -1638,6 +1682,7 @@ export class ExperimentEngine {
     const roundState = this.stateOf(row).rounds[String(round)];
     if (
       roundState === undefined ||
+      roundState.status === "failed" ||
       (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined) ||
       roundState.stages.holdout_eval.status !== "completed" ||
       roundState.verification_proof === undefined ||
@@ -1714,27 +1759,28 @@ export class ExperimentEngine {
 
       for (const stage of stagesToRun) {
         const exp = this.assertExperimentOwned(auth, runRow.expId);
-        const source = this.experimentSource(auth, exp);
-        const benchmark = await this.deps.benchmarks.getBenchmarkDetail(
-          exp.projectId,
-          exp.benchmarkId,
-        );
-        this.assertBenchmarkCurrent(exp, benchmark.content_sha256);
         const state = this.stateOf(exp);
-        const split = state.split ?? benchmark.split;
-        const roundState = prepareStage(state, runRow.round, stage, runRow.runId);
-        exp.state = state as unknown as Record<string, unknown>;
-
-        roundState.stages[stage] = {
-          status: "running",
-          updated_at: this.deps.now().toISOString(),
-        };
-        if (stage === "diagnose_eval") exp.splitLocked = true;
-        exp.status = "running";
-        await this.saveExperiment(exp, this.deps.now().toISOString());
-
-        emit("stage.started", { exp_id: exp.expId, round: runRow.round, stage });
+        let roundState: ExperimentRoundState | undefined;
         try {
+          const source = this.experimentSource(auth, exp);
+          const benchmark = await this.deps.benchmarks.getBenchmarkDetail(
+            exp.projectId,
+            exp.benchmarkId,
+          );
+          this.assertBenchmarkCurrent(exp, benchmark.content_sha256);
+          const split = state.split ?? benchmark.split;
+          roundState = prepareStage(state, runRow.round, stage, runRow.runId);
+          exp.state = state as unknown as Record<string, unknown>;
+
+          roundState.stages[stage] = {
+            status: "running",
+            updated_at: this.deps.now().toISOString(),
+          };
+          if (stage === "diagnose_eval") exp.splitLocked = true;
+          exp.status = "running";
+          await this.saveExperiment(exp, this.deps.now().toISOString());
+          emit("stage.started", { exp_id: exp.expId, round: runRow.round, stage });
+          let verification: UpdateTargetVersionVerificationInput | undefined;
           if (stage === "diagnose_eval") {
             await this.runDiagnoseEvalStage(exp, source, benchmark, split, roundState, emit);
           } else if (stage === "diagnose") {
@@ -1742,7 +1788,7 @@ export class ExperimentEngine {
           } else if (stage === "propose") {
             await this.runProposeStage(exp, source, benchmark, split, roundState, emit);
           } else {
-            await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
+            verification = await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
           }
           roundState.stages[stage] = {
             status: "completed",
@@ -1757,6 +1803,15 @@ export class ExperimentEngine {
           exp.status = stage === "holdout_eval" ? roundState.status : "ready";
           exp.state = state as unknown as Record<string, unknown>;
           await this.saveExperiment(exp, this.deps.now().toISOString());
+          // Publish verification only after the completed holdout has been saved.
+          if (verification) {
+            this.deps.repo.updateTargetVersionVerification(verification);
+            const proof = roundState.verification_proof;
+            if (proof) emit("proof.issued", {
+              exp_id: exp.expId, round: runRow.round,
+              proof_sha256: proof.proof_sha256, gate_decision: proof.gate_decision,
+            });
+          }
           emit("stage.completed", {
             exp_id: exp.expId,
             round: runRow.round,
@@ -1764,12 +1819,18 @@ export class ExperimentEngine {
             gate_status: roundState.gate_status,
           });
         } catch (err) {
+          // A failed read before prepareStage must not replace a previous attempt.
+          if (!roundState) {
+            roundState = state.rounds[String(runRow.round)];
+            if (roundState?.stages[stage].status !== "pending") throw err;
+          }
           const message = err instanceof Error ? err.message : String(err);
           roundState.stages[stage] = {
             status: "failed",
             updated_at: this.deps.now().toISOString(),
             error: message,
           };
+          markRoundFailed(roundState);
           exp.status = "failed";
           exp.state = state as unknown as Record<string, unknown>;
           await this.saveExperiment(exp, this.deps.now().toISOString());
@@ -2287,7 +2348,7 @@ export class ExperimentEngine {
     split: BenchmarkSplit,
     roundState: ExperimentRoundState,
     emit: (event: string, data: Record<string, unknown>) => void,
-  ): Promise<void> {
+  ): Promise<UpdateTargetVersionVerificationInput> {
     if (
       roundState.stages.propose.status !== "completed" ||
       roundState.candidate_hash === undefined ||
@@ -2396,12 +2457,6 @@ export class ExperimentEngine {
       if (targetIssued?.ok) {
         roundState.target_proof_ref = targetIssued.proof_ref;
       }
-      emit("proof.issued", {
-        exp_id: exp.expId,
-        round: roundState.round,
-        proof_sha256: issued.proof.proof_sha256,
-        gate_decision: issued.proof.gate_decision,
-      });
     } else {
       roundState.gate_status = "rejected";
       roundState.gate_reasons = issued.reasons;
@@ -2409,7 +2464,7 @@ export class ExperimentEngine {
       delete roundState.target_proof_ref;
     }
 
-    this.deps.repo.updateTargetVersionVerification({
+    return {
       sourceId: source.sourceId,
       scope: targetInfo.scope,
       targetId: targetInfo.targetId,
@@ -2421,7 +2476,7 @@ export class ExperimentEngine {
       deltaScore: issued.delta.score,
       proofSha256: issued.ok ? issued.proof.proof_sha256 : null,
       at: nowIso,
-    });
+    };
   }
 
   private issueRoundProofs(
@@ -2503,16 +2558,17 @@ export class ExperimentEngine {
     }
   }
 
-  private assertNoActiveRun(expId: string): void {
-    const active = this.deps.repo
-      .listExperimentRuns(expId)
-      .find((run) => run.status === "queued" || run.status === "running");
-    if (active !== undefined) {
+  private assertNoActiveRun(expId: string, unstartedRound?: number): void {
+    const active = this.deps.repo.getRunSummary(expId, "active");
+    if (active) {
       throw new ConsoleError(
         409,
         "experiment_run_in_progress",
-        `Experiment already has an active run (${active.runId}); wait for it to finish.`,
+        `Experiment already has an active run (${active.run_id}); wait for it to finish.`,
       );
+    }
+    if (unstartedRound !== undefined && this.deps.repo.getRunSummary(expId, unstartedRound)) {
+      throw new ConsoleError(409, "round_already_started", "This round already has a run.");
     }
   }
 
@@ -2632,9 +2688,8 @@ export class ExperimentEngine {
     const split =
       this.stateOf(row).split ??
       (await this.deps.benchmarks.readSplit(row.projectId, row.benchmarkId));
-    const runs = this.deps.repo.listExperimentRuns(row.expId);
     row.updatedAt = nowIso;
-    const overview = this.buildOverview(row, source, split, runs);
+    const overview = this.buildOverview(row, source, split);
     row.etag = computeEtag(overview);
     const saved = this.deps.repo.upsertExperiment(row);
     await this.deps.benchmarks.writeExperimentSidecar(
@@ -2650,7 +2705,6 @@ export class ExperimentEngine {
     row: RsiExperimentRow,
     source: RsiSourceRow,
     split: BenchmarkSplit,
-    runs: readonly RsiExperimentRunRow[],
   ): Record<string, unknown> {
     const state = this.stateOf(row);
     const targetInfo = experimentTargetOf(row);
@@ -2698,7 +2752,6 @@ export class ExperimentEngine {
         write_receipt: r.write_receipt ?? null,
         deployed: r.deployed ?? null,
       }));
-    const activeRun = runs.find((r) => r.status === "queued" || r.status === "running") ?? null;
     const storedTarget = this.deps.repo.getTarget(
       row.sourceId,
       targetInfo.scope,
@@ -2736,16 +2789,7 @@ export class ExperimentEngine {
       current_round: row.currentRound,
       status: row.status,
       rounds: roundSummaries,
-      active_run:
-        activeRun === null
-          ? null
-          : {
-              run_id: activeRun.runId,
-              round: activeRun.round,
-              stage: activeRun.stage,
-              status: activeRun.status,
-              events_count: activeRun.events.length,
-            },
+      active_run: null,
       updated_at: row.updatedAt,
     };
   }

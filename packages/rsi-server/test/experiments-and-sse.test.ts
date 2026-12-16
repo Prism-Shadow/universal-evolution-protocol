@@ -1623,15 +1623,20 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
       expect(expRes.status).toBe(201);
       const expId = ((await expRes.json()) as { experiment: { exp_id: string } }).experiment.exp_id;
 
-      const firstRunRes = await stack.app.request(
-        `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
-        { method: "POST", headers: bearer(con) },
-      );
+      const firstStart = () => stack.app.request(`/console/v1/experiments/${expId}/rounds/1/start`, {
+        method: "POST", headers: bearer(con),
+      });
+      const list = async () => (await stack.app.request("/console/v1/experiments", {
+        headers: bearer(con),
+      })).json();
+      const firstRunRes = await firstStart();
       expect(firstRunRes.status).toBe(202);
       const { run_id: runId } = (await firstRunRes.json()) as { run_id: string };
 
       // Wait until the detached run is actually executing the blocked evaluation.
       await evaluationStarted;
+      expect(await list()).toMatchObject({ experiments: [{ exp_id: expId, active_run_id: runId }] });
+      expect((await firstStart()).status).toBe(409);
 
       const secondRunRes = await stack.app.request(
         `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
@@ -1656,6 +1661,12 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
         await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(con) }),
       );
       expect(sse.at(-1)?.event).toBe("run.completed");
+
+      expect(await list()).toMatchObject({ experiments: [{ exp_id: expId, active_run_id: null }] });
+      const retry = await firstStart();
+      expect(retry.status).toBe(409);
+      expect(await retry.json()).toMatchObject({ error: { code: "round_already_started" } });
+      expect(stack.repo.listExperimentRuns(expId)).toHaveLength(1);
 
       const nextRoundRes = await stack.app.request(`/console/v1/experiments/${expId}/rounds/next`, {
         method: "POST",

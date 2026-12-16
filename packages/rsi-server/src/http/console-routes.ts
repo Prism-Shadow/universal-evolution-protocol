@@ -15,7 +15,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
-import type { AdapterClient } from "../client/adapter-client.js";
+import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
@@ -1159,8 +1159,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.post(
-    "/experiments/:expId/rounds/:round/stages/:stage/run",
+  // A distinct path fails closed on older servers that would ignore a new flag.
+  app.on(
+    "POST",
+    ["/experiments/:expId/rounds/:round/start", "/experiments/:expId/rounds/:round/stages/:stage/run"],
     requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
     async (c) => {
       const auth = c.get("consoleAuth");
@@ -1168,11 +1170,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (round === null || round < 1) {
         fail(400, "invalid_request", "round must be a positive integer.");
       }
+      const stage = c.req.param("stage");
       const queued = await deps.experiments.startStageRun(
         auth,
         c.req.param("expId") ?? "",
         round,
-        c.req.param("stage") ?? "",
+        stage ?? "auto",
+        stage === undefined ? "first_start" : "allow_rerun",
       );
       return c.json(queued, 202);
     },
@@ -1410,12 +1414,9 @@ async function checkSourceHealth(
   }
   let info;
   try {
-    info = await adapterClient.getInfo(source);
+    info = await getBoundAdapterInfo(adapterClient, source);
   } catch (err) {
     return healthError("pull", err);
-  }
-  if (info?.source_id !== source.sourceId) {
-    return healthError("pull", new Error("Adapter discovery did not match the registered source."));
   }
   // Older adapters omit capabilities. Only an explicit opt-out skips the Skill probe.
   if (info.capabilities?.skills?.pull === false) {

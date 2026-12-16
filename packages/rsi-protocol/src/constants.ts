@@ -6,6 +6,7 @@ import type {
   AccessLevel,
   ConnectionMode,
   DomainState,
+  GapReason,
   HarnessType,
   HookDeliveryMode,
   HookEventName,
@@ -33,6 +34,10 @@ export const DOMAIN_STATES: readonly DomainState[] = [
   "partial",
   "unavailable",
   "unknown",
+];
+
+export const GAP_REASONS: readonly GapReason[] = [
+  "unsupported", "policy", "denied", "not_captured", "truncated", "heuristic_only", "unreported", "source_error",
 ];
 
 export const SESSION_STATUSES: readonly SessionStatus[] = [
