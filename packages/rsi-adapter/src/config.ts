@@ -13,6 +13,8 @@ import {
   type ProofPublicKeyInput,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
+import { HARNESS_DRIVER_NAMES, isHarnessDriverName, type HarnessDriverName } from "./drivers/names.js";
+import { resolveOpenCodeLocations } from "./drivers/opencode/paths.js";
 
 export const FULL_VISIBILITY: VisibilityMap = {
   messages: "available",
@@ -40,8 +42,8 @@ export interface ControlTokenInput {
 }
 
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const ADAPTER_DRIVERS = ["penguin", "codex"] as const;
-export type AdapterDriverKind = (typeof ADAPTER_DRIVERS)[number];
+/** Every registered harness name, including slots that are not implemented yet. */
+export type AdapterDriverKind = HarnessDriverName;
 
 export interface AdapterOptions {
   driver?: AdapterDriverKind;
@@ -70,7 +72,12 @@ export interface AdapterOptions {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  penguinEvalImage?: string;
   codexEvalModel?: string;
+  opencodeDataDir?: string;
+  opencodeConfigDir?: string;
+  opencodeDbPath?: string;
+  opencodeEvalImage?: string;
 }
 
 export interface AdapterConfig {
@@ -98,7 +105,14 @@ export interface AdapterConfig {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  penguinEvalImage?: string;
   codexEvalModel?: string;
+  opencodeDataDir: string;
+  opencodeConfigDir: string;
+  /** Null when OpenCode is pointed at `:memory:` and there is no database file. */
+  opencodeDbPath: string | null;
+  opencodeSkillsDir: string;
+  opencodeEvalImage?: string;
 }
 
 export function resolveConfig(
@@ -127,6 +141,13 @@ export function resolveConfig(
       blankToUndefined(env.CODEX_HOME) ??
       defaultCodexHome(),
   );
+  const opencode = resolveOpenCodeLocations({
+    dataDir:
+      blankToUndefined(options.opencodeDataDir) ?? blankToUndefined(env.RSI_OPENCODE_DATA_DIR),
+    configDir: blankToUndefined(options.opencodeConfigDir),
+    dbPath: blankToUndefined(options.opencodeDbPath),
+    env,
+  });
   const penguinServerUrl = blankToUndefined(options.penguinServerUrl ?? env.PENGUIN_SERVER_URL);
   const controlTokens =
     options.controlTokens ??
@@ -152,7 +173,9 @@ export function resolveConfig(
   const defaultSource =
     driver === "codex"
       ? defaultCodexSourceId(codexHome, profile)
-      : defaultSourceId(penguinDataDir, profile);
+      : driver === "opencode"
+        ? defaultOpenCodeSourceId(opencode.dataDir, profile)
+        : defaultSourceId(penguinDataDir, profile);
   return {
     driver,
     ...(profile !== undefined ? { profile } : {}),
@@ -178,9 +201,15 @@ export function resolveConfig(
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
+    penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
     codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
       ? env.RSI_EXPERIMENT_MODEL ?? ""
       : undefined),
+    opencodeDataDir: opencode.dataDir,
+    opencodeConfigDir: opencode.configDir,
+    opencodeDbPath: opencode.dbPath,
+    opencodeSkillsDir: opencode.skillsDir,
+    opencodeEvalImage: blankToUndefined(options.opencodeEvalImage ?? env.RSI_OPENCODE_EVAL_IMAGE),
   };
 }
 
@@ -191,6 +220,13 @@ function normalizePathForHash(dirPath: string): string {
 
 function defaultCodexHome(): string {
   return path.join(os.homedir(), ".codex");
+}
+
+function defaultOpenCodeSourceId(dataDir: string, profile?: string): string {
+  const digest = createHash("sha256")
+    .update(`opencode\0${os.hostname()}\0${normalizePathForHash(dataDir)}\0${profile ?? ""}`)
+    .digest("hex");
+  return `opencode-${digest.slice(0, 16)}`;
 }
 
 function defaultCodexSourceId(codexHome: string, profile?: string): string {
@@ -221,8 +257,10 @@ function parseConnectionModes(raw: string | undefined): readonly ConnectionMode[
 
 function parseDriverKind(raw: string | undefined): AdapterDriverKind {
   if (raw === undefined || raw === "") return "penguin";
-  if (raw === "penguin" || raw === "codex") return raw;
-  throw new Error(`RSI_ADAPTER_DRIVER must be "penguin" or "codex", got ${JSON.stringify(raw)}.`);
+  if (isHarnessDriverName(raw)) return raw;
+  throw new Error(
+    `RSI_ADAPTER_DRIVER must be one of ${HARNESS_DRIVER_NAMES.join(", ")}, got ${JSON.stringify(raw)}.`,
+  );
 }
 
 function validateProfile(profile: string | undefined): string | undefined {

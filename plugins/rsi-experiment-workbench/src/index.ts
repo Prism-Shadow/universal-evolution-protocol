@@ -73,6 +73,8 @@ export { resolveBundledBinary } from "./stack-service.js";
           },
           driver: {
             type: "enum",
+            // Written out because the host reads this contribution without running the package.
+            // plugin.test.ts checks these values against driverSettingOptions().
             options: [
               {
                 value: "auto",
@@ -81,6 +83,7 @@ export { resolveBundledBinary } from "./stack-service.js";
               },
               { value: "codex", title: "Codex CLI", titleZh: "Codex CLI" },
               { value: "penguin", title: "PenguinHarness", titleZh: "PenguinHarness" },
+              { value: "opencode", title: "OpenCode", titleZh: "OpenCode" },
             ],
             title: "Harness driver",
             titleZh: "Harness 驱动",

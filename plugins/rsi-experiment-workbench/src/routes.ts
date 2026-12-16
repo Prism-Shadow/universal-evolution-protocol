@@ -1,5 +1,10 @@
 import { Hono } from "hono";
-import type { DriverPreference, RsiUpOptions } from "@prismshadow/rsi-stack";
+import {
+  isImplementedDriverName,
+  parseDriverPreference,
+  type DriverPreference,
+  type RsiUpOptions,
+} from "@prismshadow/rsi-stack";
 import type { AppEnv } from "@prismshadow/penguin-server/plugin";
 import type { RsiWorkbenchStack } from "./config.js";
 
@@ -19,8 +24,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function parseDriver(value: unknown): DriverPreference | "invalid" | undefined {
   if (value === undefined) return undefined;
-  if (value === "auto" || value === "codex" || value === "penguin") return value;
-  return "invalid";
+  if (typeof value !== "string") return "invalid";
+  const parsed = parseDriverPreference(value);
+  if (parsed === undefined || (parsed !== "auto" && !isImplementedDriverName(parsed))) {
+    return "invalid";
+  }
+  return parsed;
 }
 
 function parsePort(value: unknown): number | "invalid" | undefined {

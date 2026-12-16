@@ -1,7 +1,7 @@
 /**
- * Option A Penguin driver: read `web.db` and the JSONL shards, resolve skills under
+ * Penguin driver: read `web.db` and the JSONL shards, resolve skills under
  * `agent_state/skills`, and optionally ask the live server whether a session is running.
- * Hooks and eval are not implemented, and the capability bits say so.
+ * Hooks stay unimplemented. `eval.run` is true only when an isolated backend was probed.
  */
 import { statSync } from "node:fs";
 import path from "node:path";
@@ -9,6 +9,9 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   filterSnapshotByVisibility,
   RsiError,
+  type EvalJob,
+  type EvalJobAccepted,
+  type EvalRunResult,
   type AmspRecord,
   type ChildRef,
   type HarnessCapabilities,
@@ -27,6 +30,7 @@ import type {
   RevisionAssigner,
   TargetRoots,
 } from "../types.js";
+import type { EvalRunner } from "../codex/eval-runner.js";
 import {
   findPenguinSession,
   listPenguinSessions,
@@ -77,6 +81,9 @@ export interface PenguinDriverOptions {
   statusOverlay?: boolean;
   statusTimeoutMs?: number;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  evalRunner?: EvalRunner;
+  /** True only when an execution backend this build implements was probed successfully. */
+  evalAvailable?: boolean;
 }
 
 type Obj = Record<string, unknown>;
@@ -99,7 +106,11 @@ export class PenguinDriver implements HarnessDriver {
   }
 
   capabilities(): HarnessCapabilities {
-    return CAPABILITIES;
+    const evalRun = this.options.evalAvailable === true && this.options.evalRunner !== undefined;
+    return {
+      ...CAPABILITIES,
+      eval: { run: evalRun },
+    };
   }
 
   async listTraces(req: ListTracesArgs): Promise<TracesListResponse> {
@@ -283,6 +294,26 @@ export class PenguinDriver implements HarnessDriver {
   close(): void {
     this.web?.close();
     this.web = null;
+  }
+
+  evalRun(body: unknown): Promise<EvalRunResult | EvalJobAccepted> {
+    const runner = this.options.evalRunner;
+    if (runner === undefined) {
+      throw new RsiError("unsupported_capability", "Evaluation is not configured.", {
+        phase: "eval",
+      });
+    }
+    return runner.run(body);
+  }
+
+  evalJob(jobId: string): Promise<EvalJob> {
+    const runner = this.options.evalRunner;
+    if (runner === undefined) {
+      throw new RsiError("unsupported_capability", "Evaluation is not configured.", {
+        phase: "eval",
+      });
+    }
+    return runner.job(jobId);
   }
 
   private database(): DatabaseSync | null {

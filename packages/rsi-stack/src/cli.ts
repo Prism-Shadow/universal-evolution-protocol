@@ -4,6 +4,8 @@ import {
   type BenchmarkImportOptions,
 } from "./benchmark-import.js";
 import {
+  isImplementedDriverName,
+  parseDriverPreference,
   realEffects,
   rsiDown,
   rsiStatus,
@@ -50,9 +52,18 @@ function parseDriver(
   io: RsiStackIo | undefined,
 ): DriverPreference | undefined {
   if (raw === undefined) return undefined;
-  if (raw === "auto" || raw === "codex" || raw === "penguin") return raw;
-  err(io).write(`invalid --driver ${raw}; use auto, codex, or penguin\n`);
-  return undefined;
+  const parsed = parseDriverPreference(raw);
+  if (parsed === undefined) {
+    err(io).write(`invalid --driver ${raw}; use auto, codex, penguin, or opencode\n`);
+    return undefined;
+  }
+  if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
+    err(io).write(
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, or opencode\n`,
+    );
+    return undefined;
+  }
+  return parsed;
 }
 
 function parsePort(
@@ -157,7 +168,7 @@ function printDownHuman(result: RsiDownResult, io: RsiStackIo | undefined): void
 
 const sharedStackOpts = (cmd: Command): Command =>
   cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, or penguin)", "auto")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, or opencode)", "auto")
     .option("--project <id>", "RSI project id", "default_project")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id (default <driver>-local)")

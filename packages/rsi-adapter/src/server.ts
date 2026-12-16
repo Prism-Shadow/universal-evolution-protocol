@@ -5,8 +5,7 @@ import { serve, type ServerType } from "@hono/node-server";
 import type { Hono } from "hono";
 import { resolveConfig, type AdapterOptions } from "./config.js";
 import { openAdapterDatabase } from "./db.js";
-import { PenguinDriver } from "./drivers/penguin/driver.js";
-import { createCodexStack, type CodexStackOptions } from "./drivers/codex/setup.js";
+import { createHarnessDriver, type DriverBuildContext } from "./drivers/registry.js";
 import type { HarnessDriver } from "./drivers/types.js";
 import { createAdapterApp } from "./http/app.js";
 import { controlCredential } from "./http/gate.js";
@@ -23,34 +22,25 @@ export interface StartedAdapter {
 }
 
 export async function startRsiAdapter(
-  options: AdapterOptions & Pick<CodexStackOptions, "isolation" | "evalBackend"> = {},
+  options: AdapterOptions &
+    Pick<DriverBuildContext, "isolation" | "evalBackend" | "adapterPath"> = {},
 ): Promise<StartedAdapter> {
   const config = resolveConfig(options);
   const db = openAdapterDatabase(config.stateDir);
   let driver: HarnessDriver;
   let targetsRef: TargetEngine | undefined;
-  if (config.driver === "codex") {
-    const stack = createCodexStack(config, db, {
-      ...(options.isolation !== undefined ? { isolation: options.isolation } : {}),
-      ...(options.evalBackend !== undefined ? { evalBackend: options.evalBackend } : {}),
-      resolveSubjectContext: async (subject) =>
-        targetsRef?.resolveEvalSubjectContext(subject, config.agentId),
-    });
-    // A job this process never finished cannot resume; report it instead of leaving it running.
-    stack.evalRunner.recover();
-    driver = stack.driver;
-  } else {
-    driver = new PenguinDriver({
-      penguinDataDir: config.penguinDataDir,
-      sourceId: config.sourceId,
-      projectId: config.projectId,
-      agentId: config.agentId,
-      harnessVersion: config.harnessVersion,
-      visibility: config.visibility,
-      serverUrl: config.penguinServerUrl,
-      statusOverlay: config.statusOverlay,
-    });
-  }
+  const built = createHarnessDriver(config.driver, {
+    config,
+    db,
+    ...(options.adapterPath !== undefined ? { adapterPath: options.adapterPath } : {}),
+    ...(options.isolation !== undefined ? { isolation: options.isolation } : {}),
+    ...(options.evalBackend !== undefined ? { evalBackend: options.evalBackend } : {}),
+    resolveSubjectContext: async (subject) =>
+      targetsRef?.resolveEvalSubjectContext(subject, config.agentId),
+  });
+  // A job this process never finished cannot resume; report it instead of leaving it running.
+  built.recover?.();
+  driver = built.driver;
   const closeDriver = (): void => {
     const closable = driver as HarnessDriver & { close?: () => void };
     closable.close?.();

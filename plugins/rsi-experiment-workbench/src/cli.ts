@@ -4,10 +4,12 @@ import type {
   CliCommandProgram,
 } from "@prismshadow/penguin-core/cli";
 import type { Command } from "commander";
-import type {
-  BenchmarkImportOptions,
-  DriverPreference,
-  RsiUpOptions,
+import {
+  isImplementedDriverName,
+  parseDriverPreference,
+  type BenchmarkImportOptions,
+  type DriverPreference,
+  type RsiUpOptions,
 } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchStack } from "./config.js";
 
@@ -22,9 +24,18 @@ function parseDriver(
   ctx: CliCommandContext,
 ): DriverPreference | undefined | null {
   if (raw === undefined) return undefined;
-  if (raw === "auto" || raw === "codex" || raw === "penguin") return raw;
-  ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, or penguin\n`);
-  return null;
+  const parsed = parseDriverPreference(raw);
+  if (parsed === undefined) {
+    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, penguin, or opencode\n`);
+    return null;
+  }
+  if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
+    ctx.stderr.write(
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, or opencode\n`,
+    );
+    return null;
+  }
+  return parsed;
 }
 
 function parsePort(
@@ -89,7 +100,7 @@ function asCommand(program: CliCommandProgram): Command {
 
 function attachStackOptions(cmd: Command): Command {
   return cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, or penguin)")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, or opencode)")
     .option("--project <id>", "RSI project id")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id")

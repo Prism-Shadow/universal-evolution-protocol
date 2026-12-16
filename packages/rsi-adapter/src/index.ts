@@ -23,6 +23,26 @@ export type {
 } from "./drivers/types.js";
 export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
+export { OpenCodeDriver } from "./drivers/opencode/driver.js";
+export type { OpenCodeDriverOptions } from "./drivers/opencode/driver.js";
+export {
+  HARNESS_DRIVER_NAMES,
+  IMPLEMENTED_DRIVER_NAMES,
+  isHarnessDriverName,
+  isImplementedDriverName,
+  resolveAutoDriver,
+} from "./drivers/names.js";
+export type { HarnessDriverName, ImplementedDriverName } from "./drivers/names.js";
+export {
+  assertImplementedDriver,
+  createHarnessDriver,
+  driverDataDir,
+  driverSettingOptions,
+  driverSupportsHooks,
+  driverUsesCodexHome,
+  staticCapabilities,
+} from "./drivers/registry.js";
+export type { BuiltHarness, DriverBuildContext } from "./drivers/registry.js";
 export {
   CodexAppServerClient,
   DEFAULT_APP_SERVER_RPC_TIMEOUT_MS,

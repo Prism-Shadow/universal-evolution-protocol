@@ -1,15 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import type { CliCommandContext } from "@prismshadow/penguin-core/cli";
-import type {
-  BenchmarkImportResult,
-  RsiDownResult,
-  RsiStatusResult,
-  RsiUpResult,
-} from "@prismshadow/rsi-stack";
+import { driverSettingOptions, type BenchmarkImportResult, type RsiDownResult, type RsiStatusResult, type RsiUpResult } from "@prismshadow/rsi-stack";
 import {
   createRsiBenchmarkImportCommand,
   createRsiDownCommand,
@@ -97,6 +92,20 @@ async function runCli(command: Command, argv: string[]) {
   await command.parseAsync(argv, { from: "user" });
   return ctx;
 }
+
+describe("driver settings", () => {
+  it("writes the registry's selectable drivers into the host contribution", () => {
+    const source = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/index.ts"),
+      "utf8",
+    );
+    for (const option of driverSettingOptions()) {
+      expect(source).toContain(`value: "${option.value}"`);
+      expect(source).toContain(`title: "${option.title}"`);
+      expect(source).toContain(`titleZh: "${option.titleZh}"`);
+    }
+  });
+});
 
 describe("HTTP routes", () => {
   it("serves stack status and up/down without console_token", async () => {

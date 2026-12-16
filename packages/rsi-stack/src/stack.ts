@@ -8,9 +8,29 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
+import {
+  assertImplementedDriver,
+  driverSettingOptions,
+  driverSupportsHooks,
+  driverUsesCodexHome,
+  isHarnessDriverName,
+  isImplementedDriverName,
+  resolveAutoDriver,
+  staticCapabilities,
+  type HarnessDriverName,
+  type ImplementedDriverName,
+} from "@prismshadow/rsi-adapter";
 
-export type DriverPreference = "auto" | "codex" | "penguin";
-export type ResolvedDriver = "codex" | "penguin";
+export type DriverPreference = "auto" | HarnessDriverName;
+export type ResolvedDriver = ImplementedDriverName;
+
+export { driverSettingOptions, isHarnessDriverName, isImplementedDriverName };
+
+/** `auto`, an implemented driver, or a reserved slot. Unknown strings are rejected by callers. */
+export function parseDriverPreference(raw: string): DriverPreference | undefined {
+  if (raw === "auto" || isHarnessDriverName(raw)) return raw;
+  return undefined;
+}
 
 export interface LocalRsiHandoff {
   version: 1;
@@ -19,7 +39,7 @@ export interface LocalRsiHandoff {
   project_id: string;
   agent_id: string | null;
   source_id: string;
-  driver: "codex" | "penguin";
+  driver: ResolvedDriver;
   updated_at: string;
 }
 
@@ -93,7 +113,7 @@ export interface RsiUpResult {
   project_id: string;
   source_id: string;
   agent_id: string | null;
-  driver: "codex" | "penguin";
+  driver: HarnessDriverName;
   handoff_file: string;
   l3: { status: "already_running" | "started" | "not_started"; healthy: boolean };
   l2: { status: "already_running" | "started" | "not_started"; healthy: boolean };
@@ -111,7 +131,7 @@ export interface RsiStatusResult {
   source_id: string;
   project_id: string;
   agent_id: string | null;
-  driver: "codex" | "penguin";
+  driver: ResolvedDriver;
   active_skills?: number;
   session_count?: number;
 }
@@ -304,7 +324,7 @@ function readAdapterLockPid(text: string): number | null {
 }
 
 type ExpectedServiceHealth =
-  { service: "rsi-server"; codexModel?: string } | { service: "rsi-adapter"; harnessType?: "codex" | "penguin" };
+  { service: "rsi-server"; codexModel?: string } | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
 
 const DEFAULT_HOOK_INSTALLS = [
   { hook_id: "stop", event: "Stop", delivery: { mode: "local_buffer" as const } },
@@ -496,7 +516,7 @@ async function ensureL2Running(
     l2Url: string;
     l2Port: number;
     l2StateDir: string;
-    driver: "codex" | "penguin";
+    driver: ResolvedDriver;
     sourceId: string;
     projectId: string;
     agentId: string | null;
@@ -631,28 +651,8 @@ async function saveLocalCredentials(
   );
 }
 
-function defaultCapabilitiesForDriver(driver: "codex" | "penguin"): Record<string, unknown> {
-  return {
-    traces: {
-      list: true,
-      pull: true,
-      push: true,
-      source_replay: driver === "codex",
-    },
-    skills: {
-      pull: true,
-      push: true,
-      rollback: true,
-      needs_manual_approval: false,
-      scopes: [],
-      writable: true,
-    },
-    hooks:
-      driver === "codex"
-        ? { install: true, events: ["Stop", "SessionEnd"] }
-        : { install: false, events: [] },
-    eval: { run: false },
-  };
+function defaultCapabilitiesForDriver(driver: ResolvedDriver): ReturnType<typeof staticCapabilities> {
+  return staticCapabilities(driver);
 }
 
 interface AdapterInfo {
@@ -959,10 +959,8 @@ function resolveDriverPreference(
   fx: RsiStackEffects,
 ): ResolvedDriver {
   const pref = preference ?? "auto";
-  if (pref === "auto") {
-    return fx.isCodexAvailable() ? "codex" : "penguin";
-  }
-  return pref;
+  if (pref === "auto") return resolveAutoDriver(fx.isCodexAvailable());
+  return assertImplementedDriver(pref);
 }
 
 function withBinaryOverrides(fx: RsiStackEffects, options: RsiUpOptions): RsiStackEffects {
@@ -987,7 +985,7 @@ function resolveUpOptions(
   const l3DataDir = options.l3DataDir ?? defaultL3DataDir(fx);
   const l2StateDir =
     options.l2StateDir ?? path.join(fx.homedir(), ".penguin", "rsi-adapter", sourceId);
-  const installHooks = options.installHooks ?? driver === "codex";
+  const installHooks = options.installHooks ?? driverSupportsHooks(driver);
   const agentId = options.agentId ?? null;
   const handoffFile = resolveHandoffFile(l3DataDir, options.handoffFile, fx.env);
   return {
@@ -1002,7 +1000,7 @@ function resolveUpOptions(
     l2StateDir,
     installHooks,
     agentId,
-    codexHome: driver === "codex" ? path.resolve(
+    codexHome: driverUsesCodexHome(driver) ? path.resolve(
       options.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
     ) : undefined,
     handoffFile,
@@ -1157,9 +1155,9 @@ export async function rsiUp(
   }
 
   let hooks: RsiUpResult["hooks"];
-  if (resolved.driver === "codex" && resolved.installHooks) {
+  if (driverSupportsHooks(resolved.driver) && resolved.installHooks) {
     hooks = await installDefaultHooks(effects, l2Url, controlToken);
-  } else if (resolved.driver === "codex" && !resolved.installHooks) {
+  } else if (driverSupportsHooks(resolved.driver) && !resolved.installHooks) {
     hooks = { status: "skipped", detail: "installHooks disabled" };
   }
 

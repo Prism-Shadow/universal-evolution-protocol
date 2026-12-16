@@ -10,8 +10,8 @@ import {
   type AdapterOptions,
 } from "./config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "./db.js";
-import { PenguinDriver } from "./drivers/penguin/driver.js";
-import { createCodexStack } from "./drivers/codex/setup.js";
+import { createHarnessDriver, driverDataDir, driverSupportsHooks } from "./drivers/registry.js";
+import type { HarnessDriver } from "./drivers/types.js";
 import { runHookShim } from "./drivers/codex/shim.js";
 import { acquireAdapterLock, pidAlive } from "./lock.js";
 import { pushAllSessions } from "./push/client.js";
@@ -21,7 +21,12 @@ import { startRsiAdapter } from "./server.js";
 const USAGE = `penguin-rsi-adapter <serve|push-once|status|hook|spool-once|install-hooks|uninstall-hooks> [options]
 
 Options:
-  --driver                   Harness driver (penguin|codex, default penguin)
+  --driver                   Harness driver (penguin|codex|opencode, default penguin; claude_code is reserved)
+  --opencode-data-dir        OpenCode data directory (default ~/.local/share/opencode)
+  --opencode-config-dir      OpenCode config directory (default ~/.config/opencode)
+  --opencode-db              OpenCode database file (default <data>/opencode.db, or OPENCODE_DB)
+  --opencode-eval-image      OpenCode isolation image (eval.run stays off unless this image is present)
+  --penguin-eval-image       Penguin isolation image (default hiyouga/penguinharness:latest)
   --profile                  Profile subdirectory for state isolation
   --codex-home               Codex CLI home directory (default ~/.codex)
   --eval-image               Isolated eval cell image (default: the built-in cell image)
@@ -94,10 +99,20 @@ function hookTargets(flags: Flags): { id: string; event: "Stop" | "SessionEnd" }
 
 /** The hook manager for the CLI; no isolation probe, because the CLI never runs a cell. */
 function codexHooksFor(config: AdapterConfig, db: AdapterDatabase) {
-  return createCodexStack(config, db, {
+  if (!driverSupportsHooks(config.driver)) {
+    throw new Error(`Hooks are not supported for driver ${JSON.stringify(config.driver)}.`);
+  }
+  const built = createHarnessDriver(config.driver, {
+    config,
+    db,
     adapterPath: process.argv[1] ?? "penguin-rsi-adapter",
     isolation: { docker: false, bubblewrap: false, backend: null },
-  }).hooks;
+  });
+  const hooks = built.driver.hooks;
+  if (hooks === undefined) {
+    throw new Error(`Hooks are not supported for driver ${JSON.stringify(config.driver)}.`);
+  }
+  return hooks;
 }
 
 async function installHooks(flags: Flags): Promise<void> {
@@ -253,15 +268,8 @@ async function pushOnce(flags: Flags): Promise<void> {
   const release = acquireAdapterLock(config.stateDir);
   try {
     const db = openAdapterDatabase(config.stateDir);
-    const driver = new PenguinDriver({
-      penguinDataDir: config.penguinDataDir,
-      sourceId: config.sourceId,
-      projectId: config.projectId,
-      agentId: config.agentId,
-      visibility: config.visibility,
-      serverUrl: config.penguinServerUrl,
-      statusOverlay: config.statusOverlay,
-    });
+    const driver = createHarnessDriver(config.driver, { config, db }).driver;
+    const closable = driver as HarnessDriver & { close?: () => void };
     try {
       const results = await pushAllSessions({
         serverUrl: config.rsiServerUrl,
@@ -282,7 +290,7 @@ async function pushOnce(flags: Flags): Promise<void> {
       });
       process.stdout.write(`${JSON.stringify(results)}\n`);
     } finally {
-      driver.close();
+      closable.close?.();
       db.close();
     }
   } finally {
@@ -326,7 +334,7 @@ async function status(flags: Flags): Promise<void> {
       source_id: config.sourceId,
       url: base,
       state_dir: config.stateDir,
-      data_dir: config.driver === "codex" ? config.codexHome : config.penguinDataDir,
+      data_dir: driverDataDir(config),
       healthy,
       ...(queue !== undefined ? { queue } : {}),
     })}\n`,
@@ -354,6 +362,19 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(flags.profile !== undefined ? { profile: flags.profile } : {}),
     ...(flags["codex-home"] !== undefined ? { codexHome: flags["codex-home"] } : {}),
     ...(flags["eval-image"] !== undefined ? { evalImage: flags["eval-image"] } : {}),
+    ...(flags["penguin-eval-image"] !== undefined
+      ? { penguinEvalImage: flags["penguin-eval-image"] }
+      : {}),
+    ...(flags["opencode-data-dir"] !== undefined
+      ? { opencodeDataDir: flags["opencode-data-dir"] }
+      : {}),
+    ...(flags["opencode-config-dir"] !== undefined
+      ? { opencodeConfigDir: flags["opencode-config-dir"] }
+      : {}),
+    ...(flags["opencode-db"] !== undefined ? { opencodeDbPath: flags["opencode-db"] } : {}),
+    ...(flags["opencode-eval-image"] !== undefined
+      ? { opencodeEvalImage: flags["opencode-eval-image"] }
+      : {}),
     ...(flags.host !== undefined ? { host: flags.host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(flags["state-dir"] !== undefined ? { stateDir: flags["state-dir"] } : {}),

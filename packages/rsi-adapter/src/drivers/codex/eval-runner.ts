@@ -21,7 +21,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import type { AdapterDatabase } from "../../db.js";
 import type { EvalJobRecord } from "../../queue/store.js";
-import { runEvaluation, sweepEvalCells, type EvalBackend } from "./eval.js";
+import { runEvaluation, sweepEvalCells, type EvalBackend, type RunEvaluationInput } from "./eval.js";
 
 export interface EvalRunnerOptions {
   db: AdapterDatabase;
@@ -31,6 +31,11 @@ export interface EvalRunnerOptions {
   backend: EvalBackend | null;
   codexHomeSource?: string;
   resolveSubjectContext?: (subject: EvalSubject | undefined) => Promise<EvalSubjectContext | undefined>;
+  /**
+   * Cell implementation. Defaults to the Codex `runEvaluation`. Penguin passes the same
+   * function with its home layout, credential copy, and session parser applied.
+   */
+  evaluate?: (input: RunEvaluationInput) => Promise<EvalRunResult>;
   spawnImpl?: typeof import("node:child_process").spawn;
   now?: () => Date;
   newJobId?: () => string;
@@ -116,7 +121,8 @@ export function createEvalRunner(options: EvalRunnerOptions): EvalRunner {
       request.subject !== undefined && options.resolveSubjectContext !== undefined
         ? await options.resolveSubjectContext(request.subject)
         : undefined;
-    const result = await runEvaluation({
+    const evaluate = options.evaluate ?? runEvaluation;
+    const result = await evaluate({
       stateDir: options.stateDir,
       request,
       backend,
