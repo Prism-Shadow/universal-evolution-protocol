@@ -12,6 +12,36 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 [独立运行指南](standalone-v1.zh.md)不依赖桌面应用。Workbench、CLI 和其他客户端共享 L3 的 `/console/v1`。外部实现也可以直接使用 HTTP，无需安装 SDK。
 
+## 从外部 Harness 启动，随时接入进度
+
+外部 Harness 可以通过提示词或 Skill 调用本地 CLI。一次 `up` 启动或复用两个独立进程，L2 连接来源，L3 负责执行并保存实验状态。Workbench 只需连接同一个 L3，即使中途打开也能查看进度。进程存活只能说明服务在线，实验进度以 L3 的事件为准。
+
+以下提示词适用于已安装 CLI、配置好评测环境并已创建实验的本机。将尖括号内的参数换成已授权的值。示例中的 `codex` 指受评来源，发起命令的 Harness 可以不同。使用源码构建时，可以用 `node packages/rsi-stack/dist/bin.js` 替换 `uep-rsi`。
+
+```text
+请在本机运行 UEP 实验 <exp_id> 的第 <round> 轮，只评测，不部署。
+用 uep-rsi up --driver codex --no-install-hooks --json 启动或复用服务，
+再用 uep-rsi status --driver codex --json 核对连接。沿用已有项目、来源、Agent 和端口参数。
+确认 up.ok、status.l2.healthy、status.l3.healthy 和 status.handoff.valid 均为 true。
+用本地脚本读取 up 返回的 handoff_file，核对文件中的 l3_url 与 up 返回的本机回环地址一致。
+只向该地址发送 Console 凭证，不要打印凭证或将其放入提示词。
+先检查权限、实验来源和轮次。已有运行就报告进度，已有结果就汇报结果，不自动重跑。
+仅在目标轮次尚未开始且已获授权时启动 auto，返回 exp_id、round 和 run_id。
+报告当前阶段、评分和门禁结论。配置不全或来源不符时停止并说明原因。不要覆盖门禁或写回。
+```
+
+对应的 Console 请求均以 `/console/v1` 为前缀，使用 Bearer 鉴权。
+
+1. 查看 `GET /session` 和 `GET /experiments/{exp_id}`。未知实验 ID 时先用 `GET /experiments` 列出实验，再从详情的 `experiment.active_run` 获取运行信息。列表摘要不含该字段。
+2. 运行方调用 `POST /experiments/{exp_id}/rounds/{round}/stages/auto/run` 获取 `run_id`。观察方只需读取权限，不能因断线而重新提交运行。
+3. 用 `GET /runs/{run_id}/events` 订阅 SSE。自动运行期间用 `stage.started` 判断实际阶段。断线重连时，在同一运行上用 `Last-Event-ID` 传最后处理的事件编号。用 `GET /experiments/{exp_id}/rounds/{round}/timeline` 回放整轮。
+
+Workbench 优先使用已保存的连接，其次是环境变量，最后才读取本机的 `workbench-handoff.json`。自定义数据目录或 handoff 路径时，可在 Workbench 进程中设置 `PENGUIN_RSI_HANDOFF_FILE` 指向同一文件。手动断开后不会自动重连。当前界面跟踪选中的实验，外部启动新实验时可能需要手动切换。
+
+默认 handoff 含高权限令牌，勿转发给外部服务。独立观察客户端应使用仅含 `experiment:read` 的 Console 令牌。
+
+上述流程复用内置驱动。第三方只读 Adapter 需要单独启动和注册，不能直接用 `--driver custom` 运行评测。
+
 ## 从第三方会话到演化
 
 1. **发现**。为一个稳定来源分配 `source_id`。内置 Driver 沿用原有类型，外部实现使用 `harness_type: "custom"`。[只读示例](../../examples/trace-adapter/README.md)在 `GET /v1/info` 的可选 `extensions.adapter` 中声明 `version: "1"`、实现标识 `id` 与版本 `implementation_version`。同一实现可以服务多个不同来源。实现标识不用于授权。
