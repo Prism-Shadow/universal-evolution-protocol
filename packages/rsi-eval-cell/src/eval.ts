@@ -153,8 +153,34 @@ export interface EvalBackendCommand {
 
 export interface EvalBackend {
   readonly kind: "docker" | "bubblewrap";
-  command(input: { work: string; home: string; tmp: string }): EvalBackendCommand;
+  command(input: {
+    work: string;
+    home: string;
+    tmp: string;
+    /** The case prompt, when the harness takes it as an argument rather than stdin. */
+    prompt?: string;
+  }): EvalBackendCommand;
 }
+
+/**
+ * Where one cell's home keeps Skills, prompts, and loop config. Codex is the default.
+ * A harness passes its own layout; this is not a separate strategy layer.
+ */
+export interface EvalHomeLayout {
+  skillDir(home: string, skillName: string): string;
+  promptFile(home: string, bindingId: string): string;
+  /** Null when this binding does not also land as the agent's AGENTS file. */
+  agentsFile(home: string, bindingId: string): string | null;
+  loopFile(home: string): string;
+}
+
+export const CODEX_HOME_LAYOUT: EvalHomeLayout = {
+  skillDir: (home, skillName) => path.join(home, "skills", skillName),
+  promptFile: (home, bindingId) => path.join(home, "prompts", `${bindingId}.md`),
+  agentsFile: (home, bindingId) =>
+    bindingId === "system" || bindingId === "AGENTS" ? path.join(home, "AGENTS.md") : null,
+  loopFile: (home) => path.join(home, "loop.json"),
+};
 
 /**
  * `docker run` for one cell: read-only root, no capabilities, bounded CPU/memory/PIDs, and only
@@ -291,6 +317,14 @@ export interface RunEvaluationInput {
   backend: EvalBackend;
   /** A host Codex home whose `auth.json` is copied in; nothing else is read. */
   codexHomeSource?: string;
+  /** Skill and prompt paths inside the cell home. Defaults to the Codex layout. */
+  homeLayout?: EvalHomeLayout;
+  /** Replaces the Codex `auth.json` copy. Penguin copies `.project_config.toml` here. */
+  copyCredentials?: (home: string) => void;
+  /** Session id parser. Defaults to Codex `thread.started` JSONL. */
+  parseSessionId?: (stdout: string) => string | null;
+  /** Final answer parser. Defaults to Codex `agent_message` events. */
+  parseFinalOutput?: (stdout: string) => string | null;
   /** Baseline asset and operation spec when `request.subject` is present. */
   subjectContext?: EvalSubjectContext;
   /** Model calls must not persist grading inputs or responses in eval archives. */
@@ -659,11 +693,16 @@ function resolveEvalSubject(
   };
 }
 
+function writeLayoutFile(target: string, bytes: Buffer): void {
+  writeUnderRoot(path.dirname(target), path.basename(target), bytes);
+}
+
 function mountSubjectAsset(
   homeDir: string,
   actualBinding: BindingVersion,
   asset: TargetAsset | undefined,
   candidateHashes: Record<string, string>,
+  layout: EvalHomeLayout,
 ): void {
   if (asset === undefined || asset.digest === "absent") return;
   if (asset.format === "skill-bundle/1") {
@@ -674,11 +713,7 @@ function mountSubjectAsset(
       });
     }
     for (const file of decoded.files) {
-      writeUnderRoot(
-        path.join(homeDir, "skills", decoded.name),
-        file.rel_path,
-        Buffer.from(file.bytes),
-      );
+      writeUnderRoot(layout.skillDir(homeDir, decoded.name), file.rel_path, Buffer.from(file.bytes));
     }
     candidateHashes[decoded.name] = decoded.content_sha256;
     return;
@@ -691,15 +726,14 @@ function mountSubjectAsset(
           ? asset.body.content
           : "";
     const bytes = Buffer.from(text, "utf8");
-    writeUnderRoot(path.join(homeDir, "prompts"), `${actualBinding.binding_id}.md`, bytes);
-    if (actualBinding.binding_id === "system" || actualBinding.binding_id === "AGENTS") {
-      writeUnderRoot(homeDir, "AGENTS.md", bytes);
-    }
+    writeLayoutFile(layout.promptFile(homeDir, actualBinding.binding_id), bytes);
+    const agents = layout.agentsFile(homeDir, actualBinding.binding_id);
+    if (agents !== null) writeLayoutFile(agents, bytes);
     return;
   }
   if (asset.format === "loop-config/1") {
     const bytes = Buffer.from(`${JSON.stringify(asset.body, null, 2)}\n`, "utf8");
-    writeUnderRoot(homeDir, "loop.json", bytes);
+    writeLayoutFile(layout.loopFile(homeDir), bytes);
   }
 }
 
@@ -811,6 +845,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
   const clock = input.clock ?? (() => performance.now());
   const runId = input.transient ? randomUUID() : request.run_id ?? (input.newRunId ?? randomUUID)();
   const resolvedSubject = resolveEvalSubject(request, input.subjectContext);
+  const layout = input.homeLayout ?? CODEX_HOME_LAYOUT;
   const paths = evalPaths(input.stateDir, runId);
   mkdirSync(paths.root, { recursive: true, mode: 0o700 });
   for (const dir of [paths.work, paths.home, paths.tmp, paths.archive]) {
@@ -836,11 +871,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
         });
       }
       for (const file of decoded.files) {
-        writeUnderRoot(
-          path.join(paths.home, "skills", decoded.name),
-          file.rel_path,
-          Buffer.from(file.bytes),
-        );
+        writeUnderRoot(layout.skillDir(paths.home, decoded.name), file.rel_path, Buffer.from(file.bytes));
       }
       candidateHashes[decoded.name] = decoded.content_sha256;
     }
@@ -851,10 +882,13 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
         resolvedSubject.actualBinding,
         resolvedSubject.asset,
         candidateHashes,
+        layout,
       );
     }
 
-    if (input.codexHomeSource !== undefined) {
+    if (input.copyCredentials !== undefined) {
+      input.copyCredentials(paths.home);
+    } else if (input.codexHomeSource !== undefined) {
       const auth = path.join(input.codexHomeSource, "auth.json");
       const target = path.join(paths.home, "auth.json");
       if (existsSync(auth)) {
@@ -869,6 +903,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       work: paths.work,
       home: paths.home,
       tmp: paths.tmp,
+      prompt: request.prompt,
     });
     const spawnImpl = input.spawnImpl ?? spawn;
     const started = clock();
@@ -911,8 +946,8 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     if (timedOut) await waitForClose(child, KILL_GRACE_MS);
 
     const durationMs = Math.max(0, Math.round(clock() - started));
-    const threadId = parseThreadId(stdout);
-    const finalOutput = parseFinalOutput(stdout);
+    const threadId = (input.parseSessionId ?? parseThreadId)(stdout);
+    const finalOutput = (input.parseFinalOutput ?? parseFinalOutput)(stdout);
     const artifacts = collectArtifacts(paths.work);
     const workspace_diff = collectWorkspaceDiff(
       paths.work,

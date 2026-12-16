@@ -13,6 +13,7 @@ import {
   type ProofPublicKeyInput,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
+import { HARNESS_DRIVER_NAMES, isHarnessDriverName, type HarnessDriverName } from "./drivers/names.js";
 
 export const FULL_VISIBILITY: VisibilityMap = {
   messages: "available",
@@ -40,8 +41,8 @@ export interface ControlTokenInput {
 }
 
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const ADAPTER_DRIVERS = ["penguin", "codex"] as const;
-export type AdapterDriverKind = (typeof ADAPTER_DRIVERS)[number];
+/** Every registered harness name, including slots that are not implemented yet. */
+export type AdapterDriverKind = HarnessDriverName;
 
 export interface AdapterOptions {
   driver?: AdapterDriverKind;
@@ -70,7 +71,11 @@ export interface AdapterOptions {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  penguinEvalImage?: string;
+  claudeEvalImage?: string;
   codexEvalModel?: string;
+  /** Claude Code config directory. Defaults to `CLAUDE_CONFIG_DIR` or `~/.claude`. */
+  claudeConfigDir?: string;
 }
 
 export interface AdapterConfig {
@@ -98,7 +103,10 @@ export interface AdapterConfig {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  penguinEvalImage?: string;
+  claudeEvalImage?: string;
   codexEvalModel?: string;
+  claudeConfigDir: string;
 }
 
 export function resolveConfig(
@@ -127,6 +135,12 @@ export function resolveConfig(
       blankToUndefined(env.CODEX_HOME) ??
       defaultCodexHome(),
   );
+  const claudeConfigDir = path.resolve(
+    blankToUndefined(options.claudeConfigDir) ??
+      blankToUndefined(env.RSI_ADAPTER_CLAUDE_CONFIG_DIR) ??
+      blankToUndefined(env.CLAUDE_CONFIG_DIR) ??
+      defaultClaudeConfigDir(),
+  );
   const penguinServerUrl = blankToUndefined(options.penguinServerUrl ?? env.PENGUIN_SERVER_URL);
   const controlTokens =
     options.controlTokens ??
@@ -152,11 +166,14 @@ export function resolveConfig(
   const defaultSource =
     driver === "codex"
       ? defaultCodexSourceId(codexHome, profile)
-      : defaultSourceId(penguinDataDir, profile);
+      : driver === "claude_code"
+        ? defaultClaudeSourceId(claudeConfigDir, profile)
+        : defaultSourceId(penguinDataDir, profile);
   return {
     driver,
     ...(profile !== undefined ? { profile } : {}),
     codexHome,
+    claudeConfigDir,
     host,
     port,
     stateDir,
@@ -178,6 +195,8 @@ export function resolveConfig(
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
+    penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
+    claudeEvalImage: blankToUndefined(options.claudeEvalImage ?? env.RSI_CLAUDE_EVAL_IMAGE),
     codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
       ? env.RSI_EXPERIMENT_MODEL ?? ""
       : undefined),
@@ -191,6 +210,17 @@ function normalizePathForHash(dirPath: string): string {
 
 function defaultCodexHome(): string {
   return path.join(os.homedir(), ".codex");
+}
+
+function defaultClaudeConfigDir(): string {
+  return path.join(os.homedir(), ".claude");
+}
+
+function defaultClaudeSourceId(configDir: string, profile?: string): string {
+  const digest = createHash("sha256")
+    .update(`claude_code\0${os.hostname()}\0${normalizePathForHash(configDir)}\0${profile ?? ""}`)
+    .digest("hex");
+  return `claude-${digest.slice(0, 16)}`;
 }
 
 function defaultCodexSourceId(codexHome: string, profile?: string): string {
@@ -221,8 +251,10 @@ function parseConnectionModes(raw: string | undefined): readonly ConnectionMode[
 
 function parseDriverKind(raw: string | undefined): AdapterDriverKind {
   if (raw === undefined || raw === "") return "penguin";
-  if (raw === "penguin" || raw === "codex") return raw;
-  throw new Error(`RSI_ADAPTER_DRIVER must be "penguin" or "codex", got ${JSON.stringify(raw)}.`);
+  if (isHarnessDriverName(raw)) return raw;
+  throw new Error(
+    `RSI_ADAPTER_DRIVER must be one of ${HARNESS_DRIVER_NAMES.join(", ")}, got ${JSON.stringify(raw)}.`,
+  );
 }
 
 function validateProfile(profile: string | undefined): string | undefined {

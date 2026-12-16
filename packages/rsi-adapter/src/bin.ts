@@ -10,8 +10,8 @@ import {
   type AdapterOptions,
 } from "./config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "./db.js";
-import { PenguinDriver } from "./drivers/penguin/driver.js";
-import { createCodexStack } from "./drivers/codex/setup.js";
+import { createHarnessDriver, driverDataDir, driverSupportsHooks } from "./drivers/registry.js";
+import type { HarnessDriver } from "./drivers/types.js";
 import { runHookShim } from "./drivers/codex/shim.js";
 import { acquireAdapterLock, pidAlive } from "./lock.js";
 import { pushAllSessions } from "./push/client.js";
@@ -21,9 +21,12 @@ import { startRsiAdapter } from "./server.js";
 const USAGE = `penguin-rsi-adapter <serve|push-once|status|hook|spool-once|install-hooks|uninstall-hooks> [options]
 
 Options:
-  --driver                   Harness driver (penguin|codex, default penguin)
+  --driver                   Harness driver (penguin|codex|claude_code, default penguin; opencode is reserved)
+  --penguin-eval-image       Penguin isolation image (default hiyouga/penguinharness:latest)
   --profile                  Profile subdirectory for state isolation
   --codex-home               Codex CLI home directory (default ~/.codex)
+  --claude-config-dir        Claude Code config directory (default $CLAUDE_CONFIG_DIR or ~/.claude)
+  --claude-eval-image        Docker image that contains claude; eval.run stays off without one
   --eval-image               Isolated eval cell image (default: the built-in cell image)
   --host                     Listen address (default 127.0.0.1)
   --port                     Listen port (default 7374)
@@ -94,10 +97,20 @@ function hookTargets(flags: Flags): { id: string; event: "Stop" | "SessionEnd" }
 
 /** The hook manager for the CLI; no isolation probe, because the CLI never runs a cell. */
 function codexHooksFor(config: AdapterConfig, db: AdapterDatabase) {
-  return createCodexStack(config, db, {
+  if (!driverSupportsHooks(config.driver)) {
+    throw new Error(`Hooks are not supported for driver ${JSON.stringify(config.driver)}.`);
+  }
+  const built = createHarnessDriver(config.driver, {
+    config,
+    db,
     adapterPath: process.argv[1] ?? "penguin-rsi-adapter",
     isolation: { docker: false, bubblewrap: false, backend: null },
-  }).hooks;
+  });
+  const hooks = built.driver.hooks;
+  if (hooks === undefined) {
+    throw new Error(`Hooks are not supported for driver ${JSON.stringify(config.driver)}.`);
+  }
+  return hooks;
 }
 
 async function installHooks(flags: Flags): Promise<void> {
@@ -253,15 +266,8 @@ async function pushOnce(flags: Flags): Promise<void> {
   const release = acquireAdapterLock(config.stateDir);
   try {
     const db = openAdapterDatabase(config.stateDir);
-    const driver = new PenguinDriver({
-      penguinDataDir: config.penguinDataDir,
-      sourceId: config.sourceId,
-      projectId: config.projectId,
-      agentId: config.agentId,
-      visibility: config.visibility,
-      serverUrl: config.penguinServerUrl,
-      statusOverlay: config.statusOverlay,
-    });
+    const driver = createHarnessDriver(config.driver, { config, db }).driver;
+    const closable = driver as HarnessDriver & { close?: () => void };
     try {
       const results = await pushAllSessions({
         serverUrl: config.rsiServerUrl,
@@ -282,7 +288,7 @@ async function pushOnce(flags: Flags): Promise<void> {
       });
       process.stdout.write(`${JSON.stringify(results)}\n`);
     } finally {
-      driver.close();
+      closable.close?.();
       db.close();
     }
   } finally {
@@ -326,7 +332,7 @@ async function status(flags: Flags): Promise<void> {
       source_id: config.sourceId,
       url: base,
       state_dir: config.stateDir,
-      data_dir: config.driver === "codex" ? config.codexHome : config.penguinDataDir,
+      data_dir: driverDataDir(config),
       healthy,
       ...(queue !== undefined ? { queue } : {}),
     })}\n`,
@@ -353,7 +359,12 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(flags.driver !== undefined ? { driver: flags.driver as AdapterDriverKind } : {}),
     ...(flags.profile !== undefined ? { profile: flags.profile } : {}),
     ...(flags["codex-home"] !== undefined ? { codexHome: flags["codex-home"] } : {}),
+    ...(flags["claude-config-dir"] !== undefined ? { claudeConfigDir: flags["claude-config-dir"] } : {}),
+    ...(flags["claude-eval-image"] !== undefined ? { claudeEvalImage: flags["claude-eval-image"] } : {}),
     ...(flags["eval-image"] !== undefined ? { evalImage: flags["eval-image"] } : {}),
+    ...(flags["penguin-eval-image"] !== undefined
+      ? { penguinEvalImage: flags["penguin-eval-image"] }
+      : {}),
     ...(flags.host !== undefined ? { host: flags.host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(flags["state-dir"] !== undefined ? { stateDir: flags["state-dir"] } : {}),

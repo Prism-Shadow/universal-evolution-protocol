@@ -1,0 +1,187 @@
+/**
+ * Name-to-driver registry. Call sites ask this table instead of branching on a harness name.
+ * `opencode` is a slot: named, not constructed.
+ */
+import type { EvalBackend, EvalSubjectContext, IsolationReport } from "@prismshadow/rsi-eval-cell";
+import { HOOK_EVENTS, type EvalSubject, type HarnessCapabilities } from "@prismshadow/rsi-protocol";
+import type { AdapterConfig } from "../config.js";
+import type { AdapterDatabase } from "../db.js";
+import { createClaudeCodeStack } from "./claude-code/setup.js";
+import { createCodexStack } from "./codex/setup.js";
+import {
+  type HarnessDriverName,
+  type ImplementedDriverName,
+  isImplementedDriverName,
+} from "./names.js";
+import { createPenguinStack } from "./penguin/setup.js";
+import type { HarnessDriver } from "./types.js";
+
+export interface DriverBuildContext {
+  config: AdapterConfig;
+  db: AdapterDatabase;
+  adapterPath?: string;
+  isolation?: IsolationReport;
+  evalBackend?: EvalBackend;
+  resolveSubjectContext?: (
+    subject: EvalSubject | undefined,
+  ) => Promise<EvalSubjectContext | undefined>;
+}
+
+export interface BuiltHarness {
+  driver: HarnessDriver;
+  /** Marks jobs this process never finished. Absent for an unimplemented slot. */
+  recover?: () => void;
+}
+
+interface DriverSlot {
+  implemented: boolean;
+  title: string;
+  titleZh: string;
+  supportsHooks: boolean;
+  usesCodexHome: boolean;
+  dataDir?: (config: AdapterConfig) => string;
+  create?: (ctx: DriverBuildContext) => BuiltHarness;
+}
+
+const SLOTS: Record<HarnessDriverName, DriverSlot> = {
+  penguin: {
+    implemented: true,
+    title: "PenguinHarness",
+    titleZh: "PenguinHarness",
+    supportsHooks: false,
+    usesCodexHome: false,
+    dataDir: (config) => config.penguinDataDir,
+    create: (ctx) => {
+      const stack = createPenguinStack(ctx.config, ctx.db, {
+        ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
+        ...(ctx.evalBackend !== undefined ? { evalBackend: ctx.evalBackend } : {}),
+        ...(ctx.resolveSubjectContext !== undefined
+          ? { resolveSubjectContext: ctx.resolveSubjectContext }
+          : {}),
+      });
+      return { driver: stack.driver, recover: () => stack.evalRunner.recover() };
+    },
+  },
+  codex: {
+    implemented: true,
+    title: "Codex CLI",
+    titleZh: "Codex CLI",
+    supportsHooks: true,
+    usesCodexHome: true,
+    dataDir: (config) => config.codexHome,
+    create: (ctx) => {
+      const stack = createCodexStack(ctx.config, ctx.db, {
+        ...(ctx.adapterPath !== undefined ? { adapterPath: ctx.adapterPath } : {}),
+        ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
+        ...(ctx.evalBackend !== undefined ? { evalBackend: ctx.evalBackend } : {}),
+        ...(ctx.resolveSubjectContext !== undefined
+          ? { resolveSubjectContext: ctx.resolveSubjectContext }
+          : {}),
+      });
+      return { driver: stack.driver, recover: () => stack.evalRunner.recover() };
+    },
+  },
+  claude_code: {
+    implemented: true,
+    title: "Claude Code",
+    titleZh: "Claude Code",
+    supportsHooks: true,
+    usesCodexHome: false,
+    dataDir: (config) => config.claudeConfigDir,
+    create: (ctx) => {
+      const stack = createClaudeCodeStack(ctx.config, ctx.db, {
+        ...(ctx.adapterPath !== undefined ? { adapterPath: ctx.adapterPath } : {}),
+        ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
+        ...(ctx.evalBackend !== undefined ? { evalBackend: ctx.evalBackend } : {}),
+        ...(ctx.resolveSubjectContext !== undefined
+          ? { resolveSubjectContext: ctx.resolveSubjectContext }
+          : {}),
+      });
+      return { driver: stack.driver, recover: () => stack.evalRunner.recover() };
+    },
+  },
+  opencode: {
+    implemented: false,
+    title: "OpenCode",
+    titleZh: "OpenCode",
+    supportsHooks: false,
+    usesCodexHome: false,
+  },
+};
+
+export function createHarnessDriver(name: HarnessDriverName, ctx: DriverBuildContext): BuiltHarness {
+  const slot = SLOTS[name];
+  if (!slot.implemented || slot.create === undefined) {
+    throw new Error(`Driver ${JSON.stringify(name)} is registered but not implemented.`);
+  }
+  return slot.create(ctx);
+}
+
+export function driverSupportsHooks(name: HarnessDriverName): boolean {
+  return SLOTS[name].supportsHooks;
+}
+
+export function driverUsesCodexHome(name: HarnessDriverName): boolean {
+  return SLOTS[name].usesCodexHome;
+}
+
+export function driverDataDir(config: AdapterConfig): string {
+  const slot = SLOTS[config.driver];
+  if (slot.dataDir === undefined) {
+    throw new Error(`Driver ${JSON.stringify(config.driver)} is registered but not implemented.`);
+  }
+  return slot.dataDir(config);
+}
+
+/** Workbench and CLI choices: auto, then each implemented driver. Slots stay out of the list. */
+export function driverSettingOptions(): { value: string; title: string; titleZh: string }[] {
+  const order: HarnessDriverName[] = ["codex", "penguin", "claude_code", "opencode"];
+  return [
+    {
+      value: "auto",
+      title: "Auto (Codex CLI if available, else Penguin)",
+      titleZh: "自动（优先 Codex CLI，否则 Penguin）",
+    },
+    ...order
+      .filter((name) => SLOTS[name].implemented)
+      .map((name) => ({
+        value: name,
+        title: SLOTS[name].title,
+        titleZh: SLOTS[name].titleZh,
+      })),
+  ];
+}
+
+/**
+ * Conservative claim used before the live adapter reports its probed capabilities.
+ * `eval.run` stays false here; the running process is the source of that bit.
+ */
+export function staticCapabilities(driver: ImplementedDriverName): HarnessCapabilities {
+  return {
+    traces: {
+      list: true,
+      pull: true,
+      push: true,
+      source_replay: driver === "codex" || driver === "claude_code",
+    },
+    skills: {
+      pull: true,
+      push: true,
+      rollback: true,
+      needs_manual_approval: false,
+      scopes: [],
+      writable: true,
+    },
+    hooks: driverSupportsHooks(driver)
+      ? { install: true, events: [...HOOK_EVENTS] }
+      : { install: false, events: [] },
+    eval: { run: false },
+  };
+}
+
+export function assertImplementedDriver(name: HarnessDriverName): ImplementedDriverName {
+  if (!isImplementedDriverName(name)) {
+    throw new Error(`Driver ${JSON.stringify(name)} is registered but not implemented.`);
+  }
+  return name;
+}

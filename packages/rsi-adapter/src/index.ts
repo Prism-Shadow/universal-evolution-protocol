@@ -21,8 +21,28 @@ export type {
   RevisionAssigner,
   TargetRoots,
 } from "./drivers/types.js";
+export { ClaudeCodeDriver } from "./drivers/claude-code/driver.js";
+export type { ClaudeCodeDriverOptions } from "./drivers/claude-code/driver.js";
 export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
+export {
+  HARNESS_DRIVER_NAMES,
+  IMPLEMENTED_DRIVER_NAMES,
+  isHarnessDriverName,
+  isImplementedDriverName,
+  resolveAutoDriver,
+} from "./drivers/names.js";
+export type { HarnessDriverName, ImplementedDriverName } from "./drivers/names.js";
+export {
+  assertImplementedDriver,
+  createHarnessDriver,
+  driverDataDir,
+  driverSettingOptions,
+  driverSupportsHooks,
+  driverUsesCodexHome,
+  staticCapabilities,
+} from "./drivers/registry.js";
+export type { BuiltHarness, DriverBuildContext } from "./drivers/registry.js";
 export {
   CodexAppServerClient,
   DEFAULT_APP_SERVER_RPC_TIMEOUT_MS,

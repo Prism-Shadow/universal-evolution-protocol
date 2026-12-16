@@ -51,6 +51,11 @@ export interface HarnessDriver {
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
   readonly codexCell?: { version: string; model: string };
+  /**
+   * List recent on-disk sessions between hook wakes. Codex and Claude Code set this:
+   * their transcripts grow during a turn, and Stop / SessionEnd fire only at the end.
+   */
+  readonly backgroundDiscovery?: boolean;
   /** The operations this process really performs. Never a copy of a stored claim. */
   capabilities(): HarnessCapabilities;
   listTraces(req: ListTracesArgs): Promise<TracesListResponse>;

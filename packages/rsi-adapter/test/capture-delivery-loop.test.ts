@@ -170,6 +170,7 @@ describe("capture→delivery daemon loop", () => {
         pulled.push(sessionId);
         return { snapshot: {} as TracesPullResponse["snapshot"] };
       }),
+      backgroundDiscovery: true,
       listTraces: async () => ({
         sessions: [
           {
