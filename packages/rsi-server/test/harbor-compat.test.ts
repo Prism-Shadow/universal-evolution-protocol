@@ -560,6 +560,7 @@ describe("harbor compatibility layer", () => {
               fs.unlinkSync(path.join(trial, "verifier", "reward.txt"));
               delete result.verifier_result;
             }
+            if (fault === "invalid") result.reward_valid = false;
             if (fault === "exception") result.exception_info = { exception_message: "private" };
             if (fault === "unfinished") result.finished_at = null;
             if (fault === "trajectory") fs.unlinkSync(path.join(trial, "agent", "trajectory.json"));
@@ -620,7 +621,7 @@ describe("harbor compatibility layer", () => {
     expect(out.case_scores[0]?.score).toBe(97.95);
     expect(out.metrics.tokens).toEqual({ input: 2400, output: 300 });
 
-    for (fault of ["missing", "exception", "unfinished", "extra", "trajectory"]) {
+    for (fault of ["missing", "invalid", "exception", "unfinished", "extra", "trajectory"]) {
       await expect(evaluate(), fault).rejects.toMatchObject({ code: "source_unavailable" });
     }
 

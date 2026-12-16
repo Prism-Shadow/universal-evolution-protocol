@@ -1408,26 +1408,33 @@ async function checkSourceHealth(
       },
     };
   }
-  const [infoRes, skillsRes] = await Promise.allSettled([
-    adapterClient.getInfo(source),
-    adapterClient.pullSkills(source, {}),
-  ]);
-  if (infoRes.status === "rejected") {
-    return healthError("pull", infoRes.reason);
+  let info;
+  try {
+    info = await adapterClient.getInfo(source);
+  } catch (err) {
+    return healthError("pull", err);
   }
-  const info = infoRes.value;
-  if (skillsRes.status === "rejected") {
-    return { ...healthError("pull", skillsRes.reason), info };
+  if (info?.source_id !== source.sourceId) {
+    return healthError("pull", new Error("Adapter discovery did not match the registered source."));
   }
-  return {
-    ok: true,
-    mode: "pull" as const,
-    info,
-    active_skills: skillsRes.value.skills.slice(0, 50).map((skill) => ({
-      name: skill.name,
-      content_sha256: skill.content_sha256,
-    })),
-  };
+  // Older adapters omit capabilities. Only an explicit opt-out skips the Skill probe.
+  if (info.capabilities?.skills?.pull === false) {
+    return { ok: true, mode: "pull" as const, info };
+  }
+  try {
+    const { skills } = await adapterClient.pullSkills(source, {});
+    return {
+      ok: true,
+      mode: "pull" as const,
+      info,
+      active_skills: skills.slice(0, 50).map((skill) => ({
+        name: skill.name,
+        content_sha256: skill.content_sha256,
+      })),
+    };
+  } catch (err) {
+    return { ...healthError("pull", err), info };
+  }
 }
 
 function healthError(mode: "pull", err: unknown) {

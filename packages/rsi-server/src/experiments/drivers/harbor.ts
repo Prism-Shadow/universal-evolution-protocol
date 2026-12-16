@@ -148,6 +148,7 @@ interface AtifTrajectory {
 }
 
 interface TrialResultJson {
+  reward_valid?: boolean;
   started_at?: string;
   finished_at?: string | null;
   agent_result?: {
@@ -356,6 +357,8 @@ async function readTrialTaskPath(trialDir: string): Promise<string | null> {
 
 async function readTrialReward(trialDir: string, resultJson: TrialResultJson | null): Promise<number | null> {
   if (!nonEmptyStr(resultJson?.finished_at) || resultJson?.exception_info != null) return null;
+  // Older Harbor versions omit the flag. An invalid reward may still have a numeric file.
+  if (resultJson?.reward_valid !== undefined && resultJson.reward_valid !== true) return null;
   const rewardPath = path.join(trialDir, "verifier", "reward.txt");
   if (existsSync(rewardPath)) {
     const raw = (await readFile(rewardPath, "utf8").catch(() => "")).trim();
