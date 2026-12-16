@@ -38,6 +38,7 @@ export function acquireAdapterLock(stateDir: string, parentPid?: number): () => 
       const release = (): void => {
         if (released) return;
         released = true;
+        process.off("exit", release);
         let current = "";
         try {
           current = readFileSync(lockPath, "utf8");

@@ -71,6 +71,12 @@ try {
   for (const key of Object.keys(env)) {
     if (/^(RSI_|PENGUIN_|CODEX_|NODE_PATH$)/.test(key)) delete env[key];
   }
+  // Resolve the public ESM subpath from the installed stack, outside workspace links.
+  execFileSync(process.execPath, [
+    "--input-type=module", "-e",
+    'import { startTraceAdapter } from "@prismshadow/rsi-adapter/sdk";' +
+    'if (typeof startTraceAdapter !== "function") throw new Error("Missing trace SDK");',
+  ], { cwd: path.dirname(realpathSync(bin)), env });
   const cli = (...args) => JSON.parse(execFileSync(process.execPath, [bin, ...args, "--json"], {
     cwd, env, encoding: "utf8", timeout: 60000,
   }));

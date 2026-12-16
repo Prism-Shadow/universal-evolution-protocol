@@ -10,7 +10,7 @@ const shared = {
 export default defineConfig([
   {
     ...shared,
-    entry: { index: "src/index.ts" },
+    entry: { index: "src/index.ts", sdk: "src/sdk.ts" },
     dts: true,
     clean: true,
   },

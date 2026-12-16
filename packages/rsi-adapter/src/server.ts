@@ -1,7 +1,7 @@
 /**
- * Start the adapter: open `state.db`, build the Penguin driver and the Skill engine, and listen.
+ * Start the adapter: open `state.db`, build the selected driver and the Skill engine, and listen.
  */
-import { serve, type ServerType } from "@hono/node-server";
+import { closeServer, listen } from "./http/listen.js";
 import type { Hono } from "hono";
 import { resolveConfig, type AdapterOptions } from "./config.js";
 import { openAdapterDatabase } from "./db.js";
@@ -138,24 +138,4 @@ export async function startRsiAdapter(
     db.close();
     throw error;
   }
-}
-
-function listen(
-  app: Hono,
-  host: string,
-  port: number,
-): Promise<{ server: ServerType; port: number }> {
-  return new Promise((resolve, reject) => {
-    const httpServer = serve({ fetch: app.fetch, hostname: host, port }, (info) => {
-      resolve({ server: httpServer, port: info.port });
-    });
-    httpServer.on("error", reject);
-  });
-}
-
-function closeServer(server: ServerType): Promise<void> {
-  return new Promise((resolve, reject) => {
-    (server as ServerType & { closeAllConnections?: () => void }).closeAllConnections?.();
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
 }

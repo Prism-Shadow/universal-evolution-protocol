@@ -269,6 +269,7 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     capabilities: driver.capabilities(),
     default_visibility: options.defaultVisibility,
     extensions: {
+      ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined
         ? { binding: { project_id: options.projectId, agent_id: options.agentId ?? null } }

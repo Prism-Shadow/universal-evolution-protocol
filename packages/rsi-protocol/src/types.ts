@@ -145,6 +145,13 @@ export interface HarnessCapabilities {
   eval: { run: boolean };
 }
 
+/** Optional implementation identity. Independent of the source and its permissions. */
+export interface AdapterExtensionInfo {
+  version: "1";
+  id: string;
+  implementation_version: string;
+}
+
 export interface HarnessInfo {
   protocol_version: RsiProtocolVersion;
   /** Stable across restarts: machine + harness home + profile, never the cwd. */
@@ -156,6 +163,7 @@ export interface HarnessInfo {
   capabilities: HarnessCapabilities;
   default_visibility: VisibilityMap;
   extensions?: {
+    adapter?: AdapterExtensionInfo;
     /** Runtime verified at adapter startup for isolated Codex evaluations. */
     codex_cell?: { version: string; model: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */

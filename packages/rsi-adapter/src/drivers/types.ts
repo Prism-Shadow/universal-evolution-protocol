@@ -4,6 +4,7 @@
  * Hooks and eval are absent unless the driver actually implements them.
  */
 import type {
+  AdapterExtensionInfo,
   EvalJob,
   EvalJobAccepted,
   EvalRunResult,
@@ -48,6 +49,7 @@ export interface TargetRoots {
 }
 
 export interface HarnessDriver {
+  readonly adapterInfo?: AdapterExtensionInfo;
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
   readonly codexCell?: { version: string; model: string };
