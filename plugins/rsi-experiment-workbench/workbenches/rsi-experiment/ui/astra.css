@@ -1968,6 +1968,11 @@
   #eventDetail .link {
     margin-top: 12px;
   }
+  #eventDetail pre {
+    max-height: 240px;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
   #runTrail + .split {
     margin-top: 18px;
   }

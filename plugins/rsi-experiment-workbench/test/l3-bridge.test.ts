@@ -189,6 +189,14 @@ describe("RSI Experiment Workbench L3 bridge", () => {
       url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/timeline",
       method: "GET",
     });
+    const attempts = await main.handle(req({
+      method: "GET",
+      path: "/workbench/experiments/exp_1/rounds/2/attempts",
+    }));
+    expect(attempts.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/attempts",
+      method: "GET",
+    });
   });
 
   it("auto-connects via PENGUIN_RSI_HANDOFF_FILE without exposing console_token", async () => {

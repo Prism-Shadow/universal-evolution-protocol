@@ -1479,6 +1479,15 @@ export default {
                 }
 
                 if (
+                  request.method === "GET" &&
+                  (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/attempts$/)) !== null
+                ) {
+                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
+                  return forwardL3(cfg, "GET", `/experiments/${expId}/rounds/${match[2]}/attempts`);
+                }
+
+                if (
                   request.method === "POST" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/next$/)) !== null
                 ) {

@@ -124,6 +124,28 @@ export {
 } from "./benchmarks/store.js";
 export { RunEventBus, formatSseEvent, type RunEventRecord } from "./experiments/events.js";
 export {
+  ALGORITHM_NAME_PATTERN,
+  BUILTIN_EXPERIMENT_ALGORITHMS,
+  DEFAULT_EXPERIMENT_ALGORITHM,
+  GEPA_EXPERIMENT_ALGORITHM,
+  REFLEXION_EXPERIMENT_ALGORITHM,
+  externalAlgorithmName,
+  isAlgorithmName,
+  type BuiltinExperimentAlgorithm,
+} from "./experiments/algorithms.js";
+export {
+  createBuiltinExperimentAlgorithms,
+  createGepaAlgorithmDrivers,
+  createReflexionAlgorithmDrivers,
+  GEPA_DIAGNOSE_SYSTEM_PROMPT,
+  GEPA_PROPOSE_SKILL_SYSTEM_PROMPT,
+  GEPA_PROPOSE_TEXT_SYSTEM_PROMPT,
+  REFLEXION_DIAGNOSE_SYSTEM_PROMPT,
+  REFLEXION_PROPOSE_SKILL_SYSTEM_PROMPT,
+  REFLEXION_PROPOSE_TEXT_SYSTEM_PROMPT,
+  type BuiltinAlgorithmDeps,
+} from "./experiments/drivers/builtin-algorithms.js";
+export {
   createHarborExperimentDrivers,
   type HarborDriverDeps,
   type HarborJobConfig,

@@ -47,7 +47,7 @@ describe("Astra live trajectory", () => {
     expect(trajectory.progress(exp, { ...round, round: 1 }, events).run).toBeNull();
   });
 
-  it("never renders private case scores, tokens or failed driver messages from SSE", () => {
+  it("shows holdout case scores and still drops tokens and driver messages from SSE", () => {
     const data = {
       stage: "holdout_eval",
       side: "candidate",
@@ -58,8 +58,14 @@ describe("Astra live trajectory", () => {
       message: "private",
     };
     const event = trajectory.liveEvent(run, { lastEventId: "10", type: "case.completed" }, data);
-    expect(event).toMatchObject({ run_id: "r2", seq: 10, side: "candidate" });
-    for (const key of ["case_id", "score", "token_id", "actor", "message"]) {
+    expect(event).toMatchObject({
+      run_id: "r2",
+      seq: 10,
+      side: "candidate",
+      case_id: "private",
+      score: 71,
+    });
+    for (const key of ["token_id", "actor", "message"]) {
       expect(event).not.toHaveProperty(key);
     }
     expect(
@@ -67,15 +73,15 @@ describe("Astra live trajectory", () => {
     ).not.toHaveProperty("message");
   });
 
-  it("only includes case evidence for explicitly diagnostic stages", () => {
+  it("includes case evidence for diagnose, propose, and holdout stages", () => {
     const event = { lastEventId: "2", type: "case.completed" };
     const data = { case_id: "case-a", score: 75 };
-    for (const stage of [undefined, "unknown", "holdout_eval"]) {
+    for (const stage of [undefined, "unknown"]) {
       const item = trajectory.liveEvent(run, event, { ...data, stage });
       expect(item).not.toHaveProperty("case_id");
       expect(item).not.toHaveProperty("score");
     }
-    for (const stage of ["diagnose_eval", "propose"]) {
+    for (const stage of ["diagnose_eval", "propose", "holdout_eval"]) {
       expect(trajectory.liveEvent(run, event, { ...data, stage })).toMatchObject(data);
     }
   });

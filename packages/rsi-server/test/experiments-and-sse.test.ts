@@ -458,8 +458,12 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
       expect(JSON.stringify(history)).not.toContain(con1TokenId);
       expect(JSON.stringify(history)).not.toContain("secret-amsp-transcript-marker");
       for (const event of history.events.filter((e) => e.stage === "holdout_eval")) {
-        expect(event).not.toHaveProperty("case_id");
-        expect(event).not.toHaveProperty("score");
+        if (event.event === "case.completed") {
+          expect(event).toMatchObject({ case_id: expect.any(String), score: expect.any(Number) });
+        } else {
+          expect(event).not.toHaveProperty("case_id");
+          expect(event).not.toHaveProperty("score");
+        }
       }
       expect((await timeline(conOtherProj)).status).toBe(404);
       expect((await timeline(conOtherAgent)).status).toBe(403);

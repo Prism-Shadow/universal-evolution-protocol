@@ -35,8 +35,9 @@ import type { AdapterClient } from "../../client/adapter-client.js";
 import type { RsiIngestService } from "../../service/ingest.js";
 import type { RsiSourceRow } from "../../store/types.js";
 import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
-import type { ExperimentModelClient } from "../model/client.js";
-import { DIAGNOSE_SYSTEM_PROMPT } from "./reference.js";
+import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
+import { collectDiagnosticCases } from "./builtin-algorithms.js";
+import { DIAGNOSE_SYSTEM_PROMPT, summarizeDiagnoseInput } from "./reference.js";
 
 const DEFAULT_CONCURRENCY = 2;
 const POLL_INTERVAL_MS = 1_000;
@@ -982,50 +983,19 @@ export function createHarborExperimentDrivers(
       if (harborConfig === null && deps.fallback?.diagnoseDefects !== undefined) {
         return deps.fallback.diagnoseDefects(ctx);
       }
-
-      const statements = new Map<string, { statement: string; rubric: string }>();
-      for (const caseScore of ctx.baselineEval.case_scores) {
-        const detail = await deps.benchmarks.getCaseDetail(
-          ctx.experiment.projectId,
-          ctx.experiment.benchmarkId,
-          caseScore.case_id,
-        );
-        statements.set(caseScore.case_id, {
-          statement: detail.case.statement,
-          rubric: detail.case.rubric,
-        });
-      }
-
-      const summaryPath =
-        typeof ctx.baselineEval.summary === "string" && ctx.baselineEval.summary !== ""
-          ? path.join(ctx.baselineEval.summary, "uep-trial-summaries.json")
-          : null;
-      const trialSummaries =
-        (summaryPath !== null ? await safeReadJson<HarborTrialSummary[]>(summaryPath) : null) ?? [];
-      const evidenceByCase = new Map<string, HarborTrialSummary[]>();
-      for (const item of trialSummaries) {
-        const arr = evidenceByCase.get(item.case_id) ?? [];
-        arr.push(item);
-        evidenceByCase.set(item.case_id, arr);
-      }
-
-      const reply = await deps.model.completeJson({
+      const { validIds, cases } = await collectDiagnosticCases(deps.benchmarks, ctx);
+      const recorded = await recordedModelJson(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
-        user: JSON.stringify({
-          cases: ctx.baselineEval.case_scores.map((item) => ({
-            ...item,
-            ...statements.get(item.case_id),
-            harbor_evidence: (evidenceByCase.get(item.case_id) ?? []).map((ev) => ({
-              session_id: ev.session_id,
-              score: ev.score,
-              tool_calls: ev.tool_calls,
-              verifier_tail: ev.verifier_tail,
-              last_agent_message: ev.last_agent_message,
-            })),
-          })),
-        }),
+        user: JSON.stringify({ cases }),
       });
-      return normalizeDiagnosisReplies(reply, new Set(statements.keys()), ctx.round);
+      return {
+        ...normalizeDiagnosisReplies(recorded.value, validIds, ctx.round),
+        input_summary: summarizeDiagnoseInput(
+          ctx.round,
+          ctx.baselineEval.case_scores.map((item) => item.score),
+        ),
+        raw_reply: recorded.raw,
+      };
     },
 
     ...(deps.fallback?.proposeCandidate !== undefined

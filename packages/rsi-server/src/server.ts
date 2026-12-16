@@ -16,7 +16,8 @@ import { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./co
 import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
 import { RunEventBus } from "./experiments/events.js";
-import { loadExperimentDrivers } from "./experiments/drivers/loader.js";
+import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
+import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
 import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
 import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
 import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
@@ -39,6 +40,7 @@ import { RsiRepo } from "./store/repo.js";
 export interface StartRsiServerOptions extends RsiServerOptions {
   now?: () => Date;
   experimentDrivers?: Partial<ExperimentDrivers>;
+  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   experimentEvalIsolation?: IsolationReport;
 }
 
@@ -115,22 +117,34 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       blobs: new RsiBlobStore(config.dataDir),
       now,
     });
-    const experimentDrivers =
-      opts.experimentDrivers ??
-      (config.experimentDriversModule !== undefined
-        ? await loadExperimentDrivers(config.experimentDriversModule, {
-            dataDir: config.dataDir,
-            repo,
-            benchmarks,
-            adapterClient,
-            proofKeys,
-            now,
-          })
-        : createDefaultExperimentDrivers(
-            config,
-            { adapterClient, benchmarks, ingest, now },
-            opts.experimentEvalIsolation,
-          ));
+    const algorithms: Record<string, Partial<ExperimentDrivers>> = {
+      ...(opts.experimentAlgorithms ?? {}),
+    };
+    let experimentDrivers = opts.experimentDrivers;
+    if (experimentDrivers === undefined && config.experimentDriversModule !== undefined) {
+      const named = await loadNamedExperimentDrivers(config.experimentDriversModule, {
+        dataDir: config.dataDir,
+        repo,
+        benchmarks,
+        adapterClient,
+        proofKeys,
+        now,
+      });
+      experimentDrivers = named.drivers;
+      if (algorithms[named.name] === undefined) algorithms[named.name] = named.drivers;
+    } else if (experimentDrivers === undefined) {
+      const defaults = createDefaultExperimentDrivers(
+        config,
+        { adapterClient, benchmarks, ingest, now },
+        opts.experimentEvalIsolation,
+      );
+      experimentDrivers = defaults?.drivers;
+      if (defaults?.algorithms) {
+        for (const [name, algoDrivers] of Object.entries(defaults.algorithms)) {
+          if (algorithms[name] === undefined) algorithms[name] = algoDrivers;
+        }
+      }
+    }
     await backfillExperimentSplits(repo, benchmarks, now().toISOString());
     recoverInterruptedRuns(
       repo,
@@ -147,6 +161,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       eventBus,
       now,
       drivers: experimentDrivers,
+      algorithms,
       codexModel,
     });
     const app = createRsiApp({
@@ -238,7 +253,12 @@ function createDefaultExperimentDrivers(
     now: () => Date;
   },
   isolationOverride?: IsolationReport,
-): Partial<ExperimentDrivers> | undefined {
+):
+  | {
+      drivers: Partial<ExperimentDrivers>;
+      algorithms: Record<string, Partial<ExperimentDrivers>>;
+    }
+  | undefined {
   if (config.experimentModel === undefined) return undefined;
   // A killed process may leave a cell (including its credential copy) behind.
   sweepEvalCells(config.dataDir);
@@ -281,7 +301,7 @@ function createDefaultExperimentDrivers(
       ...(codexHomeSource !== undefined ? { codexHomeSource } : {}),
     },
   });
-  return createHarborExperimentDrivers({
+  const drivers = createHarborExperimentDrivers({
     dataDir: config.dataDir,
     benchmarks: deps.benchmarks,
     adapterClient: deps.adapterClient,
@@ -290,4 +310,9 @@ function createDefaultExperimentDrivers(
     now: deps.now,
     fallback: reference,
   });
+  const algorithms = createBuiltinExperimentAlgorithms({
+    benchmarks: deps.benchmarks,
+    model,
+  });
+  return { drivers, algorithms };
 }

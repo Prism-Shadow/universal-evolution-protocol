@@ -608,6 +608,13 @@ function deriveReadiness(st) {
   };
 }
 
+function stageFeaturesFor(exp) {
+  const features = state?.session?.features ?? {};
+  const name = exp?.algorithm || "default";
+  const listed = (features.experiment_algorithms ?? []).find((item) => item.name === name);
+  return listed?.stages ?? features.experiment_stages ?? {};
+}
+
 function deriveRoundNextAction(exp, round, stageFeatures = {}) {
   if (!exp || !round) {
     return {
@@ -1151,6 +1158,25 @@ benchForm?.addEventListener("submit", async (ev) => {
   }
 });
 
+const ALGORITHM_LABELS = {
+  default: "default（UEP 聚类契约修复）",
+  reflexion: "reflexion（Reflexion 文本梯度反射）",
+  gepa: "gepa（GEPA 帕累托多候选演化）",
+};
+
+function fillAlgorithmSelect(selected = "default") {
+  const select = field("exp-algorithm");
+  if (!select) return;
+  const listed = state?.session?.features?.experiment_algorithms;
+  const names =
+    Array.isArray(listed) && listed.length ? listed.map((item) => item.name).filter(Boolean) : ["default"];
+  if (!names.includes("default")) names.unshift("default");
+  const current = names.includes(selected) ? selected : "default";
+  select.innerHTML = names
+    .map((name) => option(name, ALGORITHM_LABELS[name] || name, name === current))
+    .join("");
+}
+
 function openExpDialog(presetSkill, benchmarkId) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
@@ -1183,6 +1209,7 @@ function openExpDialog(presetSkill, benchmarkId) {
     )
     .join("");
   field("exp-target-kind").value = "skill";
+  fillAlgorithmSelect("default");
   field("exp-source").disabled = true;
   syncExpSkillFields(typeof presetSkill === "string" ? presetSkill : "");
   field("exp-error").hidden = true;
@@ -1357,6 +1384,7 @@ expForm?.addEventListener("submit", async (ev) => {
         eval_environment: field("exp-env").value || undefined,
         gate_policy: field("exp-gate").value,
         runs_per_case: Number(field("exp-runs").value || 2),
+        algorithm: field("exp-algorithm")?.value || "default",
       },
     });
     const expId = res?.experiment?.exp_id;
@@ -1609,7 +1637,7 @@ if (isBrowser) {
       const exp = state?.active_experiment;
       if (!exp) return;
       const round = activeRound(exp);
-      const avail = state?.session?.features?.experiment_stages ?? {};
+      const avail = stageFeaturesFor(exp);
       let stageKey = "auto";
       if (act === "run-recommended-stage") {
         const nextAction = deriveRoundNextAction(exp, round, avail);

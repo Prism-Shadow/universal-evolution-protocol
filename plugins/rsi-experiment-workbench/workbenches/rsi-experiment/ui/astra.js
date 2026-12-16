@@ -435,12 +435,18 @@ function createAstra() {
     trail.request = request;
     trail.loading = true;
     const pending = trail;
-    api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/timeline`)
-      .then((res) => {
+    Promise.all([
+      api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/timeline`),
+      api(`/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/attempts`).catch(
+        () => null,
+      ),
+    ])
+      .then(([res, attempts]) => {
         if (trail !== pending || pending.request !== request) return;
         if (res?.exp_id !== exp.exp_id || res.round !== round.round || !Array.isArray(res.events))
           throw new Error("invalid_timeline");
         pending.events = trajectory.merge(res.events, pending.events);
+        pending.attempts = Array.isArray(attempts?.attempts) ? attempts.attempts : [];
         pending.error = false;
       })
       .catch(() => {
@@ -524,6 +530,21 @@ function createAstra() {
     );
   }
 
+  function traceBlock(title, summary, raw) {
+    if (!summary && !raw) return "";
+    return `<details><summary>${esc(title)}</summary>${summary ? `<p>${esc(summary)}</p>` : ""}${raw ? `<pre>${esc(raw)}</pre>` : ""}</details>`;
+  }
+
+  function repairBlocks(repairs) {
+    if (!Array.isArray(repairs) || !repairs.length) return "";
+    return repairs
+      .map(
+        (item) =>
+          `<details><summary>${esc(item.cluster_id || "修复建议")}</summary><p>${esc(item.change || "")}</p><p>${esc(item.expected_behavior || "")}</p></details>`,
+      )
+      .join("");
+  }
+
   function evidence(e, r, exp) {
     if (e.event === "run.failed") {
       const reason =
@@ -541,14 +562,14 @@ function createAstra() {
         ["执行模型", exp.runtime?.model_id],
       );
     if (e.event === "case.completed") {
-      if (e.index === 3) return "<p>留出题仅展示验证进度和汇总分数。</p>";
+      const holdout = e.index === 3;
       return (
         facts(
-          ["诊断题", e.case_id],
+          [holdout ? "盲测题" : "诊断题", e.case_id],
           ["版本", e.side === "candidate" ? "候选" : "基线"],
           ["得分", scoreText(e.score)],
         ) +
-        (e.current && exp.split?.diagnostic?.includes(e.case_id)
+        (e.current && !holdout && exp.split?.diagnostic?.includes(e.case_id)
           ? `<button class="link" data-case="${esc(e.case_id)}" data-round="${esc(r.round)}" data-side="${e.side === "candidate" ? "candidate" : "baseline"}">查看题目与运行详情 ${icon("out")}</button>`
           : "")
       );
@@ -556,7 +577,8 @@ function createAstra() {
     if (e.event === "proof.issued")
       return `<p>验证凭证 · SHA-256</p><code>${esc(e.proof_sha256)}</code>`;
     if (e.event === "stage.started") return `<p>${esc(STAGES[e.index]?.desc)}</p>`;
-    if (!e.current) return "<p>这是此前一次执行的记录。本轮已重新执行，以最新结果为准。</p>";
+    if (!e.current)
+      return "<p>这是此前一次执行的记录。本轮已重新执行，以最新结果为准。被覆盖的诊断和提案见下方尝试列表。</p>";
     if (e.index === 0)
       return facts(
         ["诊断题", exp.split?.diagnostic?.length],
@@ -571,9 +593,16 @@ function createAstra() {
             (c) =>
               `<details><summary>${esc(c.label)}</summary><p>${esc(c.evidence_summary)}</p></details>`,
           )
-          .join("")
+          .join("") +
+        traceBlock("诊断输入与模型回复", r.diagnose_input_summary, r.diagnose_raw_reply)
       );
-    if (e.index === 2) return changes(r) + comparison(r, false);
+    if (e.index === 2)
+      return (
+        changes(r) +
+        comparison(r, false) +
+        repairBlocks(r.propose_repairs) +
+        traceBlock("提案输入与模型回复", r.propose_input_summary, r.propose_raw_reply)
+      );
     return `<p>盲测 · ${gateLabel(r)}</p>` + verification(r);
   }
 
@@ -599,13 +628,29 @@ function createAstra() {
       : trail.interrupted && p.run
         ? "实时连接中断，正通过服务状态更新"
         : "";
+    const attempts = (trail.attempts || [])
+      .map(
+        (attempt, index) => `<details>
+        <summary>被覆盖的尝试 ${index + 1}${attempt.candidate_hash ? " · " + esc(String(attempt.candidate_hash).slice(0, 12)) : ""}</summary>
+        <p>${esc(attempt.diagnosis_summary || "无诊断摘要")}</p>
+        ${traceBlock("诊断输入与模型回复", attempt.diagnose_input_summary, attempt.diagnose_raw_reply)}
+        <p>${esc(attempt.propose_rationale || "无提案说明")}</p>
+        ${repairBlocks(attempt.propose_repairs)}
+        ${traceBlock("提案输入与模型回复", attempt.propose_input_summary, attempt.propose_raw_reply)}
+        ${(attempt.holdout_case_scores?.candidate || [])
+          .map((item) => `<p>盲测 ${esc(item.case_id)} · ${esc(scoreText(item.score))}</p>`)
+          .join("")}
+      </details>`,
+      )
+      .join("");
     return `<section id="runTrail" class="panel" data-state="${p.done ? "done" : "live"}">
-      <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}<small>${events.length} 条事件</small>
+      <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}${pill(exp.algorithm || "default")}<small>${events.length} 条事件</small>
         ${hint ? '<small class="hot">' + hint + "</small>" + btn("重试", "reload", "", "link") : ""}
         <button class="liveLink push" data-astra="follow" ${trail.pin ? "" : "disabled"}>
         <i class="led"></i>${trail.pin ? (p.run ? "回到当前步骤" : "回到最新结果") : p.run ? "跟随运行" : "最新记录"}</button></div>
       <div class="traceGrid"><div id="eventList" role="group" aria-label="按时间查看事件">${rows}</div>
-        <div id="eventDetail" aria-live="polite">${detail}</div></div></section>`;
+        <div id="eventDetail" aria-live="polite">${detail}</div></div>
+        ${attempts ? `<div class="stack"><h3>被覆盖的尝试</h3>${attempts}</div>` : ""}</section>`;
   }
 
   function gatePage(exp, r, p) {
@@ -653,7 +698,7 @@ function createAstra() {
 
   function engine(exp, r, p) {
     const stage = STAGES[p.step];
-    const avail = state.session.features?.experiment_stages ?? {};
+    const avail = stageFeaturesFor(exp);
     const current = exp.current_round === r.round;
     const disabled = !canRun() || !avail[stage?.key] || !current || !!exp.active_run;
     const pending = p.step === 0 && !p.failed;
@@ -727,7 +772,7 @@ function createAstra() {
       </article><article class="panel stack">
       <div class="between"><div class="row">${art("bench")}<h2>评测题库</h2></div>${pill(exp.split_locked ? "分组已锁定" : "可调整分组")}</div>
       <div><h3>${esc(exp.benchmark_id)}</h3><p>诊断 ${exp.split?.diagnostic?.length ?? "—"} 题 · 盲测 ${exp.split?.holdout?.length ?? "—"} 题 · 每题 ${esc(exp.runs_per_case ?? "—")} 次</p></div>
-      <p>${esc(exp.gate_policy)} · ${esc(exp.benchmark_content_sha256?.slice(0, 12))}</p>
+      <p>${esc(exp.algorithm || "default")} · ${esc(exp.gate_policy)} · ${esc(exp.benchmark_content_sha256?.slice(0, 12))}</p>
       ${splitControls}</article></div>`;
     const hasTrace = trail.events.length || p.run || p.done || p.failed || p.step > 0;
     sheet(

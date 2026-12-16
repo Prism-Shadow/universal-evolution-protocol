@@ -47,6 +47,9 @@ describe("experiment model client", () => {
         user: "case",
       }),
     ).resolves.toEqual({ score: 80, reason: "ok" });
+    await expect(
+      client.completeJsonDetailed?.({ system: "grade", user: "case" }),
+    ).resolves.toEqual({ value: { score: 80, reason: "ok" }, raw: '{"score":80,"reason":"ok"}' });
 
     expect(requests[0]?.url).toBe("http://model.local/v1/chat/completions");
     expect(requests[0]?.init.headers).toMatchObject({
