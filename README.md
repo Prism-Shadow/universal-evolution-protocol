@@ -4,6 +4,7 @@
 
 **RSI API** (*Recursive Self-Improvement API*, wire prefix `/v1` on standalone L2/L3 processes; legacy showcase text may still say `/api/rsi/v1`) is a cross-harness protocol for verifiable self-improvement of coding agents. It connects external agent harnesses (Codex CLI, Claude Code, OpenCode, and custom HTTP adapters) to an offline optimization and evaluation platform so Skills are only written back after objective benchmark proof clears a deterministic gate.
 
+- [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
 - **Interactive Protocol Showcase**: [https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/) *(source in [`landing/`](landing/))*
 - **Related Ecosystem**: [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)

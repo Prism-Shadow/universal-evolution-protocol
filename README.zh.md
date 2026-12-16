@@ -4,6 +4,7 @@
 
 **RSI API**（*Recursive Self-Improvement API*，独立 L2/L3 进程路由前缀 `/v1`；展示页文案中可能仍出现历史前缀 `/api/rsi/v1`）是一套面向编码 Agent 的跨 Harness 可验证自进化协议，用于将外部 Agent Harness（Codex CLI、Claude Code、OpenCode 及自定义 HTTP Adapter）接入离线评测与自进化平台，确保候选 Skill 仅在隔离基准上经客观证明优于基线并通过确定性闸门后，才允许备份并原子写回。
 
+- [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
 - **交互式协议展示页**：[https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/)（源码位于 [`landing/`](landing/)）
 - **相关生态**：[PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
