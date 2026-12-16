@@ -1,0 +1,190 @@
+/* Shared Astra overlays. Native dialogs inherit the workbench theme in the top layer. */
+#astra {
+  pre {
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--back);
+    white-space: pre-wrap;
+    overflow: auto;
+    tab-size: 2;
+    line-height: 1.65;
+  }
+  .muted, .label, .specs dt, .eyebrow {
+    color: var(--sub);
+    font-size: 13px;
+  }
+  .notice {
+    position: fixed;
+    inset: auto 50% 20px auto;
+    transform: translateX(50%);
+    z-index: 10;
+    width: max-content;
+    max-width: min(90vw, 620px);
+    padding: 11px 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--lift);
+    overflow-wrap: anywhere;
+  }
+  dialog {
+    position: fixed;
+    inset: 0 0 0 auto;
+    margin: 0;
+    padding: 0;
+    width: min(720px, 100vw);
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--lift);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    background: #10152161;
+    backdrop-filter: blur(4px);
+  }
+  .config-dialog {
+    inset: 0;
+    margin: auto;
+    width: min(600px, calc(100vw - 24px));
+    height: fit-content;
+    max-height: calc(100dvh - 28px);
+    border-radius: 20px;
+  }
+  .drawer-header, .config-footer, .toolbar, .status-line, .check-row, .check-row label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .drawer-header, .toolbar {
+    justify-content: space-between;
+  }
+  .drawer-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--glass);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--line);
+    padding: 15px 22px;
+  }
+  .drawer-header form {
+    margin: 0;
+  }
+  .eyebrow {
+    color: var(--hot);
+    margin-bottom: 4px;
+  }
+  .config-form, .drawer-content {
+    padding: 22px;
+  }
+  .config-form fieldset, .drawer-content, .label, .field-pair, .file-picker, .specs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    min-width: 0;
+  }
+  .config-form fieldset {
+    border: none;
+    padding: 0;
+    margin: 0;
+  }
+  .field-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .label, .specs {
+    gap: 6px;
+  }
+  .label {
+    font-weight: 550;
+  }
+  .config-form :is(input, textarea, select) {
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 400;
+  }
+  .config-form textarea {
+    min-height: 88px;
+    line-height: 1.6;
+  }
+  .config-form .mono {
+    font: 13px/1.6 var(--mono);
+  }
+  .config-footer, .toolbar, .status-line, .check-row {
+    flex-wrap: wrap;
+  }
+  .config-footer {
+    justify-content: flex-end;
+    border-top: 1px solid var(--line);
+    padding-top: 16px;
+  }
+  .specs > div {
+    display: grid;
+    grid-template-columns: minmax(110px, 30%) minmax(0, 1fr);
+    gap: 10px;
+    padding: 6px 0;
+  }
+  .callout, .extract-case, .file-picker, .file-card {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--tint);
+    padding: 14px;
+  }
+  .file-card summary {
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .file-card pre {
+    margin-top: 10px;
+    background: var(--surface);
+  }
+  .file-picker {
+    border-style: dashed;
+    border-color: var(--stroke);
+  }
+  .callout.warn, .badge.warn {
+    background: var(--apricot);
+    color: var(--hot);
+  }
+  .danger, .callout.error, .badge.bad {
+    color: var(--danger);
+    border-color: currentColor;
+  }
+  .badge {
+    border-radius: 6px;
+    padding: 3px 8px;
+    background: var(--back);
+    color: var(--sub);
+    font-size: 12px;
+  }
+  .badge.ok {
+    background: var(--mild);
+    color: var(--mint);
+  }
+  .badge.info {
+    background: var(--lilac);
+    color: var(--lav);
+  }
+  @media (max-width: 590px) {
+    .drawer-header, .drawer-content, .config-form {
+      padding: 14px 16px;
+    }
+    .drawer-header h2 {
+      font-size: 17px;
+    }
+    .field-pair, .specs > div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .file-picker button {
+      white-space: normal;
+    }
+  }
+}

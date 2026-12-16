@@ -1,6 +1,7 @@
 function createAstra() {
   const $ = field;
   const diagram = createDiagram(go);
+  const dock = matchMedia("(min-width: 1160px)");
   const { icon, art, motor } = diagram;
   const names = {
     harness: "Harness",
@@ -43,7 +44,7 @@ function createAstra() {
   const item = (glyph, title, desc, ...actions) =>
     `<div>${glyph}<div class="grow"><b>${esc(title)}</b><small>${esc(desc)}</small></div><div class="actions">${actions.join("")}</div></div>`;
   const source = () => state.sources?.find((s) => s.source_id === state.selection?.selected_source_id);
-  const readyBenches = () => (state.benchmarks ?? []).filter((b) => !(b.case_ids?.length < 2));
+  const readyBenches = () => (state.benchmarks ?? []).filter(usableBenchmark);
   const display = (s) =>
     s?.harness_type === "codex" || s?.harness_type === "codex_cli"
       ? "Codex CLI"
@@ -266,19 +267,17 @@ function createAstra() {
       const err = state.recent_sessions_error;
       const skills = collectSkillNames(sessions);
       const filtered = filteredSessions();
-      const selectedCount = [...selectedSessionKeys].filter((k) =>
-        filtered.some((x) => sessionRowKey(x) === k),
-      ).length;
+      const selectedCount = pickedSessions().length;
       const allSelected = filtered.length > 0 && selectedCount === filtered.length;
       const filterEl = skills.length
         ? `<select id="sessions-skill-filter" aria-label="Skill 筛选"><option value="">全部 Skills</option>${skills.map((n) => option(n, n, n === sessionsSkillFilter)).join("")}</select>`
         : "";
-      const headRow = `<div class="between"><label class="row"><input type="checkbox" id="sessions-select-all"${allSelected ? " checked" : ""} aria-label="全选或取消全选会话"/><b>全选 (${selectedCount} / ${filtered.length})</b></label><small>勾选日常会话后可一键提取为评测题库</small></div>`;
+      const headRow = `<div class="between"><label class="row"><input type="checkbox" id="sessions-select-all"${allSelected ? " checked" : ""} aria-label="全选或取消全选会话"/><b id="sessions-count">全选 (${selectedCount} / ${filtered.length})</b></label><small>每个已选会话提取一道题</small></div>`;
       const rows = filtered
         .map((sess) => {
           const key = sessionRowKey(sess);
           const checked = selectedSessionKeys.has(key);
-          const detailHtml = expandedSessionDetails.get(key);
+          const detail = expandedSessionDetails.get(key);
           const badges = [
             ...(sess.active_skills ?? []).map((sk) => pill(skillNameOf(sk), "ready")),
             ...(sess.target_evidence ?? []).map((ev) =>
@@ -289,12 +288,18 @@ function createAstra() {
             ),
           ].join("");
           const meta = [sess.source_id, sess.workspace, sess.updated_at].filter(Boolean).join(" · ");
-          return `<div data-session-key="${esc(key)}"><input type="checkbox" data-session-check="${esc(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${esc(sess.session_id)}"/>${art("trace")}<div class="grow"><div class="row"><b title="${esc(sess.session_id)}">${esc(shortSessionId(sess.session_id))}</b>${badges}</div><small>${esc(meta)}</small><div id="${esc(detailRowDomId(key))}" class="sessionDetail"${detailHtml ? "" : " hidden"}>${detailHtml || ""}</div></div><div class="actions"><button class="btn" data-action="toggle-session-detail" data-source-id="${esc(sess.source_id)}" data-session-id="${esc(sess.session_id)}">查看详情</button></div></div>`;
+          return `<div data-session-key="${esc(key)}">
+            <input type="checkbox" data-session-check="${esc(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${esc(sess.session_id)}"/>
+            ${art("trace")}
+            <div class="grow"><div class="row"><b title="${esc(sess.session_id)}">${esc(shortSessionId(sess.session_id))}</b>${badges}</div><small>${esc(meta)}</small></div>
+            <button class="btn" data-action="toggle-session-detail" aria-expanded="${Boolean(detail)}" aria-controls="${detailRowDomId(key)}">${detail ? "收起对话" : "查看对话"}</button>
+            <div id="${detailRowDomId(key)}" class="sessionDetail"${detail ? "" : " hidden"}>${detail ? sessionConversation(detail) : ""}</div>
+          </div>`;
         })
         .join("");
       sheet(
         "Traces",
-        "勾选运行过的 Agent 会话，一键转化为评测题库。",
+        "查看对话，选择要提取为评测题的轮次。",
         err
           ? empty(
               "trace",
@@ -317,6 +322,7 @@ function createAstra() {
           command("同步本机会话", "sync-sessions") +
           `<button id="extract-bench-btn" class="primary" data-action="open-extract-bench"${selectedCount < 1 ? " disabled" : ""}>${selectedCount > 0 ? `从已选会话提取题库 (${selectedCount})` : "从已选会话提取题库"}</button>`,
       );
+      updateExtractButtonState();
       return;
     }
     if (view === "bench") {
@@ -329,7 +335,7 @@ function createAstra() {
             [b.benchmark_id, Number.isInteger(n) ? n + " 道题" : "", b.content_sha256?.slice(0, 12)]
               .filter(Boolean)
               .join(" · "),
-            n < 2 ? pill("至少需要两题", "warn") : btn("选择题库", "suite/" + i, "arrow"),
+            !usableBenchmark(b) ? pill("至少需要两题", "warn") : btn("选择题库", "suite/" + i, "arrow"),
           );
         })
         .join("");
@@ -795,10 +801,12 @@ function createAstra() {
     view = to;
     if (to !== "core" && to !== "gate") roundNumber = null;
     if (to === "map") mapKey = "";
-    if (!$("shortcuts").hidden) toggleAssistant();
+    if (!$("shortcuts").hidden) {
+      if (!dock.matches) toggleAssistant();
+      else if (chatExpanded()) expandChat(false);
+    }
     $("page").scrollTop = 0;
-    const hash =
-      to === "core" || to === "gate" ? "#" + to + (roundNumber ? "/" + roundNumber : "") : "";
+    const hash = to === "map" ? "" : "#" + to + (roundNumber ? "/" + roundNumber : "");
     if (location.hash !== hash)
       history.replaceState(null, "", location.pathname + location.search + hash);
     render();
@@ -845,6 +853,7 @@ function createAstra() {
     if (to === "out" || to === "in") return diagram.scaleBy(to === "out" ? 0.84 : 1.19);
     if (!state) return;
     if (to === "assistant") return toggleAssistant();
+    if (to === "expand-chat") return expandChat(!chatExpanded());
     if (to === "next") return go(next()[1]);
     if (to === "source")
       return void select(
@@ -884,39 +893,58 @@ function createAstra() {
   }
 
   function shortcuts() {
-    $("suggestion").textContent = state.active_experiment
-      ? "查看当前实验，或准备下一次评测。"
-      : "先配置来源、目标和题库，再启动实验。";
+    $("suggestion").textContent = "可以问我实验流程和评分规则。提问时请提供必要信息，避免粘贴密钥。";
     $("quick").innerHTML =
       primary(...next()) +
       btn("运行记录", "history", "history") +
       command("生成 Agent 接入提示词", "open-agent-onboard");
   }
 
+  const chatExpanded = () => $("astra").classList.contains("chatExpanded");
+
+  function expandChat(expanded) {
+    $("astra").classList.toggle("chatExpanded", expanded);
+    if (!expanded && view === "map") diagram.fit();
+    const control = $("chat-expand");
+    control.setAttribute("aria-pressed", String(expanded));
+    control.title = expanded ? "返回工作台" : "展开对话";
+    control.setAttribute("aria-label", control.title);
+    control.innerHTML = icon(expanded ? "back" : "fit");
+    $("chat-input").focus({ preventScroll: true });
+  }
+
   function toggleAssistant() {
     const open = $("shortcuts").hidden;
     $("orb").hidden = open;
     $("orb").setAttribute("aria-expanded", String(open));
+    if (chatExpanded()) expandChat(false);
     $("shortcuts").hidden = !open;
-    if (!open) return;
+    if (view === "map" && dock.matches) diagram.fit();
+    if (!open) {
+      $("orb").focus({ preventScroll: true });
+      return;
+    }
     shortcuts();
-    if (!diagram.reduced.matches)
+    $("chat-input").focus({ preventScroll: true });
+    if (!diagram.reduced.matches) {
       $("shortcuts").animate(
-        [
-          { opacity: 0, transform: "scale(.16,.13)", borderRadius: "48%" },
-          { opacity: 1, transform: "scale(.48,.25)", borderRadius: "38%", offset: 0.21 },
-          { transform: "scale(.91,1.03)", borderRadius: "32px", offset: 0.62 },
-          { transform: "scale(1.026,.981)", borderRadius: "21px", offset: 0.81 },
-          { transform: "scale(1)" },
-        ],
-        { duration: 430, easing: "ease-out" },
+        [{ opacity: 0, transform: "translateX(16px)" }, { opacity: 1, transform: "none" }],
+        { duration: 180, easing: "ease-out" },
       );
+    }
   }
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || $("shortcuts").hidden || event.isComposing ||
+        document.querySelector("dialog[open]")) return;
+    if (chatExpanded()) expandChat(false);
+    else toggleAssistant();
+  });
   $("astra")
     .querySelectorAll("[data-icon]")
     .forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
   const applyTheme = (dark) => {
     $("astra").classList.toggle("dark", dark);
+    $("theme").setAttribute("aria-pressed", String(dark));
     $("theme").innerHTML = icon(dark ? "sun" : "moon");
   };
   try {

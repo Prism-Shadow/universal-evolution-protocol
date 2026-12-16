@@ -27,7 +27,7 @@ HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `
 
 ## Workbench connection
 
-1. Start the local stack (`penguin rsi up` or **一键启动本机 RSI** in the workbench).
+1. Start the local stack (`penguin rsi up` or **启动本机 RSI** in the workbench).
 2. The workbench reads `workbench-handoff.json` (from `penguin rsi up`) or saved `l3-config.json` in the Agent workbench state — **credentials stay server-side**; the iframe never receives tokens.
 3. Non-loopback L3 URLs require `https://`.
 
@@ -36,9 +36,16 @@ HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `
 1. Select a connected Codex source in **Harness**. Import or select a **Benchmark** with at least two cases for the diagnostic and holdout splits.
 2. Choose a Skill in **Targets**, check the benchmark, repeat count and evaluation environment, then create the experiment. The server chooses the default environment.
 3. Open the **RSI engine** and run the entire round or one stage at a time. Runs can incur model charges. Inspecting an earlier event leaves the experiment running. Return to the current step to resume following it.
-4. Compare the diagnostic and holdout means on a 100-point scale and review regressions and proof in the verification view. Writeback requires separate approval. The detailed console in the header retains split editing, proof export and rollback.
+4. Compare the diagnostic and holdout means on a 100-point scale and review regressions and proof in the verification view. Writeback requires separate approval. Edit unlocked splits in the RSI engine. Export proof bundles and roll back deployed versions in the verification view.
 
 Run history groups events by experiment and round. Live events come from `/console/v1/runs/:runId/events`. History comes from `/console/v1/experiments/:expId/rounds/:round/timeline`. When an older L3 lacks the history route, the workbench flags the missing events and retains available stage and verification results.
+
+## Review conversations and ask questions
+
+- Open **Traces** on the diagram, filter by Skill and choose **查看对话**. Select a turn to review the full exchange, copy messages or expand tool names. Extraction includes only checked sessions in the current filter and defaults to the turn on display for each session. Review the prompt and rubric before importing.
+- Open **Penguin 助手** in the lower right. At workbench widths of 1160 px and above, the assistant docks beside the diagram or trace list. Use the expand button for a full conversation view. Enter sends, Shift + Enter inserts a line break and Escape exits the expanded view or minimizes the panel. Sending uses the project's default model and may incur charges. The host creates a text-only session with tools denied. The workbench does not automatically attach experiments or trace data. Minimizing retains the conversation. Reloading resets the panel while the host retains its session history.
+
+This plugin provides only `rsi-experiment`. PenguinHarness distributes the separate `benchmark` workbench through `@penguinharness/rsi-workbench`, with its own installation and data.
 
 ## Build (monorepo)
 

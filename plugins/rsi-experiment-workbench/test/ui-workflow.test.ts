@@ -331,6 +331,7 @@ describe("UI assets contract", () => {
     const code = [
       readFileSync(path.join(uiDir, "diagram.js"), "utf8"),
       readFileSync(path.join(uiDir, "trajectory.js"), "utf8"),
+      readFileSync(path.join(uiDir, "conversation.js"), "utf8"),
       readFileSync(path.join(uiDir, "astra.js"), "utf8"),
       readFileSync(path.join(uiDir, "app.js"), "utf8"),
     ].join("\n");
@@ -504,5 +505,28 @@ describe("UI assets contract", () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(page.innerHTML).toContain("sess-updated");
+  });
+});
+
+describe("Desktop workbench viewport", () => {
+  const diagram = readFileSync(
+    new URL("../workbenches/rsi-experiment/ui/diagram.js", import.meta.url),
+    "utf8",
+  );
+  const frame = vm.runInNewContext(diagram + "\ndiagramFrame");
+
+  it.each([
+    [1920, 1014],
+    [1440, 834],
+    [1280, 654],
+    [909, 654], // Laptop with the assistant docked
+    [800, 940], // Narrow desktop split pane
+    [720, 760],
+  ])("keeps the entire horizontal diagram in view at %i × %i", (w, h) => {
+    const { scale, x, y } = frame(w, h, false);
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(y).toBeGreaterThanOrEqual(60);
+    expect(x + 1360 * scale).toBeLessThanOrEqual(w);
+    expect(y + 576 * scale).toBeLessThanOrEqual(h);
   });
 });

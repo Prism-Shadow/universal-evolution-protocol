@@ -1,7 +1,7 @@
 ---
 name: rsi-workbench
 description: Operate the bundled local RSI stack (L3 rsi-server + L2 rsi-adapter), ingest conversation history and local Targets/Skills into the RSI Experiment Workbench, and run four-stage Target/Skill evolution experiments.
-version: 2026.12.10.2
+version: 2026.12.16.1
 ---
 
 # RSI Experiment Workbench
@@ -49,7 +49,7 @@ When the user asks to upload the recent conversation and local Skills into the R
 Once the stack is up and sessions/Targets are visible in the Workbench:
 
 1. **Benchmark**:
-   - In the Workbench **会话与题库提取** tab, select the uploaded session(s), pick the conversation turn, review the auto-filled prompt & rubric, and click **导入题库** (or import an official benchmark directory via `penguin exec rsi.benchmark.import <dir>`).
+   - Open **Traces** on the system diagram. In **查看对话**, choose a turn for each selected session. Click **从已选会话提取题库**, review the prompts and rubrics, then click **导入题库** (or import an official benchmark directory via `penguin exec rsi.benchmark.import <dir>`).
 2. **Create Experiment**:
    - Pick the target `source_id`, `benchmark_id`, target kind (`skill` / `prompt` / `loop`) and target/skill id (auto-discovered from adapter health, targets list, and session `active_skills`), `eval_environment` (`target_harness` or `platform_mirror`), and `gate_policy` (`score_strict` or `pareto`).
 3. **Execute the 4 Stages** (`POST /console/v1/experiments/:expId/rounds/:round/stages/:stage/run` or via Workbench UI):

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -494,6 +494,67 @@ export default {
   modules: {
     Workbench: {
       create({ use: { host } }) {
+        // Only address sessions created by this workbench instance. A client must never
+        // be able to pass an arbitrary project session ID to run() or sessionResult().
+        const chats = new Map<string, { sessionId: string; touched: number; starting: boolean }>();
+
+        async function assistant(route: string, body: unknown): Promise<WorkbenchResponse> {
+          if (!isPlainObject(body)) return errorResponse(400, "invalid_request", "Expected JSON.");
+          const now = Date.now();
+          for (const [id, chat] of chats) {
+            if (now - chat.touched > 60 * 60_000) chats.delete(id);
+          }
+          const key = body.thread;
+          let chat = typeof key === "string" ? chats.get(key) : undefined;
+          if (!chat && (key !== undefined || route === "/assistant/result")) {
+            return errorResponse(404, "unknown_thread", "对话已过期，请新建对话。");
+          }
+          try {
+            if (route === "/assistant/result" && chat) {
+              chat.touched = now;
+              const result = await host.sessionResult(chat.sessionId);
+              return {
+                status: 200,
+                body: {
+                  status: result.status,
+                  text: result.status === "completed" ? result.text : "",
+                },
+              };
+            }
+
+            const text = typeof body.text === "string" ? body.text.trim() : "";
+            if (!text || text.length > 8000) {
+              return errorResponse(400, "invalid_message", "请输入 1 至 8000 个字符。");
+            }
+            if (chat && (chat.starting || host.sessionStatus(chat.sessionId) !== "idle")) {
+              return errorResponse(409, "thread_busy", "请等待上一轮回复。");
+            }
+            if (!chat) {
+              const { sessionId } = await host.createSession({ approvalMode: "deny-all" });
+              chat = { sessionId, touched: now, starting: false };
+            }
+            chat.starting = true;
+            try {
+              const intro = "你是 Penguin RSI 实验工作台的文字助手，无法调用工具或查看用户的实验数据。"
+                + "帮助用户理解 Astra 系统图中的 Harness、Adapter、Traces、Benchmark、Targets、RSI 进化引擎、验证与交付。"
+                + "题库至少两题，诊断集与盲测集分开，写回需要单独审批。不要声称已执行操作。";
+              await host.run(chat.sessionId, [{ text: key ? text : intro + "\n\n" + text }]);
+            } finally {
+              chat.starting = false;
+            }
+            chat.touched = Date.now();
+            const thread = typeof key === "string" ? key : randomUUID();
+            if (!key && chats.size >= 128) {
+              const oldest = chats.keys().next().value;
+              if (oldest) chats.delete(oldest);
+            }
+            chats.set(thread, chat);
+            return { status: 202, body: { thread } };
+          } catch {
+            return errorResponse(502, "assistant_unavailable", "助手暂不可用，请检查项目默认模型和连接。");
+          }
+        }
+
         return {
           api: {
             main: {
@@ -511,6 +572,11 @@ export default {
                 const configFile = path.join(stateDir, "l3-config.json");
                 const selectionFile = path.join(stateDir, "ui-state.json");
                 const route = normalizeRoute(request.path);
+
+                if (request.method === "POST" &&
+                    (route === "/assistant/send" || route === "/assistant/result")) {
+                  return assistant(route, request.body);
+                }
 
                 // Connection management routes (available even before L3 is configured)
                 if (request.method === "GET" && route === "/connection") {

@@ -1,8 +1,25 @@
+// The host may give a desktop workbench a portrait-shaped iframe.
+function diagramFrame(width, height, touchPortrait) {
+  const boardWidth = touchPortrait ? 420 : 1360;
+  const boardHeight = touchPortrait ? 800 : 576;
+  const gutter = touchPortrait ? 8 : width < 1100 ? 24 : 44;
+  const scale = Math.min(
+    touchPortrait ? 1.12 : 1.24,
+    Math.max(touchPortrait ? 0 : 0.45, (width - gutter) / boardWidth),
+    Math.max(touchPortrait ? 0.83 : 0.55, (height - 123) / boardHeight),
+  );
+  return {
+    scale,
+    x: Math.max(4, (width - boardWidth * scale) / 2),
+    y: Math.max(touchPortrait ? 56 : 66, (height - boardHeight * scale) / 2),
+  };
+}
+
 function createDiagram(navigate) {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const narrow = matchMedia("(max-width:590px), (max-width:920px) and (orientation:portrait)");
+  const narrow = matchMedia("(max-width: 590px) and (pointer: coarse) and (orientation: portrait)");
   const paths = {
     arrow: "M4 12h16m-6-6 6 6-6 6",
     back: "M20 12H4m6-6-6 6 6 6",
@@ -180,15 +197,11 @@ function createDiagram(navigate) {
       h = $("viewport").clientHeight,
       m = narrow.matches;
     if (!w) return;
-    baseScale = Math.min(
-      m ? 1.12 : 1.24,
-      (w - (m ? 8 : 44)) / (m ? 420 : 1360),
-      Math.max(m ? 0.83 : 0.74, (h - 123) / (m ? 800 : 576)),
-    );
-    if (!m && w < 950) baseScale = Math.max(0.69, baseScale);
-    zoom = baseScale;
-    panX = Math.max(4, (w - (m ? 420 : 1360) * zoom) / 2);
-    panY = Math.max(m ? 56 : 72, (h - (m ? 800 : 576) * zoom) / 2);
+    const frame = diagramFrame(w, h, m);
+    zoom = baseScale = frame.scale;
+    panX = frame.x;
+    panY = frame.y;
+    $("board").classList.toggle("compact", !m && zoom < 0.8);
     place();
   }
   function scaleBy(factor, x = $("viewport").clientWidth / 2, y = $("viewport").clientHeight / 2) {

@@ -6,11 +6,13 @@
     <title>Penguin RSI 实验工作台</title>
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/workbench-ui.css" />
-    <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./astra.css" />
+    <link rel="stylesheet" href="./overlays.css" />
+    <link rel="stylesheet" href="./conversation.css" />
     <script defer src="./diagram.js"></script>
     <script defer src="./trajectory.js"></script>
     <script defer src="./astra.js"></script>
+    <script defer src="./conversation.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -205,20 +207,46 @@
       </main>
       <main id="page" hidden></main>
       <aside id="assistant">
-       <button id="orb" data-astra="assistant" title="Penguin 助手" aria-label="Penguin 助手" aria-expanded="false"><svg><use href="#penguin"/></svg></button>
+       <button id="orb" data-astra="assistant" title="Penguin 助手" aria-label="Penguin 助手" aria-expanded="false" aria-controls="shortcuts"><svg><use href="#penguin"/></svg></button>
        <section id="shortcuts" hidden aria-label="Penguin 助手">
-        <div class="between"><b>Penguin 助手</b><button class="tool" data-astra="assistant" aria-label="收起助手"><i data-icon="minus"></i></button></div>
-        <p id="suggestion"></p>
-        <div id="quick" class="stack"></div>
+        <div class="between">
+          <div class="row"><svg width="26" height="26" aria-hidden="true"><use href="#penguin"/></svg><b>Penguin 助手</b></div>
+          <div class="row">
+            <button class="flat" id="chat-reset" hidden>新对话</button>
+            <button class="tool" id="chat-expand" data-astra="expand-chat" aria-label="展开对话" title="展开对话" aria-pressed="false"><i data-icon="fit"></i></button>
+            <button class="tool" data-astra="assistant" aria-label="收起助手"><i data-icon="minus"></i></button>
+          </div>
+        </div>
+        <div id="chat-start" class="stack">
+          <div id="chat-intro">
+            <h2>想了解哪一步？</h2>
+            <p id="suggestion"></p>
+          </div>
+          <div id="chat-prompts" class="stack">
+            <button class="btn">如何从会话里提取评测题？</button>
+            <button class="btn">诊断分提高了，为什么盲测没通过？</button>
+            <button class="btn">写回候选版本前需要检查什么？</button>
+          </div>
+          <small>工作台快捷操作</small>
+          <div id="quick" class="stack"></div>
+        </div>
+        <div id="chat-log" role="log" aria-label="助手对话" tabindex="0" hidden></div>
+        <form id="chat-form">
+          <textarea id="chat-input" maxlength="8000" rows="2" aria-label="向助手提问" placeholder="询问如何配置实验、解读分数…"></textarea>
+          <div class="between">
+            <small>项目默认模型 · 仅对话，可能产生费用</small>
+            <span class="push" id="chat-keys">Enter 发送 · Shift + Enter 换行</span>
+            <button class="primary" id="chat-send" type="submit" aria-label="发送消息" title="发送 (Enter)，换行 (Shift + Enter)" disabled><i data-icon="arrow"></i></button>
+          </div>
+        </form>
        </section>
       </aside>
-    </div>
-    <div id="notice" class="notice" role="status" hidden></div>
+      <div id="notice" class="notice" role="status" hidden></div>
 
     <dialog id="l3-dialog" class="config-dialog" aria-labelledby="l3-title">
       <div class="drawer-header">
         <h2 id="l3-title">连接进化服务</h2>
-        <form method="dialog"><button class="button quiet" id="close-l3">关闭</button></form>
+        <form method="dialog"><button class="flat" id="close-l3">关闭</button></form>
       </div>
       <form id="l3-form" class="config-form">
         <fieldset id="l3-fields">
@@ -251,7 +279,7 @@
           <p id="l3-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="l3-status" class="muted" role="status"></span>
-            <button type="submit" class="button primary">验证并保存</button>
+            <button type="submit" class="primary">验证并保存</button>
           </div>
         </fieldset>
       </form>
@@ -260,7 +288,7 @@
     <dialog id="source-dialog" class="config-dialog" aria-labelledby="source-title">
       <div class="drawer-header">
         <h2 id="source-title">注册或更新被测环境</h2>
-        <form method="dialog"><button class="button quiet" id="close-source">关闭</button></form>
+        <form method="dialog"><button class="flat" id="close-source">关闭</button></form>
       </div>
       <form id="source-form" class="config-form">
         <fieldset id="source-fields">
@@ -328,7 +356,7 @@
           <p id="source-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="source-status" class="muted" role="status"></span>
-            <button type="submit" class="button primary">保存被测环境</button>
+            <button type="submit" class="primary">保存被测环境</button>
           </div>
         </fieldset>
       </form>
@@ -337,16 +365,16 @@
     <dialog id="benchmark-dialog" class="config-dialog" aria-labelledby="bench-title">
       <div class="drawer-header">
         <h2 id="bench-title">导入测试题库</h2>
-        <form method="dialog"><button class="button quiet" id="close-bench">关闭</button></form>
+        <form method="dialog"><button class="flat" id="close-bench">关闭</button></form>
       </div>
       <form id="benchmark-form" class="config-form">
         <fieldset id="bench-fields">
           <div class="file-picker">
             <div class="actions">
-              <button type="button" class="button" data-action="pick-folder">
+              <button type="button" class="btn" data-action="pick-folder">
                 选择题库文件夹 (PR48 格式)
               </button>
-              <button type="button" class="button link" data-action="pick-json">
+              <button type="button" class="link" data-action="pick-json">
                 选择 JSON 文件 (PR48 或 Official)
               </button>
             </div>
@@ -366,7 +394,7 @@
           <p id="bench-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="bench-status" class="muted" role="status"></span>
-            <button type="submit" class="button primary" id="bench-submit" disabled>
+            <button type="submit" class="primary" id="bench-submit" disabled>
               导入题库
             </button>
           </div>
@@ -377,7 +405,7 @@
     <dialog id="exp-dialog" class="config-dialog" aria-labelledby="exp-title">
       <div class="drawer-header">
         <h2 id="exp-title">新建实验</h2>
-        <form method="dialog"><button class="button quiet">关闭</button></form>
+        <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <form id="exp-form" class="config-form">
         <fieldset id="exp-fields">
@@ -420,15 +448,15 @@
               >评测环境
               <select id="exp-env">
                 <option value="">使用服务默认环境</option>
-                <option value="target_harness">target_harness (在本机被测环境中运行)</option>
-                <option value="platform_mirror">platform_mirror (在服务端隔离容器中运行)</option>
+                <option value="target_harness">本机被测环境</option>
+                <option value="platform_mirror">服务端隔离容器</option>
               </select>
             </label>
             <label class="label"
               >门禁策略
               <select id="exp-gate">
-                <option value="score_strict">score_strict (严格：总分提升且单题不退步)</option>
-                <option value="pareto">pareto (帕累托：多维指标不劣化)</option>
+                <option value="score_strict">严格 · 总分提升且单题不退步</option>
+                <option value="pareto">帕累托 · 多维指标不劣化</option>
               </select>
             </label>
           </div>
@@ -441,7 +469,7 @@
           <p id="exp-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="exp-status" class="muted" role="status"></span>
-            <button type="submit" class="button primary">创建实验</button>
+            <button type="submit" class="primary">创建实验</button>
           </div>
         </fieldset>
       </form>
@@ -450,7 +478,7 @@
     <dialog id="extract-bench-dialog" class="config-dialog" aria-labelledby="extract-bench-title">
       <div class="drawer-header">
         <h2 id="extract-bench-title">从历史会话提取题库</h2>
-        <form method="dialog"><button class="button quiet">关闭</button></form>
+        <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <form id="extract-bench-form" class="config-form">
         <fieldset id="extract-bench-fields">
@@ -468,6 +496,7 @@
             <input id="extract-bench-title-input" type="text" required maxlength="256" />
           </label>
           <div id="extract-cases-list" class="extract-cases stack"></div>
+          <p class="callout warn" id="extract-minimum" hidden>只有一道题时可以保存题库。创建实验需要至少两道题，分别用于诊断和盲测。</p>
           <div class="check-row">
             <label
               ><input type="checkbox" id="extract-auto-open-exp" checked />导入后立即打开「新建
@@ -477,7 +506,7 @@
           <p id="extract-bench-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="extract-bench-status" class="muted" role="status"></span>
-            <button type="submit" class="button primary">导入题库</button>
+            <button type="submit" class="primary">导入题库</button>
           </div>
         </fieldset>
       </form>
@@ -486,7 +515,7 @@
     <dialog id="agent-onboard-dialog" class="config-dialog" aria-labelledby="agent-onboard-title">
       <div class="drawer-header">
         <h2 id="agent-onboard-title">接入外部 Agent 并上传对话与 Skills</h2>
-        <form method="dialog"><button class="button quiet">关闭</button></form>
+        <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <div class="config-form stack">
         <p class="muted">
@@ -519,10 +548,10 @@
           <textarea id="onboard-prompt-preview" readonly rows="10" class="mono"></textarea>
         </label>
         <div class="config-footer">
-          <button type="button" class="button quiet" data-action="sync-sessions">
+          <button type="button" class="flat" data-action="sync-sessions">
             同步本机 Adapter 存量会话
           </button>
-          <button type="button" class="button primary" data-action="copy-onboard-modal-prompt">
+          <button type="button" class="primary" data-action="copy-onboard-modal-prompt">
             复制接入提示词
           </button>
         </div>
@@ -532,7 +561,7 @@
     <dialog id="override-dialog" class="config-dialog" aria-labelledby="override-title">
       <div class="drawer-header">
         <h2 id="override-title">门禁未通过，强制覆盖写回</h2>
-        <form method="dialog"><button class="button quiet">关闭</button></form>
+        <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <form id="override-form" class="config-form">
         <fieldset id="override-fields">
@@ -548,7 +577,7 @@
           </label>
           <p id="override-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
-            <button type="submit" class="button danger">确认强制写回</button>
+            <button type="submit" class="btn danger">确认强制写回</button>
           </div>
         </fieldset>
       </form>
@@ -561,7 +590,7 @@
           <h2 id="drawer-title">加载中…</h2>
         </div>
         <form method="dialog">
-          <button class="button quiet" aria-label="关闭题目详情">关闭</button>
+          <button class="flat" aria-label="关闭题目详情">关闭</button>
         </form>
       </div>
       <div id="drawer-content" class="drawer-content"></div>
@@ -574,7 +603,7 @@
           <h2 id="target-drawer-title">加载中…</h2>
         </div>
         <form method="dialog">
-          <button class="button quiet" aria-label="关闭 Target 详情">关闭</button>
+          <button class="flat" aria-label="关闭 Target 详情">关闭</button>
         </form>
       </div>
       <div id="target-drawer-content" class="drawer-content"></div>
@@ -582,5 +611,6 @@
 
     <input id="import-json" type="file" accept=".json,application/json" hidden />
     <input id="import-folder" type="file" webkitdirectory multiple hidden />
+    </div>
   </body>
 </html>

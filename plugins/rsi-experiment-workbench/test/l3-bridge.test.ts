@@ -764,3 +764,68 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(snapshot.metadata_sha256).toMatch(/^[a-f0-9]{64}$/);
   });
 });
+
+describe("Penguin text assistant", () => {
+  function chatHost() {
+    const createSession = vi.fn(async () => ({ sessionId: "host-only" }));
+    const run = vi.fn(async () => ({ sessionId: "host-only", queued: false }));
+    const sessionStatus = vi.fn(() => "idle");
+    const sessionResult = vi.fn(async () => ({
+      status: "completed", text: "Final answer", error: null as string | null,
+    }));
+    const host = { dataPaths: () => ({ stateDir: "/unused" }), createSession, run, sessionStatus, sessionResult };
+    const main = plugin.modules.Workbench.create({
+      use: { host: host as unknown as WorkbenchHost },
+      pageId: "page-test",
+      effect: () => {},
+    }).api.main;
+    const post = (route: string, body: unknown) =>
+      main.handle(req({ method: "POST", path: "/workbench/assistant/" + route, body }));
+    return { post, ...host };
+  }
+
+  it("uses a tool-denied host conversation without L3 and reuses it for follow-ups", async () => {
+    const { post, createSession, run, sessionStatus, sessionResult } = chatHost();
+    const res = await post("send", { text: "How do I start?", sessionId: "another-session" });
+    expect(res.status).toBe(202);
+    const { thread } = res.body as { thread: string };
+    expect(thread).toBeTruthy();
+    expect(JSON.stringify(res.body)).not.toContain("host-only");
+    expect(createSession).toHaveBeenCalledWith({ approvalMode: "deny-all" });
+    expect(run).toHaveBeenCalledWith("host-only", [{ text: expect.stringContaining("How do I start?") }]);
+    sessionStatus.mockReturnValueOnce("running");
+    expect((await post("send", { thread, text: "too soon" })).status).toBe(409);
+    sessionResult.mockResolvedValueOnce({ status: "running", text: "partial", error: null });
+    expect((await post("result", { thread })).body).toEqual({ status: "running", text: "" });
+    expect((await post("result", { thread })).body).toEqual({ status: "completed", text: "Final answer" });
+    await post("send", { thread, text: "Next?" });
+    expect(run).toHaveBeenLastCalledWith("host-only", [{ text: "Next?" }]);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects invalid prompts and arbitrary session IDs before contacting the model", async () => {
+    const { post, createSession, run, sessionResult } = chatHost();
+    for (const text of [" ", null, "x".repeat(8001)]) {
+      expect((await post("send", { text })).status).toBe(400);
+    }
+    expect((await post("send", { thread: "host-only", text: "Hello" })).status).toBe(404);
+    expect((await post("result", { thread: "host-only" })).status).toBe(404);
+    expect((await post("result", {})).status).toBe(404);
+    expect(run).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(sessionResult).not.toHaveBeenCalled();
+  });
+
+  it("isolates threads between workbenches and keeps provider errors out of the browser", async () => {
+    const { post, sessionResult } = chatHost();
+    const res = await post("send", { text: "question" });
+    expect((await chatHost().post("result", res.body)).status).toBe(404);
+    sessionResult.mockResolvedValueOnce({ status: "failed", text: "internal", error: "private" });
+    expect((await post("result", res.body)).body).toEqual({ status: "failed", text: "" });
+    sessionResult.mockRejectedValueOnce(new Error("private"));
+    const error = await post("result", res.body);
+    expect(error.status).toBe(502);
+    expect(JSON.stringify(error.body)).not.toContain("private");
+  });
+});

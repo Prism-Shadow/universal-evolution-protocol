@@ -1,0 +1,318 @@
+#astra {
+  #shortcuts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: 14px;
+    padding: 16px;
+    width: min(410px, calc(100vw - 2 * var(--inset)));
+    max-height: min(680px, calc(100dvh - 56px));
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: var(--glass);
+    box-shadow: var(--lift);
+    backdrop-filter: blur(18px);
+    transform-origin: 90% 90%;
+  }
+  #chat-start {
+    align-content: start;
+    gap: 14px;
+  }
+  #chat-intro h2 {
+    margin-bottom: 6px;
+  }
+  #chat-prompts {
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  #chat-prompts button {
+    text-align: left;
+    justify-content: space-between;
+    white-space: normal;
+  }
+  #chat-prompts button::after {
+    content: "↗";
+    color: var(--sub);
+  }
+  #chat-keys {
+    display: none;
+    font-size: 12px;
+    color: var(--sub);
+  }
+  #chat-start, #chat-log {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+  }
+  #chat-log {
+    min-height: 0;
+    max-height: min(420px, 48dvh);
+    overflow-wrap: anywhere;
+  }
+  #chat-log > p {
+    margin-top: 14px;
+    font-size: 13px;
+  }
+  #quick {
+    gap: 8px;
+  }
+  #chat-form {
+    border-radius: 14px;
+    border: 1px solid var(--stroke);
+    background: var(--surface);
+    padding: 10px 12px;
+    margin: 0;
+  }
+  #chat-form:focus-within {
+    border-color: var(--signal);
+    box-shadow: 0 0 0 3px var(--apricot);
+  }
+  #chat-input {
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    resize: none;
+    outline: none;
+    field-sizing: content;
+    min-height: 3.2em;
+    max-height: 7em;
+    margin-bottom: 6px;
+  }
+  #chat-form small {
+    flex: 1;
+  }
+  #chat-send {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    padding: 0;
+  }
+  #chat-send svg {
+    transform: rotate(-90deg);
+  }
+  .list > [data-session-key] {
+    flex-wrap: wrap;
+  }
+  [data-session-key] .grow .row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  [data-session-key] .pill {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .sessionDetail {
+    flex: 1 0 100%;
+    min-width: 0;
+    padding: 16px clamp(0px, 5vw, 72px) 6px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .sessionDetail .traceTurn {
+    width: min(380px, 100%);
+    font-size: 13px;
+    padding: 7px 10px;
+  }
+  .sessionDetail details {
+    color: var(--sub);
+    font-size: 13px;
+  }
+  .toolTrace ol {
+    border-left: 2px solid var(--line);
+    padding-left: 28px;
+    margin: 8px 0;
+  }
+  .message + .message {
+    margin-top: 12px;
+  }
+  .messageMeta {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    color: var(--sub);
+    font-size: 12px;
+    margin-bottom: 3px;
+  }
+  .messageMeta .flat {
+    color: var(--sub);
+    font-size: 12px;
+    padding: 4px 7px;
+  }
+  .messageBody {
+    color: var(--ink);
+    line-height: 1.75;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .message.user {
+    justify-self: end;
+    width: fit-content;
+    max-width: 88%;
+    margin-left: auto;
+  }
+  .message.user .messageMeta {
+    justify-content: flex-end;
+  }
+  .message.user .messageBody {
+    border-radius: 15px 15px 4px 15px;
+    padding: 10px 14px;
+    background: var(--back);
+  }
+  /* Let the diagram and the assistant share a desktop workbench. */
+  @media (min-width: 1160px) {
+    &:not(.chatExpanded):has(#shortcuts:not([hidden])) {
+      --chat-width: clamp(360px, 29vw, 480px);
+      main {
+        right: var(--chat-width);
+      }
+      #assistant {
+        inset: var(--bar) 0 0 auto;
+        width: var(--chat-width);
+      }
+      #shortcuts {
+        border-left: 1px solid var(--line);
+      }
+      #page {
+        --inset: 24px;
+      }
+      #hint {
+        left: auto;
+        right: var(--inset);
+        transform: none;
+      }
+    }
+    #shortcuts {
+      height: 100%;
+      width: 100%;
+      max-height: none;
+      background: var(--surface);
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      padding: 18px 22px 22px;
+    }
+    #chat-log {
+      max-height: none;
+    }
+  }
+  &.chatExpanded {
+    main {
+      visibility: hidden;
+    }
+    #assistant {
+      inset: var(--bar) 0 0;
+      width: 100%;
+      background: var(--tint);
+    }
+    #shortcuts {
+      margin: auto;
+      width: min(100%, 940px);
+      height: 100%;
+      max-height: none;
+      padding: 22px 32px 30px;
+      border: none;
+      background: transparent;
+      box-shadow: none;
+    }
+    #shortcuts > .between {
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 14px;
+      font-size: 16px;
+    }
+    #chat-log {
+      max-height: none;
+      padding: 10px 18px;
+      font-size: 16px;
+    }
+    .message.user .messageBody {
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    #chat-start {
+      max-width: 660px;
+      margin: auto;
+      width: 100%;
+    }
+    #chat-intro h2 {
+      font-size: 24px;
+    }
+    #quick {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    #chat-form {
+      padding: 16px;
+      box-shadow: var(--shade);
+    }
+    #chat-input {
+      font-size: 16px;
+    }
+    #chat-keys {
+      display: inline;
+    }
+  }
+  @media (max-width: 700px) {
+    #chat-expand, #chat-prompts, #chat-start > small, #chat-intro h2 {
+      display: none;
+    }
+    &.chatExpanded {
+      #chat-expand {
+        display: inline-flex;
+      }
+      #shortcuts {
+        padding: 12px;
+      }
+      #quick {
+        grid-template-columns: 1fr;
+      }
+      #chat-keys {
+        display: none;
+      }
+    }
+  }
+  /* Keep the launcher clear of long transcripts in narrow workbench frames. */
+  @media (max-width: 840px) {
+    &:has(#page:not([hidden]) [data-session-key]) {
+      header {
+        padding-right: calc(var(--inset) + 44px);
+      }
+      #orb {
+        position: fixed;
+        top: 10px;
+        right: var(--inset);
+        width: 36px;
+        height: 36px;
+      }
+      #orb svg {
+        width: 26px;
+        height: 26px;
+      }
+      #orb::after {
+        width: 6px;
+        height: 6px;
+        right: 0;
+        bottom: 0;
+      }
+    }
+  }
+  @media (max-width: 590px) {
+    .sessionDetail {
+      padding-inline: 0;
+    }
+    #shortcuts {
+      padding: 12px;
+      gap: 10px;
+    }
+    #sessions-skill-filter {
+      max-width: 100%;
+    }
+    [data-session-key] > .art {
+      display: none;
+    }
+    #chat-input {
+      font-size: 16px;
+    }
+  }
+}

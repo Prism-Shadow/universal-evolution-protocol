@@ -155,7 +155,22 @@ function walkWorkbench(dir) {
 }
 
 function checkWorkbenchTree() {
-  walkWorkbench(path.join(pluginDir, "workbenches", "rsi-experiment"));
+  const { modules } = readJson(path.join(pluginDir, "ifaces.json"));
+  const entries = Object.values(modules).flatMap(
+    (mod) => mod.contributes?.["PluginLibraryModule.workbenches"] ?? [],
+  );
+  if (entries.length !== 1 || entries[0].path !== "workbenches/rsi-experiment") {
+    fail("expected only the rsi-experiment workbench");
+  }
+  const dir = path.join(pluginDir, entries[0].path);
+  const manifest = readJson(path.join(dir, "package.json"));
+  const tabs = manifest.penguin.modules.flatMap(
+    (mod) => mod.contributes?.["WebModule.sessionTabs"] ?? [],
+  );
+  if (tabs.length !== 1 || tabs[0].renderer?.iframe?.src !== "ui/index.html") {
+    fail("expected a single Astra UI entry point");
+  }
+  walkWorkbench(dir);
 }
 
 function listTarPaths(tarball) {
@@ -192,6 +207,15 @@ function npmPack(dest) {
 
 function checkTarball(tarballPath) {
   const paths = listTarPaths(tarballPath);
+  const ui = "package/workbenches/rsi-experiment/ui/";
+  const html = readFileSync(path.join(pluginDir, "workbenches/rsi-experiment/ui/index.html"), "utf8");
+  for (const file of paths) {
+    if (file.startsWith("package/workbenches/") &&
+        (!file.startsWith("package/workbenches/rsi-experiment/") ||
+         (file.endsWith(".html") && file !== ui + "index.html"))) {
+      fail(`unexpected workbench entry: ${file}`);
+    }
+  }
   const forbiddenPrefixes = ["package/benchmarks/", "package/src/", "package/test/"];
   for (const p of paths) {
     for (const bad of forbiddenPrefixes) {
@@ -206,6 +230,10 @@ function checkTarball(tarballPath) {
     "package/dist/rsi-server-bin.js",
     "package/dist/rsi-adapter-bin.js",
     "package/skills/rsi-workbench/SKILL.md",
+    "package/workbenches/rsi-experiment/package.json",
+    "package/workbenches/rsi-experiment/index.ts",
+    ui + "index.html",
+    ...Array.from(html.matchAll(/(?:href|src)="\.\/([^"]+)"/g), (match) => ui + match[1]),
   ];
   for (const req of required) {
     if (!paths.includes(req)) fail(`${path.basename(tarballPath)} missing ${req}`);

@@ -105,7 +105,6 @@ const STAGES = [
 
 let state = null;
 let signature = "";
-let selectedStageIdx = 0;
 let userStageSelection = { stateKey: "", idx: 0 };
 let activeEventSource = null;
 let subscribedRunId = null;
@@ -224,11 +223,11 @@ function shortSessionId(id) {
 }
 
 function sessionRowKey(sess) {
-  return `${sess.source_id}::${sess.session_id}`;
+  return JSON.stringify([sess.source_id, sess.session_id]);
 }
 
 function detailRowDomId(key) {
-  return `detail-${String(key).replace(/[^A-Za-z0-9._-]/g, "_")}`;
+  return `detail-${encodeURIComponent(key)}`;
 }
 
 async function copyText(text) {
@@ -241,12 +240,26 @@ async function copyText(text) {
     ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
     ta.style.left = "-9999px";
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    document.body.removeChild(ta);
+    const parent = document.querySelector("dialog[open]") || document.body;
+    const focused = document.activeElement;
+    parent.appendChild(ta);
+    let copied = false;
+    try {
+      ta.select();
+      copied = document.execCommand("copy");
+    } catch {
+      // Some embedded browsers deny both clipboard APIs.
+    } finally {
+      ta.remove();
+      focused?.focus({ preventScroll: true });
+    }
+    if (!copied) {
+      announce("无法访问剪贴板，请手动选择并复制。");
+      return false;
+    }
   }
   announce("已复制到剪贴板");
+  return true;
 }
 
 function benchStampId() {
@@ -265,11 +278,13 @@ function extractConversationTurns(records) {
     const body = rec.payload ?? rec.body ?? rec;
     if (typeof body !== "object" || body === null) continue;
     const kind = rec.type ?? body.type;
-    if (kind === "model_msg" && body.type === "tool_call") {
+    if (body.type === "tool_call" || kind === "tool_call") {
       toolCount += 1;
-      if (currentTurn) currentTurn.toolCount += 1;
+      if (currentTurn) currentTurn.tools.push(body.name || "未记录工具名称");
       continue;
     }
+    // Ignore reasoning, tool outputs and partial deltas, even when marked as assistant.
+    if (body.type && !["text", "message", "model_msg"].includes(body.type)) continue;
     const role = body.role;
     const text =
       typeof body.text === "string" && body.text.trim()
@@ -279,7 +294,7 @@ function extractConversationTurns(records) {
           : "";
     if (!text) continue;
     if (role === "user" || (kind === "model_msg" && role === undefined)) {
-      currentTurn = { userText: text, assistantText: "", toolCount: 0 };
+      currentTurn = { userText: text, assistantText: "", tools: [] };
       turns.push(currentTurn);
     } else if (role === "assistant" && currentTurn) {
       currentTurn.assistantText = currentTurn.assistantText
@@ -290,13 +305,9 @@ function extractConversationTurns(records) {
   return { turns, toolCount };
 }
 
-function firstUserStatementFromRecords(records) {
-  const { turns } = extractConversationTurns(records);
-  return turns[0]?.userText || "";
-}
-
-function starterRubricFromSession(detail, statement, assistantReply = "") {
-  const { toolCount } = extractConversationTurns(detail?.records);
+function starterRubricFromTurn(turn) {
+  const { userText: statement, assistantText: assistantReply, tools = [] } = turn ?? {};
+  const toolCount = tools.length;
   let rubric = "根据用户需求准确完成任务，输出清晰、无多余破坏性改动。";
   if (toolCount > 0) rubric += `\n（观测到约 ${toolCount} 次工具调用。）`;
   if (assistantReply) {
@@ -417,6 +428,7 @@ function resolvedExpTargetPayload() {
 }
 
 function announce(msg) {
+  (document.querySelector("dialog[open]") || field("astra")).appendChild(notice);
   notice.textContent = msg;
   notice.hidden = false;
   clearTimeout(toastTimer);
@@ -427,6 +439,7 @@ function announce(msg) {
 
 async function api(route, opts = {}) {
   const res = await fetch(API_BASE + route, {
+    signal: opts.signal,
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
     headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -506,13 +519,17 @@ const STAGE_NEXT_PROMPTS = {
   },
 };
 
+function usableBenchmark(bench) {
+  return Array.isArray(bench.case_ids) && bench.case_ids.length >= 2;
+}
+
 function deriveReadiness(st) {
   const conn = st?.connection ?? {};
   const connected = Boolean(st?.configured && st?.session);
   const sources = st?.sources ?? [];
   const hasSource = sources.length > 0;
   const sourceHealthy = Boolean(st?.active_source_health?.ok);
-  const benchmarks = st?.benchmarks ?? [];
+  const benchmarks = (st?.benchmarks ?? []).filter(usableBenchmark);
   const hasBenchmark = benchmarks.length > 0;
 
   const skillSet = new Set();
@@ -537,7 +554,7 @@ function deriveReadiness(st) {
       actions: connected
         ? []
         : [
-            { label: "一键启动本机 RSI", action: "start-local-rsi", style: "primary" },
+            { label: "启动本机 RSI", action: "start-local-rsi", style: "primary" },
             ...(conn.handoff_available
               ? [{ label: "连接本机 RSI", action: "use-local-l3", style: "quiet" }]
               : []),
@@ -765,13 +782,17 @@ function filteredSessions() {
   });
 }
 
+function pickedSessions() {
+  return filteredSessions().filter((s) => selectedSessionKeys.has(sessionRowKey(s)));
+}
+
 function updateExtractButtonState() {
   const btn = document.getElementById("extract-bench-btn");
   const selectAllEl = document.getElementById("sessions-select-all");
   const filtered = filteredSessions();
-  const selectedCount = [...selectedSessionKeys].filter((k) =>
-    filtered.some((s) => sessionRowKey(s) === k),
-  ).length;
+  const selectedCount = pickedSessions().length;
+  const count = field("sessions-count");
+  if (count) count.textContent = `全选 (${selectedCount} / ${filtered.length})`;
   if (btn) {
     btn.disabled = selectedCount < 1;
     btn.textContent =
@@ -792,7 +813,7 @@ function render() {
 function isUserEditingMainDom() {
   const active = document.activeElement;
   if (!active || active === document.body) return false;
-  if (active.closest("dialog")) return false;
+  if (active.closest("dialog, #assistant")) return false;
   const tag = active.tagName?.toLowerCase();
   return tag === "input" || tag === "select" || tag === "textarea";
 }
@@ -818,8 +839,21 @@ async function refresh(force = false) {
     const nextSig = JSON.stringify(next);
     if (nextSig !== signature) {
       signature = nextSig;
+      if (state?.connection?.l3_url !== next.connection?.l3_url ||
+          state?.session?.project_id !== next.session?.project_id ||
+          state?.session?.agent_id !== next.session?.agent_id) {
+        selectedSessionKeys.clear();
+        expandedSessionDetails.clear();
+        sessionsSkillFilter = "";
+      }
       state = next;
-      const validKeys = new Set((next.recent_sessions ?? []).map((s) => sessionRowKey(s)));
+      const validKeys = new Map((next.recent_sessions ?? []).map((s) => [sessionRowKey(s), s]));
+      for (const [key, detail] of expandedSessionDetails) {
+        const session = validKeys.get(key);
+        if (!session || detail.revision !== (session.stored_revision ?? session.updated_at)) {
+          expandedSessionDetails.delete(key);
+        }
+      }
       for (const k of selectedSessionKeys) {
         if (!validKeys.has(k)) selectedSessionKeys.delete(k);
       }
@@ -1120,8 +1154,11 @@ benchForm?.addEventListener("submit", async (ev) => {
 function openExpDialog(presetSkill, benchmarkId) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
-  const usableBenches = benchmarks.filter((b) => !(b.case_ids?.length < 2));
-  const benchList = usableBenches.length ? usableBenches : benchmarks;
+  const benchList = benchmarks.filter(usableBenchmark);
+  if (!benchList.length || (benchmarkId && !benchList.some((b) => b.benchmark_id === benchmarkId))) {
+    announce("请先选择至少包含两道题的题库。");
+    return;
+  }
   const targetBenchId =
     benchmarkId ||
     (benchList.some((b) => b.benchmark_id === state.selection?.selected_benchmark_id)
@@ -1146,16 +1183,14 @@ function openExpDialog(presetSkill, benchmarkId) {
     )
     .join("");
   field("exp-target-kind").value = "skill";
-  field("exp-source").disabled = Boolean(canvasView);
+  field("exp-source").disabled = true;
   syncExpSkillFields(typeof presetSkill === "string" ? presetSkill : "");
   field("exp-error").hidden = true;
   expDialog.showModal();
 }
 
 async function openExtractBenchDialog() {
-  const picked = (state.recent_sessions ?? []).filter((s) =>
-    selectedSessionKeys.has(sessionRowKey(s)),
-  );
+  const picked = pickedSessions();
   if (!picked.length) {
     announce("请先勾选至少一个会话");
     return;
@@ -1169,31 +1204,34 @@ async function openExtractBenchDialog() {
   }
   extractedPresetSkill = [...pickedSkills][0] || "";
   field("extract-bench-error").hidden = true;
+  field("extract-cases-list").replaceChildren();
+  field("extract-minimum").hidden = picked.length >= 2;
+  field("extract-auto-open-exp").disabled = picked.length < 2;
+  field("extract-auto-open-exp").checked = picked.length >= 2;
   field("extract-bench-status").textContent = "正在读取会话记录…";
   field("extract-bench-fields").disabled = true;
   extractBenchDialog.showModal();
   try {
     const details = await Promise.all(
       picked.map(async (sess) => {
+        const preview = expandedSessionDetails.get(sessionRowKey(sess));
+        if (preview?.turns) return { sess, turns: preview.turns, index: preview.index };
         const res = await api(
           `/sessions/${encodeURIComponent(sess.source_id)}/${encodeURIComponent(sess.session_id)}`,
         );
-        return { sess, detail: res };
+        return { sess, turns: extractConversationTurns(res.records).turns, index: 0 };
       }),
     );
-    extractedTurnsByIdx = details.map((item) => ({
-      detail: item.detail,
-      turns: extractConversationTurns(item.detail?.records).turns,
-    }));
+    extractedTurnsByIdx = details;
     field("extract-bench-id").value = benchStampId();
     field("extract-bench-title-input").value =
       `从 ${details.length} 个会话提取 (${new Date().toLocaleString()})`;
     field("extract-cases-list").innerHTML = details
       .map((item, idx) => {
         const sid = item.sess.session_id;
-        const turns = extractedTurnsByIdx[idx]?.turns ?? [];
-        const statement = turns[0]?.userText || firstUserStatementFromRecords(item.detail?.records);
-        const rubric = starterRubricFromSession(item.detail, statement, turns[0]?.assistantText || "");
+        const { turns, index } = item;
+        const statement = turns[index]?.userText || "";
+        const rubric = starterRubricFromTurn(turns[index]);
         const caseId = `case-${idx + 1}-${String(sid)
           .replace(/[^A-Za-z0-9._-]/g, "_")
           .slice(0, 40)}`;
@@ -1201,7 +1239,7 @@ async function openExtractBenchDialog() {
           turns.length > 1
             ? `<label class="label">选择提问轮次 (共 ${turns.length} 轮)
                 <select class="extract-turn-select" data-case-idx="${idx}">
-                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === 0)).join("")}
+                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === index)).join("")}
                 </select>
               </label>`
             : "";
@@ -1223,55 +1261,43 @@ async function openExtractBenchDialog() {
     field("extract-bench-error").hidden = false;
     field("extract-bench-status").textContent = "";
   } finally {
-    field("extract-bench-fields").disabled = false;
+    field("extract-bench-fields").disabled = !field("extract-bench-error").hidden;
   }
 }
 
-async function toggleSessionDetail(sourceId, sessionId) {
-  const key = `${sourceId}::${sessionId}`;
-  const row = document.getElementById(detailRowDomId(key));
-  if (!row) return;
-  if (!row.hidden) {
-    row.hidden = true;
+async function toggleSessionDetail(button) {
+  const key = button.closest("[data-session-key]").dataset.sessionKey;
+  const session = state.recent_sessions.find((s) => sessionRowKey(s) === key);
+  const row = field(detailRowDomId(key));
+  if (!row || !session) return;
+  const open = row.hidden;
+  row.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "收起对话" : "查看对话";
+  if (!open) {
     expandedSessionDetails.delete(key);
+    row.replaceChildren();
     return;
   }
-  row.hidden = false;
-  row.innerHTML = `<p class="muted">加载中…</p>`;
+
+  const detail = { revision: session.stored_revision ?? session.updated_at, index: 0 };
+  expandedSessionDetails.set(key, detail);
+  row.innerHTML = sessionConversation(detail);
   try {
-    const detail = await api(
-      `/sessions/${encodeURIComponent(sourceId)}/${encodeURIComponent(sessionId)}`,
+    const data = await api(
+      `/sessions/${encodeURIComponent(session.source_id)}/${encodeURIComponent(session.session_id)}`,
     );
-    const { turns, toolCount } = extractConversationTurns(detail.records);
-    const statement = turns[0]?.userText || firstUserStatementFromRecords(detail.records);
-    const recCount = Array.isArray(detail.records) ? detail.records.length : 0;
-    const targetEv = detail.session?.target_evidence ?? [];
-    const html = `
-      <dl class="specs">
-        ${spec("记录条数 / 轮数 / 工具调用", esc(`${recCount} 条 · ${turns.length} 轮对话 · ${toolCount} 次工具调用`))}
-        ${
-          targetEv.length
-            ? spec(
-                "四阶 Target 证据",
-                targetEv
-                  .map(
-                    (ev) =>
-                      `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`,
-                  )
-                  .join(" "),
-              )
-            : ""
-        }
-        ${statement ? spec("首条用户消息", `<pre>${esc(statement.slice(0, 800))}</pre>`) : ""}
-        ${turns[0]?.assistantText ? spec("首轮助手回复", `<pre>${esc(turns[0].assistantText.slice(0, 600))}</pre>`) : ""}
-      </dl>`;
-    expandedSessionDetails.set(key, html);
-    row.innerHTML = html;
+    Object.assign(detail, extractConversationTurns(data.records), {
+      count: Array.isArray(data.records) ? data.records.length : 0,
+      evidence: data.session?.target_evidence ?? [],
+    });
   } catch (err) {
-    const errHtml = `<p class="callout error">${esc(err.message)}</p>`;
-    expandedSessionDetails.set(key, errHtml);
-    row.innerHTML = errHtml;
+    detail.error = err.message;
   }
+  // Polling may replace the row, or the user may close and reopen it mid-request.
+  if (expandedSessionDetails.get(key) !== detail) return;
+  const current = field(detailRowDomId(key));
+  if (current) current.innerHTML = sessionConversation(detail);
 }
 
 async function openTargetDrawer(targetId) {
@@ -1299,7 +1325,7 @@ async function openTargetDrawer(targetId) {
           ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "ok")}
           <code>${esc(t.locator || targetId)}</code>
         </div>
-        <button type="button" class="button primary" data-action="pick-target-from-drawer" data-target="${esc(t.target_id || targetId)}">以此 Target 创建实验</button>
+        <button type="button" class="primary" data-action="pick-target-from-drawer" data-target="${esc(t.target_id || targetId)}">以此 Target 创建实验</button>
       </div>
       <dl class="specs">
         ${spec("Binding ID", code(ver.binding_id || t.binding_id || "—"))}
@@ -1491,7 +1517,7 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
     announce(`已导入 Benchmark ${importedId}`);
     signature = "";
     await refresh(true);
-    if (autoOpenExp && state?.sources?.length && state?.benchmarks?.length) {
+    if (autoOpenExp && cases.length >= 2 && state?.sources?.length && state?.benchmarks?.length) {
       openExpDialog(extractedPresetSkill, importedId);
     }
   } catch (err) {
@@ -1504,6 +1530,7 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
 });
 
 if (isBrowser) {
+  setupConversation();
   document.addEventListener("click", (ev) => {
     const caseBtn = ev.target.closest("[data-case]");
     if (caseBtn) {
@@ -1516,9 +1543,6 @@ if (isBrowser) {
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
     if (act === "open-agent-onboard") return openAgentOnboardDialog();
-    if (act === "copy-agent-onboard-prompt") {
-      return void copyText(buildAgentOnboardingPrompt());
-    }
     if (act === "copy-onboard-modal-prompt") {
       const preview = field("onboard-prompt-preview");
       return void copyText(preview?.value || buildAgentOnboardingPrompt());
@@ -1570,16 +1594,7 @@ if (isBrowser) {
     }
     if (act === "pick-folder") return folderInput.click();
     if (act === "pick-json") return jsonInput.click();
-    if (act === "open-exp") return openExpDialog();
-    if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
     if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
-    if (act === "refresh-state") {
-      return void runAction(async () => {
-        await syncLocalSessions(true).catch(() => null);
-      });
-    }
-    if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
-    if (act === "pick-target") return openExpDialog(btn.dataset.target);
     if (act === "pick-target-from-drawer") {
       targetDrawer?.close();
       return openExpDialog(btn.dataset.target);
@@ -1588,32 +1603,24 @@ if (isBrowser) {
     if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
     if (act === "open-extract-bench") return void openExtractBenchDialog();
     if (act === "toggle-session-detail") {
-      return void toggleSessionDetail(btn.dataset.sourceId, btn.dataset.sessionId);
+      return void toggleSessionDetail(btn);
     }
-    if (act === "run-stage" || act === "run-auto" || act === "run-recommended-stage") {
+    if (act === "run-auto" || act === "run-recommended-stage") {
       const exp = state?.active_experiment;
       if (!exp) return;
       const round = activeRound(exp);
       const avail = state?.session?.features?.experiment_stages ?? {};
       let stageKey = "auto";
-      if (act === "run-stage") {
-        stageKey = STAGES[selectedStageIdx]?.key ?? "diagnose_eval";
-      } else if (act === "run-recommended-stage") {
+      if (act === "run-recommended-stage") {
         const nextAction = deriveRoundNextAction(exp, round, avail);
-        selectedStageIdx = nextAction.recommendedStageIdx;
-        userStageSelection = {
-          stateKey: `${exp.exp_id}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`,
-          idx: nextAction.recommendedStageIdx,
-        };
         stageKey = STAGES[nextAction.recommendedStageIdx]?.key ?? "diagnose_eval";
       }
       return void runAction(async () => {
-        const r = await api(
+        await api(
           `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stageKey)}/run`,
           { method: "POST", body: {} },
         );
-        if (!canvasView) announce(`已启动 ${stageKey} (${r.run_id})`);
-        else notice.hidden = true;
+        notice.hidden = true;
       });
     }
     if (act === "next-round") {
@@ -1730,7 +1737,16 @@ if (isBrowser) {
 
   document.addEventListener("change", (ev) => {
     const el = ev.target;
-    if (el.id === "sessions-skill-filter") {
+    if (el.classList?.contains("traceTurn")) {
+      const key = el.closest("[data-session-key]").dataset.sessionKey;
+      const detail = expandedSessionDetails.get(key);
+      if (!detail?.turns?.[Number(el.value)]) return;
+      detail.index = Number(el.value);
+      detail.toolsOpen = false;
+      const row = field(detailRowDomId(key));
+      row.innerHTML = sessionConversation(detail);
+      row.querySelector(".traceTurn")?.focus({ preventScroll: true });
+    } else if (el.id === "sessions-skill-filter") {
       sessionsSkillFilter = el.value;
       canvasView?.render();
     } else if (el.id === "sessions-select-all") {
@@ -1755,7 +1771,7 @@ if (isBrowser) {
         const rubricEl = article.querySelector(".extract-rubric");
         if (stmtEl) stmtEl.value = turn.userText;
         if (rubricEl) {
-          rubricEl.value = starterRubricFromSession(entry.detail, turn.userText, turn.assistantText);
+          rubricEl.value = starterRubricFromTurn(turn);
         }
       }
     } else if (el.matches("[data-session-check]")) {
@@ -1766,6 +1782,13 @@ if (isBrowser) {
       updateExtractButtonState();
     }
   });
+
+  document.addEventListener("toggle", (ev) => {
+    if (!ev.target.classList?.contains("toolTrace")) return;
+    const key = ev.target.closest("[data-session-key]")?.dataset.sessionKey;
+    const detail = expandedSessionDetails.get(key);
+    if (detail) detail.toolsOpen = ev.target.open;
+  }, true);
 
   document.addEventListener("focusout", () => {
     if (!deferredRefresh) return;
@@ -1789,6 +1812,8 @@ if (isBrowser) {
 
 globalThis.__RSI_WB_MODEL__ = {
   STAGES,
+  extractConversationTurns,
+  starterRubricFromTurn,
   deriveReadiness,
   deriveRoundNextAction,
   resolveSelectedStageIdx,
