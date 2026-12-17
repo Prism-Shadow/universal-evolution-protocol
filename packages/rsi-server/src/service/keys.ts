@@ -8,6 +8,9 @@ const TOKEN_PREFIXES: Record<RsiTokenRole, string> = {
 };
 
 export const CONSOLE_SCOPES = [
+  "project:preview",
+  "project:run",
+  "project:publish",
   "experiment:observe",
   "experiment:read",
   "experiment:run",

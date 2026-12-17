@@ -84,6 +84,7 @@ describe("isolation probing", () => {
       return host;
     };
     const cell = matchedCodexBackend("local-model", undefined, probe);
+    expect(cell.imageId).toBe(id);
     const { args } = cell.command({ work: "work", home: "fresh", tmp: "tmp" });
     expect(args).toEqual(expect.arrayContaining([
       id, "--ephemeral", "--ignore-user-config", "--model", "local-model",

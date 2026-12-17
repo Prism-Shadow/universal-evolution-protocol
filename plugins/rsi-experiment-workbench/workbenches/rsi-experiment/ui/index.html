@@ -521,14 +521,20 @@
 
     <dialog id="agent-onboard-dialog" class="config-dialog" aria-labelledby="agent-onboard-title">
       <div class="drawer-header">
-        <h2 id="agent-onboard-title">接入外部 Agent 并上传对话与 Skills</h2>
+        <h2 id="agent-onboard-title">连接项目里的 Agent</h2>
         <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <div class="config-form stack">
-        <p class="muted">
-          复制下方提示词发给外部 Agent（如 Claude Code、Codex CLI、OpenCode、Cursor 等）。Agent
-          会自动连接本机服务，并把当前对话和本地 Skills 上传到工作台。
-        </p>
+        <p class="muted">在目标目录的对话中使用 UEP Skill。首版支持本机 Codex 会话，可在独立看板里逐段选择。</p>
+        <label class="label">项目指令
+          <textarea id="project-instruction" readonly rows="4" class="mono">$uep 在当前工作目录打开 UEP 项目看板。先列出项目 Skill 和会话范围，等我选定片段、确认预算后再运行。写回前单独向我确认。</textarea>
+        </label>
+        <div class="config-footer">
+          <button type="button" class="primary" data-action="copy-project-instruction">复制项目指令</button>
+        </div>
+        <details>
+        <summary>其他接入方式 · 上传会话和 Skills</summary>
+        <p class="muted">通过现有适配器接入已配置的工作台。先核对目的地和需要同步的内容。</p>
         <div class="field-pair">
           <label class="label"
             >外部 Agent 类型
@@ -562,6 +568,7 @@
             复制接入提示词
           </button>
         </div>
+        </details>
       </div>
     </dialog>
 

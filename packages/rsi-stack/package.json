@@ -38,6 +38,7 @@
   },
   "dependencies": {
     "@prismshadow/rsi-adapter": "workspace:^",
+    "@prismshadow/rsi-protocol": "workspace:^",
     "@prismshadow/rsi-server": "workspace:^",
     "commander": "^13.0.0"
   },

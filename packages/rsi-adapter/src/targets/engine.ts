@@ -198,7 +198,11 @@ function requireNonEmptyString(
   return value;
 }
 
-function resolveScope(raw: unknown, phase: RsiErrorPhase): string {
+function resolveScope(raw: unknown, phase: RsiErrorPhase, driver: HarnessDriver): string {
+  if (driver.project) {
+    if (typeof raw === "string" && driver.project.scopes().includes(raw)) return raw;
+    throw new RsiError("invalid_request", "Select a discovered project scope.", { phase });
+  }
   if (raw === undefined) return DEFAULT_SCOPE;
   if (typeof raw !== "string" || raw.trim() === "") {
     throw new RsiError("invalid_request", "scope must be a non-empty string.", { phase });
@@ -250,12 +254,12 @@ function targetPayloadHash(payload: Record<string, unknown>): string {
 
 function capabilitiesFor(driver: HarnessDriver): TargetCapabilities {
   const skills = driver.capabilities().skills;
-  const writable = skills.push && skills.writable;
+  const writable = !!driver.project || (skills.push && skills.writable);
   return {
     observe: true,
     experiment: true,
     publish: writable,
-    rollback: skills.rollback && skills.writable,
+    rollback: !!driver.project || (skills.rollback && skills.writable),
   };
 }
 
@@ -263,6 +267,7 @@ async function discoverSkillBindings(
   skillsDir: string,
   scope: string,
   phase: RsiErrorPhase,
+  project: boolean,
 ): Promise<DiscoveredBinding[]> {
   const names = await listInstalledSkillNames(skillsDir);
 
@@ -270,7 +275,7 @@ async function discoverSkillBindings(
   for (const name of names) {
     let installed: Awaited<ReturnType<typeof readInstalledSkillBundle>>;
     try {
-      installed = await readInstalledSkillBundle(skillsDir, name, phase);
+      installed = await readInstalledSkillBundle(skillsDir, name, phase, project);
     } catch {
       continue;
     }
@@ -578,6 +583,9 @@ async function applyAssetToDisk(
 export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   const now = options.now ?? (() => new Date());
   const { db, driver, sourceId, stateDir } = options;
+  const requireSignature = driver.project ? true : options.requireProofSignature;
+  const requireGrant = driver.project ? true : options.requirePublishGrant ??
+    (options.trustedPublisherKeys !== undefined && Object.keys(options.trustedPublisherKeys).length > 0);
 
   async function discoverAll(
     agentId: string,
@@ -586,7 +594,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   ): Promise<DiscoveredBinding[]> {
     const roots = await resolveRoots(driver, agentId, scope, phase);
     const [skills, prompts, loops] = await Promise.all([
-      discoverSkillBindings(roots.skillsDir, scope, phase),
+      discoverSkillBindings(roots.skillsDir, scope, phase, !!driver.project),
       discoverPromptBindings(roots.promptsDir, scope),
       discoverLoopBinding(roots.loopFile, scope),
     ]);
@@ -734,15 +742,15 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     extensionInfo(): TargetsExtensionInfo {
       return {
         version: "1",
-        kinds: ["skill", "prompt", "loop"],
+        kinds: driver.project ? ["skill"] : ["skill", "prompt", "loop"],
         proof_formats: ["target-proof/1"],
         eval_bindings: {
           baseline: driver.capabilities().eval.run,
           candidate: driver.capabilities().eval.run,
         },
         limits: { ...TARGETS_EXTENSION_LIMITS },
-        scopes: [DEFAULT_SCOPE],
-        default_scope: DEFAULT_SCOPE,
+        scopes: driver.project?.scopes() ?? [DEFAULT_SCOPE],
+        default_scope: driver.project ? "" : DEFAULT_SCOPE,
       };
     },
 
@@ -754,7 +762,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         defaultAgentId ?? options.defaultAgentId,
         phase,
       );
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(record.scope, phase, driver);
       const kindFilter = record.kind;
       if (
         kindFilter !== undefined &&
@@ -844,7 +852,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         phase,
       );
       const targetId = requireNonEmptyString(record, "target_id", phase);
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(record.scope, phase, driver);
 
       const found = await findTargetOrNull(agentId, scope, targetId, phase);
       if (found === null || found.binding.asset.digest === "absent") {
@@ -879,8 +887,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
 
     async push(body, defaultAgentId) {
       const phase = "push" as const;
-      const skillsCap = driver.capabilities().skills;
-      if (!skillsCap.push || !skillsCap.writable) {
+      if (!capabilitiesFor(driver).publish) {
         throw new RsiError("target_write_denied", "This source's targets are read-only.", {
           phase,
         });
@@ -893,7 +900,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         defaultAgentId ?? options.defaultAgentId,
         phase,
       );
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(record.scope, phase, driver);
       const dryRun = record.dry_run === true;
       if (record.dry_run !== undefined && typeof record.dry_run !== "boolean") {
         throw new RsiError("invalid_request", "dry_run must be a boolean.", { phase });
@@ -948,8 +955,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             ...(options.trustedVerifierKeys !== undefined
               ? { trusted_keys: options.trustedVerifierKeys }
               : {}),
-            ...(options.requireProofSignature !== undefined
-              ? { require_signature: options.requireProofSignature }
+            ...(requireSignature !== undefined
+              ? { require_signature: requireSignature }
               : {}),
             now: now(),
           });
@@ -965,10 +972,6 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           }
 
           // Verify PublishGrant when provided or required
-          const requireGrant =
-            options.requirePublishGrant ??
-            (options.trustedPublisherKeys !== undefined &&
-              Object.keys(options.trustedPublisherKeys).length > 0);
           if (requireGrant || grantRef !== undefined) {
             if (grantRef === undefined) {
               throw new RsiError(
@@ -988,8 +991,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
                 : {}),
-              ...(options.requireProofSignature !== undefined
-                ? { require_signature: options.requireProofSignature }
+              ...(requireSignature !== undefined
+                ? { require_signature: requireSignature }
                 : {}),
               now: now(),
             });
@@ -1086,6 +1089,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             );
           }
 
+          driver.project?.validateUpdate(found.binding.asset, synthesized);
           const appliedVersion: BindingVersion = {
             binding_id: candidate.binding_id,
             digest: synthesized.digest,
@@ -1152,7 +1156,11 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           });
 
           try {
-            await applyAssetToDisk(roots, candidate.binding_id, synthesized);
+            if (driver.project) {
+              await driver.project.replace(scope, candidate.binding_id, currentVersion.digest, synthesized, phase);
+            } else {
+              await applyAssetToDisk(roots, candidate.binding_id, synthesized);
+            }
             const committedAt = now().toISOString();
             db.targets.commitWriteReceipt({
               sourceId,
@@ -1165,6 +1173,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               updatedAt: committedAt,
             });
           } catch (err) {
+            // Project replacement is atomic. Leave its intent for reconciliation if commit failed.
+            if (driver.project) throw err;
             await applyAssetToDisk(
               roots,
               candidate.binding_id,
@@ -1194,8 +1204,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
 
     async rollback(body, defaultAgentId) {
       const phase = "rollback" as const;
-      const skillsCap = driver.capabilities().skills;
-      if (!skillsCap.rollback || !skillsCap.writable) {
+      if (!capabilitiesFor(driver).rollback) {
         throw new RsiError("target_write_denied", "Target rollback is not permitted.", { phase });
       }
 
@@ -1206,7 +1215,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         defaultAgentId ?? options.defaultAgentId,
         phase,
       );
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(record.scope, phase, driver);
       const bindingId = requireNonEmptyString(record, "binding_id", phase);
       const restoreRef = requireNonEmptyString(record, "restore_ref", phase);
       const reason = requireNonEmptyString(record, "reason", phase, 1024);
@@ -1271,6 +1280,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             await readFile(backupPath, "utf8"),
           ) as TargetBackupManifest;
           if (
+            manifest.restoreRef !== restoreRef ||
+            (manifest.existedBefore && manifest.asset?.digest !== manifest.previousVersion.digest) ||
             manifest.bindingId !== bindingId ||
             manifest.scope !== scope ||
             manifest.agentId !== agentId
@@ -1286,10 +1297,6 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             ? manifest.previousVersion.digest
             : "absent";
 
-          const requireGrant =
-            options.requirePublishGrant ??
-            (options.trustedPublisherKeys !== undefined &&
-              Object.keys(options.trustedPublisherKeys).length > 0);
           if (requireGrant || grantRef !== undefined) {
             if (grantRef === undefined) {
               throw new RsiError(
@@ -1309,8 +1316,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
                 : {}),
-              ...(options.requireProofSignature !== undefined
-                ? { require_signature: options.requireProofSignature }
+              ...(requireSignature !== undefined
+                ? { require_signature: requireSignature }
                 : {}),
               now: now(),
             });
@@ -1406,7 +1413,11 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           });
 
           try {
-            await applyAssetToDisk(roots, bindingId, manifest.asset);
+            if (driver.project) {
+              await driver.project.replace(scope, bindingId, currentVersion.digest, manifest.asset, phase);
+            } else {
+              await applyAssetToDisk(roots, bindingId, manifest.asset);
+            }
             db.targets.commitWriteReceipt({
               sourceId,
               agentId,
@@ -1418,6 +1429,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               updatedAt: now().toISOString(),
             });
           } catch (err) {
+            if (driver.project) throw err;
             db.targets.abortWriteReceipt(
               sourceId,
               agentId,

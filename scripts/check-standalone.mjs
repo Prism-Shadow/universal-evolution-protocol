@@ -128,6 +128,9 @@ try {
     stopped = cli("down", ...flags).ok;
     assert(stopped);
   }
+  execFileSync(process.execPath, [path.join(root, "scripts/check-project.mjs"), bin], {
+    cwd, env, stdio: "inherit", timeout: 120000,
+  });
   console.log("Standalone packages passed install, startup, catalog import, restart and shutdown.");
 } finally {
   if (!stopped) console.error("Shutdown unconfirmed, retained state at", cwd);

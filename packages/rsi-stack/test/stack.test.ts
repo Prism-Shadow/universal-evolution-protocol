@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
+import { projectServiceProof } from "@prismshadow/rsi-protocol";
 import { assertOwnerOnly, harborProfileRevision } from "@prismshadow/rsi-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerRsiStackCommands } from "../src/cli.js";
@@ -889,6 +890,31 @@ describe("rsiStatus", () => {
   });
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(["missing", "dead", "replayed"])("withholds project credentials for %s ownership evidence", async kind => {
+    const { opts, inner } = handoffFixture(root);
+    const instance = "189cc67f-7266-4602-89a2-8c39c8961dca";
+    if (kind !== "missing") {
+      await inner.writeFileAtomic(path.join(opts.l3DataDir, "server.lock"),
+        JSON.stringify({ pid: 42, host: "127.0.0.1", port: 7373 }));
+      await inner.writeFileAtomic(path.join(opts.l2StateDir, "adapter.lock"), "43\n42\n");
+    }
+    const fetch = vi.fn<typeof inner.fetch>(async (input, init) => {
+      const body = healthzBodyForUrl(String(input))!;
+      const challenge = new Headers(init?.headers).get("x-uep-nonce") ?? "";
+      const nonce = kind === "replayed" ? "0".repeat(32) : challenge;
+      return Response.json({ ...body, project_instance: projectServiceProof(instance,
+        body.service as "rsi-server" | "rsi-adapter", nonce) });
+    });
+    const status = await rsiStatus(opts, { ...inner, fetch, isPidAlive: () => kind === "replayed",
+      env: { RSI_LOCAL_PROJECT_INSTANCE: instance, RSI_LOCAL_PROJECT_ID: "default_project" } });
+    expect(status.l3.healthy || status.l2.healthy || status.handoff.valid).toBe(false);
+    for (const [url, init] of fetch.mock.calls) {
+      expect(String(url)).toMatch(/\/healthz$/);
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      expect(new Headers(init?.headers).get("x-uep-nonce")).toMatch(/^[0-9a-f]{32}$/);
+    }
   });
 
   it("reports health and session count when handoff is valid", async () => {

@@ -20,7 +20,7 @@ import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
 import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
-import { issuePublishGrant } from "../proof/issuer.js";
+import { rollbackTarget } from "./rollback.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import { parseShortStrings } from "../service/validate.js";
@@ -53,7 +53,11 @@ import {
   upsertValidatedSource,
 } from "./shared.js";
 
+import type { ProjectLifetime } from "../project/lifecycle.js";
+import { mountProjectRoutes } from "../project/routes.js";
+
 export interface ConsoleDeps {
+  project?: ProjectLifetime;
   repo: RsiRepo;
   ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs">;
   adapterClient: AdapterClient;
@@ -116,6 +120,16 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     console.error(`[rsi-server] Unhandled exception under /console/v1: ${text}`);
     return c.json({ error: { code: "internal", message: "Internal error." } }, 500);
   });
+
+  if (deps.project) {
+    mountProjectRoutes(app, deps, deps.project);
+    // Dedicated local services only need session verification, benchmark import and project operations.
+    app.use("*", async (c, next) => {
+      if ((c.req.method === "GET" && ["/console/v1/session", "/console/v1/sessions"].includes(c.req.path)) ||
+          (c.req.method === "POST" && c.req.path === "/console/v1/benchmarks/import")) return next();
+      throw new ConsoleError(403, "permission_denied", "Use the project interface.");
+    });
+  }
 
   const recordsOf = async (row: RsiRevisionRow) => {
     const records = await deps.ingest.readSessionRecords(row.blobSha256);
@@ -766,73 +780,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         throw err;
       }
 
-      const grant = issuePublishGrant(
-        {
-          action: "rollback",
-          source_id: source.sourceId,
-          agent_id: source.agentId ?? "default_agent",
-          scope,
-          binding_id: bindingId,
-          expected_current: expectedCurrent,
-          target_digest: targetDigest,
-          now: deps.now(),
-        },
-        deps.proofKeys,
-      );
-
-      let receipt: Awaited<ReturnType<AdapterClient["rollbackTarget"]>>;
-      try {
-        receipt = await deps.adapterClient.rollbackTarget(source, {
-          ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-          request_id: requestId,
-          scope,
-          binding_id: bindingId,
-          expected_current: expectedCurrent,
-          restore_ref: restoreRef,
-          reason,
-          grant_ref: grant,
-        });
-      } catch (err) {
-        recordAudit(repo, deps.now, {
-          projectId: auth.projectId,
-          sourceId: source.sourceId,
-          actor: auth.actor,
-          tokenId: auth.token.tokenId,
-          action: "target.rollback",
-          proofSha256: null,
-          backupId: restoreRef,
-          result: "failed",
-          details: { code: errorCodeOf(err), binding_id: bindingId },
-        });
-        throw err;
-      }
-
-      recordAudit(repo, deps.now, {
-        projectId: auth.projectId,
-        sourceId: source.sourceId,
-        actor: auth.actor,
-        tokenId: auth.token.tokenId,
-        action: "target.rollback",
-        proofSha256: null,
-        backupId: restoreRef,
-        result: "rolled_back",
-        details: {
-          binding_id: bindingId,
-          scope,
-          applied_version: receipt.applied_version,
-          grant_id: grant.grant_id,
-        },
-      });
-      repo.markTargetRolledBack({
-        sourceId: source.sourceId,
-        scope,
-        bindingId,
-        restoreRef,
-        appliedDigest: receipt.applied_version.digest,
-        harnessGeneration: receipt.applied_version.generation,
-        at: deps.now().toISOString(),
-      });
-      return c.json(receipt);
+      return c.json(await rollbackTarget(deps, auth, source, {
+        scope, bindingId, restoreRef, expectedCurrent, targetDigest, reason, requestId,
+      }));
     },
   );
 
@@ -908,7 +858,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
   app.post(
     "/benchmarks/import",
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
+    requireConsoleAuth(gateDeps, { scope: deps.project ? "project:run" : "experiment:run" }),
+    async (_c, next) => deps.project ? deps.project.use(next) : next(),
     bodyLimit({
       maxSize: 16 * 1024 * 1024,
       onError: () => {

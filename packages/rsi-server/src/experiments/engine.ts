@@ -58,6 +58,8 @@ import type {
   RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
 } from "../store/types.js";
 import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
+import { conflict, evaluateProject, markdown, PauseRequested, projectBundle, projectLosses, projectPlan, type ProjectPlan } from "../project/evaluation.js";
+import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
@@ -84,6 +86,11 @@ export interface SideEvalOutput {
     score: number;
     cost: number | null;
     duration_ms: number;
+    tool_calls?: number;
+    /** Only the Harbor diagnostic baseline carries this evidence into diagnosis. */
+    harbor_evidence?: Array<{
+      session_id: string; score: number; tool_calls: unknown; verifier_tail?: string; last_agent_message?: string;
+    }>;
     runs: Array<{
       score: number;
       cost: number | null;
@@ -127,6 +134,7 @@ export interface ExperimentDrivers {
   diagnoseDefects: (ctx: EvaluationContext & {
     round: number;
     baselineEval: SideEvalOutput;
+    projectExcerpts?: string[];
   }) => Promise<{
     clusters: DiagnosticCluster[];
     summary: string;
@@ -138,6 +146,7 @@ export interface ExperimentDrivers {
     baseBundle: SkillBundle | null;
     baseAsset?: TargetAsset;
     baseTarget?: TargetDescriptor;
+    projectExcerpts?: string[];
     baseValue?: unknown;
     clusters: readonly DiagnosticCluster[];
   }) => Promise<{
@@ -203,6 +212,7 @@ export interface ExperimentRoundState {
 }
 
 export interface ExperimentState {
+  project?: ProjectPlan;
   /** Named diagnose/propose implementation. Missing on experiments created before algorithms existed. */
   algorithm?: string;
   /** Runner binding only. Never store provider URLs, keys or local paths. */
@@ -586,7 +596,7 @@ function experimentTargetOf(exp: RsiExperimentRow): {
 
 function isUnifiedTargetExperiment(exp: RsiExperimentRow): boolean {
   const t = experimentTargetOf(exp);
-  return t.targetKind !== "skill" || t.operation !== "bind_artifact";
+  return !!projectPlan(exp) || t.targetKind !== "skill" || t.operation !== "bind_artifact";
 }
 
 function defaultTargetMeta(t: ReturnType<typeof experimentTargetOf>) {
@@ -771,6 +781,7 @@ export class ExperimentEngine {
   private readonly drivers: Partial<ExperimentDrivers>;
   private readonly algorithms: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   private readonly inFlightRuns = new Set<Promise<void>>();
+  private readonly pauseControls = new Map<string, { requested: boolean; record: () => void }>();
   private readonly expTails = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: ExperimentEngineDeps) {
@@ -837,6 +848,9 @@ export class ExperimentEngine {
     if (binding && (profile?.runner !== "harbor" || binding.codex_version !== (profile.codex_version ?? null))) {
       throw new ConsoleError(409, "unsupported_capability", "Restore the isolated Harbor runner used to create this experiment.");
     }
+    if (projectPlan(row) && !profile && await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId)) {
+      throw new ConsoleError(409, "unsupported_capability", "Project Harbor checks require the isolated runner.");
+    }
     if (!profile) return;
     const { runtime } = row;
     if (runtime.model_id !== profile.model_id || runtime.provider !== profile.provider ||
@@ -871,6 +885,7 @@ export class ExperimentEngine {
       gate_policy?: GatePolicy;
       algorithm?: string;
     },
+    project?: ProjectPlan,
   ): Promise<Record<string, unknown>> {
     const source = this.assertSourceOwned(auth, body.source_id);
     const benchmark = await this.deps.benchmarks.getBenchmarkSummary(
@@ -892,6 +907,9 @@ export class ExperimentEngine {
         "A Benchmark needs at least one case in each split; import at least two cases.",
       );
     }
+    if (!project?.comparison && Math.abs(benchmark.split.diagnostic.length - benchmark.split.holdout.length) > 1) {
+      throw new ConsoleError(409, "comparison_only", "Uneven splits require a fixed, read-only comparison.");
+    }
     const profile = this.runtimeProfile();
     const evalEnv = body.eval_environment ?? (this.deps.codexModel ? "platform_mirror" : "target_harness");
     const gatePolicy: GatePolicy = body.gate_policy ?? "score_strict";
@@ -906,10 +924,15 @@ export class ExperimentEngine {
     };
 
     const identity = inferTargetIdentity(body);
-    const expId = `exp_${randomBytes(10).toString("base64url")}`;
+    const expId = project ? "exp_p_" + project.id : `exp_${randomBytes(10).toString("base64url")}`;
+    if (project && (project.benchmarkDigest !== benchmark.content_sha256 ||
+      project.limit !== benchmark.case_ids.length * runsPerCase * 2 ||
+      JSON.stringify(project.split.diagnostic) !== JSON.stringify(benchmark.split.diagnostic) ||
+      JSON.stringify(project.split.holdout) !== JSON.stringify(benchmark.split.holdout))) conflict();
     const nowIso = this.deps.now().toISOString();
     const state: ExperimentState = {
       algorithm,
+      project,
       ...(this.deps.isolatedHarbor
         ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
         : {}),
@@ -944,6 +967,7 @@ export class ExperimentEngine {
     await this.assertRuntime(row, source);
     const overview = { ...this.buildOverview(row, source, benchmark.split), latest_run: null };
     row.etag = computeEtag(overview);
+    if (project && this.deps.repo.getExperiment(expId)) conflict();
     const saved = this.deps.repo.upsertExperiment(row);
     await this.deps.benchmarks.writeExperimentSidecar(
       saved.projectId,
@@ -1005,13 +1029,14 @@ export class ExperimentEngine {
     }));
   }
 
-  listExperiments(auth: ConsoleAuthContext): Array<Record<string, unknown>> {
+  listExperiments(auth: ConsoleAuthContext, project?: { sourceId: string; cwd: string }): Array<Record<string, unknown>> {
     const rows = this.deps.repo.listExperiments({
       projectId: auth.projectId,
       ...(auth.agentId !== null ? { agentId: auth.agentId } : {}),
     });
-    return rows.map((row) => ({
+    return rows.filter(row => !project || (row.sourceId === project.sourceId && projectPlan(row)?.cwd === project.cwd)).map((row) => ({
       exp_id: row.expId,
+      ...(project ? { path: projectPlan(row)?.target.path } : {}),
       project_id: row.projectId,
       source_id: row.sourceId,
       agent_id: row.agentId,
@@ -1199,7 +1224,7 @@ export class ExperimentEngine {
     return this.withExperimentLock(expId, async () => {
       const row = this.assertExperimentOwned(auth, expId);
       this.assertNoActiveRun(expId);
-      if (row.splitLocked) {
+      if (row.splitLocked || projectPlan(row)) {
         throw new ConsoleError(
           409,
           "split_locked",
@@ -1226,6 +1251,7 @@ export class ExperimentEngine {
       const row = this.assertExperimentOwned(auth, expId);
       this.assertNoActiveRun(expId);
       const state = this.stateOf(row);
+      if (projectPlan(row)) conflict();
       const nextRound = row.currentRound + 1;
       state.rounds[String(nextRound)] = emptyRoundState(nextRound);
       const nowIso = this.deps.now().toISOString();
@@ -1255,6 +1281,7 @@ export class ExperimentEngine {
         throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
       }
 
+      if (projectPlan(row) && (mode !== "first_start" || stage !== "auto")) conflict();
       const current = this.stateOf(row).rounds[String(round)];
       // An early failure can leave every stage pending. Check run history under the same
       // lock as insertion so a retried Skill call cannot replace a completed or failed run.
@@ -1316,14 +1343,75 @@ export class ExperimentEngine {
       };
       this.deps.repo.upsertExperimentRun(runRow);
 
-      const task = this.executeStageRun(runRow, auth, stage as ExperimentStage)
-        .catch(() => undefined)
-        .finally(() => {
-          this.inFlightRuns.delete(task);
-        });
-      this.inFlightRuns.add(task);
+      this.dispatch(runRow, auth);
       return { run_id: runId, status: "queued" as const };
     });
+  }
+
+  private dispatch(run: RsiExperimentRunRow, auth: ConsoleAuthContext, resume = false): void {
+    const task = this.executeStageRun(run, auth, run.stage as ExperimentStage, resume)
+      .catch(() => undefined)
+      .finally(() => { this.inFlightRuns.delete(task); });
+    this.inFlightRuns.add(task);
+  }
+
+  isPausing(expId: string): boolean { return this.pauseControls.get(expId)?.requested === true; }
+
+  async controlProject(auth: ConsoleAuthContext, expId: string, action: "pause" | "resume" | "cancel") {
+    return this.withExperimentLock(expId, async () => {
+      const exp = this.assertExperimentOwned(auth, expId);
+      const plan = projectPlan(exp);
+      const run = this.deps.repo.listRoundRuns(expId, 1)[0];
+      if (!plan || !run || run.stage !== "auto") conflict();
+      if (action === "cancel") {
+        if (run.status !== "paused") conflict();
+        const ts = this.deps.now().toISOString();
+        exp.status = run.status = "cancelled";
+        run.updatedAt = ts;
+        this.deps.eventBus.resume(run.runId, run.events as RunEventRecord[]);
+        run.events.push(this.deps.eventBus.emit(run.runId, "run.cancelled", { actor: auth.actor }, ts));
+        this.deps.repo.checkpointProject(exp, run);
+        this.deps.eventBus.complete(run.runId);
+        await this.saveExperiment(exp, ts);
+      } else if (action === "pause") {
+        if (run.status === "running") {
+          const control = this.pauseControls.get(expId);
+          if (!control) conflict();
+          if (!control.requested) control.record();
+          control.requested = true;
+        } else if (run.status !== "paused") conflict();
+      } else if (run.status === "paused") {
+        const source = this.experimentSource(auth, exp);
+        await this.assertRuntime(exp, source);
+        const bench = await this.loadCurrentBenchmark(exp);
+        if (plan.limit !== bench.case_ids.length * exp.runsPerCase * 2 ||
+            plan.completed > plan.limit || plan.completed < 0 || plan.benchmarkDigest !== bench.content_sha256 ||
+            run.events.filter(e => (e as RunEventRecord).event === "case.completed").length * exp.runsPerCase !== plan.completed) conflict();
+        await this.projectBase(exp, source);
+        this.deps.eventBus.resume(run.runId, run.events as RunEventRecord[]);
+        this.dispatch(run, auth, true);
+      } else if (run.status !== "running") conflict();
+      return { run_id: run.runId, status: this.isPausing(expId) ? "pausing" : run.status };
+    });
+  }
+
+  private async projectBase(exp: RsiExperimentRow, source: RsiSourceRow) {
+    const target = projectPlan(exp)!.target;
+    const pulled = await this.deps.adapterClient.pullTarget(source, {
+      target_id: target.target_id, scope: target.scope,
+    }).catch(error => {
+      // Discovery has no external evaluation side effects and is safe to retry after reconnect.
+      if (exp.status === "running" && error instanceof RsiError && error.code === "source_unavailable") {
+        throw new PauseRequested("adapter_offline");
+      }
+      throw error;
+    });
+    const { digest, generation, binding_id } = pulled.binding_version;
+    if (exp.scope !== target.scope || exp.targetId !== target.target_id || pulled.target.scope !== target.scope ||
+        pulled.target.target_id !== target.target_id || digest !== target.version.digest ||
+        generation !== target.version.generation || binding_id !== target.version.binding_id ||
+        pulled.asset.digest !== digest || pulled.asset.format !== "skill-bundle/1") conflict();
+    return pulled;
   }
 
   getRunForSubscriber(
@@ -1338,6 +1426,33 @@ export class ExperimentEngine {
     if (exp === null) throw new ConsoleError(404, "run_not_found", "Experiment missing.");
     this.assertExperimentOwned(auth, exp.expId);
     return { run, events: run.events as RunEventRecord[] };
+  }
+
+  async markProjectRolledBack(exp: RsiExperimentRow) {
+    const plan = projectPlan(exp);
+    if (!plan) conflict();
+    plan.rolledBack = true;
+    exp.status = "rolled_back";
+    await this.saveExperiment(exp, this.deps.now().toISOString());
+  }
+
+  /** A signature records an earlier result. A later comparison may contradict it. */
+  projectBlockers(exp: RsiExperimentRow): string[] {
+    const target = projectPlan(exp)?.target;
+    const original = this.stateOf(exp).rounds["1"];
+    if (!target || !original?.candidate_hash) return [];
+    const rows = this.deps.repo.listExperiments({ projectId: exp.projectId, sourceId: exp.sourceId });
+    return rows.flatMap(other => {
+      const plan = projectPlan(other);
+      if (!plan || exp.expId === other.expId || target.scope !== plan.target.scope ||
+          target.target_id !== plan.target.target_id || target.version.digest !== plan.target.version.digest) return [];
+      const round = this.stateOf(other).rounds["1"];
+      if ((other.activeRunId && target.version.generation === plan.target.version.generation) || (round && round.candidate_hash === original.candidate_hash &&
+          projectLosses(round, plan).length > 0)) {
+        return [plan.cwd === projectPlan(exp)?.cwd ? other.expId : "another_directory"];
+      }
+      return [];
+    });
   }
 
   async deployRound(
@@ -1381,6 +1496,9 @@ export class ExperimentEngine {
     const split = state.split ?? benchmark.split;
     const holdoutIds = split.holdout;
     const roundState = state.rounds[String(round)];
+    if (state.project && (body.override || state.project.comparison || state.project.rolledBack ||
+        state.project.completed !== state.project.limit || !auth.scopes.includes("project:publish") ||
+        roundState?.gate_status !== "approved" || roundState.regressions?.length || this.projectBlockers(row).length)) conflict();
     const unified = isUnifiedTargetExperiment(row);
     const targetInfo = experimentTargetOf(row);
 
@@ -1790,6 +1908,8 @@ export class ExperimentEngine {
     };
   }
 
+  hasActiveRuns(): boolean { return this.inFlightRuns.size > 0; }
+
   async flushActiveRuns(): Promise<void> {
     if (this.inFlightRuns.size === 0) return;
     await Promise.allSettled([...this.inFlightRuns]);
@@ -1799,18 +1919,24 @@ export class ExperimentEngine {
     runRow: RsiExperimentRunRow,
     auth: ConsoleAuthContext,
     requestedStage: ExperimentStage,
+    resume = false,
   ): Promise<void> {
+    let project: RsiExperimentRow | undefined;
     const emit = (event: string, data: Record<string, unknown>) => {
       const ts = this.deps.now().toISOString();
       const rec = this.deps.eventBus.emit(runRow.runId, event, data, ts);
       runRow.events.push(rec);
       runRow.updatedAt = ts;
-      this.deps.repo.upsertExperimentRun(runRow);
+      if (project && event === "case.completed") this.deps.repo.checkpointProject(project, runRow);
+      else this.deps.repo.upsertExperimentRun(runRow);
     };
 
     try {
       runRow.status = "running";
-      emit("run.started", {
+      this.pauseControls.set(runRow.expId, {
+        requested: false, record: () => emit("run.pause_requested", { run_id: runRow.runId }),
+      });
+      emit(resume ? "run.resumed" : "run.started", {
         run_id: runRow.runId,
         exp_id: runRow.expId,
         round: runRow.round,
@@ -1825,6 +1951,7 @@ export class ExperimentEngine {
       for (const stage of stagesToRun) {
         const exp = this.assertExperimentOwned(auth, runRow.expId);
         const state = this.stateOf(exp);
+        if (state.project) project = exp;
         let roundState: ExperimentRoundState | undefined;
         try {
           const source = this.experimentSource(auth, exp);
@@ -1834,7 +1961,10 @@ export class ExperimentEngine {
           );
           this.assertBenchmarkCurrent(exp, benchmark.content_sha256);
           const split = state.split ?? benchmark.split;
-          roundState = prepareStage(state, runRow.round, stage, runRow.runId);
+          const prior = state.rounds[String(runRow.round)];
+          if (resume && prior?.stages[stage].status === "completed") continue;
+          roundState = resume && prior?.stages[stage].status === "running"
+            ? prior : prepareStage(state, runRow.round, stage, runRow.runId);
           exp.state = state as unknown as Record<string, unknown>;
 
           roundState.stages[stage] = {
@@ -1845,6 +1975,7 @@ export class ExperimentEngine {
           exp.status = "running";
           await this.saveExperiment(exp, this.deps.now().toISOString());
           emit("stage.started", { exp_id: exp.expId, round: runRow.round, stage });
+          if (this.isPausing(exp.expId)) throw new PauseRequested();
           let verification: UpdateTargetVersionVerificationInput | undefined;
           if (stage === "diagnose_eval") {
             await this.runDiagnoseEvalStage(exp, source, benchmark, split, roundState, emit);
@@ -1866,8 +1997,9 @@ export class ExperimentEngine {
                 ? "awaiting_deploy"
                 : "gate_rejected"
               : `${stage}_done`;
+          if (stage === "holdout_eval" && state.project?.comparison) roundState.status = "compared";
           exp.status = stage === "holdout_eval" ? roundState.status : "ready";
-          if (stage === "diagnose" && noChangeNeeded(roundState, split.diagnostic, exp.runsPerCase)) {
+          if (stage === "diagnose" && !state.project?.comparison && noChangeNeeded(roundState, split.diagnostic, exp.runsPerCase)) {
             roundState.status = exp.status = "no_change";
             roundState.stages.propose = { status: "skipped" };
             roundState.stages.holdout_eval = { status: "skipped" };
@@ -1891,6 +2023,13 @@ export class ExperimentEngine {
           });
           if (roundState.status === "no_change") break;
         } catch (err) {
+          if (err instanceof PauseRequested && state.project && roundState) {
+            exp.status = "paused";
+            await this.saveExperiment(exp, this.deps.now().toISOString());
+            runRow.status = "paused";
+            emit("run.paused", { stage, reason: err.message || "user" });
+            return;
+          }
           // A failed read before prepareStage must not replace a previous attempt.
           if (!roundState) {
             roundState = state.rounds[String(runRow.round)];
@@ -1944,7 +2083,8 @@ export class ExperimentEngine {
         token_id: auth.token.tokenId,
       });
     } finally {
-      this.deps.eventBus.complete(runRow.runId);
+      this.pauseControls.delete(runRow.expId);
+      if (runRow.status !== "paused") this.deps.eventBus.complete(runRow.runId);
     }
   }
 
@@ -1991,7 +2131,17 @@ export class ExperimentEngine {
         roundState.base_version_tag = "v0";
       }
     }
-    const baseEval = await this.requireDriver(exp, "evaluateSide")({
+    const plan = projectPlan(exp);
+    if (plan) {
+      const live = await this.projectBase(exp, source);
+      roundState.base_asset = live.asset;
+      roundState.base_bundle = live.asset.body as SkillBundle;
+      roundState.base_binding = live.binding_version;
+      roundState.base_hash = live.binding_version.digest;
+    }
+    const baseEval = plan ? (await evaluateProject(this.requireDriver(exp, "evaluateSide"),
+      { experiment: exp, source, cases: diagCases }, roundState, "diagnose_eval",
+      () => this.isPausing(exp.expId), emit)).baseline! : await this.requireDriver(exp, "evaluateSide")({
       experiment: exp,
       source,
       round: roundState.round,
@@ -2055,7 +2205,14 @@ export class ExperimentEngine {
         "Run diagnose_eval before diagnose.",
       );
     }
+    const plan = projectPlan(exp);
+    if (plan?.comparison) {
+      roundState.clusters = [];
+      roundState.diagnosis_summary = "Fixed version comparison";
+      return;
+    }
     const diagnosis = await this.requireDriver(exp, "diagnoseDefects")({
+      projectExcerpts: plan?.excerpts.map(e => e.text),
       experiment: exp,
       source,
       round: roundState.round,
@@ -2093,6 +2250,14 @@ export class ExperimentEngine {
     const targetInfo = experimentTargetOf(exp);
     const unified = isUnifiedTargetExperiment(exp);
 
+    const plan = projectPlan(exp);
+    const evaluateProposal = async () => {
+      const cases = benchmark.cases.filter(c => split.diagnostic.includes(c.case_id));
+      const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"), { experiment: exp, source, cases },
+        roundState, "propose", () => this.isPausing(exp.expId), emit);
+      roundState.diagnostic_candidate = result.candidate;
+    };
+    if (plan && roundState.candidate_binding) return evaluateProposal();
     if (unified) {
       let baseTarget: TargetDescriptor | undefined;
       let baseAsset: TargetAsset | undefined;
@@ -2102,7 +2267,13 @@ export class ExperimentEngine {
         digest: "absent",
         generation: 0,
       };
-      if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
+      if (plan) {
+        const pulled = await this.projectBase(exp, source);
+        baseTarget = pulled.target;
+        baseAsset = pulled.asset;
+        baseValue = pulled.target_value;
+        baseBinding = pulled.binding_version;
+      } else if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
         try {
           const pulled = await this.deps.adapterClient.pullTarget(source, {
             ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
@@ -2131,7 +2302,10 @@ export class ExperimentEngine {
           ? (effectiveBaseAsset.body as SkillBundle)
           : null;
 
-      const proposed = await this.requireDriver(exp, "proposeCandidate")({
+      const proposed: Awaited<ReturnType<ExperimentDrivers["proposeCandidate"]>> = plan?.comparison
+        ? { rationale: "Fixed version comparison", skill_bundle: projectBundle(baseBundle!, plan.comparison) }
+        : await this.requireDriver(exp, "proposeCandidate")({
+        projectExcerpts: plan?.excerpts.map(e => e.text),
         experiment: exp,
         source,
         round: roundState.round,
@@ -2143,7 +2317,11 @@ export class ExperimentEngine {
       });
 
       let targetChange: TargetChange;
-      if (proposed.target_change !== undefined) {
+      if (plan) {
+        const text = markdown(proposed.skill_bundle);
+        if (!text || !baseBundle) conflict();
+        targetChange = { operation: "bind_artifact", value: projectBundle(baseBundle, text) };
+      } else if (proposed.target_change !== undefined) {
         targetChange = proposed.target_change;
       } else if (proposed.skill_bundle !== undefined) {
         targetChange = {
@@ -2231,6 +2409,7 @@ export class ExperimentEngine {
       roundState.propose_raw_reply = textOrUndefined(proposed.raw_reply);
       roundState.propose_repairs = proposed.repairs;
 
+      if (plan) return evaluateProposal();
       const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
       if (diagCases.length === 0) {
         throw new ConsoleError(
@@ -2420,7 +2599,8 @@ export class ExperimentEngine {
   private checkDiagnostics(exp: RsiExperimentRow, round: ExperimentRoundState, split: BenchmarkSplit): void {
     const before = round.diagnostic_baseline;
     const after = round.diagnostic_candidate;
-    const strict = this.deps.diagnosticPolicy === "require_improvement";
+    const plan = projectPlan(exp);
+    const strict = !!plan || this.deps.diagnosticPolicy === "require_improvement";
     if (!strict && (exp.gatePolicy !== "score_strict" ||
         !before?.case_scores.some((item) => item.runs.some((run) => run.diagnostic)))) return;
     if (!before || !after) {
@@ -2431,7 +2611,7 @@ export class ExperimentEngine {
       scores(before);
       scores(after);
     }
-    assertDiagnosticProgress(before, after, round.clusters ?? [], strict);
+    if (!plan?.comparison) assertDiagnosticProgress(before, after, round.clusters ?? [], strict);
   }
 
   private async runHoldoutEvalStage(
@@ -2476,7 +2656,15 @@ export class ExperimentEngine {
     // Always drain both jobs before releasing the run lock, even when one fails.
     let baseOut: SideEvalOutput;
     let candOut: SideEvalOutput;
-    if (this.deps.isolatedHarbor) {
+    const plan = projectPlan(exp);
+    if (plan) {
+      const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"),
+        { experiment: exp, source, cases: holdoutCases }, roundState, "holdout_eval",
+        () => this.isPausing(exp.expId), emit);
+      baseOut = result.baseline!;
+      candOut = result.candidate!;
+      if (plan.completed !== plan.limit) conflict();
+    } else if (this.deps.isolatedHarbor) {
       const [base, candidate] = await Promise.allSettled([evaluate("baseline"), evaluate("candidate")]);
       if (base.status === "rejected") throw base.reason;
       if (candidate.status === "rejected") throw candidate.reason;
@@ -2487,9 +2675,10 @@ export class ExperimentEngine {
       candOut = await evaluate("candidate");
     }
 
-    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase, roundState);
+    // A failed final comparison must not erase earlier, paired regressions.
     roundState.holdout_baseline = baseOut;
     roundState.holdout_candidate = candOut;
+    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase, roundState);
     roundState.holdout_binding = holdoutBinding(exp, source, roundState, split.holdout);
     roundState.case_comparisons = comparisons;
 
@@ -2516,6 +2705,18 @@ export class ExperimentEngine {
       digest: baseHash,
       generation: 0,
     };
+    if (plan?.comparison) {
+      roundState.regressions = comparisons.filter(c => c.candidate_score < c.baseline_score);
+      roundState.delta = { score: candOut.metrics.score - baseOut.metrics.score };
+      delete roundState.gate_status;
+      roundState.gate_reasons = ["comparison_only"];
+      return {
+        sourceId: source.sourceId, scope: targetInfo.scope, targetId: targetInfo.targetId,
+        expId: exp.expId, round: roundState.round, approved: false, proofSha256: null,
+        baselineScore: baseOut.metrics.score, candidateScore: candOut.metrics.score,
+        deltaScore: roundState.delta.score, at: nowIso,
+      };
+    }
     const { issued, targetIssued } = this.issueRoundProofs(
       exp, source, benchmark, baseBinding, roundState.candidate_hash, baseOut, candOut, comparisons,
     );
@@ -2742,6 +2943,13 @@ export class ExperimentEngine {
       exp.benchmarkId,
     );
     this.assertBenchmarkCurrent(exp, benchmark.content_sha256);
+    const plan = projectPlan(exp);
+    if (plan) {
+      if (JSON.stringify(plan.split.diagnostic) !== JSON.stringify(benchmark.split.diagnostic) ||
+          JSON.stringify(plan.split.holdout) !== JSON.stringify(benchmark.split.holdout)) conflict();
+      await assertTaskDigests(await this.deps.benchmarks.readHarborConfig(exp.projectId, exp.benchmarkId),
+        plan.taskDigests, benchmark.case_ids);
+    }
     return benchmark;
   }
 
@@ -2755,6 +2963,7 @@ export class ExperimentEngine {
     const algorithm = textOrUndefined(raw.algorithm);
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
+      ...(raw.project ? { project: raw.project } : {}),
       ...(raw.isolated_harbor ? { isolated_harbor: raw.isolated_harbor } : {}),
       ...(raw.superseded ? { superseded: raw.superseded } : {}),
       rounds: raw.rounds ? { ...raw.rounds } : { "1": emptyRoundState(1) },

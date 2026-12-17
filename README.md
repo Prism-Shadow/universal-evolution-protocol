@@ -4,7 +4,7 @@
 
 **UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI and Penguin are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on diagnostic and holdout cases, records the gate decision and requires separate authorization for writeback.
 
-- [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill V0](skills/uep/SKILL.md)
+- [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [Local project Workbench](docs/rsi/cli.md#project-mode)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
 - **Interactive Protocol Showcase**: [https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/) *(source in [`landing/`](landing/))*
 - **Related Ecosystem**: [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
@@ -68,7 +68,11 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-### 1. PenguinHarness (recommended for the experiment workbench)
+### Improve one project Skill
+
+From the built checkout run `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`. Follow the one-time local link to select a project Skill and optional Codex excerpts, confirm a budget and review the diff. Add `--read-only` for metadata and scores only. No model runs or writes occur on open. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
+
+### 1. PenguinHarness (full experiment workbench)
 
 Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing). Then either:
 

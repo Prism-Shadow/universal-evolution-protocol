@@ -4,7 +4,7 @@
 
 **UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI 和 Penguin 两种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用诊断集生成并评测候选，再用留出集决定是否通过门禁。写回需要单独授权。
 
-- [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill V0](skills/uep/SKILL.md)
+- [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [本机项目看板](docs/rsi/project-workbench.zh.md)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
 - **交互式协议展示页**：[https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/)（源码位于 [`landing/`](landing/)）
 - **相关生态**：[PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
@@ -68,7 +68,11 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-### 1. PenguinHarness（实验工作台推荐）
+### 从当前项目改进一份 Skill
+
+构建后在仓库根目录运行 `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`。通过返回的一次性本机链接选择项目 Skill 和 Codex 会话片段，再核对执行上限。打开页面不会调用模型或写入项目。只观察进度和分数可加 `--read-only`。详见[项目看板指南](docs/rsi/project-workbench.zh.md)。
+
+### 1. PenguinHarness（完整实验工作台）
 
 在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。然后：
 

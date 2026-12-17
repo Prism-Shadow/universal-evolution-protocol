@@ -260,6 +260,8 @@ const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }>
   { name: "2026-12-02-m2-eval-jobs", sql: M2_EVAL_JOBS_SCHEMA },
   { name: "2026-12-03-push-intents", sql: PUSH_INTENTS_SCHEMA },
   { name: "2026-12-08-m4-targets", sql: M4_TARGETS_SCHEMA },
+  { name: "2026-12-17-project-scopes", sql:
+    "CREATE TABLE IF NOT EXISTS project_scopes (scope TEXT PRIMARY KEY, relative_dir TEXT NOT NULL);" },
 ];
 
 export class AdapterDatabase {
@@ -277,6 +279,19 @@ export class AdapterDatabase {
     this.skills = createSkillStore(db, (work) => this.transaction(work));
     this.queue = createQueueStore(db, (work) => this.transaction(work));
     this.targets = createTargetStore(db, (work) => this.transaction(work));
+  }
+
+  registerProjectScope(scope: string, dir: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO project_scopes VALUES (?, ?)").run(scope, dir);
+  }
+
+  projectDirectory(scope: string): string | undefined {
+    return this.db.prepare("SELECT relative_dir FROM project_scopes WHERE scope = ?")
+      .get(scope)?.relative_dir as string | undefined;
+  }
+
+  projectScopes(): string[] {
+    return this.db.prepare("SELECT scope FROM project_scopes ORDER BY scope").all().map(r => r.scope as string);
   }
 
   /**

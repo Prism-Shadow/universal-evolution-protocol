@@ -25,6 +25,8 @@ import {
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
 import { randomUUID } from "node:crypto";
+import { assertTaskDigests } from "../../project/checks.js";
+import type { ProjectPlan } from "../../project/evaluation.js";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -294,7 +296,7 @@ async function resolveSkillForSide(
   deps: HarborDriverDeps,
   ctx: Parameters<ExperimentDrivers["evaluateSide"]>[0],
 ): Promise<{ bundle: SkillBundle | null; version: string }> {
-  if (ctx.side === "candidate") {
+  if (ctx.experiment.state?.project || ctx.side === "candidate") {
     const bundle = ctx.skillBundle ?? null;
     return { bundle, version: bundle?.content_sha256 ?? "absent" };
   }
@@ -738,6 +740,9 @@ export function createHarborExperimentDrivers(
     },
     async evaluateSide(ctx) {
       const harborConfig = await harborConfigFor(ctx.experiment);
+      const plan = ctx.experiment.state?.project as ProjectPlan | undefined;
+      const checkFiles = () => plan && assertTaskDigests(harborConfig, plan.taskDigests, ctx.cases.map(c => c.case_id));
+      await checkFiles();
       if (harborConfig === null) {
         return fallbackFor(ctx.experiment.benchmarkId).evaluateSide!(ctx);
       }
@@ -841,6 +846,7 @@ export function createHarborExperimentDrivers(
         harborBin,
         onPoll: checkCompletedCases,
       });
+      await checkFiles();
 
       const trialDirs = await listTrialDirs(jobDir);
       if (runResult.exitCode !== 0) {
@@ -859,6 +865,7 @@ export function createHarborExperimentDrivers(
       let totalInputTokens = 0;
       let totalOutputTokens = 0;
       const allSummaries: HarborTrialSummary[] = [];
+      const toolCounts = new Map<string, number>();
       const seenSessions = new Set<string>();
 
       for (let idx = 0; idx < trialDirs.length; idx += 1) {
@@ -957,6 +964,7 @@ export function createHarborExperimentDrivers(
         };
         trialsByCase.get(mapped.case_id)!.push(summary);
         allSummaries.push(summary);
+        toolCounts.set(mapped.case_id, (toolCounts.get(mapped.case_id) ?? 0) + built.toolCalls.length);
       }
 
       const caseScores: SideEvalOutput["case_scores"] = [];
@@ -982,6 +990,13 @@ export function createHarborExperimentDrivers(
           score: avgScore,
           cost: caseCost,
           duration_ms: caseDuration,
+          ...(ctx.experiment.state?.project ? {
+            tool_calls: toolCounts.get(caseItem.case_id),
+            ...(ctx.splitName === "diagnostic" && ctx.side === "baseline" ? {
+              harbor_evidence: list.map(({ session_id, score, tool_calls, verifier_tail, last_agent_message }) =>
+                ({ session_id, score, tool_calls, verifier_tail, last_agent_message })),
+            } : {}),
+          } : {}),
           runs: list.map((item) => ({
             score: item.score,
             cost: item.cost_usd,
@@ -1039,7 +1054,7 @@ export function createHarborExperimentDrivers(
       const { validIds, cases } = await collectDiagnosticCases(deps.benchmarks, ctx);
       const recorded = await recordedModelJson(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
-        user: JSON.stringify({ cases }),
+        user: JSON.stringify({ cases, selected_user_excerpts: ctx.projectExcerpts }),
       });
       return {
         ...normalizeDiagnosisReplies(recorded.value, validIds, ctx.round),

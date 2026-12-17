@@ -2,6 +2,7 @@
  * The adapter's HTTP surface: `/healthz` and `/v1/*`. No CORS, no cookies.
  */
 import { Hono } from "hono";
+import { projectServiceProof } from "@prismshadow/rsi-protocol";
 import type { AccessLevel, ConnectionMode, VisibilityMap } from "@prismshadow/rsi-protocol";
 import type { AdapterDatabase } from "../db.js";
 import type { HarnessDriver } from "../drivers/types.js";
@@ -36,6 +37,7 @@ export function createAdapterApp(options: AdapterAppOptions): Hono {
       ok: true,
       service: "rsi-adapter",
       harness_type: options.driver.harnessType,
+      project_instance: options.driver.project ? projectServiceProof(process.env.RSI_LOCAL_PROJECT_INSTANCE ?? "", "rsi-adapter", c.req.header("x-uep-nonce")) : undefined,
       protocol_version: "v1",
     }),
   );

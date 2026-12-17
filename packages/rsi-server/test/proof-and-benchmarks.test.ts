@@ -342,23 +342,25 @@ describe("official BenchmarkStore and PR #48 converter", () => {
       NOW.toISOString(),
     );
     await store.writeExperimentSidecar("p1", "pr48-demo", "exp-1", { status: "running" });
-    await store.appendEvaluation("p1", "pr48-demo", {
+    await Promise.all([72, 81].map(score => store.appendEvaluation("p1", "pr48-demo", {
       time: NOW.toISOString(),
       agentId: "agent-1",
       version: "v0",
       provider: "custom",
       modelId: "test-model",
       thinkingLevel: "medium",
-      score: 72,
+      score,
       cost: 0.01,
       durationMs: 1000,
       cases: [],
-    });
+    })));
 
     const benchDir = path.join(dir, "benchmarks", "p1", "pr48-demo");
     const afterHash = await hashBenchmarkDirectory(benchDir);
     expect(afterHash).toBe(summary.content_sha256);
-    expect(await readFile(path.join(benchDir, "scoreboard.yaml"), "utf8")).toContain("score: 72");
+    const scoreboard = await readFile(path.join(benchDir, "scoreboard.yaml"), "utf8");
+    expect(scoreboard).toContain("score: 72");
+    expect(scoreboard).toContain("score: 81");
 
     // Reject executable evaluators on both official and pr48_legacy imports.
     await expect(

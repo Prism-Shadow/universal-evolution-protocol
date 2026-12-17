@@ -3,7 +3,7 @@
  * `\0` first, so a digest of one kind can never collide with one of another kind, then a
  * canonical body: JCS for JSON, length-framed raw bytes for files.
  */
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import type { AmspRecord } from "@prismshadow/amsp/records";
 import { canonicalize } from "./jcs.js";
 import type {
@@ -17,6 +17,12 @@ import type {
   VerificationProof,
   VisibilityGap,
 } from "./types.js";
+
+/** A loopback health check must not disclose a reusable project credential to a web page. */
+export function projectServiceProof(key: string, service: "rsi-server" | "rsi-adapter", nonce?: string) {
+  if (!nonce || !/^[a-f0-9]{32}$/.test(nonce)) return "local";
+  return createHmac("sha256", key).update(`uep-local/1:${service}:${nonce}`).digest("hex");
+}
 
 const utf8 = (text: string): Buffer => Buffer.from(text, "utf8");
 

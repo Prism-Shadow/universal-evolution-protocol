@@ -295,7 +295,7 @@ async function resolveSideBundle(
   allowPull: boolean,
 ): Promise<SkillBundle | null> {
   // A null holdout bundle is a frozen absent baseline, never a request to pull live state.
-  if (ctx.side === "candidate" || ctx.splitName === "holdout") return ctx.skillBundle;
+  if (ctx.experiment.state?.project || ctx.side === "candidate" || ctx.splitName === "holdout") return ctx.skillBundle;
   if (!allowPull) return null;
   try {
     const pulled = await deps.adapterClient.pullSkills(ctx.source, {
@@ -388,6 +388,9 @@ async function evaluateCases(
       ctx.experiment.benchmarkId,
       caseInput.case_id,
     );
+    if (ctx.experiment.state?.project && detail.workspace.some(file => file.truncated || file.encoding === null)) {
+      throw new RsiError("unsupported_data", "A project benchmark input exceeds the execution limit.", { phase: "eval" });
+    }
     const runs: SideEvalOutput["case_scores"][number]["runs"] = [];
     for (let run = 0; run < runsPerCase; run += 1) {
       // A rerun of the same round must not retrieve the prior candidate's cached job.
@@ -405,7 +408,7 @@ async function evaluateCases(
           { phase: "eval" },
         );
       }
-      if (ctx.splitName === "holdout") {
+      if (ctx.experiment.state?.project || ctx.splitName === "holdout") {
         const hashes = result.candidate_hashes;
         const name = ctx.experiment.skillName;
         const base = subject?.type === "candidate" ? subject.candidate.base : subject?.base;
@@ -588,6 +591,7 @@ export function createReferenceExperimentDrivers(
       const recorded = await recordedModelJson<DiagnosisReply>(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
         user: JSON.stringify({
+          selected_user_excerpts: ctx.projectExcerpts,
           cases: ctx.baselineEval.case_scores.map((item) => ({
             ...item,
             ...statements.get(item.case_id),
@@ -700,7 +704,8 @@ export function createReferenceExperimentDrivers(
         outputSchema: SKILL_PROPOSAL_SCHEMA,
         user: JSON.stringify({
           skill_name: ctx.experiment.skillName,
-          current_files: ctx.baseBundle?.files ?? [],
+          current_files: ctx.projectExcerpts ? ctx.baseBundle?.files.filter(f => f.rel_path === "SKILL.md") : ctx.baseBundle?.files ?? [],
+          selected_user_excerpts: ctx.projectExcerpts,
           clusters: ctx.clusters,
         }),
       });

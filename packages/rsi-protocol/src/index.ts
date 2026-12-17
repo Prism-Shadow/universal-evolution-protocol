@@ -15,6 +15,7 @@ export {
 } from "./constants.js";
 export { canonicalize, JcsError } from "./jcs.js";
 export {
+  projectServiceProof,
   computeBenchmarkContentSha256,
   computeEvaluationId,
   computeLoopAssetSha256,

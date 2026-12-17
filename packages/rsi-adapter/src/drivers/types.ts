@@ -13,7 +13,10 @@ import type {
   HookInstallResponse,
   HookStatusResponse,
   HookUninstallResponse,
+  ProjectCatalog,
+  ProjectExcerpt,
   RsiErrorPhase,
+  TargetAsset,
   TracesListRequest,
   TracesListResponse,
   TracesPullRequest,
@@ -49,6 +52,14 @@ export interface TargetRoots {
 }
 
 export interface HarnessDriver {
+  readonly project?: {
+    worktreeId: string;
+    catalog(body: Record<string, unknown>): Promise<ProjectCatalog>;
+    excerpts(body: Record<string, unknown>): Promise<ProjectExcerpt[]>;
+    scopes(): string[];
+    validateUpdate(before: TargetAsset, after: TargetAsset): void;
+    replace(scope: string, binding: string, expected: string, asset: TargetAsset | null, phase: "push" | "rollback"): Promise<void>;
+  };
   readonly adapterInfo?: AdapterExtensionInfo;
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;

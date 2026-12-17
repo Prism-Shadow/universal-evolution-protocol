@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { RsiError } from "@prismshadow/rsi-protocol";
 import {
@@ -244,7 +244,12 @@ async function serve(flags: Flags): Promise<void> {
       process.on("SIGTERM", stop);
       if (watchParentPid !== undefined) {
         watchdog = setInterval(() => {
-          if (!pidAlive(watchParentPid)) stop();
+          if (!pidAlive(watchParentPid)) return stop();
+          const file = process.env.RSI_LOCAL_PROJECT_SERVER_LOCK;
+          if (config.projectRoot && file) {
+            try { if (JSON.parse(readFileSync(file, "utf8")).pid !== watchParentPid) stop(); }
+            catch { stop(); }
+          }
         }, 1_000);
         watchdog.unref();
       }

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -107,6 +107,7 @@ function defaultSplit(caseIds: readonly string[], nowIso: string): BenchmarkSpli
 function validateSplit(
   split: { diagnostic: unknown; holdout: unknown },
   allCases: readonly string[],
+  allowComparisonSplits = false,
 ): {
   diagnostic: string[];
   holdout: string[];
@@ -155,7 +156,7 @@ function validateSplit(
       "Split must contain at least one case on each side.",
     );
   }
-  if (Math.abs(diagSet.size - holdSet.size) > 1) {
+  if (!allowComparisonSplits && Math.abs(diagSet.size - holdSet.size) > 1) {
     throw new BenchmarkError(
       400,
       "invalid_request",
@@ -180,8 +181,9 @@ function validateSplit(
 
 export class BenchmarkStore {
   private readonly rootDir: string;
+  private readonly scoreboardWrites = new Map<string, Promise<void>>();
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, private readonly allowComparisonSplits = false) {
     this.rootDir = path.join(path.resolve(dataDir), "benchmarks");
   }
 
@@ -223,6 +225,7 @@ export class BenchmarkStore {
       const converted = convertHarborRefToOfficial(
         obj as unknown as HarborRefBenchmarkPayload,
         nowIso,
+        this.allowComparisonSplits,
       );
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
@@ -314,7 +317,7 @@ export class BenchmarkStore {
       );
       const initialSplit =
         harborSplit !== undefined
-          ? { ...validateSplit(harborSplit, caseIds), updated_at: nowIso }
+          ? { ...validateSplit(harborSplit, caseIds, this.allowComparisonSplits), updated_at: nowIso }
           : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),
@@ -498,11 +501,19 @@ export class BenchmarkStore {
   ): Promise<void> {
     const dir = this.benchDir(projectId, benchmarkId);
     const sbPath = path.join(dir, SCOREBOARD_FILE);
-    const existing = fs.existsSync(sbPath) ? await readFile(sbPath, "utf8") : emptyScoreboardYaml();
-    const updated = appendScoreboardYaml(existing, evaluation);
-    const tmp = `${sbPath}.${process.pid}.${createHash("sha256").update(evaluation.time).digest("hex").slice(0, 8)}.tmp`;
-    await writeFile(tmp, updated, "utf8");
-    await rename(tmp, sbPath);
+    // Independent project runs can finish together. Keep the read, append and rename in one queue.
+    const append = async () => {
+      const existing = fs.existsSync(sbPath) ? await readFile(sbPath, "utf8") : emptyScoreboardYaml();
+      const tmp = path.join(dir, RSI_SIDECAR_DIR, "scoreboard.tmp");
+      await mkdir(path.dirname(tmp), { recursive: true });
+      await writeFile(tmp, appendScoreboardYaml(existing, evaluation), "utf8");
+      await rename(tmp, sbPath);
+    };
+    const previous = this.scoreboardWrites.get(sbPath);
+    const write = previous ? previous.then(append, append) : append();
+    this.scoreboardWrites.set(sbPath, write);
+    try { await write; }
+    finally { if (this.scoreboardWrites.get(sbPath) === write) this.scoreboardWrites.delete(sbPath); }
   }
 
   async writeExperimentSidecar(
@@ -563,13 +574,15 @@ export class BenchmarkStore {
       try {
         const checked = validateSplit(
           { diagnostic: parsed.diagnostic, holdout: parsed.holdout },
-          caseIds,
+          caseIds, this.allowComparisonSplits,
         );
         return {
           ...checked,
           updated_at: typeof parsed.updated_at === "string" ? parsed.updated_at : "",
         };
-      } catch {
+      } catch (error) {
+        // A local plan must not silently replace an operator's test partition.
+        if (this.allowComparisonSplits) throw error;
         // Re-initialize split if cases changed on disk.
       }
     }

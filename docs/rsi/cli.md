@@ -2,7 +2,7 @@
 
 English reference for bringing up the local L3 `rsi-server` + L2 `rsi-adapter` pair, checking status, tearing down, and importing public benchmarks. A short 中文速查 section is at the end.
 
-Two entry points share the same flags and behavior:
+The original stack commands share flags across two entry points. Project mode is available from the standalone CLI.
 
 | Context | Command prefix | Package |
 | --- | --- | --- |
@@ -20,6 +20,34 @@ node packages/rsi-stack/dist/bin.js --help
 Default loopback URLs: L3 `http://127.0.0.1:7373`, L2 `http://127.0.0.1:7374`. Data dirs default to `~/.penguin/rsi-server` and `~/.penguin/rsi-adapter/<source_id>`.
 
 ---
+
+## Project mode
+
+Use Node 24+ and a build containing `uep-rsi project`. Run from the target directory or pass `--cwd PATH`. With an uninstalled checkout, replace `uep-rsi` with `node /absolute/path/to/uep/packages/rsi-stack/dist/bin.js`. The [external Skill](../../skills/uep/SKILL.md) uses the same implementation. [中文操作指南](project-workbench.zh.md).
+
+```sh
+uep-rsi project open
+uep-rsi project open --read-only
+uep-rsi project catalog
+uep-rsi project import --dir ./suite
+uep-rsi project status
+```
+
+The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, execution and reviewed publication. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Launches are serialized per real worktree and Codex home. A project adapter has no background capture, legacy Skill push or automatic hook installation.
+
+Pass a JSON object via `--stdin` for structured input. The CLI supplies the actual working directory. Benchmark paths resolve against that directory.
+
+| Action | Input and effect |
+| --- | --- |
+| `open`, `catalog`, `status` | Start or reuse services for open and catalog. Status probes existing services only. Catalog defaults to exact directory, supports `range=tree` and one-based `page`. |
+| `preview` | Supply `session_id` and the same range. Inspect locally before selecting any text. |
+| `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version` to reject changes since selection, up to 12 `excerpts` references, and optional `benchmark_id`, `runs_per_case` (2–50), `candidate` text. A draft cannot start. Candidate text requests comparison only. |
+| `start` | Submit the identical selection plus the approved `plan_id` and `max_trials`. The latter caps scored trials, excluding model calls for diagnosis and generation. Repeating the same confirmed plan returns its existing run. |
+| `show`, `pause`, `resume`, `cancel`, `review` | Supply `exp_id`. Cancel permanently ends only a paused run, preserving all finished scores. Resume checks the frozen inputs and completed trial count before continuing. Unknown outcomes after a crash are never replayed automatically. |
+| `apply`, `rollback` | Submit `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only the selected project's `SKILL.md` can change. |
+| `stop` | Request shutdown when idle or paused. Closing a tab leaves active work running. Idle services normally retire after ten minutes. |
+
+Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex projects. The legacy stack below retains its own state and synchronization behavior.
 
 ## Commands
 
@@ -133,7 +161,7 @@ Override L3 admin token for automation with `RSI_ADMIN_TOKEN` (still prefer owne
 
 After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. The RSI Experiment Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
 
-From an external harness, use [UEP Skill V0](../../skills/uep/SKILL.md) or run `node skills/uep/scripts/uep.mjs list` in the repository root. Set `PENGUIN_RSI_HANDOFF_FILE` in both clients for a custom handoff path. The helper reads the credential locally and reports only experiment summaries. If a running service or its credentials do not match, check service ports and the project, source, agent and driver settings before retrying.
+From an external harness, use [UEP Skill](../../skills/uep/SKILL.md) or run `node skills/uep/scripts/uep.mjs list` in the repository root. Set `PENGUIN_RSI_HANDOFF_FILE` in both clients for a custom handoff path. The helper reads the credential locally and reports only experiment summaries. If a running service or its credentials do not match, check service ports and the project, source, agent and driver settings before retrying.
 
 The CLI preserves scoped credentials. If the L3 URL, project, agent, source or driver changes, choose a separate `--handoff-file` for the new binding. An invalid or revoked credential will stop startup instead of being replaced with full permissions.
 

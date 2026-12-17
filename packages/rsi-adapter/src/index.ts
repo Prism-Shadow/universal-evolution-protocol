@@ -12,6 +12,7 @@ export type {
   ControlScope,
   ControlTokenInput,
 } from "./config.js";
+export { locateProject } from "./drivers/codex/project.js";
 export { AdapterDatabase, openAdapterDatabase } from "./db.js";
 export type {
   HarnessDriver,
