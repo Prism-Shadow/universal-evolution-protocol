@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { parseCidrList } from "./client/ssrf.js";
+import { readHarborProfile, type HarborProfile } from "./experiments/drivers/harbor-profile.js";
 
 export interface RsiServerConfig {
   host: string;
@@ -18,6 +19,8 @@ export interface RsiServerConfig {
   gcTtlDays: number;
   gcIntervalMs: number;
   experimentDriversModule?: string;
+  harborProfile?: HarborProfile;
+  diagnosticPolicy?: "auto" | "require_improvement";
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
@@ -43,6 +46,9 @@ export interface RsiServerOptions {
   gcTtlDays?: number;
   gcIntervalMs?: number;
   experimentDriversModule?: string;
+  experimentEnvFile?: string;
+  harborCodexVersion?: string;
+  diagnosticPolicy?: "auto" | "require_improvement";
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
@@ -143,14 +149,31 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     opts.experimentDriversModule ?? envString("RSI_EXPERIMENT_DRIVERS_MODULE");
   const experimentDriversModule =
     rawDriversModule === undefined ? undefined : path.resolve(rawDriversModule);
-  const experimentModelUrl = opts.experimentModelUrl ?? envString("RSI_EXPERIMENT_MODEL_URL");
-  const experimentModelApiKey =
+  const diagnosticPolicy = opts.diagnosticPolicy ?? envString("RSI_DIAGNOSTIC_POLICY") ?? "auto";
+  if (diagnosticPolicy !== "auto" && diagnosticPolicy !== "require_improvement") {
+    throw new Error("RSI_DIAGNOSTIC_POLICY must be auto or require_improvement.");
+  }
+  const envFile = opts.experimentEnvFile ?? envString("RSI_EXPERIMENT_ENV_FILE");
+  let experimentModelUrl = opts.experimentModelUrl ?? envString("RSI_EXPERIMENT_MODEL_URL");
+  let experimentModelApiKey =
     opts.experimentModelApiKey ?? envString("RSI_EXPERIMENT_MODEL_API_KEY");
   const experimentModel = opts.experimentModel ?? envString("RSI_EXPERIMENT_MODEL");
   const experimentModelDriver =
     opts.experimentModelDriver ?? envString("RSI_EXPERIMENT_MODEL_DRIVER") ?? "openai-compatible";
   if (experimentModelDriver !== "codex-cli" && experimentModelDriver !== "openai-compatible") {
     throw new Error("RSI_EXPERIMENT_MODEL_DRIVER must be codex-cli or openai-compatible.");
+  }
+  let harborProfile: HarborProfile | undefined;
+  if (envFile !== undefined) {
+    if (experimentModelDriver !== "openai-compatible" || experimentDriversModule ||
+        experimentModelUrl || experimentModelApiKey || !experimentModel?.trim()) {
+      throw new Error("RSI_EXPERIMENT_ENV_FILE requires the OpenAI-compatible driver, RSI_EXPERIMENT_MODEL and no competing endpoint, key or module.");
+    }
+    harborProfile = readHarborProfile(
+      envFile, experimentModel, opts.harborCodexVersion ?? envString("RSI_HARBOR_CODEX_VERSION"),
+    );
+    experimentModelUrl = harborProfile.url;
+    experimentModelApiKey = harborProfile.apiKey;
   }
   if (experimentModelDriver === "codex-cli") {
     if (!experimentModel?.trim() || experimentModelUrl || experimentModelApiKey || experimentDriversModule) {
@@ -178,7 +201,7 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     envString("CODEX_HOME") ??
     (experimentModelDriver === "codex-cli" ? path.join(os.homedir(), ".codex") : undefined);
   const experimentEvalCodexHome =
-    rawCodexHome === undefined ? undefined : path.resolve(rawCodexHome);
+    harborProfile || rawCodexHome === undefined ? undefined : path.resolve(rawCodexHome);
   return {
     host,
     port,
@@ -193,6 +216,8 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     gcTtlDays,
     gcIntervalMs,
     ...(experimentDriversModule !== undefined ? { experimentDriversModule } : {}),
+    ...(harborProfile ? { harborProfile } : {}),
+    diagnosticPolicy,
     ...(experimentModelUrl !== undefined ? { experimentModelUrl } : {}),
     ...(experimentModelApiKey !== undefined ? { experimentModelApiKey } : {}),
     ...(experimentModel !== undefined ? { experimentModel } : {}),

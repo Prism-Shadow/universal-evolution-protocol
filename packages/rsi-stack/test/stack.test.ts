@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
-import { assertOwnerOnly } from "@prismshadow/rsi-server";
+import { assertOwnerOnly, harborProfileRevision } from "@prismshadow/rsi-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerRsiStackCommands } from "../src/cli.js";
 import {
@@ -293,6 +293,34 @@ describe("rsiUp", () => {
     expect(result.ok).toBe(false);
     expect(writeFileAtomic).not.toHaveBeenCalled();
     expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+  });
+
+  it("rejects an existing L3 without the requested isolated Harbor profile before any mutations", async () => {
+    const file = path.join(root, "provider");
+    fs.writeFileSync(file, "local fixture");
+    const inner = baseEffects(root, {});
+    const fetch = vi.fn(inner.fetch);
+    const env = { RSI_EXPERIMENT_ENV_FILE: file, RSI_EXPERIMENT_MODEL: "demo" };
+    const opts = { driver: "codex" as const, l3DataDir: path.join(root, "l3"), l2StateDir: path.join(root, "l2") };
+    const fx = { ...inner, env, fetch };
+    expect((await rsiUp(opts, fx)).ok).toBe(false);
+    expect((await rsiStatus(opts, fx)).l3.healthy).toBe(false);
+    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+    const revision = harborProfileRevision(file, "demo");
+    fx.fetch.mockImplementation(async (url, init) => {
+      const response = await inner.fetch(url, init);
+      if (!String(url).endsWith("/healthz")) return response;
+      return Response.json({ ...healthzBodyForUrl(String(url)), harbor_profile_revision: revision });
+    });
+    expect((await rsiStatus(opts, fx)).l3.healthy).toBe(true);
+    expect((await rsiUp(opts, {
+      ...fx, env: { ...env, RSI_DIAGNOSTIC_POLICY: "require_improvement" },
+    })).ok).toBe(false);
+    expect((await rsiUp(opts, {
+      ...fx, env: { RSI_EXPERIMENT_MODEL: "demo", RSI_EXPERIMENT_MODEL_URL: "https://legacy.invalid" },
+    })).ok).toBe(false);
+    env.RSI_EXPERIMENT_MODEL = "other";
+    expect((await rsiStatus(opts, fx)).l3.healthy).toBe(false);
   });
 
   it("converges when L3 and L2 are already healthy", async () => {

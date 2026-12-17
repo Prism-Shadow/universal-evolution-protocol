@@ -187,6 +187,30 @@ describe("docker plan", () => {
 });
 
 describe("a run", () => {
+  it("uses a fixed, transient output schema outside the task workspace", async () => {
+    const stateDir = scratch();
+    const fixture = fixtureBackend();
+    const outputSchema = { type: "object", additionalProperties: false };
+    const result = await runEvaluation({
+      stateDir,
+      request: request({ workspace_files: [] }),
+      transient: true,
+      outputSchema,
+      backend: {
+        kind: "docker",
+        command(paths) {
+          expect(readdirSync(paths.work)).toEqual([]);
+          expect(JSON.parse(readFileSync(path.join(paths.tmp, "output-schema.json"), "utf8"))).toEqual(outputSchema);
+          const { args } = dockerBackend("img").command(paths);
+          expect(args[args.indexOf("--output-schema") + 1]).toBe("/rsi/tmp/output-schema.json");
+          return fixture.command(paths);
+        },
+      },
+    });
+    expect(result.status).toBe("completed");
+    expect(readdirSync(path.join(stateDir, "eval"))).toEqual([]);
+  });
+
   it("copies only auth into a transient model home and removes all model output", async () => {
     const stateDir = scratch();
     const source = scratch();

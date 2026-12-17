@@ -38,7 +38,9 @@ const trajectory = (() => {
     const latest = rows.findLast((e) => e.event === "stage.started");
     const runningStage = STAGES.findIndex((s) => round.stages[s.key]?.status === "running");
     const streamStage = STAGES.findIndex((s) => s.key === (latest?.stage ?? run?.stage));
-    const pending = STAGES.findIndex((s) => round.stages[s.key]?.status !== "completed");
+    const pending = round.status === "no_change"
+      ? -1
+      : STAGES.findIndex((s) => round.stages[s.key]?.status !== "completed");
     const step = run ? Math.max(runningStage, streamStage) : pending;
     const key = STAGES[step]?.key;
     const cases = rows.filter((e) => e.stage === key && e.event === "case.completed");
@@ -102,7 +104,7 @@ const trajectory = (() => {
     return ["baseline", "candidate"].map((side) => {
       const field = prefix + "_" + side + "_score";
       if (field in round) return round[field];
-      return legacyMatchesSplit ? round[side + "_score"] : null;
+      return legacyMatchesSplit ? round[side + "_score"] ?? null : null;
     });
   }
 

@@ -36,6 +36,21 @@ describe("Astra live trajectory", () => {
     ]);
   });
 
+  it("ends a no-change round without a candidate or holdout scores", () => {
+    const unchanged = {
+      round: 1,
+      status: "no_change",
+      stages: {
+        diagnose_eval: { status: "completed" }, diagnose: { status: "completed" },
+        propose: { status: "skipped" }, holdout_eval: { status: "skipped" },
+      },
+      diagnostic_baseline_score: 100,
+    };
+    expect(trajectory.progress({}, unchanged, [])).toMatchObject({ done: true, step: -1, failed: false });
+    expect(trajectory.scores(unchanged, false)).toEqual([100, null]);
+    expect(trajectory.scores(unchanged, true)).toEqual([null, null]);
+  });
+
   it("moves to the active auto stage before polling catches up, excluding earlier runs", () => {
     const events = [
       { run_id: "r1", event: "case.completed", stage: "holdout_eval" },

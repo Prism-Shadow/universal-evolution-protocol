@@ -646,6 +646,19 @@ function deriveRoundNextAction(exp, round, stageFeatures = {}) {
     };
   }
 
+  if (round.status === "no_change") {
+    return {
+      recommendedStageIdx: 1,
+      status: "no_change",
+      tone: "ok",
+      headline: "本轮无需改动",
+      detail: "诊断集全部通过，未生成候选，已跳过盲测。",
+      ctaLabel: "开启下一轮",
+      ctaAction: "next-round",
+      ctaDisabled: false,
+    };
+  }
+
   for (let i = 0; i < STAGES.length; i += 1) {
     const stage = STAGES[i];
     const st = round?.stages?.[stage.key]?.status ?? "pending";

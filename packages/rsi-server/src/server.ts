@@ -19,6 +19,7 @@ import { RunEventBus } from "./experiments/events.js";
 import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
 import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
 import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
+import { sweepHarborHomes } from "./experiments/drivers/harbor-profile.js";
 import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
 import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
@@ -84,6 +85,9 @@ function listen(server: ListeningServer): Promise<void> {
 
 export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<RunningRsiServer> {
   const config = resolveConfig(opts);
+  if (config.harborProfile && opts.experimentDrivers) {
+    throw new Error("The isolated Harbor runner cannot use custom experiment drivers.");
+  }
   mkdirSync(config.dataDir, { recursive: true });
   mkdirSync(path.join(config.dataDir, "blobs"), { recursive: true });
   acquireServerLock(config.dataDir, { host: config.host, port: config.port });
@@ -93,6 +97,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
   let eventBus: RunEventBus | undefined;
   let experiments: ExperimentEngine | undefined;
   try {
+    sweepHarborHomes(config.dataDir);
     db = openRsiDatabase(path.join(config.dataDir, "rsi.db"));
     const adminToken = loadOrCreateAdminToken(config.dataDir, config.adminToken);
     const masterKey = loadOrCreateMasterKey(config.dataDir, config.masterKey);
@@ -163,9 +168,15 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       drivers: experimentDrivers,
       algorithms,
       codexModel,
+      isolatedHarbor: config.harborProfile && {
+        model: config.harborProfile.model,
+        codexVersion: config.harborProfile.codexVersion,
+      },
+      diagnosticPolicy: config.diagnosticPolicy,
     });
     const app = createRsiApp({
       codexModel,
+      harborProfileRevision: config.harborProfile?.revision,
       repo,
       ingest,
       adminToken,
@@ -287,6 +298,7 @@ function createDefaultExperimentDrivers(
       url: config.experimentModelUrl!,
       model: config.experimentModel,
       apiKey: config.experimentModelApiKey,
+      jsonMode: !!config.harborProfile,
       timeoutMs: config.experimentModelTimeoutMs,
     });
   }
@@ -303,6 +315,7 @@ function createDefaultExperimentDrivers(
   });
   const drivers = createHarborExperimentDrivers({
     dataDir: config.dataDir,
+    profile: config.harborProfile,
     benchmarks: deps.benchmarks,
     adapterClient: deps.adapterClient,
     model,

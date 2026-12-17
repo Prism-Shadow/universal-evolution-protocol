@@ -32,7 +32,7 @@ node skills/uep/scripts/uep.mjs start EXP_ID 1
 ```
 
 - `list` 和 `show` 只读。`list` 返回当前绑定来源、题库、可自动运行的算法和实验。`show` 分开报告运行状态、阶段和门禁结果。运行完成仍可能被门禁拒绝。
-- 需要新建实验时，用 `node skills/uep/scripts/uep.mjs create SOURCE_ID SKILL_NAME BENCHMARK_ID`。题库需事先导入。`--algorithm NAME` 按 `list` 的结果选用，`--runs N` 是每题每侧的试次数。Harbor 还需按实际配置提供 `--provider NAME --model ID --thinking LEVEL`。新建后另行启动。V0 不提供部署、覆盖门禁或回滚命令。
+- 需要新建实验时，用 `node skills/uep/scripts/uep.mjs create SOURCE_ID SKILL_NAME BENCHMARK_ID`。题库需事先导入。`--algorithm NAME` 按 `list` 的结果选用，`--runs N` 是每题每侧的试次数。已绑定运行器时，`list` 返回 `runtime`，可沿用其模型，默认推理档位为 `medium`。旧版 Harbor 需显式提供 `--provider NAME --model ID --thinking LEVEL`。新建后另行启动。V0 不提供部署、覆盖门禁或回滚命令。
 - 服务尚未启动时，在获得启动和本机会话同步授权后，可按 [CLI 指南](cli.md) 使用 `uep-rsi up --driver codex --no-install-hooks --json`。该选项只跳过安装 Hook，仍可能将最近的 Codex 会话同步到本机 L3。实验可使用独立的 Codex 数据目录。用相同参数查看 `uep-rsi status --driver codex --json`。源码构建可用 `node packages/rsi-stack/dist/bin.js` 替换 `uep-rsi`。
 - Skill 可传 `--handoff-file PATH`，也可与 Workbench 共用 `PENGUIN_RSI_HANDOFF_FILE`。默认文件是 `~/.penguin/rsi-server/workbench-handoff.json`。Workbench 优先使用已保存的连接，其次是环境变量配置，最后读取本机连接文件。请确认指向同一 L3。手动断开后不会自动重连。
 
@@ -61,12 +61,19 @@ Workbench 未固定实验时会跟随唯一正在运行的实验。有多个运�
 
 | 意图 | L3 Console scope | L2 控制 scope（按实际操作） |
 | --- | --- | --- |
+| 仅跟踪已知运行 | `experiment:observe` | 无 |
 | 浏览 | `experiment:read` | `control:read` 或特定目标读取权限 |
 | 运行 | 加 `experiment:run` | 远端评测另需 `eval:run` |
 | 部署 | 加 `skills:deploy_approved` | `skills:write` 或目标写权限 |
 | 回滚 | 加 `skills:rollback` | 对应写权限 |
 
 这些是现有权限的组合示例。每层分别校验凭证，界面隐藏按钮不能代替授权。管理来源与人工覆盖门禁是独立权限。只读指不修改来源资产，查询仍可能同步 L3 副本。管理员签发 Console token 时应显式指定 scopes。现有本地 Stack 默认凭证权限较宽，勿将其提供给第三方。只读 SDK 单独绑定回环地址，只接收 `control:read`，不会继承 Stack 的写权限。运行外部代码仍需可信进程环境，HTTP scope 不限制本地代码的文件系统权限。
+
+### 只看运行进度
+
+外部 Harness 启动后，将 `run_id` 交给已有独立观察凭证的进程。仅持有 `experiment:observe` 的客户端直接订阅 `GET /console/v1/runs/:runId/progress`。L3 校验项目和 Agent 绑定，按阶段发送开始、逐题完成和终态事件。每个 `case.completed` 表示这一侧的一道题已完成所有重复执行。观察者可以计数，无法读取题号、分数、候选、错误正文和操作人。作用域覆盖绑定范围内已知 ID 的运行。
+
+完整 Workbench 和 Skill 的 `list`、`show` 仍需 `experiment:read`。完整流 `/events` 和精简流 `/progress` 都支持 `Last-Event-ID`，客户端应忽略 SSE 注释心跳。精简流保留原事件序号，允许跳号。凭证撤销或到期后，下一次推送或心跳关闭连接。
 
 ## v1 兼容性
 

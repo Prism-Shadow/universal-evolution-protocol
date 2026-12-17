@@ -30,6 +30,7 @@ export interface RsiAppDeps {
   experimentDrivers?: Partial<ExperimentDrivers>;
   experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   codexModel?: string;
+  harborProfileRevision?: string;
   now?: () => Date;
 }
 
@@ -65,6 +66,8 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
   });
   app.get("/healthz", (c) => c.json({
     ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
+    harbor_profile_revision: deps.harborProfileRevision,
+    diagnostic_policy: experiments.diagnosticPolicy() === "auto" ? undefined : experiments.diagnosticPolicy(),
   }));
   app.route("/v1", receiverRoutes({ repo: deps.repo, ingest: deps.ingest, now }));
   app.route(

@@ -1,4 +1,5 @@
 export { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./config.js";
+export { harborProfileRevision } from "./experiments/drivers/harbor-profile.js";
 export { openRsiDatabase, type SqliteDatabase } from "./db.js";
 export {
   acquireServerLock,

@@ -159,6 +159,7 @@ export interface EvalBackend {
     tmp: string;
     /** The case prompt, when the harness takes it as an argument rather than stdin. */
     prompt?: string;
+    hasOutputSchema?: boolean;
   }): EvalBackendCommand;
 }
 
@@ -195,6 +196,7 @@ export function dockerEvalCommand(input: {
   tmp: string;
   codexBinary?: string;
   model?: string;
+  hasOutputSchema?: boolean;
   user?: string;
 }): EvalBackendCommand {
   return {
@@ -232,6 +234,7 @@ export function dockerEvalCommand(input: {
       "--json",
       "--skip-git-repo-check",
       "--strict-config",
+      ...(input.hasOutputSchema ? ["--output-schema", "/rsi/tmp/output-schema.json"] : []),
       ...(input.model ? [
         "--ephemeral", "--ignore-user-config", "--model", input.model,
         "-c", 'model_reasoning_effort="medium"',
@@ -256,8 +259,8 @@ function containerUser(): string {
 export function dockerBackend(image = DEFAULT_EVAL_IMAGE, model?: string): EvalBackend {
   return {
     kind: "docker",
-    command: ({ work, home, tmp }) =>
-      dockerEvalCommand({ image, model, work, home, tmp, user: containerUser() }),
+    command: ({ work, home, tmp, hasOutputSchema }) =>
+      dockerEvalCommand({ image, model, work, home, tmp, hasOutputSchema, user: containerUser() }),
   };
 }
 
@@ -329,6 +332,8 @@ export interface RunEvaluationInput {
   subjectContext?: EvalSubjectContext;
   /** Model calls must not persist grading inputs or responses in eval archives. */
   transient?: boolean;
+  /** Trusted L3 model calls only. Never accepted from an evaluation request. */
+  outputSchema?: Record<string, unknown>;
   /** Injected for tests. */
   spawnImpl?: typeof spawn;
   now?: () => Date;
@@ -899,11 +904,18 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       }
     }
 
+    const hasOutputSchema = input.transient === true && input.outputSchema !== undefined;
+    if (hasOutputSchema) {
+      const file = path.join(paths.tmp, "output-schema.json");
+      writeFileSync(file, JSON.stringify(input.outputSchema), { flag: "wx", mode: 0o600 });
+      if (process.getuid?.() === 0) chmodSync(file, 0o644);
+    }
     const plan = input.backend.command({
       work: paths.work,
       home: paths.home,
       tmp: paths.tmp,
       prompt: request.prompt,
+      ...(hasOutputSchema ? { hasOutputSchema } : {}),
     });
     const spawnImpl = input.spawnImpl ?? spawn;
     const started = clock();

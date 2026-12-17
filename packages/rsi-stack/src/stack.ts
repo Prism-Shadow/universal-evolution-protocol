@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
+import { harborProfileRevision, restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
 import {
   assertImplementedDriver,
   driverSettingOptions,
@@ -320,7 +320,22 @@ function readAdapterLockPid(text: string): number | null {
 }
 
 type ExpectedServiceHealth =
-  { service: "rsi-server"; codexModel?: string } | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
+  | { service: "rsi-server"; codexModel?: string; harborRevision?: string | null; diagnosticPolicy?: string }
+  | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
+
+function expectedServer(env: NodeJS.ProcessEnv): ExpectedServiceHealth {
+  const model = env.RSI_EXPERIMENT_MODEL;
+  const configured = model || env.RSI_EXPERIMENT_MODEL_DRIVER || env.RSI_EXPERIMENT_MODEL_URL ||
+    env.RSI_EXPERIMENT_DRIVERS_MODULE;
+  return {
+    service: "rsi-server",
+    diagnosticPolicy: env.RSI_DIAGNOSTIC_POLICY,
+    codexModel: env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" ? model : undefined,
+    harborRevision: env.RSI_EXPERIMENT_ENV_FILE
+      ? harborProfileRevision(env.RSI_EXPERIMENT_ENV_FILE, model ?? "", env.RSI_HARBOR_CODEX_VERSION || undefined)
+      : configured ? null : undefined,
+  };
+}
 
 const DEFAULT_HOOK_INSTALLS = [
   { hook_id: "stop", event: "Stop", delivery: { mode: "local_buffer" as const } },
@@ -341,11 +356,18 @@ async function probeServiceHealth(
       protocol_version?: string;
       harness_type?: string;
       codex_model?: string;
+      harbor_profile_revision?: string;
+      diagnostic_policy?: string;
     };
     if (body.ok !== true) return "down";
     if (body.service !== expected.service || body.protocol_version !== "v1") return "wrong_service";
-    if (expected.service === "rsi-server" && expected.codexModel &&
-        body.codex_model !== expected.codexModel) return "wrong_service";
+    if (expected.service === "rsi-server") {
+      if (expected.codexModel && body.codex_model !== expected.codexModel) return "wrong_service";
+      if (expected.harborRevision !== undefined &&
+          (body.harbor_profile_revision ?? null) !== expected.harborRevision) return "wrong_service";
+      if (expected.diagnosticPolicy &&
+          (body.diagnostic_policy ?? "auto") !== expected.diagnosticPolicy) return "wrong_service";
+    }
     if (expected.service === "rsi-adapter" && expected.harnessType !== undefined) {
       if (body.harness_type !== expected.harnessType) return "wrong_service";
     }
@@ -422,11 +444,7 @@ async function ensureL3Running(
   detail?: string;
 }> {
   const healthUrl = `${l3Url}/healthz`;
-  const expected = {
-    service: "rsi-server" as const,
-    codexModel: fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
-      ? fx.env.RSI_EXPERIMENT_MODEL : undefined,
-  };
+  const expected = expectedServer(fx.env);
   const lockPath = path.join(l3DataDir, "server.lock");
   const lockText = await fx.readTextFile(lockPath);
   const lock = lockText === null ? null : parseServerLock(lockText);
@@ -437,7 +455,7 @@ async function ensureL3Running(
     return {
       ok: false,
       status: "not_started",
-      detail: `Port ${l3Port} is in use by another service (expected rsi-server)`,
+      detail: `Port ${l3Port} is in use by another service or runtime configuration (expected rsi-server)`,
     };
   } else if (lock !== null && fx.isPidAlive(lock.pid)) {
     const ready = await waitForServiceHealth(healthUrl, expected, fx);
@@ -562,11 +580,14 @@ async function ensureL2Running(
     serveArgs.push("--watch-parent-pid", String(opts.watchParentPid));
   }
   const logFile = path.join(opts.l2StateDir, "rsi-adapter.log");
+  const adapterEnv = { ...fx.env };
+  delete adapterEnv.RSI_EXPERIMENT_ENV_FILE;
+  delete adapterEnv.RSI_EXPERIMENT_MODEL_API_KEY;
   const spawned = await fx.spawnDetached({
     command: binary.command,
     args: buildSpawnArgs(binary, serveArgs),
     env: {
-      ...fx.env,
+      ...adapterEnv,
       RSI_INGEST_TOKEN: opts.ingestToken,
       RSI_CONTROL_TOKEN: opts.controlToken,
       ...(opts.trustedPublisherKeysPath !== undefined
@@ -1138,7 +1159,7 @@ export async function rsiStatus(
   const { l3Url, l2Url } = resolved;
   const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid } = await inspectAdapter(fx, resolved);
   const l3Healthy = !serverConflict &&
-    (await probeServiceHealth(`${l3Url}/healthz`, { service: "rsi-server" }, fx)) === "healthy";
+    (await probeServiceHealth(`${l3Url}/healthz`, expectedServer(fx.env), fx)) === "healthy";
 
   const handoffText = await fx.readTextFile(resolved.handoffFile);
   const session = l3Healthy

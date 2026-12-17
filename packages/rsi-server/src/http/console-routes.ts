@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
@@ -19,7 +19,7 @@ import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-clien
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
-import { formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
+import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
 import { issuePublishGrant } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
@@ -137,6 +137,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       features: {
         experiment_stages: deps.experiments.stageAvailability(),
         experiment_algorithms: deps.experiments.listAlgorithms(),
+        experiment_runtime: deps.experiments.runtimeProfile(),
       },
     });
   });
@@ -1182,63 +1183,71 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.get(
-    "/runs/:runId/events",
-    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
-    (c) => {
-      const auth = c.get("consoleAuth");
-      const runId = c.req.param("runId") ?? "";
-      const { run, events } = deps.experiments.getRunForSubscriber(auth, runId);
-      const lastHeader = c.req.header("last-event-id");
-      const afterSeq =
-        lastHeader !== undefined && /^\d+$/.test(lastHeader.trim()) ? Number(lastHeader.trim()) : 0;
-
-      const encoder = new TextEncoder();
-      let unsubscribe: (() => void) | undefined;
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          let closed = false;
-          const safeClose = () => {
-            if (closed) return;
-            closed = true;
-            try {
-              controller.close();
-            } catch {
-              // Stream already closed by client.
-            }
-          };
-          unsubscribe = deps.eventBus.subscribe({
-            runId,
-            initialEvents: events as readonly RunEventRecord[],
-            alreadyTerminal: run.status === "completed" || run.status === "failed",
-            afterSeq,
-            onEvent: (ev) => {
-              if (closed) return;
-              try {
-                controller.enqueue(encoder.encode(formatSseEvent(ev)));
-              } catch {
-                closed = true;
-                unsubscribe?.();
+  const subscribe = (format: (ev: RunEventRecord) => string) => (c: Context<ConsoleEnv>) => {
+    const auth = c.get("consoleAuth");
+    const runId = c.req.param("runId") ?? "";
+    const { run, events } = deps.experiments.getRunForSubscriber(auth, runId);
+    const last = c.req.header("last-event-id")?.trim() ?? "";
+    const encoder = new TextEncoder();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    let closed = false;
+    function dispose() {
+      closed = true;
+      clearInterval(timer);
+      unsubscribe?.();
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const close = () => {
+          if (closed) return;
+          dispose();
+          try { controller.close(); } catch { /* Client already disconnected. */ }
+        };
+        const send = (event?: RunEventRecord) => {
+          if (closed) return;
+          try {
+            // Initial replay is synchronous with request authentication. Recheck live subscribers.
+            if (unsubscribe) {
+              const token = repo.getToken(auth.token.tokenId);
+              if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= deps.now().getTime())) {
+                return close();
               }
-            },
-            onClose: safeClose,
-          });
-        },
-        cancel() {
-          unsubscribe?.();
-        },
-      });
+            }
+            if (!event && (controller.desiredSize ?? 0) <= 0) return;
+            const frame = event ? format(event) : ": keepalive\n\n";
+            if (frame) controller.enqueue(encoder.encode(frame));
+          } catch {
+            // Subscriber failures must never interrupt the experiment or other observers.
+            close();
+          }
+        };
+        unsubscribe = deps.eventBus.subscribe({
+          runId,
+          initialEvents: events,
+          alreadyTerminal: run.status === "completed" || run.status === "failed",
+          afterSeq: /^\d+$/.test(last) ? Number(last) : 0,
+          onEvent: send,
+          onClose: close,
+        });
+        // A terminal replay can close synchronously during subscribe.
+        if (closed) return unsubscribe();
+        timer = setInterval(send, 20_000);
+        timer.unref();
+      },
+      cancel: dispose,
+    });
+    return new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      },
+    });
+  };
 
-      return new Response(stream, {
-        status: 200,
-        headers: {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache",
-          connection: "keep-alive",
-        },
-      });
-    },
-  );
+  app.get("/runs/:runId/events", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), subscribe(formatSseEvent));
+  app.get("/runs/:runId/progress", requireConsoleAuth(gateDeps, { scope: "experiment:observe" }), subscribe(formatProgressEvent));
 
   app.post(
     "/experiments/:expId/rounds/:round/deploy",

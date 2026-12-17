@@ -86,6 +86,20 @@ export const DIAGNOSE_SYSTEM_PROMPT = [
   "2. NEVER copy case-specific identifiers, field or file names, domain entity nouns, or literal values from the evaluated inputs into summary, label, or evidence_summary, not even as parenthetical examples ('e.g.', 'for example', 'such as').",
 ].join(" ");
 
+function schemaObject(properties: Record<string, unknown>) {
+  return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
+}
+
+const text = { type: "string" };
+const SKILL_PROPOSAL_SCHEMA = schemaObject({
+  rationale: text,
+  repairs: { type: "array", items: schemaObject({ cluster_id: text, change: text, expected_behavior: text }) },
+  files: {
+    type: "array",
+    items: schemaObject({ rel_path: text, content: text, encoding: { type: "string", enum: ["utf8", "base64"] } }),
+  },
+});
+
 export const PROPOSE_SKILL_SYSTEM_PROMPT = [
   "You improve a Skill. The existing instructions caused the diagnosed failures.",
   "Replace conflicting rules and distill high-level, generalizable reasoning principles and verification workflows from the diagnostic clusters.",
@@ -581,7 +595,8 @@ export function createReferenceExperimentDrivers(
         }),
       });
       const reply = recorded.value;
-      const clusters: DiagnosticCluster[] = (reply.clusters ?? []).map((cluster, index) => ({
+      if (!Array.isArray(reply?.clusters)) throw new Error("Diagnosis requires a clusters array.");
+      const clusters: DiagnosticCluster[] = reply.clusters.map((cluster, index) => ({
         cluster_id: `cluster-r${ctx.round}-${index + 1}`,
         label: String(cluster.label),
         severity: cluster.severity,
@@ -682,6 +697,7 @@ export function createReferenceExperimentDrivers(
 
       const recorded = await recordedModelJson<ProposalReply>(deps.model, {
         system: PROPOSE_SKILL_SYSTEM_PROMPT,
+        outputSchema: SKILL_PROPOSAL_SCHEMA,
         user: JSON.stringify({
           skill_name: ctx.experiment.skillName,
           current_files: ctx.baseBundle?.files ?? [],

@@ -205,6 +205,8 @@ export interface ExperimentRoundState {
 export interface ExperimentState {
   /** Named diagnose/propose implementation. Missing on experiments created before algorithms existed. */
   algorithm?: string;
+  /** Runner binding only. Never store provider URLs, keys or local paths. */
+  isolated_harbor?: { codex_version: string | null };
   rounds: Record<string, ExperimentRoundState>;
   /** Snapshots superseded by a rerun, indexed by the run that replaced them. */
   superseded?: Record<string, ExperimentRoundState>;
@@ -268,6 +270,8 @@ export interface ExperimentEngineDeps {
    */
   algorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   codexModel?: string;
+  isolatedHarbor?: { model: string; codexVersion?: string };
+  diagnosticPolicy?: "auto" | "require_improvement";
 }
 
 const MAX_RUNS_PER_CASE = 50;
@@ -458,11 +462,20 @@ function textOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+/** Only complete, perfect observations can justify stopping without a candidate. */
+function noChangeNeeded(round: ExperimentRoundState, ids: readonly string[], repeats: number): boolean {
+  const baseline = round.diagnostic_baseline;
+  if (round.clusters?.length !== 0 || !ids.length || baseline?.metrics.score !== 100) return false;
+  evidenceScores("diagnostic", ids, repeats)(baseline);
+  return baseline.case_scores.every((item) => item.runs.every((run) => run.score === 100));
+}
+
 /** Keep unresolved diagnostic failures out of the private split. */
 export function assertDiagnosticProgress(
   baseline: SideEvalOutput,
   candidate: SideEvalOutput,
   clusters: readonly DiagnosticCluster[],
+  strict = false,
 ): void {
   const after = new Map(candidate.case_scores.map((item) => [item.case_id, item.score]));
   const affected = new Set(clusters.flatMap((cluster) => cluster.case_ids));
@@ -471,7 +484,7 @@ export function assertDiagnosticProgress(
     return current === undefined || current < score ||
       (affected.has(case_id) && score < 100 && current === score);
   });
-  if (unresolved || (baseline.metrics.score < 100 && candidate.metrics.score <= baseline.metrics.score)) {
+  if (unresolved || ((strict || baseline.metrics.score < 100) && candidate.metrics.score <= baseline.metrics.score)) {
     throw new ConsoleError(
       409,
       "stage_precondition_failed",
@@ -480,21 +493,29 @@ export function assertDiagnosticProgress(
   }
 }
 
-function compareHoldout(
-  baseline: SideEvalOutput,
-  candidate: SideEvalOutput,
-  ids: readonly string[],
-  repeats: number,
-): CaseScoreComparison[] {
+/** Both sides of a comparison share the same session and run ID sets. */
+function evidenceScores(
+  split: "diagnostic" | "holdout", ids: readonly string[], repeats: number,
+  exclude: readonly (SideEvalOutput | undefined)[] = [],
+) {
   const sessions = new Set<string>();
   const runs = new Set<string>();
+  for (const side of exclude) {
+    for (const item of side?.case_scores ?? []) {
+      for (const run of item.runs) {
+        sessions.add(run.session_id);
+        runs.add(run.run_id ?? run.session_id);
+      }
+    }
+  }
   const fail = (): never => {
-    throw new ConsoleError(409, "stage_precondition_failed", "Incomplete or inconsistent holdout evidence.");
+    throw new ConsoleError(409, "stage_precondition_failed", `Incomplete or inconsistent ${split} evidence.`);
   };
   const mean = (scores: number[]) =>
     Math.round((scores.reduce((sum, score) => sum + score, 0) / scores.length) * 100) / 100;
-  function scores(side: SideEvalOutput) {
+  return function scores(side: SideEvalOutput) {
     const remaining = new Set(ids);
+    if (!remaining.size || remaining.size !== ids.length) fail();
     for (const item of side.case_scores) {
       if (!remaining.delete(item.case_id) || item.runs.length !== repeats) fail();
       for (const run of item.runs) {
@@ -508,7 +529,17 @@ function compareHoldout(
     }
     if (remaining.size || mean(side.case_scores.map((item) => item.score)) !== side.metrics.score) fail();
     return new Map(side.case_scores.map((item) => [item.case_id, item.score]));
-  }
+  };
+}
+
+function compareHoldout(
+  baseline: SideEvalOutput,
+  candidate: SideEvalOutput,
+  ids: readonly string[],
+  repeats: number,
+  round: ExperimentRoundState,
+): CaseScoreComparison[] {
+  const scores = evidenceScores("holdout", ids, repeats, [round.diagnostic_baseline, round.diagnostic_candidate]);
   const before = scores(baseline);
   const after = scores(candidate);
   return ids.map((case_id) => ({
@@ -788,11 +819,38 @@ export class ExperimentEngine {
     return driver as ExperimentDrivers[K];
   }
 
-  private assertRuntime(runtime: ProofRuntime): void {
-    const model = this.deps.codexModel;
-    if (model && (runtime.model_id !== model || runtime.thinking !== "medium" ||
-        runtime.provider !== "openai")) {
-      throw new ConsoleError(400, "invalid_request", "Runtime differs from the configured Codex cell.");
+  runtimeProfile() {
+    const model = this.deps.codexModel ?? this.deps.isolatedHarbor?.model;
+    if (!model) return undefined;
+    return {
+      runner: this.deps.codexModel ? "codex-cell" : "harbor",
+      provider: "openai",
+      model_id: model,
+      codex_version: this.deps.isolatedHarbor?.codexVersion,
+      thinking: this.deps.codexModel ? ["medium"] : ["low", "medium", "high", "xhigh"],
+    };
+  }
+
+  private async assertRuntime(row: RsiExperimentRow, source: RsiSourceRow): Promise<void> {
+    const profile = this.runtimeProfile();
+    const binding = this.stateOf(row).isolated_harbor;
+    if (binding && (profile?.runner !== "harbor" || binding.codex_version !== (profile.codex_version ?? null))) {
+      throw new ConsoleError(409, "unsupported_capability", "Restore the isolated Harbor runner used to create this experiment.");
+    }
+    if (!profile) return;
+    const { runtime } = row;
+    if (runtime.model_id !== profile.model_id || runtime.provider !== profile.provider ||
+        !profile.thinking.includes(runtime.thinking)) {
+      throw new ConsoleError(400, "invalid_request", "Runtime differs from the configured evaluation runner.");
+    }
+    const harbor = await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId);
+    if (profile.runner === "codex-cell" && harbor) {
+      throw new ConsoleError(409, "unsupported_capability", "Harbor uses its own runner outside the Codex cell.");
+    }
+    if (profile.runner === "harbor" && (!binding || !harbor || source.harnessType !== "codex" ||
+        row.evalEnvironment !== "target_harness" || (row.targetKind ?? "skill") !== "skill" ||
+        (row.operation ?? "bind_artifact") !== "bind_artifact")) {
+      throw new ConsoleError(409, "unsupported_capability", "The isolated Harbor runner requires a Harbor benchmark and a Codex Skill.");
     }
   }
 
@@ -834,25 +892,27 @@ export class ExperimentEngine {
         "A Benchmark needs at least one case in each split; import at least two cases.",
       );
     }
-    const codexModel = this.deps.codexModel;
-    const evalEnv = body.eval_environment ?? (codexModel ? "platform_mirror" : "target_harness");
+    const profile = this.runtimeProfile();
+    const evalEnv = body.eval_environment ?? (this.deps.codexModel ? "platform_mirror" : "target_harness");
     const gatePolicy: GatePolicy = body.gate_policy ?? "score_strict";
     const algorithm = body.algorithm ?? DEFAULT_EXPERIMENT_ALGORITHM;
     if (!isAlgorithmName(algorithm) || !this.knownAlgorithm(algorithm)) {
       throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${algorithm}".`);
     }
     const runtime: ProofRuntime = {
-      provider: body.runtime?.provider ?? (codexModel ? "openai" : "custom"),
-      model_id: body.runtime?.model_id ?? codexModel ?? "default-model",
+      provider: body.runtime?.provider ?? profile?.provider ?? "custom",
+      model_id: body.runtime?.model_id ?? profile?.model_id ?? "default-model",
       thinking: body.runtime?.thinking ?? "medium",
     };
 
-    this.assertRuntime(runtime);
     const identity = inferTargetIdentity(body);
     const expId = `exp_${randomBytes(10).toString("base64url")}`;
     const nowIso = this.deps.now().toISOString();
     const state: ExperimentState = {
       algorithm,
+      ...(this.deps.isolatedHarbor
+        ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
+        : {}),
       rounds: { "1": emptyRoundState(1) },
       split: benchmark.split,
     };
@@ -881,6 +941,7 @@ export class ExperimentEngine {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    await this.assertRuntime(row, source);
     const overview = { ...this.buildOverview(row, source, benchmark.split), latest_run: null };
     row.etag = computeEtag(overview);
     const saved = this.deps.repo.upsertExperiment(row);
@@ -928,6 +989,10 @@ export class ExperimentEngine {
   /** The stages this server can actually run with the drivers it was given. */
   stageAvailability(): Record<ExperimentStage, boolean> {
     return this.availabilityOf(this.drivers);
+  }
+
+  diagnosticPolicy(): "auto" | "require_improvement" {
+    return this.deps.diagnosticPolicy ?? "auto";
   }
 
   listAlgorithms(): Array<{ name: string; stages: Record<ExperimentStage, boolean> }> {
@@ -1184,10 +1249,8 @@ export class ExperimentEngine {
         throw new ConsoleError(400, "invalid_request", `Unknown experiment stage ${stage}.`);
       }
       const row = this.assertExperimentOwned(auth, expId);
-      this.assertRuntime(row.runtime);
-      if (this.deps.codexModel && await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId)) {
-        throw new ConsoleError(409, "unsupported_capability", "Harbor uses its own runner outside the Codex cell.");
-      }
+      const source = this.experimentSource(auth, row);
+      await this.assertRuntime(row, source);
       if (!Number.isInteger(round) || round < 1 || round > row.currentRound) {
         throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
       }
@@ -1204,6 +1267,9 @@ export class ExperimentEngine {
       }
       if (current?.deployed) {
         throw new ConsoleError(409, "stage_precondition_failed", "Start a new round after deployment.");
+      }
+      if (current?.status === "no_change" && (stage === "propose" || stage === "holdout_eval")) {
+        throw new ConsoleError(409, "stage_precondition_failed", "No diagnosed change to evaluate.");
       }
 
       // Fail closed before creating a run row: without a real driver there is nothing to execute.
@@ -1224,7 +1290,6 @@ export class ExperimentEngine {
 
       await this.loadCurrentBenchmark(row);
       if (mode === "first_start") {
-        const source = this.experimentSource(auth, row);
         const info = source.connectionModes.includes("pull") && source.endpointUrl
           ? await getBoundAdapterInfo(this.deps.adapterClient, source)
           : undefined;
@@ -1377,7 +1442,7 @@ export class ExperimentEngine {
         );
       }
       const comparisons = compareHoldout(
-        roundState.holdout_baseline, roundState.holdout_candidate, holdoutIds, row.runsPerCase,
+        roundState.holdout_baseline, roundState.holdout_candidate, holdoutIds, row.runsPerCase, roundState,
       );
       const overrideObj: ProofOverride = {
         approved_by: auth.actor,
@@ -1787,6 +1852,7 @@ export class ExperimentEngine {
             await this.runDiagnoseStage(exp, source, roundState);
           } else if (stage === "propose") {
             await this.runProposeStage(exp, source, benchmark, split, roundState, emit);
+            this.checkDiagnostics(exp, roundState, split);
           } else {
             verification = await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
           }
@@ -1801,6 +1867,11 @@ export class ExperimentEngine {
                 : "gate_rejected"
               : `${stage}_done`;
           exp.status = stage === "holdout_eval" ? roundState.status : "ready";
+          if (stage === "diagnose" && noChangeNeeded(roundState, split.diagnostic, exp.runsPerCase)) {
+            roundState.status = exp.status = "no_change";
+            roundState.stages.propose = { status: "skipped" };
+            roundState.stages.holdout_eval = { status: "skipped" };
+          }
           exp.state = state as unknown as Record<string, unknown>;
           await this.saveExperiment(exp, this.deps.now().toISOString());
           // Publish verification only after the completed holdout has been saved.
@@ -1818,6 +1889,7 @@ export class ExperimentEngine {
             stage,
             gate_status: roundState.gate_status,
           });
+          if (roundState.status === "no_change") break;
         } catch (err) {
           // A failed read before prepareStage must not replace a previous attempt.
           if (!roundState) {
@@ -1843,6 +1915,7 @@ export class ExperimentEngine {
       runRow.status = "completed";
       runRow.result = {
         round: runRow.round,
+        round_status: finalRound.status,
         gate_status: finalRound.gate_status ?? null,
         candidate_hash: finalRound.candidate_hash ?? null,
         proof_sha256: finalRound.verification_proof?.proof_sha256 ?? null,
@@ -2199,6 +2272,9 @@ export class ExperimentEngine {
       }
     }
     const baseHash = baseBundle === null ? "absent" : baseBundle.content_sha256;
+    if (this.deps.isolatedHarbor && roundState.diagnostic_baseline?.agent_state_version !== baseHash) {
+      throw new ConsoleError(409, "stage_precondition_failed", "The Skill changed since diagnosis. Run diagnose_eval again.");
+    }
     const baseBinding: BindingVersion = {
       binding_id: targetInfo.bindingId,
       digest: baseHash,
@@ -2341,6 +2417,23 @@ export class ExperimentEngine {
     });
   }
 
+  private checkDiagnostics(exp: RsiExperimentRow, round: ExperimentRoundState, split: BenchmarkSplit): void {
+    const before = round.diagnostic_baseline;
+    const after = round.diagnostic_candidate;
+    const strict = this.deps.diagnosticPolicy === "require_improvement";
+    if (!strict && (exp.gatePolicy !== "score_strict" ||
+        !before?.case_scores.some((item) => item.runs.some((run) => run.diagnostic)))) return;
+    if (!before || !after) {
+      throw new ConsoleError(409, "stage_precondition_failed", "Both diagnostic evaluations are required.");
+    }
+    if (strict) {
+      const scores = evidenceScores("diagnostic", split.diagnostic, exp.runsPerCase);
+      scores(before);
+      scores(after);
+    }
+    assertDiagnosticProgress(before, after, round.clusters ?? [], strict);
+  }
+
   private async runHoldoutEvalStage(
     exp: RsiExperimentRow,
     source: RsiSourceRow,
@@ -2356,60 +2449,45 @@ export class ExperimentEngine {
     ) {
       throw new ConsoleError(409, "stage_precondition_failed", "Run propose before holdout_eval.");
     }
-    const before = roundState.diagnostic_baseline;
-    const after = roundState.diagnostic_candidate;
-    if (before && after && exp.gatePolicy === "score_strict" &&
-        before.case_scores.some((item) => item.runs.some((run) => run.diagnostic))) {
-      assertDiagnosticProgress(before, after, roundState.clusters ?? []);
-    }
+    // Also check saved candidates before a manual holdout or a resumed run.
+    this.checkDiagnostics(exp, roundState, split);
     const holdoutCases = benchmark.cases.filter((c) => split.holdout.includes(c.case_id));
     if (holdoutCases.length === 0) {
       throw new ConsoleError(409, "stage_precondition_failed", "The holdout split has no cases.");
     }
 
-    const baseOut = await this.requireDriver(exp, "evaluateSide")({
+    const evaluate = async (side: "baseline" | "candidate") => this.requireDriver(exp, "evaluateSide")({
       experiment: exp,
       source,
       round: roundState.round,
       splitName: "holdout",
-      side: "baseline",
+      side,
       cases: holdoutCases,
-      skillBundle: roundState.base_bundle ?? null,
+      skillBundle: (side === "baseline" ? roundState.base_bundle : roundState.candidate_bundle) ?? null,
       ...(roundState.base_binding !== undefined ? { baseBinding: roundState.base_binding } : {}),
-      ...(roundState.base_asset !== undefined ? { baseAsset: roundState.base_asset } : {}),
-      onCaseDone: (caseId, score) =>
-        emit("case.completed", {
-          round: roundState.round,
-          stage: "holdout_eval",
-          side: "baseline",
-          case_id: caseId,
-          score,
-        }),
-    });
-    const candOut = await this.requireDriver(exp, "evaluateSide")({
-      experiment: exp,
-      source,
-      round: roundState.round,
-      splitName: "holdout",
-      side: "candidate",
-      cases: holdoutCases,
-      skillBundle: roundState.candidate_bundle ?? null,
-      ...(roundState.base_binding !== undefined ? { baseBinding: roundState.base_binding } : {}),
-      ...(roundState.candidate_binding !== undefined
+      ...(side === "candidate" && roundState.candidate_binding !== undefined
         ? { candidateBinding: roundState.candidate_binding }
         : {}),
       ...(roundState.base_asset !== undefined ? { baseAsset: roundState.base_asset } : {}),
       onCaseDone: (caseId, score) =>
-        emit("case.completed", {
-          round: roundState.round,
-          stage: "holdout_eval",
-          side: "candidate",
-          case_id: caseId,
-          score,
-        }),
+        emit("case.completed", { round: roundState.round, stage: "holdout_eval", side, case_id: caseId, score }),
     });
+    // Independent Harbor homes allow both frozen versions to run in the same time window.
+    // Always drain both jobs before releasing the run lock, even when one fails.
+    let baseOut: SideEvalOutput;
+    let candOut: SideEvalOutput;
+    if (this.deps.isolatedHarbor) {
+      const [base, candidate] = await Promise.allSettled([evaluate("baseline"), evaluate("candidate")]);
+      if (base.status === "rejected") throw base.reason;
+      if (candidate.status === "rejected") throw candidate.reason;
+      baseOut = base.value;
+      candOut = candidate.value;
+    } else {
+      baseOut = await evaluate("baseline");
+      candOut = await evaluate("candidate");
+    }
 
-    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase);
+    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase, roundState);
     roundState.holdout_baseline = baseOut;
     roundState.holdout_candidate = candOut;
     roundState.holdout_binding = holdoutBinding(exp, source, roundState, split.holdout);
@@ -2677,6 +2755,7 @@ export class ExperimentEngine {
     const algorithm = textOrUndefined(raw.algorithm);
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
+      ...(raw.isolated_harbor ? { isolated_harbor: raw.isolated_harbor } : {}),
       ...(raw.superseded ? { superseded: raw.superseded } : {}),
       rounds: raw.rounds ? { ...raw.rounds } : { "1": emptyRoundState(1) },
       ...(raw.split !== undefined ? { split: raw.split } : {}),
@@ -2725,7 +2804,7 @@ export class ExperimentEngine {
         delta: r.delta ?? null,
         regressions: r.regressions ?? [],
         pareto_improved: r.pareto_improved ?? null,
-        gate_status: r.gate_status ?? "pending",
+        gate_status: r.status === "no_change" ? null : r.gate_status ?? "pending",
         gate_reasons: r.gate_reasons ?? [],
         comparability_warnings: r.comparability_warnings ?? [],
         base_version_tag: r.base_version_tag ?? "v0",

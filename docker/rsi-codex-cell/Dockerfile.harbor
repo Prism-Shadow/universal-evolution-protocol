@@ -1,0 +1,16 @@
+# Use this base for trusted Python Harbor tasks. Keep the task workspace,
+# verifier and network policy in the task package. No login is built in.
+ARG CODEX_VERSION
+FROM rsi-codex-cell:${CODEX_VERSION} AS cli
+FROM python:3.11-slim
+ARG CODEX_VERSION
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git libstdc++6 ripgrep \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=cli /usr/local/bin/node /usr/local/bin/node
+COPY --from=cli /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
+RUN ln -s ../lib/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex \
+ && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && test "$(codex --version)" = "codex-cli ${CODEX_VERSION}"

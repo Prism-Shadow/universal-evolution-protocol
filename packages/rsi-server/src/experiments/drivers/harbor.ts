@@ -29,7 +29,6 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { HarborBenchmarkConfig } from "../../benchmarks/harbor.js";
 import type { BenchmarkStore } from "../../benchmarks/store.js";
 import type { AdapterClient } from "../../client/adapter-client.js";
 import type { RsiIngestService } from "../../service/ingest.js";
@@ -38,6 +37,7 @@ import type { DiagnosticCluster, EvaluationContext, ExperimentDrivers, SideEvalO
 import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 import { collectDiagnosticCases } from "./builtin-algorithms.js";
 import { DIAGNOSE_SYSTEM_PROMPT, summarizeDiagnoseInput } from "./reference.js";
+import { withHarborHome, type HarborProfile } from "./harbor-profile.js";
 
 const DEFAULT_CONCURRENCY = 2;
 const POLL_INTERVAL_MS = 1_000;
@@ -101,6 +101,7 @@ export interface HarborTrialSummary {
 
 export interface HarborDriverDeps {
   dataDir: string;
+  profile?: HarborProfile;
   benchmarks: Pick<BenchmarkStore, "getCaseDetail" | "readHarborConfig">;
   adapterClient: Pick<AdapterClient, "pullSkills">;
   model: ExperimentModelClient;
@@ -206,9 +207,15 @@ function resolveConcurrency(explicit?: number): number {
   return DEFAULT_CONCURRENCY;
 }
 
-async function defaultRunHarborJob(input: HarborJobRunInput): Promise<HarborJobRunResult> {
+async function defaultRunHarborJob(
+  input: HarborJobRunInput,
+  env?: NodeJS.ProcessEnv,
+  cwd?: string,
+): Promise<HarborJobRunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(input.harborBin, ["run", "-c", input.configPath, "-q"], {
+      env,
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -638,7 +645,8 @@ function normalizeDiagnosisReplies(
       evidence_summary?: unknown;
     }>;
   };
-  const clusters: DiagnosticCluster[] = (Array.isArray(rec.clusters) ? rec.clusters : []).map(
+  if (!Array.isArray(rec.clusters)) throw new Error("Diagnosis requires a clusters array.");
+  const clusters: DiagnosticCluster[] = rec.clusters.map(
     (cluster, index) => {
       const severity: "high" | "medium" | "low" =
         cluster.severity === "high" ||
@@ -685,9 +693,23 @@ export function createHarborExperimentDrivers(
   deps: HarborDriverDeps,
 ): Partial<ExperimentDrivers> {
   const now = deps.now ?? (() => new Date());
-  const harborBin = deps.harborBin ?? process.env.RSI_HARBOR_BIN ?? "harbor";
+  const bin = deps.harborBin ?? process.env.RSI_HARBOR_BIN ?? "harbor";
+  const harborBin = deps.profile && /[\\/]/.test(bin) ? path.resolve(bin) : bin;
   const concurrency = resolveConcurrency(deps.concurrency);
-  const runJob = deps.runHarborJob ?? defaultRunHarborJob;
+  const runJob = deps.runHarborJob ?? ((input: HarborJobRunInput) =>
+    deps.profile
+      ? withHarborHome(deps.dataDir, deps.profile, (env, cwd) => defaultRunHarborJob(input, env, cwd))
+      : defaultRunHarborJob(input));
+
+  async function harborConfigFor({ projectId, benchmarkId }: EvaluationContext["experiment"]) {
+    const config = await deps.benchmarks.readHarborConfig(projectId, benchmarkId);
+    if (!config && deps.profile) {
+      throw new RsiError("unsupported_capability", "The isolated runner requires a Harbor benchmark.", {
+        phase: "eval",
+      });
+    }
+    return config;
+  }
 
   function fallbackFor(benchmarkId: string) {
     if (!deps.fallback?.evaluateSide) {
@@ -702,8 +724,8 @@ export function createHarborExperimentDrivers(
 
   return {
     async checkEvaluation(ctx) {
-      const { projectId, benchmarkId, runtime } = ctx.experiment;
-      if (await deps.benchmarks.readHarborConfig(projectId, benchmarkId) === null) {
+      const { benchmarkId, runtime } = ctx.experiment;
+      if (await harborConfigFor(ctx.experiment) === null) {
         return fallbackFor(benchmarkId).checkEvaluation?.(ctx);
       }
       assertHarborTarget(ctx);
@@ -715,10 +737,7 @@ export function createHarborExperimentDrivers(
       }
     },
     async evaluateSide(ctx) {
-      const harborConfig: HarborBenchmarkConfig | null = await deps.benchmarks.readHarborConfig(
-        ctx.experiment.projectId,
-        ctx.experiment.benchmarkId,
-      );
+      const harborConfig = await harborConfigFor(ctx.experiment);
       if (harborConfig === null) {
         return fallbackFor(ctx.experiment.benchmarkId).evaluateSide!(ctx);
       }
@@ -741,7 +760,7 @@ export function createHarborExperimentDrivers(
         if (ref === undefined) {
           throw new RsiError(
             "unsupported_data",
-            `Harbor benchmark ${ctx.experiment.benchmarkId} is missing mapping for ${caseItem.case_id}.`,
+            "Harbor benchmark is missing a task mapping.",
             { phase: "eval" },
           );
         }
@@ -771,6 +790,7 @@ export function createHarborExperimentDrivers(
             model_name: ctx.experiment.runtime.model_id,
             ...(skillDir !== undefined ? { skills: [skillDir] } : {}),
             kwargs: {
+              ...(deps.profile ? { web_search: "disabled", version: deps.profile.codexVersion } : {}),
               reasoning_effort: harborReasoningEffort(ctx.experiment.runtime.thinking),
               ...(bundle !== null
                 ? {
@@ -852,6 +872,13 @@ export function createHarborExperimentDrivers(
         const resultJson = await safeReadJson<TrialResultJson>(path.join(trialDir, "result.json"));
         const trajPath = path.join(trialDir, "agent", "trajectory.json");
         const trajectory = await safeReadJson<AtifTrajectory>(trajPath);
+        if (deps.profile && (!nonEmptyStr(trajectory?.session_id) || trajectory?.agent?.name !== "codex" ||
+            trajectory.agent.model_name !== deps.profile.model ||
+            (deps.profile.codexVersion && trajectory.agent.version !== deps.profile.codexVersion))) {
+          throw new RsiError("source_unavailable", "Harbor trajectory does not match the configured runtime.", {
+            phase: "eval",
+          });
+        }
 
         const score = await readTrialReward(trialDir, resultJson);
         if (score === null || !Array.isArray(trajectory?.steps) ||
@@ -938,7 +965,7 @@ export function createHarborExperimentDrivers(
         if (list.length !== ctx.experiment.runsPerCase) {
           throw new RsiError(
             "source_unavailable",
-            `Harbor produced ${list.length}/${ctx.experiment.runsPerCase} trials for ${caseItem.case_id}.`,
+            `Harbor produced ${list.length}/${ctx.experiment.runsPerCase} trials for a case.`,
             { phase: "eval" },
           );
         }
@@ -1005,10 +1032,7 @@ export function createHarborExperimentDrivers(
     },
 
     async diagnoseDefects(ctx) {
-      const harborConfig = await deps.benchmarks.readHarborConfig(
-        ctx.experiment.projectId,
-        ctx.experiment.benchmarkId,
-      );
+      const harborConfig = await harborConfigFor(ctx.experiment);
       if (harborConfig === null && deps.fallback?.diagnoseDefects !== undefined) {
         return deps.fallback.diagnoseDefects(ctx);
       }

@@ -352,6 +352,9 @@ export function createReflexionAlgorithmDrivers(
         user: JSON.stringify({ algorithm: REFLEXION_EXPERIMENT_ALGORITHM, cases }),
       });
       const reply = recorded.value ?? {};
+      if (!Array.isArray(reply.critiques) && !Array.isArray(reply.clusters)) {
+        throw new Error("Reflexion diagnosis requires a critiques array.");
+      }
       const items = Array.isArray(reply.critiques) && reply.critiques.length > 0
         ? reply.critiques
         : Array.isArray(reply.clusters)
@@ -409,7 +412,7 @@ export function createGepaAlgorithmDrivers(
         user: JSON.stringify({
           algorithm: GEPA_EXPERIMENT_ALGORITHM,
           passing_anchors: passingAnchors,
-          failing_cases: failingCases.length > 0 ? failingCases : cases,
+          failing_cases: failingCases,
           cases,
         }),
       });
@@ -420,7 +423,8 @@ export function createGepaAlgorithmDrivers(
             .map((s) => s.trim())
         : [];
       const note = invariants.length > 0 ? ` [Invariants: ${invariants.join("; ")}]` : "";
-      const clusters: DiagnosticCluster[] = (Array.isArray(reply.clusters) ? reply.clusters : []).map(
+      if (!Array.isArray(reply.clusters)) throw new Error("GEPA diagnosis requires a clusters array.");
+      const clusters: DiagnosticCluster[] = reply.clusters.map(
         (cluster, idx) => ({
           cluster_id: `gepa-r${ctx.round}-${idx + 1}`,
           label: String(cluster.label ?? `Pareto objective ${idx + 1}`),

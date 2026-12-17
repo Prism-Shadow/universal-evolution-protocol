@@ -28,6 +28,20 @@ afterEach(() => {
 });
 
 describe("experiment model client", () => {
+  it("opts into JSON mode without following redirects or exposing provider errors", async () => {
+    const client = createExperimentModelClient(
+      { url: "https://example.invalid/openai", model: "test", timeoutMs: 1_000, jsonMode: true },
+      { fetch: async (url, init) => {
+        expect(url).toBe("https://example.invalid/openai/chat/completions");
+        expect(init.redirect).toBe("error");
+        expect(JSON.parse(String(init.body)).response_format).toEqual({ type: "json_object" });
+        return new Response("sensitive provider error", { status: 403 });
+      } },
+    );
+    await expect(client.completeJson({ system: "JSON", user: "u" }))
+      .rejects.toThrow(/^Experiment model responded with HTTP 403\.$/);
+  });
+
   it("posts the model and messages and parses JSON content", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {

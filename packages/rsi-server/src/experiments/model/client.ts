@@ -5,6 +5,7 @@ export interface ExperimentModelConfig {
   model: string;
   apiKey?: string;
   timeoutMs: number;
+  jsonMode?: boolean;
 }
 
 export interface ModelJsonResult<T> {
@@ -13,15 +14,21 @@ export interface ModelJsonResult<T> {
   raw: string;
 }
 
+interface ModelPrompt {
+  system: string;
+  user: string;
+  outputSchema?: Record<string, unknown>;
+}
+
 export interface ExperimentModelClient {
-  completeJson<T>(args: { system: string; user: string }): Promise<T>;
-  completeJsonDetailed?<T>(args: { system: string; user: string }): Promise<ModelJsonResult<T>>;
+  completeJson<T>(args: ModelPrompt): Promise<T>;
+  completeJsonDetailed?<T>(args: ModelPrompt): Promise<ModelJsonResult<T>>;
 }
 
 /** Prefer the client's raw message when it records one; otherwise stringify the parsed value. */
 export async function recordedModelJson<T>(
   model: ExperimentModelClient,
-  args: { system: string; user: string },
+  args: ModelPrompt,
 ): Promise<ModelJsonResult<T>> {
   if (typeof model.completeJsonDetailed === "function") {
     return model.completeJsonDetailed<T>(args);
@@ -53,9 +60,10 @@ export function createExperimentModelClient(
 ): ExperimentModelClient {
   const fetchImpl = options.fetch ?? fetch;
   const endpoint = chatCompletionsUrl(config.url);
-  async function readMessageContent(args: { system: string; user: string }): Promise<string> {
+  async function readMessageContent(args: ModelPrompt): Promise<string> {
     const res = await fetchImpl(endpoint, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         ...(config.apiKey !== undefined ? { authorization: `Bearer ${config.apiKey}` } : {}),
@@ -68,34 +76,35 @@ export function createExperimentModelClient(
         ],
         temperature: 0,
         stream: false,
+        ...(config.jsonMode ? { response_format: { type: "json_object" } } : {}),
       }),
       signal: AbortSignal.timeout(config.timeoutMs),
     });
-    const text = await res.text();
     if (!res.ok) {
-      throw new Error(
-        `Experiment model responded with HTTP ${res.status}: ${text.slice(0, 512)}`,
-      );
+      // Provider error bodies can echo the prompt or a credential.
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`Experiment model responded with HTTP ${res.status}.`);
     }
+    const text = await res.text();
     let parsed: unknown;
     try {
       parsed = JSON.parse(text) as unknown;
     } catch {
       throw new Error("Experiment model returned non-JSON HTTP body.");
     }
-    const content = (parsed as { choices?: Array<{ message?: { content?: unknown } }> })
-      .choices?.[0]?.message?.content;
+    const content = (parsed as { choices?: Array<{ message?: { content?: unknown } }> } | null)
+      ?.choices?.[0]?.message?.content;
     if (typeof content !== "string") {
       throw new Error("Experiment model returned no message content.");
     }
     return content;
   }
   return {
-    async completeJson<T>(args: { system: string; user: string }): Promise<T> {
+    async completeJson<T>(args: ModelPrompt): Promise<T> {
       const detailed = await this.completeJsonDetailed!<T>(args);
       return detailed.value;
     },
-    async completeJsonDetailed<T>(args: { system: string; user: string }): Promise<ModelJsonResult<T>> {
+    async completeJsonDetailed<T>(args: ModelPrompt): Promise<ModelJsonResult<T>> {
       const raw = await readMessageContent(args);
       try {
         return { value: parseJsonContent(raw) as T, raw };
@@ -113,12 +122,13 @@ export function createCodexModelClient(config: {
   codexHomeSource: string;
   timeoutMs: number;
 }): ExperimentModelClient {
-  async function readFinalOutput(args: { system: string; user: string }): Promise<string> {
+  async function readFinalOutput(args: ModelPrompt): Promise<string> {
     const result = await runEvaluation({
       stateDir: config.stateDir,
       backend: config.backend,
       codexHomeSource: config.codexHomeSource,
       transient: true,
+      outputSchema: args.outputSchema,
       request: {
         case_id: "experiment-model",
         candidate_skills: [],
@@ -137,10 +147,10 @@ export function createCodexModelClient(config: {
     return result.final_output;
   }
   return {
-    async completeJson<T>(args: { system: string; user: string }): Promise<T> {
+    async completeJson<T>(args: ModelPrompt): Promise<T> {
       return (await this.completeJsonDetailed!<T>(args)).value;
     },
-    async completeJsonDetailed<T>(args: { system: string; user: string }): Promise<ModelJsonResult<T>> {
+    async completeJsonDetailed<T>(args: ModelPrompt): Promise<ModelJsonResult<T>> {
       const raw = await readFinalOutput(args);
       try {
         return { value: parseJsonContent(raw) as T, raw };

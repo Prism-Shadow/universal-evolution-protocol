@@ -24,6 +24,12 @@ function summary(exp) {
   return { exp_id, source_id, target_id, benchmark_id, algorithm, current_round, status, active_run_id };
 }
 
+function runtimeSummary(profile) {
+  if (!profile) return undefined;
+  const { runner, provider, model_id, codex_version, thinking } = profile;
+  return { runner, provider, model_id, codex_version, thinking };
+}
+
 function report(exp, run = exp.active_run ?? exp.latest_run) {
   const round = exp.rounds.find((r) => r.round === (run?.round ?? exp.current_round));
   requireValue(round, "The requested round is unavailable.");
@@ -33,7 +39,7 @@ function report(exp, run = exp.active_run ?? exp.latest_run) {
     run_id: run?.run_id ?? null, run_status: run?.status ?? null, stage: stage?.[0] ?? null,
     diagnostic: { baseline: round.diagnostic_baseline_score, candidate: round.diagnostic_candidate_score },
     holdout: { baseline: round.holdout_baseline_score, candidate: round.holdout_candidate_score },
-    gate_status: round.gate_status, regressions: round.regressions.length,
+    gate_status: round.status === "no_change" ? null : round.gate_status, regressions: round.regressions.length,
     proof_issued: round.status !== "failed" && !!round.proof_sha256,
   };
 }
@@ -102,6 +108,7 @@ async function main() {
     const { benchmarks } = await request("/benchmarks");
     return {
       project_id: h.project_id, source_id: h.source_id, agent_id: h.agent_id, can_run: canRun, algorithms,
+      runtime: runtimeSummary(session.features?.experiment_runtime),
       benchmarks: benchmarks.map((b) => b.benchmark_id),
       experiments: experiments.filter(bound).map(summary),
     };

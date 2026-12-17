@@ -63,3 +63,51 @@ The default driver remains `openai-compatible`. Running
 in `VERSION`. Override the adapter image with `--eval-image` or `RSI_EVAL_IMAGE`
 and the L3 mirror image with `RSI_EXPERIMENT_EVAL_IMAGE`. In CLI mode L3 also
 accepts `RSI_EVAL_IMAGE` as its fallback. Use only images you trust.
+
+## Isolated Harbor jobs
+
+For a Codex Skill and a trusted Harbor benchmark, L3 can share one explicitly
+selected provider with the Docker task agent. The provider must serve both
+`/chat/completions` with JSON mode for L3 and `/responses` for Codex. Give the
+base URL including its API prefix. Do not append either method path.
+
+Create an owner-only file outside the task directory containing `apikey` and
+`base_url`, or the pair `OPENAI_API_KEY` and `OPENAI_BASE_URL`. Use a dedicated
+experiment key. The server parses the file as data and ignores unrelated fields.
+Leave other L3 model URLs, keys and external driver modules unset.
+
+The optional Python base below preinstalls the CLI for compatible tasks. Use a
+reviewed copy of the task with this base in its Dockerfile before importing it.
+Keep the same task image, network policy and verifier on both sides.
+
+```sh
+sh docker/rsi-codex-cell/build.sh --local
+version=$(codex --version | cut -d ' ' -f 2)
+docker build --build-arg CODEX_VERSION="$version" \
+  -f docker/rsi-codex-cell/Dockerfile.harbor \
+  -t "rsi-office-codex:$version" docker/rsi-codex-cell
+
+export RSI_EXPERIMENT_ENV_FILE="$HOME/.env-rsi"
+export RSI_EXPERIMENT_MODEL=deepseek-flash
+export RSI_HARBOR_CODEX_VERSION="$version"
+export RSI_HARBOR_CONCURRENCY=1
+export RSI_HARBOR_BIN="$(command -v harbor)"
+node packages/rsi-stack/dist/bin.js up --driver codex --no-install-hooks \
+  --codex-home "$HOME/uep-test/skill-source"
+```
+
+Use a fresh source directory with only the selected Skills under `skills/`.
+Choose separate data directories and ports for concurrent stacks. Restart L3
+after changing the file or model. New experiments check the runner and model
+before accepting work. Each completed trial must report the configured model
+and, if pinned, the requested Codex version. Concurrency applies per Harbor job.
+The two frozen holdout jobs run concurrently, so allow capacity for both.
+
+With Harbor 0.27.0 the installed Codex agent uses
+`--dangerously-bypass-approvals-and-sandbox` inside the Docker task container.
+Review the benchmark, run only trusted tasks and restrict network access.
+L3 creates a separate temporary home per job. Harbor passes a temporary
+`auth.json` and provider settings to the agent. Container code can access this
+key. Keep personal credentials, source repositories and the Docker socket out
+of task mounts. Job homes are removed on exit and stale ones on L3 restart.
+Treat Harbor logs, traces and benchmark artifacts as private.

@@ -382,6 +382,7 @@ describe("reference experiment drivers", () => {
     expect(() => assertDiagnosticProgress(before, side(20, 90), clusters)).toThrow();
     expect(() => assertDiagnosticProgress(before, side(90, 40), clusters)).toThrow();
     expect(() => assertDiagnosticProgress(before, side(90, 50), clusters)).not.toThrow();
+    expect(() => assertDiagnosticProgress(side(100, 100), side(100, 100), clusters, true)).toThrow();
   });
 
   it("rejects an unmatched target runtime before sending a case to L2", async () => {

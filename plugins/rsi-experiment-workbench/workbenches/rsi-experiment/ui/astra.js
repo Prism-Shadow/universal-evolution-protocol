@@ -68,6 +68,7 @@ function createAstra() {
   }
 
   function gateLabel(r) {
+    if (r?.status === "no_change") return "无需改动";
     if (r?.deployed) return "已写回";
     if (r?.gate_status === "rejected") return "未通过验证";
     if (r?.gate_status === "approved") return "验证通过";
@@ -116,7 +117,7 @@ function createAstra() {
       : progress?.failed
         ? "运行失败"
         : progress?.done
-          ? "评测完成"
+          ? round?.status === "no_change" ? "诊断完成" : "评测完成"
           : exp
             ? "准备就绪"
             : "等待绑定";
@@ -408,6 +409,7 @@ function createAstra() {
               failed: "失败",
               created: "已创建",
               ready: "待继续",
+              no_change: "无需改动",
               awaiting_deploy: "待审核",
               gate_rejected: "未通过验证",
               deployed: "已写回",
@@ -713,7 +715,9 @@ function createAstra() {
     sheet(
       names.gate,
       [targetName(exp), exp.benchmark_id, "第 " + r.round + " 轮"].join(" · "),
-      `<div class="split">
+      r.status === "no_change"
+        ? `<article class="panel stack"><h2>无需改动</h2><p>诊断基线 ${scoreText(trajectory.scores(r, false)[0])}。未生成候选，已跳过盲测。</p></article>`
+        : `<div class="split">
         <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : "warn")}</div>
         ${verification(r)}
         ${deployStatus}</article>
@@ -729,9 +733,10 @@ function createAstra() {
     const current = exp.current_round === r.round;
     const disabled = !canRun() || !avail[stage?.key] || !current || !!exp.active_run;
     const pending = p.step === 0 && !p.failed;
+    const unchanged = r.status === "no_change";
     const controls = p.done
       ? (current && canRun() && !exp.active_run ? command("开启下一轮", "next-round") : "") +
-        primary("验证与交付", "gate")
+        (unchanged ? "" : primary("验证与交付", "gate"))
       : p.run
         ? btn("刷新状态", "refresh")
         : current
@@ -746,7 +751,9 @@ function createAstra() {
     const heading = p.done ? gateLabel(r) : stage?.title || "等待执行";
     const amount = p.total ? Math.min(1, p.count / p.total) : 0;
     const caption = p.done
-      ? "盲测已完成，可查看诊断集与盲测集的对照成绩。"
+      ? unchanged
+        ? "诊断集全部通过，未发现需要修复的问题。本轮未生成候选，也未进行盲测。"
+        : "盲测已完成，可查看诊断集与盲测集的对照成绩。"
       : !p.run && !canRun()
         ? "当前连接只有查看权限。"
         : !p.run && !avail[stage?.key]

@@ -122,3 +122,21 @@ export class RunEventBus {
 export function formatSseEvent(ev: RunEventRecord): string {
   return `id: ${ev.seq}\nevent: ${ev.event}\ndata: ${JSON.stringify({ ...ev.data, ts: ev.ts })}\n\n`;
 }
+
+const PROGRESS_EVENTS = new Set([
+  "run.started", "stage.started", "case.completed", "stage.completed", "run.completed", "run.failed",
+]);
+
+/** The observer counts case events without receiving their identities, scores or other payloads. */
+export function formatProgressEvent(ev: RunEventRecord): string {
+  if (!PROGRESS_EVENTS.has(ev.event)) return "";
+  const { stage, side, gate_status, round_status } = ev.data;
+  const data: Record<string, string> = {};
+  if (typeof stage === "string" && ["auto", "diagnose_eval", "diagnose", "propose", "holdout_eval"].includes(stage)) {
+    data.stage = stage;
+  }
+  if (side === "baseline" || side === "candidate") data.side = side;
+  if (gate_status === "approved" || gate_status === "rejected") data.gate_status = gate_status;
+  if (round_status === "no_change") data.round_status = round_status;
+  return formatSseEvent({ ...ev, data });
+}

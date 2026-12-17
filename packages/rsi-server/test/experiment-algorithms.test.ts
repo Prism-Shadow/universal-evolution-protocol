@@ -394,6 +394,10 @@ describe("per-experiment RSI algorithms", () => {
               } as T;
             }
             if (args.system === GEPA_DIAGNOSE_SYSTEM_PROMPT) {
+              if ((parsedUser.passing_anchors as unknown[]).length === 2) {
+                expect(parsedUser.failing_cases).toEqual([]);
+                return { summary: "No defects", clusters: [] } as T;
+              }
               expect(parsedUser.passing_anchors).toHaveLength(1);
               expect(parsedUser.failing_cases).toHaveLength(1);
               return {
@@ -546,6 +550,15 @@ describe("per-experiment RSI algorithms", () => {
       expect(gepaProp.skill_bundle?.files[0]?.content).toContain("Pareto Checklist");
       expect(gepaProp.rationale).toContain("[GEPA v2 · pareto-checklist]");
       expect(gepaProp.input_summary).toContain("candidates 2; selected v2");
+      const perfect = await builtins[GEPA_EXPERIMENT_ALGORITHM]!.diagnoseDefects({
+        experiment: exp, source, round: 1,
+        baselineEval: {
+          ...baselineEval,
+          metrics: { ...baselineEval.metrics, score: 100 },
+          case_scores: baselineEval.case_scores.map((item) => ({ ...item, score: 100 })),
+        },
+      });
+      expect(perfect.clusters).toEqual([]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
