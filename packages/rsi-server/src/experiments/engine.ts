@@ -47,15 +47,17 @@ import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
 import { errorCodeOf, recordAudit, targetReplicaView } from "../http/shared.js";
 import {
+  isParetoImproved,
   issuePublishGrant,
   issueTargetProof,
   issueVerificationProof,
   type CaseScoreComparison,
 } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
+import type { RsiIngestService } from "../service/ingest.js";
 import type { RsiRepo } from "../store/repo.js";
 import type {
-  RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
+  RsiExperimentRow, RsiExperimentRunRow, RsiSessionRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
 } from "../store/types.js";
 import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
@@ -110,6 +112,17 @@ export interface EvaluationContext {
   source: RsiSourceRow;
 }
 
+export interface SeedSessionEvidence {
+  session_id: string;
+  status: string;
+  started_at: string;
+  updated_at: string;
+  record_count: number;
+  tool_calls: Array<{ name: string; is_error?: boolean; output_preview?: string }>;
+  messages_tail: Array<{ role: string; text: string }>;
+  token_usage?: { input_tokens: number; output_tokens: number };
+}
+
 export interface ExperimentDrivers {
   /** Read-only readiness check before consuming a fresh round. Custom evaluators opt in. */
   checkEvaluation?: (ctx: EvaluationContext & { info?: HarnessInfo }) => Promise<void>;
@@ -127,6 +140,7 @@ export interface ExperimentDrivers {
   diagnoseDefects: (ctx: EvaluationContext & {
     round: number;
     baselineEval: SideEvalOutput;
+    seedSessions?: readonly SeedSessionEvidence[];
   }) => Promise<{
     clusters: DiagnosticCluster[];
     summary: string;
@@ -207,6 +221,10 @@ export interface ExperimentState {
   algorithm?: string;
   /** Runner binding only. Never store provider URLs, keys or local paths. */
   isolated_harbor?: { codex_version: string | null };
+  /** Baseline Skill bundle supplied directly at experiment creation. */
+  seeded_skill_bundle?: SkillBundle;
+  /** Stored session IDs supplied as diagnostic evidence for this experiment. */
+  seed_session_ids?: string[];
   rounds: Record<string, ExperimentRoundState>;
   /** Snapshots superseded by a rerun, indexed by the run that replaced them. */
   superseded?: Record<string, ExperimentRoundState>;
@@ -257,6 +275,7 @@ function slotMatchesFilter(
 
 export interface ExperimentEngineDeps {
   repo: RsiRepo;
+  ingest?: Pick<RsiIngestService, "readSessionRecords">;
   benchmarks: BenchmarkStore;
   proofKeys: ProofKeyStore;
   adapterClient: AdapterClient;
@@ -476,6 +495,7 @@ export function assertDiagnosticProgress(
   candidate: SideEvalOutput,
   clusters: readonly DiagnosticCluster[],
   strict = false,
+  gatePolicy: GatePolicy = "score_strict",
 ): void {
   const after = new Map(candidate.case_scores.map((item) => [item.case_id, item.score]));
   const affected = new Set(clusters.flatMap((cluster) => cluster.case_ids));
@@ -484,7 +504,10 @@ export function assertDiagnosticProgress(
     return current === undefined || current < score ||
       (affected.has(case_id) && score < 100 && current === score);
   });
-  if (unresolved || ((strict || baseline.metrics.score < 100) && candidate.metrics.score <= baseline.metrics.score)) {
+  const progressed = gatePolicy === "pareto"
+    ? isParetoImproved(baseline.metrics, candidate.metrics)
+    : candidate.metrics.score > baseline.metrics.score;
+  if (unresolved || ((strict || gatePolicy === "pareto" || baseline.metrics.score < 100) && !progressed)) {
     throw new ConsoleError(
       409,
       "stage_precondition_failed",
@@ -870,6 +893,8 @@ export class ExperimentEngine {
       runtime?: Partial<ProofRuntime>;
       gate_policy?: GatePolicy;
       algorithm?: string;
+      skill_bundle?: SkillBundle;
+      seed_session_ids?: readonly string[];
     },
   ): Promise<Record<string, unknown>> {
     const source = this.assertSourceOwned(auth, body.source_id);
@@ -906,14 +931,46 @@ export class ExperimentEngine {
     };
 
     const identity = inferTargetIdentity(body);
+    let seededSkillBundle: SkillBundle | undefined;
+    if (body.skill_bundle !== undefined) {
+      const decoded = validateAndDecodeSkillBundle(body.skill_bundle);
+      if (!decoded.ok || decoded.name !== identity.skillName) {
+        throw new ConsoleError(
+          400,
+          "invalid_request",
+          `Invalid skill_bundle: ${decoded.ok ? "name_mismatch" : decoded.reason}.`,
+        );
+      }
+      seededSkillBundle = body.skill_bundle;
+    }
+    let seedSessionIds: string[] | undefined;
+    if (body.seed_session_ids !== undefined && body.seed_session_ids.length > 0) {
+      const uniqueIds = [...new Set(body.seed_session_ids.map((id) => id.trim()).filter(Boolean))];
+      for (const sessionId of uniqueIds) {
+        if (this.deps.repo.getSession(source.sourceId, sessionId) === null) {
+          throw new ConsoleError(404, "session_not_found", `Seed session "${sessionId}" was not found for source "${source.sourceId}".`);
+        }
+      }
+      if (uniqueIds.length > 0) seedSessionIds = uniqueIds;
+    }
+
     const expId = `exp_${randomBytes(10).toString("base64url")}`;
     const nowIso = this.deps.now().toISOString();
+    const round1 = emptyRoundState(1);
+    if (seededSkillBundle !== undefined) {
+      round1.base_bundle = seededSkillBundle;
+      round1.base_hash = seededSkillBundle.content_sha256;
+      round1.base_version_num = 0;
+      round1.base_version_tag = "v0";
+    }
     const state: ExperimentState = {
       algorithm,
       ...(this.deps.isolatedHarbor
         ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
         : {}),
-      rounds: { "1": emptyRoundState(1) },
+      ...(seededSkillBundle !== undefined ? { seeded_skill_bundle: seededSkillBundle } : {}),
+      ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
+      rounds: { "1": round1 },
       split: benchmark.split,
     };
     const row: RsiExperimentRow = {
@@ -945,6 +1002,22 @@ export class ExperimentEngine {
     const overview = { ...this.buildOverview(row, source, benchmark.split), latest_run: null };
     row.etag = computeEtag(overview);
     const saved = this.deps.repo.upsertExperiment(row);
+    if (seedSessionIds !== undefined) {
+      for (const sessionId of seedSessionIds) {
+        const stored = this.deps.repo.getSession(source.sourceId, sessionId);
+        if (stored !== null) {
+          this.deps.repo.pinRevision({
+            pinId: `pin_${randomBytes(10).toString("base64url")}`,
+            sourceId: source.sourceId,
+            sessionId: stored.sessionId,
+            revision: stored.storedRevision,
+            contentSha256: stored.contentSha256,
+            benchmarkId: benchmark.benchmark_id,
+            createdAt: nowIso,
+          });
+        }
+      }
+    }
     await this.deps.benchmarks.writeExperimentSidecar(
       saved.projectId,
       saved.benchmarkId,
@@ -1293,7 +1366,8 @@ export class ExperimentEngine {
         const info = source.connectionModes.includes("pull") && source.endpointUrl
           ? await getBoundAdapterInfo(this.deps.adapterClient, source)
           : undefined;
-        if (!isUnifiedTargetExperiment(row) && info?.capabilities?.skills?.pull === false) {
+        const hasSeededBundle = Boolean(current?.base_bundle ?? this.stateOf(row).seeded_skill_bundle);
+        if (!isUnifiedTargetExperiment(row) && !hasSeededBundle && info?.capabilities?.skills?.pull === false) {
           throw new ConsoleError(409, "unsupported_capability", "The source cannot read Skills.");
         }
         await drivers.checkEvaluation?.({ experiment: row, source, info });
@@ -1964,6 +2038,7 @@ export class ExperimentEngine {
         "The diagnostic split has no cases.",
       );
     }
+    const seededBundle = this.stateOf(exp).seeded_skill_bundle ?? null;
     if (roundState.base_version_tag === undefined) {
       const targetInfo = experimentTargetOf(exp);
       const storedLive = this.deps.repo.getTargetVersion(
@@ -1986,6 +2061,11 @@ export class ExperimentEngine {
           roundState.base_value =
             storedLive.targetValue ?? extractTargetValue(storedLive.asset, targetInfo.targetId);
         }
+      } else if (seededBundle !== null) {
+        roundState.base_bundle = seededBundle;
+        roundState.base_hash = seededBundle.content_sha256;
+        roundState.base_version_num = 0;
+        roundState.base_version_tag = "v0";
       } else {
         roundState.base_version_num = 0;
         roundState.base_version_tag = "v0";
@@ -1998,7 +2078,7 @@ export class ExperimentEngine {
       splitName: "diagnostic",
       side: "baseline",
       cases: diagCases,
-      skillBundle: null,
+      skillBundle: roundState.base_bundle ?? seededBundle,
       onCaseDone: (caseId, score) =>
         emit("case.completed", {
           round: roundState.round,
@@ -2043,6 +2123,88 @@ export class ExperimentEngine {
     }
   }
 
+  private async loadSeedSessions(
+    sourceId: string,
+    sessionIds: readonly string[],
+  ): Promise<SeedSessionEvidence[]> {
+    const out: SeedSessionEvidence[] = [];
+    for (const sessionId of sessionIds) {
+      const session: RsiSessionRow | null = this.deps.repo.getSession(sourceId, sessionId);
+      if (session === null) continue;
+      const rev = this.deps.repo.getRevision(sourceId, sessionId, session.storedRevision);
+      const records =
+        rev !== null && this.deps.ingest !== undefined
+          ? ((await this.deps.ingest.readSessionRecords(rev.blobSha256)) ?? [])
+          : [];
+      const toolCalls: Array<{ name: string; is_error?: boolean; output_preview?: string }> = [];
+      const callIndexById = new Map<string, number>();
+      const messages: Array<{ role: string; text: string }> = [];
+      let inputTokens = 0;
+      let outputTokens = 0;
+      for (const rec of records) {
+        const payload = (rec?.payload ?? {}) as unknown as Record<string, unknown>;
+        if (rec.type === "model_msg") {
+          if (payload.type === "text" && typeof payload.text === "string" && payload.text.trim() !== "") {
+            messages.push({
+              role: typeof payload.role === "string" ? payload.role : "assistant",
+              text: payload.text.slice(0, 1024),
+            });
+          } else if (payload.type === "tool_call") {
+            const idx = toolCalls.length;
+            toolCalls.push({
+              name: typeof payload.name === "string" && payload.name.trim() !== "" ? payload.name : "tool",
+            });
+            if (typeof payload.call_id === "string" && payload.call_id !== "") {
+              callIndexById.set(payload.call_id, idx);
+            }
+          } else if (payload.type === "tool_result") {
+            const idx =
+              typeof payload.call_id === "string" ? callIndexById.get(payload.call_id) : undefined;
+            const isError = payload.is_error === true;
+            const preview =
+              typeof payload.output === "string" && payload.output.trim() !== ""
+                ? payload.output.slice(0, 256)
+                : undefined;
+            if (idx !== undefined && toolCalls[idx] !== undefined) {
+              if (isError) toolCalls[idx]!.is_error = true;
+              if (preview !== undefined) toolCalls[idx]!.output_preview = preview;
+            } else {
+              toolCalls.push({
+                name: "tool_result",
+                ...(isError ? { is_error: true } : {}),
+                ...(preview !== undefined ? { output_preview: preview } : {}),
+              });
+            }
+          }
+        } else if (
+          (rec.type === "event_msg" && payload.type === "token_count") ||
+          (rec.type as string) === "usage" ||
+          (rec.type as string) === "token_usage"
+        ) {
+          if (typeof payload.input_tokens === "number" && payload.input_tokens > 0) {
+            inputTokens = Math.max(inputTokens, payload.input_tokens);
+          }
+          if (typeof payload.output_tokens === "number" && payload.output_tokens > 0) {
+            outputTokens = Math.max(outputTokens, payload.output_tokens);
+          }
+        }
+      }
+      out.push({
+        session_id: session.sessionId,
+        status: session.status,
+        started_at: session.startedAt,
+        updated_at: session.updatedAt,
+        record_count: records.length,
+        tool_calls: toolCalls.slice(-20),
+        messages_tail: messages.slice(-10),
+        ...(inputTokens > 0 || outputTokens > 0
+          ? { token_usage: { input_tokens: inputTokens, output_tokens: outputTokens } }
+          : {}),
+      });
+    }
+    return out;
+  }
+
   private async runDiagnoseStage(
     exp: RsiExperimentRow,
     source: RsiSourceRow,
@@ -2055,11 +2217,17 @@ export class ExperimentEngine {
         "Run diagnose_eval before diagnose.",
       );
     }
+    const seedIds = this.stateOf(exp).seed_session_ids;
+    const seedSessions =
+      seedIds !== undefined && seedIds.length > 0
+        ? await this.loadSeedSessions(source.sourceId, seedIds)
+        : undefined;
     const diagnosis = await this.requireDriver(exp, "diagnoseDefects")({
       experiment: exp,
       source,
       round: roundState.round,
       baselineEval: roundState.diagnostic_baseline,
+      ...(seedSessions !== undefined && seedSessions.length > 0 ? { seedSessions } : {}),
     });
     roundState.clusters = diagnosis.clusters;
     roundState.diagnosis_summary = diagnosis.summary;
@@ -2255,14 +2423,15 @@ export class ExperimentEngine {
       return;
     }
 
-    let baseBundle: SkillBundle | null = null;
+    let baseBundle: SkillBundle | null =
+      roundState.base_bundle ?? this.stateOf(exp).seeded_skill_bundle ?? null;
     if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
       try {
         const pulled = await this.deps.adapterClient.pullSkills(source, {
           ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
           names: [exp.skillName],
         });
-        baseBundle = pulled.skills.find((s) => s.name === exp.skillName) ?? null;
+        baseBundle = pulled.skills.find((s) => s.name === exp.skillName) ?? baseBundle;
       } catch (err) {
         // A missing skill is the only pull failure that means "no baseline"; auth, connectivity
         // and protocol failures must fail the stage instead of silently degrading to absent.
@@ -2431,7 +2600,7 @@ export class ExperimentEngine {
       scores(before);
       scores(after);
     }
-    assertDiagnosticProgress(before, after, round.clusters ?? [], strict);
+    assertDiagnosticProgress(before, after, round.clusters ?? [], strict, exp.gatePolicy);
   }
 
   private async runHoldoutEvalStage(
@@ -2756,6 +2925,10 @@ export class ExperimentEngine {
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
       ...(raw.isolated_harbor ? { isolated_harbor: raw.isolated_harbor } : {}),
+      ...(raw.seeded_skill_bundle ? { seeded_skill_bundle: raw.seeded_skill_bundle } : {}),
+      ...(Array.isArray(raw.seed_session_ids) && raw.seed_session_ids.length > 0
+        ? { seed_session_ids: raw.seed_session_ids }
+        : {}),
       ...(raw.superseded ? { superseded: raw.superseded } : {}),
       rounds: raw.rounds ? { ...raw.rounds } : { "1": emptyRoundState(1) },
       ...(raw.split !== undefined ? { split: raw.split } : {}),
@@ -2867,6 +3040,8 @@ export class ExperimentEngine {
       split,
       current_round: row.currentRound,
       status: row.status,
+      ...(state.seeded_skill_bundle ? { seeded_skill: true } : {}),
+      ...(state.seed_session_ids?.length ? { seed_session_ids: state.seed_session_ids } : {}),
       rounds: roundSummaries,
       active_run: null,
       updated_at: row.updatedAt,

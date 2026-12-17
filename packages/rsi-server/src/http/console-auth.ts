@@ -60,7 +60,10 @@ export function requireConsoleAuth(
       opts.onDenied?.({ token, scope: opts.scope, code: "permission_denied" });
       throw new ConsoleError(403, "permission_denied", "This route takes a console token.");
     }
-    if (!token.scopes.includes(opts.scope)) {
+    const hasScope =
+      token.scopes.includes(opts.scope) ||
+      (opts.scope === "experiment:observe" && token.scopes.includes("experiment:read"));
+    if (!hasScope) {
       opts.onDenied?.({ token, scope: opts.scope, code: "permission_denied" });
       throw new ConsoleError(403, "permission_denied", `The token lacks the ${opts.scope} scope.`);
     }

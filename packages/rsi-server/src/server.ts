@@ -160,6 +160,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const codexModel = config.experimentModelDriver === "codex-cli" ? config.experimentModel : undefined;
     experiments = new ExperimentEngine({
       repo,
+      ingest,
       benchmarks,
       proofKeys,
       adapterClient,

@@ -18,7 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BenchmarkStore } from "../src/benchmarks/store.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
 import type { ExperimentState } from "../src/experiments/engine.js";
-import { admin, NOW, openStack } from "./helpers.js";
+import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
 
 function bearer(token: string, json = false): Record<string, string> {
   return {
@@ -419,4 +419,217 @@ describe("experiment run boundaries", () => {
       await stack.close();
     }
   });
+
+  it("evolves a seeded computer-use skill from a stalled session trajectory and mini-bench under pareto gate via uep.mjs", async () => {
+    const sourceId = "computer-use-agent";
+    const benchmarkId = "cu-mini-bench";
+    let capturedSeedSessions: unknown[] = [];
+    let baselineBundleSeen: string | null = null;
+    const defaults = fakeExperimentDrivers();
+    const stack = await openStack(() => NOW, {
+      experimentDrivers: {
+        async evaluateSide(ctx) {
+          if (ctx.side === "baseline") {
+            baselineBundleSeen = ctx.skillBundle?.name ?? null;
+          }
+          const baseOut = await defaults.evaluateSide(ctx);
+          const isCand = ctx.side === "candidate";
+          const durationMs = isCand ? 950 : 4800;
+          const costUsd = isCand ? 0.008 : 0.042;
+          const tokens = isCand ? { input: 600, output: 200 } : { input: 3200, output: 1100 };
+          return {
+            ...baseOut,
+            agent_state_version: ctx.skillBundle?.content_sha256 ?? baseOut.agent_state_version,
+            metrics: { score: 100, cost_usd: costUsd, duration_ms: durationMs, tokens },
+            case_scores: baseOut.case_scores.map((item) => ({
+              ...item,
+              score: 100,
+              cost: costUsd,
+              duration_ms: durationMs,
+              runs: item.runs.map((r) => ({ ...r, score: 100, cost: costUsd, duration_ms: durationMs })),
+            })),
+          };
+        },
+        async diagnoseDefects(ctx) {
+          capturedSeedSessions = [...(ctx.seedSessions ?? [])];
+          return {
+            clusters: [
+              {
+                cluster_id: `cluster-r${ctx.round}-1`,
+                label: "Redundant coordinate retry loop before DOM readiness check",
+                severity: "high",
+                case_ids: [...ctx.baselineEval.case_scores.map((c) => c.case_id)],
+                evidence_summary: "Seed session stalled with repeated click timeouts and high token usage.",
+              },
+            ],
+            summary: "Eliminate blind coordinate retries by verifying selector readiness first.",
+            input_summary: `seed_sessions=${ctx.seedSessions?.length ?? 0}`,
+          };
+        },
+      },
+    });
+    const server = serve({ fetch: stack.app.fetch, hostname: "127.0.0.1", port: 0 });
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing server address");
+      const sourceRes = await admin(stack.app, "/admin/v1/sources", {
+        method: "POST",
+        body: JSON.stringify({
+          source_id: sourceId,
+          project_id: "p1",
+          harness_type: "codex",
+          access_level: "white_box",
+          connection_modes: ["push"],
+        }),
+      });
+      expect(sourceRes.status).toBe(201);
+      const tokenRes = await admin(stack.app, "/admin/v1/console-tokens", {
+        method: "POST",
+        body: JSON.stringify({ project_id: "p1", name: "cu-console", scopes: ["experiment:read", "experiment:run"] }),
+      });
+      expect(tokenRes.status).toBe(201);
+      const token = ((await tokenRes.json()) as { secret: string }).secret;
+
+      const handoffFile = path.join(stack.dir, "cu-handoff.json");
+      await writeFile(
+        handoffFile,
+        JSON.stringify({
+          version: 1,
+          driver: "codex",
+          project_id: "p1",
+          agent_id: null,
+          source_id: sourceId,
+          l3_url: `http://127.0.0.1:${address.port}`,
+          console_token: token,
+        }),
+        { mode: 0o600 },
+      );
+
+      const sessionFile = path.join(stack.dir, "stalled-cu-session.json");
+      await writeFile(
+        sessionFile,
+        JSON.stringify({
+          session_id: "ses_stalled_cu_01",
+          status: "completed",
+          active_skills: ["computer-use"],
+          summary: { duration_ms: 18400, turn_count: 6, tool_call_count: 5, error_count: 3 },
+          records: [
+            {
+              id: "r1",
+              seq: 1,
+              ts: "2026-04-03T12:00:00.000Z",
+              type: "model_msg",
+              payload: { role: "assistant", type: "tool_call", call_id: "c1", name: "computer_click", input: { x: 420, y: 310 } },
+            },
+            {
+              id: "r2",
+              seq: 2,
+              ts: "2026-04-03T12:00:05.000Z",
+              type: "model_msg",
+              payload: { role: "tool", type: "tool_result", call_id: "c1", is_error: true, output: "Timeout waiting for modal overlay to close" },
+            },
+            {
+              id: "r3",
+              seq: 3,
+              ts: "2026-04-03T12:00:06.000Z",
+              type: "usage",
+              payload: { input_tokens: 4800, output_tokens: 1200 },
+            },
+          ],
+        }),
+      );
+
+      const miniBenchFile = path.join(stack.dir, "mini-bench.json");
+      await writeFile(
+        miniBenchFile,
+        JSON.stringify({
+          title: "Computer Use Modal Efficiency Mini-Bench",
+          cases: [
+            { id: "modal-dismiss", statement: "Dismiss the blocking modal and submit form.", rubric: "100 pts: submits form without redundant clicks." },
+            { id: "table-filter", statement: "Filter table row and export CSV.", rubric: "100 pts: exports CSV cleanly." },
+          ],
+        }),
+      );
+
+      const skillDir = path.join(stack.dir, "computer-use-skill");
+      const { mkdir } = await import("node:fs/promises");
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(
+        path.join(skillDir, "SKILL.md"),
+        "---\nname: computer-use\ndescription: Drive desktop and browser UI.\n---\n\n# Computer Use\nClick target coordinates.\n",
+      );
+
+      const script = fileURLToPath(new URL("../../../skills/uep/scripts/uep.mjs", import.meta.url));
+      async function skill(...args: string[]) {
+        const { stdout } = await promisify(execFile)(process.execPath, [script, ...args, "--handoff-file", handoffFile]);
+        return JSON.parse(stdout);
+      }
+
+      const importedSession = await skill("import-session", sourceId, sessionFile);
+      expect(importedSession).toMatchObject({
+        source_id: sourceId,
+        session_id: "ses_stalled_cu_01",
+        accepted: "stored",
+      });
+
+      const importedBench = await skill("import-bench", benchmarkId, miniBenchFile);
+      expect(importedBench).toMatchObject({
+        benchmark_id: benchmarkId,
+        case_count: 2,
+      });
+
+      const created = await skill(
+        "create",
+        sourceId,
+        "computer-use",
+        benchmarkId,
+        "--skill-dir",
+        skillDir,
+        "--seed-session",
+        "ses_stalled_cu_01",
+        "--gate",
+        "pareto",
+        "--runs",
+        "2",
+      );
+      expect(created).toMatchObject({
+        source_id: sourceId,
+        benchmark_id: benchmarkId,
+        gate_policy: "pareto",
+        seed_session_ids: ["ses_stalled_cu_01"],
+      });
+
+      const started = await skill("start", created.exp_id, "1");
+      expect(started.run_id).toMatch(/^run_/);
+
+      // Verify experiment:read token can also subscribe to /runs/:runId/progress SSE
+      const progressEvents = await readSse(
+        await stack.app.request(`/console/v1/runs/${started.run_id}/progress`, { headers: bearer(token) }),
+      );
+      expect(progressEvents.at(-1)?.event).toBe("run.completed");
+
+      const finalReport = await skill("show", created.exp_id);
+      expect(finalReport).toMatchObject({
+        exp_id: created.exp_id,
+        status: "awaiting_deploy",
+        gate_policy: "pareto",
+        pareto_improved: true,
+        gate_status: "approved",
+        proof_issued: true,
+        diagnostic: { baseline: 100, candidate: 100 },
+        holdout: { baseline: 100, candidate: 100 },
+      });
+      expect(baselineBundleSeen).toBe("computer-use");
+      expect(capturedSeedSessions).toHaveLength(1);
+      expect(capturedSeedSessions[0]).toMatchObject({
+        session_id: "ses_stalled_cu_01",
+        token_usage: { input_tokens: 4800, output_tokens: 1200 },
+        tool_calls: [{ name: "computer_click", is_error: true }],
+      });
+    } finally {
+      server.close();
+      await stack.close();
+    }
+  }, 20_000);
 });

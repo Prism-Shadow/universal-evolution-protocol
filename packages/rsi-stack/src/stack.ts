@@ -444,7 +444,16 @@ async function ensureL3Running(
   detail?: string;
 }> {
   const healthUrl = `${l3Url}/healthz`;
-  const expected = expectedServer(fx.env);
+  let expected: ExpectedServiceHealth;
+  try {
+    expected = expectedServer(fx.env);
+  } catch (err) {
+    return {
+      ok: false,
+      status: "not_started",
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
   const lockPath = path.join(l3DataDir, "server.lock");
   const lockText = await fx.readTextFile(lockPath);
   const lock = lockText === null ? null : parseServerLock(lockText);
@@ -1158,8 +1167,14 @@ export async function rsiStatus(
   const resolved = resolveUpOptions(options, fx);
   const { l3Url, l2Url } = resolved;
   const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid } = await inspectAdapter(fx, resolved);
-  const l3Healthy = !serverConflict &&
-    (await probeServiceHealth(`${l3Url}/healthz`, expectedServer(fx.env), fx)) === "healthy";
+  let expected: ExpectedServiceHealth | null = null;
+  try {
+    expected = expectedServer(fx.env);
+  } catch {
+    expected = null;
+  }
+  const l3Healthy = !serverConflict && expected !== null &&
+    (await probeServiceHealth(`${l3Url}/healthz`, expected, fx)) === "healthy";
 
   const handoffText = await fx.readTextFile(resolved.handoffFile);
   const session = l3Healthy

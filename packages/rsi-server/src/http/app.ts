@@ -48,6 +48,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     deps.experiments ??
     new ExperimentEngine({
       repo: deps.repo,
+      ingest: deps.ingest,
       benchmarks,
       proofKeys,
       adapterClient,

@@ -277,10 +277,15 @@ function nonEmptyStr(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
+function hasSeededBaseline(ctx: EvaluationContext): boolean {
+  const st = ctx.experiment.state as { seeded_skill_bundle?: unknown } | undefined;
+  return Boolean(st?.seeded_skill_bundle);
+}
+
 function canPullBaseline(ctx: EvaluationContext): boolean {
   const allowPull =
     ctx.source.connectionModes.includes("pull") && ctx.source.endpointUrl !== null;
-  if (ctx.experiment.evalEnvironment !== "platform_mirror" && !allowPull) {
+  if (ctx.experiment.evalEnvironment !== "platform_mirror" && !allowPull && !hasSeededBaseline(ctx)) {
     throw new RsiError(
       "unsupported_capability",
       "A push-only source cannot run target_harness evaluation; use platform_mirror.",
@@ -299,7 +304,7 @@ async function resolveSkillForSide(
     return { bundle, version: bundle?.content_sha256 ?? "absent" };
   }
   const allowPull = canPullBaseline(ctx);
-  if (ctx.splitName === "holdout") {
+  if (ctx.splitName === "holdout" || ctx.skillBundle !== null) {
     return { bundle: ctx.skillBundle, version: ctx.skillBundle?.content_sha256 ?? "absent" };
   }
   if (!allowPull) {
@@ -1039,13 +1044,24 @@ export function createHarborExperimentDrivers(
       const { validIds, cases } = await collectDiagnosticCases(deps.benchmarks, ctx);
       const recorded = await recordedModelJson(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
-        user: JSON.stringify({ cases }),
+        user: JSON.stringify({
+          cases,
+          ...(ctx.seedSessions?.length ? { seed_sessions: ctx.seedSessions } : {}),
+        }),
       });
+      const normalized = normalizeDiagnosisReplies(recorded.value, validIds, ctx.round);
+      if (ctx.seedSessions?.length) {
+        const allIds = [...validIds];
+        for (const cluster of normalized.clusters) {
+          if (cluster.case_ids.length === 0) cluster.case_ids = allIds;
+        }
+      }
       return {
-        ...normalizeDiagnosisReplies(recorded.value, validIds, ctx.round),
+        ...normalized,
         input_summary: summarizeDiagnoseInput(
           ctx.round,
           ctx.baselineEval.case_scores.map((item) => item.score),
+          ctx.seedSessions?.length ?? 0,
         ),
         raw_reply: recorded.raw,
       };
