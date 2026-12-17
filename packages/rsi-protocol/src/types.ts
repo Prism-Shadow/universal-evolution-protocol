@@ -168,8 +168,33 @@ export interface HarnessInfo {
     codex_cell?: { version: string; model: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */
     binding?: { project_id: string; agent_id: string | null };
+    /** Opt-in, selection-only project discovery. No implicit trace delivery. */
+    project?: { version: "1"; worktree_id: string };
     targets?: TargetsExtensionInfo;
   };
+}
+
+/** Paths are relative to the source's bound worktree. A scope is an opaque adapter ID. */
+export interface ProjectQuery {
+  cwd: string;
+  range: "directory" | "tree";
+  page?: number;
+}
+
+export interface ProjectCatalog {
+  cwd: string;
+  targets: Array<{ scope: string; target_id: string; path: string; version: BindingVersion }>;
+  sessions: Array<{ session_id: string; cwd: string; updated_at: string }>;
+  has_more: boolean;
+}
+
+export interface ProjectExcerpt {
+  session_id: string;
+  cwd: string;
+  turn: number;
+  digest: string;
+  text: string;
+  truncated: boolean;
 }
 
 /** What an outbound-only (`["push"]`) source sends with its first push in place of `harness.info`. */

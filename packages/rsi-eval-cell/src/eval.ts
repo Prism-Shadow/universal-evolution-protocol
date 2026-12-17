@@ -279,7 +279,7 @@ export function matchedCodexBackend(
   model: string,
   image?: string,
   probe = probeOutput,
-): EvalBackend & { runtime: { version: string; model: string } } {
+): EvalBackend & { imageId: string; runtime: { version: string; model: string } } {
   if (!model.trim()) throw new Error("A Codex model is required.");
   const host = process.platform === "win32"
     ? probe("cmd.exe", ["/d", "/c", "codex --version"])
@@ -299,7 +299,7 @@ export function matchedCodexBackend(
     "--security-opt=no-new-privileges", id, "/usr/local/bin/codex", "--version",
   ]);
   if (actual !== host) throw new Error(`Codex version mismatch. Expected ${host} in ${tag}.`);
-  return { ...dockerBackend(id, model), runtime: { version, model } };
+  return { ...dockerBackend(id, model), imageId: id, runtime: { version, model } };
 }
 
 export interface EvalSubjectContext {

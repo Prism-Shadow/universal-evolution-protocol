@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { runProjectCommand } from "./project.js";
 import type { Command } from "commander";
 import {
   importBenchmarkDir,
@@ -197,6 +199,33 @@ function attachStackSubcommand(
 }
 
 export function registerRsiStackCommands(program: Command, io?: RsiStackIo): void {
+  program.command("project <action>")
+    .description("Manage a local project (open, catalog, preview, plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
+    .option("--cwd <directory>", "Invoking workspace", process.cwd())
+    .option("--dir <directory>", "Official or Harbor benchmark directory for import")
+    .option("--stdin", "Read the JSON request from stdin")
+    .option("--read-only", "Open a metadata and scores-only Workbench link")
+    .action(async (action: string, flags: { cwd: string; dir?: string; stdin?: boolean; readOnly?: boolean }) => {
+      try {
+        let input: Record<string, unknown> = {};
+        if (flags.stdin) {
+          try { input = JSON.parse(readFileSync(0, "utf8")); }
+          catch { throw new Error("Expected a JSON object on stdin."); }
+          if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected a JSON object.");
+        }
+        if (flags.readOnly) {
+          if (action !== "open") throw new Error("--read-only requires project open.");
+          input.read_only = true;
+        }
+        const result = await runProjectCommand({
+          action, input, cwd: flags.cwd, benchmarkDir: flags.dir, serverBin: io?.serverBin, adapterBin: io?.adapterBin,
+        }, effects(io));
+        out(io).write(JSON.stringify(result) + "\n");
+      } catch (error) {
+        err(io).write((error instanceof Error && !(error instanceof SyntaxError) ? error.message : "Invalid project state.") + "\n");
+        setExit(io, 1);
+      }
+    });
   attachStackSubcommand(
     program,
     "up",

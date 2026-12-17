@@ -111,7 +111,7 @@ function createAstra() {
       <small title="${esc(s.source_id)}">${esc(s.source_id)}</small>${command("＋ 添加来源", "new-source", "flat")}`
       : `<button class="open" data-astra="harness">${art("harness")}<strong>Harness</strong></button>
        ${state.session ? command("添加来源", "new-source", "primary") : command("启动本机 RSI", "start-local-rsi", "primary")}
-       ${state.session ? command("接入外部 Agent", "open-agent-onboard", "flat") : command("配置连接", "open-l3", "flat")}`;
+       ${command("接入外部 Agent", "open-agent-onboard", "flat")}${state.session ? "" : command("配置连接", "open-l3", "flat")}`;
     const phase = progress?.run
       ? STAGES[progress.step]?.title || "排队中"
       : progress?.failed

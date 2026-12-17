@@ -814,10 +814,18 @@ export class RsiRepo {
     const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`;
     return this.all(
       `SELECT e.*, (SELECT run_id FROM rsi_experiment_runs
-          WHERE exp_id = e.exp_id AND status IN ('queued', 'running') LIMIT 1) AS active_run_id
+          WHERE exp_id = e.exp_id AND status IN ('queued', 'running', 'paused') LIMIT 1) AS active_run_id
        FROM rsi_experiments e ${where} ORDER BY updated_at DESC, exp_id DESC`,
       ...args,
     ).map((r) => ({ ...experimentOf(r), activeRunId: r.active_run_id as string | null }));
+  }
+
+  /** Persist the scored evidence in the same transaction as its progress event. */
+  checkpointProject(exp: RsiExperimentRow, run: RsiExperimentRunRow): void {
+    this.atomically(() => {
+      this.upsertExperiment({ ...exp, updatedAt: run.updatedAt, etag: "" });
+      this.upsertExperimentRun(run);
+    });
   }
 
   upsertExperimentRun(row: RsiExperimentRunRow): RsiExperimentRunRow {
@@ -857,7 +865,7 @@ export class RsiRepo {
     const active = selector === "active";
     const r = this.get(
       `SELECT run_id, round, stage, status, json_array_length(events_json) AS events_count
-       FROM rsi_experiment_runs WHERE exp_id = ? AND ${active ? "status IN ('queued', 'running')" : "round = ?"}
+       FROM rsi_experiment_runs WHERE exp_id = ? AND ${active ? "status IN ('queued', 'running', 'paused')" : "round = ?"}
        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       expId, ...(active ? [] : [selector]),
     );

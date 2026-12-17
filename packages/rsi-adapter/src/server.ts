@@ -87,11 +87,11 @@ export async function startRsiAdapter(
     tokens: config.controlTokens.map((token) => controlCredential(token.token, token.scopes)),
   });
   try {
-    await engine.reconcile();
+    if (!config.projectRoot) await engine.reconcile();
     await targets.reconcile();
     // Restarting with updated credentials or L3 source capabilities should resume delivery
     // instead of staying wedged on a prior auth/permission refusal.
-    const priorSourceState = db.queue.getSourceState(config.sourceId);
+    const priorSourceState = config.projectRoot ? null : db.queue.getSourceState(config.sourceId);
     if (
       priorSourceState?.pausedReason === "permission_denied" ||
       priorSourceState?.pausedReason === "unauthorized"
@@ -100,7 +100,7 @@ export async function startRsiAdapter(
     }
     const listening = await listen(app, config.host, config.port);
     // Hook files wake the capture loop; the durable queue and delivery backoff own retries.
-    const loop = startCaptureDeliveryLoop({
+    const loop = config.projectRoot ? undefined : startCaptureDeliveryLoop({
       queue: db.queue,
       driver,
       sourceId: config.sourceId,
@@ -127,7 +127,7 @@ export async function startRsiAdapter(
       port: listening.port,
       app,
       close: async () => {
-        await loop.close();
+        await loop?.close();
         await closeServer(listening.server);
         closeDriver();
         db.close();

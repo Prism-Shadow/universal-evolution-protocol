@@ -9,6 +9,22 @@
         "control:read"
       ]
     },
+    "project.catalog": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/project/catalog",
+      "any_scope": [
+        "control:read"
+      ]
+    },
+    "project.excerpts": {
+      "service": "rsi-adapter",
+      "method": "POST",
+      "path": "/v1/project/excerpts",
+      "any_scope": [
+        "project:preview"
+      ]
+    },
     "traces.list": {
       "service": "rsi-adapter",
       "method": "POST",

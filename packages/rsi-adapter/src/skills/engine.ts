@@ -220,6 +220,7 @@ export async function readInstalledSkillBundle(
   skillsRoot: string,
   name: string,
   phase: RsiErrorPhase,
+  project = false,
 ): Promise<{ bundle: SkillBundle; files: SkillBundleRawFile[] } | null> {
   const bad = (code: "skill_invalid_format" | "skill_too_large", reason: string, relPath = "") =>
     new RsiError(code, `Skill ${name} cannot be bundled: ${reason}.`, {
@@ -237,7 +238,9 @@ export async function readInstalledSkillBundle(
   const folded = new Set<string>();
   let total = 0;
   const visit = async (dir: string, rel: string): Promise<void> => {
-    for (const entry of (await readdir(dir)).sort()) {
+    const entries = (await readdir(dir)).sort();
+    if (project && entries.some(e => e.toLowerCase() === ".git")) throw bad("skill_invalid_format", "nested_worktree");
+    for (const entry of entries) {
       const abs = path.join(dir, entry);
       const relPath = (rel === "" ? entry : `${rel}/${entry}`).normalize("NFC");
       const stat = await lstat(abs);
@@ -246,7 +249,7 @@ export async function readInstalledSkillBundle(
         await visit(abs, relPath);
         continue;
       }
-      if (!stat.isFile()) throw bad("skill_invalid_format", "not_a_regular_file", relPath);
+      if (!stat.isFile() || (project && stat.nlink > 1)) throw bad("skill_invalid_format", "not_a_regular_file", relPath);
       const problem = relPathProblem(relPath);
       if (problem !== null) throw bad("skill_invalid_format", problem, relPath);
       if (!folded.add(relPath.toLowerCase())) {
@@ -265,6 +268,7 @@ export async function readInstalledSkillBundle(
 
   const skillMd = files.find((file) => file.rel_path === "SKILL.md");
   const markdown = skillMd === undefined ? null : textOf(skillMd.bytes);
+  if (project && !markdown) throw bad("skill_invalid_format", "missing_skill_md");
   const description = markdown === null ? undefined : frontmatterField(markdown, "description");
   const version = markdown === null ? undefined : frontmatterField(markdown, "version");
   const wire = [...files]

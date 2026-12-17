@@ -25,6 +25,7 @@ import type {
   RevisionAssigner,
   TargetRoots,
 } from "../types.js";
+import { CodexProject } from "./project.js";
 import { CaptureQueue } from "../../queue/capture.js";
 import { reconstructPushPayload } from "../../queue/deliver.js";
 import type { QueueStore } from "../../queue/store.js";
@@ -52,8 +53,10 @@ export interface CodexDriverOptions {
 export class CodexDriver implements HarnessDriver {
   readonly harnessType: HarnessType = "codex";
   private readonly capture: CaptureQueue;
+  readonly project?: CodexProject;
 
   constructor(private readonly options: CodexDriverOptions) {
+    if (options.config.projectRoot) this.project = new CodexProject(options.config.projectRoot, options.config, options.db);
     this.capture = options.capture ?? new CaptureQueue(options.db.queue);
   }
 
@@ -64,24 +67,25 @@ export class CodexDriver implements HarnessDriver {
   capabilities(): HarnessCapabilities {
     const { hooks, evalRunner, evalAvailable } = this.options;
     return {
-      traces: { list: true, pull: true, push: true, source_replay: true },
+      traces: { list: !this.project, pull: !this.project, push: !this.project, source_replay: !this.project },
       skills: {
-        pull: true,
-        push: true,
-        rollback: true,
-        needs_manual_approval: false,
+        pull: !this.project,
+        push: !this.project,
+        rollback: !this.project,
+        needs_manual_approval: !!this.project,
         scopes: [],
-        writable: true,
+        writable: !this.project,
       },
       hooks:
-        hooks === undefined
+        this.project || hooks === undefined
           ? { install: false, events: [] }
           : { install: true, events: [...HOOK_EVENTS] },
-      eval: { run: evalAvailable && evalRunner !== undefined },
+      eval: { run: !this.project && evalAvailable && evalRunner !== undefined },
     };
   }
 
   async listTraces(req: ListTracesArgs): Promise<TracesListResponse> {
+    if (this.project) throw new RsiError("unsupported_capability", "Use the project catalog.", { phase: "pull_traces" });
     const rollouts = await discoverRolloutFiles(this.options.config.codexHome);
     const { items, hasMore } = listDiscoveredRollouts(rollouts, {
       ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
@@ -109,6 +113,7 @@ export class CodexDriver implements HarnessDriver {
     req: PullTraceArgs,
     _assignRevision: RevisionAssigner,
   ): Promise<TracesPullResponse> {
+    if (this.project) throw new RsiError("unsupported_capability", "Use project excerpts.", { phase: "pull_traces" });
     const { config, db } = this.options;
     const existing = db.queue.getSession(config.sourceId, req.session_id);
 
@@ -181,6 +186,7 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async resolveSkillsDir(_agentId: string, _phase: RsiErrorPhase): Promise<string> {
+    if (this.project) throw new RsiError("unsupported_capability", "Use scoped Skill targets.", { phase: _phase });
     return path.join(this.options.config.codexHome, "skills");
   }
 
@@ -189,6 +195,12 @@ export class CodexDriver implements HarnessDriver {
     _scope: string,
     _phase: RsiErrorPhase,
   ): Promise<TargetRoots> {
+    if (this.project) {
+      if (_agentId !== (this.options.config.agentId ?? "default_agent")) {
+        throw new RsiError("permission_denied", "Agent is not bound to this project.", { phase: _phase });
+      }
+      return { skillsDir: this.project.skillsDir(_scope) };
+    }
     return {
       skillsDir: path.join(this.options.config.codexHome, "skills"),
       promptsDir: path.join(this.options.config.codexHome, "prompts"),
@@ -197,12 +209,12 @@ export class CodexDriver implements HarnessDriver {
   }
 
   get hooks(): CodexHooks | undefined {
-    return this.options.hooks;
+    return this.project ? undefined : this.options.hooks;
   }
 
   evalRun(body: unknown) {
     const runner = this.options.evalRunner;
-    if (runner === undefined) {
+    if (this.project || runner === undefined) {
       throw new RsiError("unsupported_capability", "Evaluation is not configured.", {
         phase: "eval",
       });
@@ -212,7 +224,7 @@ export class CodexDriver implements HarnessDriver {
 
   evalJob(jobId: string) {
     const runner = this.options.evalRunner;
-    if (runner === undefined) {
+    if (this.project || runner === undefined) {
       throw new RsiError("unsupported_capability", "Evaluation is not configured.", {
         phase: "eval",
       });

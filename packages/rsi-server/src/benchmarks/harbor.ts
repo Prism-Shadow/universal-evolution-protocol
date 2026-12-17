@@ -273,6 +273,7 @@ function normalizeSplitHint(raw: unknown): HarborSplitHint | undefined {
 export function convertHarborRefToOfficial(
   payload: HarborRefBenchmarkPayload,
   _nowIso: string,
+  allowComparisonSplits = false,
 ): ConvertedHarborBenchmark {
   const benchmarkId = typeof payload.benchmark_id === "string" ? payload.benchmark_id.trim() : "";
   if (!isValidBenchmarkId(benchmarkId)) {
@@ -439,7 +440,7 @@ export function convertHarborRefToOfficial(
     if (
       diagnosticHints.length === 0 ||
       holdoutHints.length === 0 ||
-      Math.abs(diagnosticHints.length - holdoutHints.length) > 1
+      (!allowComparisonSplits && Math.abs(diagnosticHints.length - holdoutHints.length) > 1)
     ) {
       throw new BenchmarkError(
         400,

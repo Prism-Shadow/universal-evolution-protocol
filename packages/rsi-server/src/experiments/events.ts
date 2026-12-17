@@ -28,6 +28,11 @@ export class RunEventBus {
     this.maxTerminalRuns = options.maxTerminalRuns ?? DEFAULT_MAX_TERMINAL_RUNS;
   }
 
+  resume(runId: string, saved: RunEventRecord[]): void {
+    this.history.set(runId, [...saved]);
+    this.terminal.delete(runId);
+  }
+
   emit(runId: string, event: string, data: Record<string, unknown>, ts: string): RunEventRecord {
     const list = this.history.get(runId) ?? [];
     const record: RunEventRecord = { seq: list.length + 1, event, ts, data };
@@ -124,7 +129,7 @@ export function formatSseEvent(ev: RunEventRecord): string {
 }
 
 const PROGRESS_EVENTS = new Set([
-  "run.started", "stage.started", "case.completed", "stage.completed", "run.completed", "run.failed",
+  "run.started", "run.paused", "run.resumed", "run.cancelled", "stage.started", "case.completed", "stage.completed", "run.completed", "run.failed",
 ]);
 
 /** The observer counts case events without receiving their identities, scores or other payloads. */

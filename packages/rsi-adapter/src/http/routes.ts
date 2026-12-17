@@ -50,6 +50,15 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     c.json(infoOf(options)),
   );
 
+  app.post("/v1/project/catalog", requireControl(tokens, { scope: "control:read", phase: "discovery" }), async c => {
+    if (!driver.project) throw unsupported("discovery", "This adapter is not bound to a project.");
+    return c.json(await driver.project.catalog(await readObjectBody(c, "discovery")));
+  });
+  app.post("/v1/project/excerpts", requireControl(tokens, { scope: "project:preview", phase: "pull_traces" }), async c => {
+    if (!driver.project) throw unsupported("pull_traces", "This adapter does not provide project previews.");
+    return c.json({ excerpts: await driver.project.excerpts(await readObjectBody(c, "pull_traces")) });
+  });
+
   app.post(
     "/v1/traces/list",
     requireControl(tokens, { scope: "control:read", phase: "pull_traces" }),
@@ -269,6 +278,7 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     capabilities: driver.capabilities(),
     default_visibility: options.defaultVisibility,
     extensions: {
+      ...(driver.project ? { project: { version: "1" as const, worktree_id: driver.project.worktreeId } } : {}),
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined

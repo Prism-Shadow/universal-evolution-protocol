@@ -16,7 +16,20 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 用一个熟悉的 Harness 发出指令。L2 连接受评来源，L3 执行并保存实验，Workbench 订阅同一 L3。发指令的客户端退出后，两个服务可以继续运行。打开 Workbench 即可跟进进度，也可以始终只用命令行。
 
-### UEP Skill V0
+### 项目模式
+
+[当前项目工作流](project-workbench.zh.md)由 UEP Skill 启动，独立的本机 Workbench 与 Skill 共享 L3。L2 的 `extensions.project.version = "1"` 表示可按工作树查询。只有本机 Codex 项目模式实现此能力。未声明能力的适配器继续使用原接口。
+
+| 操作 | 权限与用途 |
+| --- | --- |
+| `POST /v1/project/catalog` | L2 的 `control:read`。请求包含工作树相对目录 `cwd`、`directory` 或 `tree` 范围和可选页码。返回可见目标、绑定版本和会话元数据。 |
+| `POST /v1/project/excerpts` | L2 的 `project:preview`。另传 `session_id`，在源端重新核对归属，返回用户消息、轮次、摘要与截断标识。 |
+| `POST /console/v1/project/{action}` | 仅限本机项目服务。L3 校验 `experiment:read` 以及按操作所需的 `project:preview`、`project:run`、`project:publish`。浏览器只持有绑定当前目录的短期凭据。 |
+| `targets/1` | 每个项目 Skill 目录有独立的 `scope`。证明与发布授权绑定原版、目标和候选，仍由 L2 复核。 |
+
+`source_id` 继续标识 Harness 配置，工作树身份独立存放。外部发起方可以只使用一个 Skill，其他来源可按需实现项目查询能力。第三方只读 SDK 不会自动获得本机发布权限。
+
+### 既有连接与 V0 命令
 
 将整个 [`skills/uep` 目录](../../skills/uep/) 放入支持 Skill 的 Harness 的技能目录，保留 `SKILL.md` 和 `scripts/` 的相对位置。也可以直接在仓库根目录用 Node.js 24 调用脚本。以下操作需要本机已有 CLI 创建的连接文件。
 

@@ -8,6 +8,8 @@ version: 2026.12.16.1
 
 This plugin ships a self-contained local RSI stack (`rsi-server` + `rsi-adapter`) and the **RSI Experiment Workbench** (`rsi-experiment`).
 
+For a request to improve a Skill in the current working directory, use the **uep** skill or `uep-rsi project open` from that directory. This opens the project-specific Workbench with local Codex metadata only. Do not start the bulk workflow below for a project request. If the project command is unavailable, explain that it requires the standalone project-capable UEP runtime.
+
 When a user asks you to connect to the RSI workbench, start the local RSI stack, upload the current conversation and local Skills, or run a four-stage Target/Skill improvement experiment, follow the workflow below directly without asking the user to manually copy tokens or configure URLs.
 
 ## 1. Ensure the Local RSI Stack is Up

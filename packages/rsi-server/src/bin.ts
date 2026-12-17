@@ -9,6 +9,7 @@ import {
   readServerLock,
   updateServerLock,
 } from "./lock.js";
+import { localBinding } from "./project/lifecycle.js";
 import { startRsiServer } from "./server.js";
 
 export interface CliIo {
@@ -78,6 +79,7 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
     }
     const portText = flag(flags, "port");
     const started = await startRsiServer({
+      localProject: localBinding(process.env),
       ...(flag(flags, "host") !== undefined ? { host: flag(flags, "host") } : {}),
       ...(portText !== undefined ? { port: Number(portText) } : {}),
       ...(dataDirOf(flags) !== undefined ? { dataDir: dataDirOf(flags) } : {}),
@@ -101,9 +103,9 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
       };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
-      if (watchParentPid !== undefined) {
+      if (watchParentPid !== undefined || started.project) {
         watchdog = setInterval(() => {
-          if (!isProcessAlive(watchParentPid)) stop();
+          if ((watchParentPid !== undefined && !isProcessAlive(watchParentPid)) || started.project?.readyToExit()) stop();
         }, 1_000);
         watchdog.unref();
       }

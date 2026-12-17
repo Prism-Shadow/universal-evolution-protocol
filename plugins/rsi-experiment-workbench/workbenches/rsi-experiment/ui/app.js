@@ -119,75 +119,13 @@ const expandedSessionDetails = new Map();
 let extractedTurnsByIdx = [];
 let extractedPresetSkill = "";
 
-function buildAgentOnboardingPrompt(opts = {}) {
-  const harnessType = opts.harnessType || "claude_code";
-  const sourceId =
-    opts.sourceId ||
-    state?.selection?.selected_source_id ||
-    `${harnessType.replace(/_/g, "-")}-local`;
-  const l3Url = state?.connection?.l3_url || "http://127.0.0.1:7373";
+function buildAgentOnboardingPrompt({ harnessType, sourceId } = {}) {
+  const harness = /^[a-z_]+$/.test(harnessType ?? "") ? harnessType : "custom";
+  const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceId ?? "") ? sourceId : "待选择";
   return [
-    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），自动拉起所需服务，并将我们刚刚的所有对话记录和本地 Skills 上传过去，以便我在 RSI 工作台中挑选 Skill 并开展进化实验。请直接在终端执行以下 3 步：`,
-    "",
-    "### 步骤 1：确认或拉起本机 RSI 服务栈",
-    `先检查 \`${l3Url}/healthz\` 是否在线；若未运行，优先执行 \`penguin exec rsi.up\`（或检查 \`~/.penguin/rsi-server/admin-token\`）。`,
-    "",
-    "### 步骤 2：整理刚刚的对话与本地 Skills 写入临时文件",
-    "回顾我们刚刚的完整对话（所有用户提问、你的关键执行动作与最终回答），并扫描当前项目与用户目录下的 Skills（如 `.claude/skills/*/SKILL.md`、`~/.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`、`~/.codex/skills/*/SKILL.md`），用 Node 写入临时文件：",
-    "```bash",
-    "node -e '",
-    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path");',
-    "const payload = {",
-    `  source_id: ${JSON.stringify(sourceId)},`,
-    `  harness_type: ${JSON.stringify(harnessType)},`,
-    "  workspace: process.cwd(),",
-    '  session_id: "sess-" + Date.now(),',
-    '  active_skills: ["<填入本次对话用到或本地发现的 Skill 名称>"],',
-    '  skill_dirs: ["<可选：本地包含 SKILL.md 的 Skill 目录路径>"],',
-    "  messages: [",
-    '    { role: "user", text: "<填入用户刚才的提问>" },',
-    '    { role: "assistant", text: "<填入你的执行过程与最终回答>" }',
-    "  ]",
-    "};",
-    'fs.writeFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), JSON.stringify(payload, null, 2));',
-    "'",
-    "```",
-    "",
-    "### 步骤 3：执行以下零依赖同步脚本上传对话与 Skills 到 RSI 工作台",
-    "```bash",
-    "node -e '",
-    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto"), cp = require("node:child_process");',
-    "(async () => {",
-    '  const home = process.env.RSI_SERVER_HOME || path.join(os.homedir(), ".penguin", "rsi-server");',
-    `  const l3 = ${JSON.stringify(l3Url)};`,
-    '  const ok = await fetch(l3 + "/healthz").then(r => r.ok).catch(() => false);',
-    '  if (!ok) { try { cp.execSync("penguin exec rsi.up", { stdio: "inherit" }); } catch {} }',
-    '  const raw = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), "utf8"));',
-    '  raw.active_skills = Array.isArray(raw.active_skills) ? raw.active_skills.filter(Boolean) : [];',
-    '  const codexSkills = path.join(os.homedir(), ".codex", "skills");',
-    "  for (const dir of raw.skill_dirs || []) {",
-    '    if (dir && fs.existsSync(path.join(dir, "SKILL.md"))) {',
-    "      const name = path.basename(dir);",
-    "      const dest = path.join(codexSkills, name);",
-    "      if (path.resolve(dir) !== path.resolve(dest)) fs.cpSync(dir, dest, { recursive: true, force: true });",
-    "      if (!raw.active_skills.includes(name)) raw.active_skills.push(name);",
-    "    }",
-    "  }",
-    '  const adminTok = (process.env.RSI_ADMIN_TOKEN || fs.readFileSync(path.join(home, "admin-token"), "utf8")).trim();',
-    '  const jcs = (v) => Array.isArray(v) ? "[" + v.map(jcs).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + jcs(v[k])).join(",") + "}" : JSON.stringify(v);',
-    '  const sha = (p, b) => crypto.createHash("sha256").update(p).update(b).digest("hex");',
-    '  const post = (u, tok, b) => fetch(l3 + u, { method: "POST", headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());',
-    '  await post("/admin/v1/sources", adminTok, { source_id: raw.source_id, project_id: "default_project", harness_type: raw.harness_type || "codex", access_level: "gray_box", connection_modes: ["push", "pull"], endpoint_url: "http://127.0.0.1:7374" });',
-    '  const tokRes = await post("/admin/v1/sources/" + encodeURIComponent(raw.source_id) + "/tokens", adminTok, { role: "ingest", name: "agent-upload", scopes: ["traces:push"] });',
-    "  const now = new Date().toISOString();",
-    '  const records = (raw.messages || []).map((m, i) => ({ id: "msg_" + (i + 1), ts: m.ts || now, type: "model_msg", payload: { role: m.role || "user", text: String(m.text || m.content || "") } }));',
-    '  const vis = { messages: "available", tool_calls: "available", skill_usage: "available", subagents: "available", raw_log: "unavailable" };',
-    '  const meta = { session_id: raw.session_id, source_id: raw.source_id, harness_type: raw.harness_type || "codex", normalization: "normalized", ...(raw.workspace ? { workspace: raw.workspace } : {}), started_at: now, started_at_source: "agent_ingest", status: "idle", visibility: vis };',
-    '  const snap = { ...meta, updated_at: now, revision: 1, content_sha256: sha("rsi-session-v1\\0", jcs(records)), metadata_sha256: sha("rsi-metadata-v1\\0", jcs(meta)), ...(raw.active_skills.length ? { active_skills: raw.active_skills } : {}), records };',
-    '  const res = await post("/v1/traces/push", tokRes.secret, { mode: "snapshot", source_id: raw.source_id, snapshot: snap });',
-    '  console.log("RSI Workbench synced:", JSON.stringify({ source_id: raw.source_id, session_id: raw.session_id, active_skills: raw.active_skills, status: res.status }));',
-    "}).catch(e => { console.error(e); process.exit(1); });'",
-    "```",
+    `请检查当前 ${harness} 的 UEP Adapter 和 RSI 工作台连接。目标 Source ID 为 ${id}。`,
+    "先告诉我工作台目的地和可以同步的范围，等我确认哪些会话和 Skills 可以发送。",
+    "使用已经授权的 Adapter。不要读取管理令牌、复制全局 Skill 或上传其他项目内容。没有合适的连接时请停下并说明。",
   ].join("\n");
 }
 
@@ -1600,6 +1538,7 @@ if (isBrowser) {
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
     if (act === "open-agent-onboard") return openAgentOnboardDialog();
+    if (act === "copy-project-instruction") return void copyText(field("project-instruction").value);
     if (act === "copy-onboard-modal-prompt") {
       const preview = field("onboard-prompt-preview");
       return void copyText(preview?.value || buildAgentOnboardingPrompt());

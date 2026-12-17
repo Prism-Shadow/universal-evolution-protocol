@@ -5,6 +5,7 @@ export {
   type BenchmarkImportOptions,
   type BenchmarkImportResult,
 } from "./benchmark-import.js";
+export { runProjectCommand } from "./project.js";
 export { registerRsiStackCommands, type RsiStackIo } from "./cli.js";
 export {
   realEffects,

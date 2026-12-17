@@ -1,4 +1,4 @@
 interface:
   display_name: "UEP"
-  short_description: "Run and inspect local UEP experiments"
-  default_prompt: "Use $uep to check the progress and verification result of my local UEP experiment."
+  short_description: "Review and improve a project Skill with UEP"
+  default_prompt: "Use $uep to open this project’s local Workbench and show me a Skill improvement plan before starting any evaluation."

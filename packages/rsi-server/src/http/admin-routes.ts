@@ -69,7 +69,7 @@ type SourceTokenRole = "ingest" | "control";
 const SOURCE_TOKEN_ROLES: readonly SourceTokenRole[] = ["ingest", "control"];
 const SOURCE_SCOPES: Record<SourceTokenRole, readonly string[]> = {
   ingest: ["traces:push"],
-  control: ["control:read", "hooks:read", "hooks:manage", "skills:write", "eval:run"],
+  control: ["control:read", "project:preview", "targets:write", "hooks:read", "hooks:manage", "skills:write", "eval:run"],
 };
 
 function fail(status: number, code: string, message: string): never {
