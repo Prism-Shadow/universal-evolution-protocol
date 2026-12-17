@@ -208,4 +208,4 @@ pnpm bench:check
 - **默认端口**：L3 `7373`，L2 `7374`；数据目录 `~/.penguin/rsi-server` 与 `~/.penguin/rsi-adapter/<source_id>`。
 - **密钥文件**：POSIX `0600`；Windows 用 `icacls` 仅当前用户可读写。
 - **公开示例基准**：`benchmarks/public/demo-codex-skill`；仓库内校验 `pnpm bench:check`。
-- 完整说明见上文；协议与拓扑见 [独立进程设计](rsi-api-standalone-design.md)。
+- 完整说明见上文；协议与拓扑见 [独立进程设计](archive/rsi-api-standalone-design.md)。

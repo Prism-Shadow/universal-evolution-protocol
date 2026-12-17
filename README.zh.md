@@ -79,7 +79,7 @@ pnpm build
 
 ### 2. 独立运行（无需 Penguin 主服务）
 
-[独立运行指南](docs/rsi/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
+[独立运行指南](docs/rsi/archive/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
 
 ```bash
 pnpm --filter '@prismshadow/rsi-stack...' build
@@ -162,7 +162,7 @@ GitHub Pages 由 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy
 - **M2 · Codex 驱动与评测 cell（已完成）**：Codex L2 驱动、Docker cell、Hook 与队列路径；历史独立参考见 [examples/codex-cli-adapter/](examples/codex-cli-adapter/)。
 - **M3 · 实验工作台插件（当前）**：`@penguinharness/rsi-experiment-workbench`、作用域 console 令牌、四阶段实验与 `penguin rsi` / `uep-rsi` 编排；Claude Code、OpenCode 等将复用同一 L2 驱动扩展模式。
 
-架构说明：[docs/rsi/rsi-api-standalone-design.md](docs/rsi/rsi-api-standalone-design.md)。
+架构说明：[docs/rsi/archive/rsi-api-standalone-design.md](docs/rsi/archive/rsi-api-standalone-design.md)。
 
 ## 开源协议
 

@@ -10,7 +10,7 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 | Runtime | `rsi-adapter`、`rsi-eval-cell`、`rsi-server`、`rsi-stack` | L2 在来源端执行操作，L3 保存经验、编排实验和签发证明。CLI 负责本地编排 |
 | Adapter SDK | `@prismshadow/rsi-adapter/sdk` | 将第三方会话读取函数接入 L2，复用鉴权、可见性过滤、摘要和持久化 revision |
 
-[独立运行指南](standalone-v1.zh.md)不依赖桌面应用。Workbench、CLI 和其他客户端共享 L3 的 `/console/v1`。外部实现也可以直接使用 HTTP，无需安装 SDK。
+[独立运行指南](archive/standalone-v1.zh.md)不依赖桌面应用。Workbench、CLI 和其他客户端共享 L3 的 `/console/v1`。外部实现也可以直接使用 HTTP，无需安装 SDK。
 
 ## 用外部 Harness 运行实验
 

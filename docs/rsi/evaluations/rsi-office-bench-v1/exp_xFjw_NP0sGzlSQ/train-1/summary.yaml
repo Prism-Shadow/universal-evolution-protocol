@@ -1,0 +1,12 @@
+time: "2026-12-14T11:18:40.309Z"
+summary: "Diagnostic baseline (v0) on 2 Spreadsheet (XLSX) tasks across 3 attempts."
+summary_zh: "Spreadsheet 电子表格诊断集基线（v0）2 题 × 3 次独立评测。"
+score_mean: 26.67
+score_std: 23.09
+pass@k: 0
+n_attempt: 3
+cost: 0.0
+duration_ms: 695089
+n_input_tokens: 1131355
+n_cache_tokens: 1070293
+n_output_tokens: 35619

@@ -160,7 +160,7 @@ GitHub Pages deploy runs via [`.github/workflows/deploy-pages.yml`](.github/work
 - **M2 — Codex driver and eval cell (shipped)**: Codex L2 driver, Docker eval cell, hooks, and queue paths; see [`examples/codex-cli-adapter/`](examples/codex-cli-adapter/) for the historical standalone reference.
 - **M3 — Experiment workbench plugin (current)**: `@penguinharness/rsi-experiment-workbench`, scoped console tokens, four-stage experiments, and `penguin rsi` / `uep-rsi` orchestration; additional harnesses (Claude Code, OpenCode) follow the same L2 driver pattern.
 
-Architecture notes: [`docs/rsi/rsi-api-standalone-design.md`](docs/rsi/rsi-api-standalone-design.md).
+Architecture notes: [`docs/rsi/archive/rsi-api-standalone-design.md`](docs/rsi/archive/rsi-api-standalone-design.md).
 
 ## License
 

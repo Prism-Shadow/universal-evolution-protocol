@@ -23,7 +23,7 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 ### 1. 让独立运行和插件托管可以共存
 
-[插件启动逻辑](../../plugins/rsi-experiment-workbench/src/stack-service.ts) 的默认选项携带宿主 PID。关闭自动启动后，只要任一服务健康仍会调用 up。[栈控制](../../packages/rsi-stack/src/stack.ts) 第 414–548 行把父 PID 不一致视为重绑条件，包括刻意无父进程的独立服务。第 307–331、670–703、1196–1258 行还显示，健康判断只比较服务类型和驱动，读取受控信息失败不会阻止最终成功。L3 注册和交接文件写入又早于完成 L2 校验。
+[插件启动逻辑](../../../plugins/rsi-experiment-workbench/src/stack-service.ts) 的默认选项携带宿主 PID。关闭自动启动后，只要任一服务健康仍会调用 up。[栈控制](../../../packages/rsi-stack/src/stack.ts) 第 414–548 行把父 PID 不一致视为重绑条件，包括刻意无父进程的独立服务。第 307–331、670–703、1196–1258 行还显示，健康判断只比较服务类型和驱动，读取受控信息失败不会阻止最终成功。L3 注册和交接文件写入又早于完成 L2 校验。
 
 - 明确三种入口。独立 CLI 创建持久实例。插件连接已有实例时只读取状态并申请会话。插件托管时只管理自己创建的子进程。接管需要单独操作，不能由启动探测触发。
 - 分开表示进程健康、连接已授权、来源匹配、评测可用、可发布。L3 可以管理多个来源，每个 L2 的绑定须独立校验。建议在受认证的握手中核对实例 ID、来源、项目、Agent、驱动、协议能力和配置版本。
@@ -32,9 +32,9 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 ### 2. 把授权放在拥有可信身份的边界
 
-对照宿主 `library/workbench/src/workbench.ts:214` 和 `routes.ts:440–448,711–730`，通用工作台入口校验项目访问权，构造的请求没有 caller。[工作台处理器](../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/index.ts) 第 500 行附近把 caller 断言为可选，缺失时放行。即便未来提供该字段，当前条件也只在“非 owner 且非 human”时拒绝，与提示要求的两个条件同时成立不一致。这是静态接口缺口，未进行真实多用户操作。
+对照宿主 `library/workbench/src/workbench.ts:214` 和 `routes.ts:440–448,711–730`，通用工作台入口校验项目访问权，构造的请求没有 caller。[工作台处理器](../../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/index.ts) 第 500 行附近把 caller 断言为可选，缺失时放行。即便未来提供该字段，当前条件也只在“非 owner 且非 human”时拒绝，与提示要求的两个条件同时成立不一致。这是静态接口缺口，未进行真实多用户操作。
 
-[插件注册](../../plugins/rsi-experiment-workbench/src/index.ts) 将栈控制注册为 user、CLI 为 member。[路由](../../plugins/rsi-experiment-workbench/src/routes.ts) 未另行核对栈归属，JSON 解析失败还会落入默认参数。[默认令牌](../../packages/rsi-stack/src/stack.ts) 第 121–128 行同时包含读、运行、来源管理、部署、人工覆盖和回滚。L3 校验令牌仍然必要，但共享令牌自身无法表达是哪位宿主用户批准了动作。
+[插件注册](../../../plugins/rsi-experiment-workbench/src/index.ts) 将栈控制注册为 user、CLI 为 member。[路由](../../../plugins/rsi-experiment-workbench/src/routes.ts) 未另行核对栈归属，JSON 解析失败还会落入默认参数。[默认令牌](../../../packages/rsi-stack/src/stack.ts) 第 121–128 行同时包含读、运行、来源管理、部署、人工覆盖和回滚。L3 校验令牌仍然必要，但共享令牌自身无法表达是哪位宿主用户批准了动作。
 
 建议先用 Penguin 已能读取可信用户身份的插件服务端路由承接敏感操作。若选择扩展通用工作台请求，需在宿主构造不可由请求正文指定的身份，发布支持版本并做能力协商。旧宿主缺少身份时保留只读或明确提示升级。独立模式由 L3 自己识别操作者，无须依赖 Penguin。
 
@@ -48,15 +48,15 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 ### 3. 让签发内容对应实际运行的资产
 
-[实验引擎](../../packages/rsi-server/src/experiments/engine.ts) 第 2032–2063 行向驱动传入已保存的基线。现有 Skill 路径中，[参考驱动](../../packages/rsi-server/src/experiments/drivers/reference.ts) 第 163–182 行与 [Harbor 驱动](../../packages/rsi-server/src/experiments/drivers/harbor.ts) 第 269–303 行仍会重新拉取线上基线。签发时引擎第 2118–2158 行又把轮次保存的 baseHash 填入证明。现有写回前哈希检查能拦截落盘时仍存在的变化，无法单独证明评测时加载的字节。
+[实验引擎](../../../packages/rsi-server/src/experiments/engine.ts) 第 2032–2063 行向驱动传入已保存的基线。现有 Skill 路径中，[参考驱动](../../../packages/rsi-server/src/experiments/drivers/reference.ts) 第 163–182 行与 [Harbor 驱动](../../../packages/rsi-server/src/experiments/drivers/harbor.ts) 第 269–303 行仍会重新拉取线上基线。签发时引擎第 2118–2158 行又把轮次保存的 baseHash 填入证明。现有写回前哈希检查能拦截落盘时仍存在的变化，无法单独证明评测时加载的字节。
 
 建议生成不可变实验清单，记录资产与绑定版本、题库内容、分组、重复次数、模型配置、执行器、镜像、评分器及其版本。驱动报告实际加载摘要和运行环境。签发器核对实际值与预期值。将清单摘要纳入签名覆盖范围，通过版本协商引入，保留旧证明的历史验证。验收用基线 A → 评测时 B → 部署前恢复 A，要求只能评测冻结的 A 或使该次评测失效。
 
-[Penguin 驱动](../../packages/rsi-adapter/src/drivers/penguin/driver.ts) 声明 eval.run=false。[Harbor](../../packages/rsi-server/src/experiments/drivers/harbor.ts) 第 676–689 行限定 Codex 的 Skill/bind_artifact。平台镜像依赖 Codex 环境。建议 UI 按来源、目标操作、提案器、执行器、宿主授权的交集开放功能。跨执行器成绩可用于筛选。若要宣称 Penguin 生效，须在隔离 Penguin 副本验证实际加载、行为和回滚后再次加载。首次贯通优先单 Agent 单 Skill。
+[Penguin 驱动](../../../packages/rsi-adapter/src/drivers/penguin/driver.ts) 声明 eval.run=false。[Harbor](../../../packages/rsi-server/src/experiments/drivers/harbor.ts) 第 676–689 行限定 Codex 的 Skill/bind_artifact。平台镜像依赖 Codex 环境。建议 UI 按来源、目标操作、提案器、执行器、宿主授权的交集开放功能。跨执行器成绩可用于筛选。若要宣称 Penguin 生效，须在隔离 Penguin 副本验证实际加载、行为和回滚后再次加载。首次贯通优先单 Agent 单 Skill。
 
 ### 4. 让异常运行无法以零分进入证明
 
-[Harbor 驱动](../../packages/rsi-server/src/experiments/drivers/harbor.ts) 第 352–366 行在无可用奖励时返回 0。第 872–925 行记录异常文本，但聚合主要检查数量并取前 N 次。第 166–180 行按会话总量填充消息和工具可见性。[签发器](../../packages/rsi-server/src/proof/issuer.ts) 已检查次数，可是上游将异常折成数字后，次数不能说明观测有效。
+[Harbor 驱动](../../../packages/rsi-server/src/experiments/drivers/harbor.ts) 第 352–366 行在无可用奖励时返回 0。第 872–925 行记录异常文本，但聚合主要检查数量并取前 N 次。第 166–180 行按会话总量填充消息和工具可见性。[签发器](../../../packages/rsi-server/src/proof/issuer.ts) 已检查次数，可是上游将异常折成数字后，次数不能说明观测有效。
 
 每次运行保存 case、重复序号、尝试号、终态和证据引用。显式奖励 0 是有效观测。缺奖励、超时、执行器失败单列，按冻结的策略重试，耗尽后标为不完整。按预期题号和重复序号对齐两侧，拒绝缺项、重复及额外项。覆盖率从实际记录计算，缺失用 Gap。签发前复算聚合值。对外只给受限原因码和摘要，私有评分细节留在隔离环境。
 
@@ -64,7 +64,7 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 ### 5. 将候选修订和证据一起保存
 
-[引擎](../../packages/rsi-server/src/experiments/engine.ts) 第 851–892、1469–1500、1977–1989 行允许已有轮次重跑，写入同一轮次对象。新提案更新候选时未同步清除全部旧留出成绩、比较和证明。第 984–1112 行人工覆盖分支会读取轮次中已有的留出结果并使用当前候选摘要重新签发。常规部署仍有摘要校验，不能据此断言普通写回已经绕过校验。
+[引擎](../../../packages/rsi-server/src/experiments/engine.ts) 第 851–892、1469–1500、1977–1989 行允许已有轮次重跑，写入同一轮次对象。新提案更新候选时未同步清除全部旧留出成绩、比较和证明。第 984–1112 行人工覆盖分支会读取轮次中已有的留出结果并使用当前候选摘要重新签发。常规部署仍有摘要校验，不能据此断言普通写回已经绕过校验。
 
 以不可变候选修订保存评测，轮次仅指向当前修订。重跑上游时事务性切换当前指针，迟到事件仅归档。部署、覆盖、导出共用同一个“该修订已完成对应评测”的前置条件。覆盖可改变决策，不能改变证据归属。测试 A 完成留出、生成 B、A 的事件迟到、导出和覆盖 B，要求 B 重新评测前全部拒绝，A 仍可审计。
 
@@ -72,7 +72,7 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 ### 内容身份与成绩展示
 
-[目录校验](../../scripts/check-benchmarks.mjs) 计算仓库字节摘要。[导入存储](../../packages/rsi-server/src/benchmarks/store.ts) 第 274–305 行解析并重新序列化清单，还可能调整 runs 或填入带时间的 origin。[哈希规则](../../packages/rsi-protocol/src/hash.ts) 将清单计入内容，排除成绩表和隐藏路径。官方示例的完整实测结果如下。
+[目录校验](../../../scripts/check-benchmarks.mjs) 计算仓库字节摘要。[导入存储](../../../packages/rsi-server/src/benchmarks/store.ts) 第 274–305 行解析并重新序列化清单，还可能调整 runs 或填入带时间的 origin。[哈希规则](../../../packages/rsi-protocol/src/hash.ts) 将清单计入内容，排除成绩表和隐藏路径。官方示例的完整实测结果如下。
 
 | 阶段 | SHA-256 |
 | --- | --- |
@@ -81,17 +81,17 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 建议 v1 对符合要求的官方清单原样保存，导入时间移入独立元数据。必须转换的输入同时记录源摘要、转换规则版本和最终执行摘要，明确证明绑定后者。保留旧摘要，避免改变已签名对象的解释。CI 走真实 import 并与 catalog 对账。换行、缺省 runs、缺 origin、不同时间复导均需覆盖。
 
-[参考评分器](../../packages/rsi-server/src/experiments/drivers/reference.ts) 与 Harbor 使用百分制。[页面](../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/app.js) 第 75 行把数值再乘 100，80 分会显示为 8000%。第 1210 行读取逐题 delta，但引擎第 2093–2099 行只构造两侧成绩。引擎第 2408–2412 行又优先展示留出分数，导致回看诊断页时分组可能变化。建议在开放人工审批前修正。接口分别返回 diagnostic 和 holdout 的分数、分差、有效次数及缺失原因。用诊断 20 → 45、留出 80 → 80 回放，切换页面后分别保持 +25 分、0 分，逐题负差、零分和缺失均有独立测试。
+[参考评分器](../../../packages/rsi-server/src/experiments/drivers/reference.ts) 与 Harbor 使用百分制。[页面](../../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/app.js) 第 75 行把数值再乘 100，80 分会显示为 8000%。第 1210 行读取逐题 delta，但引擎第 2093–2099 行只构造两侧成绩。引擎第 2408–2412 行又优先展示留出分数，导致回看诊断页时分组可能变化。建议在开放人工审批前修正。接口分别返回 diagnostic 和 holdout 的分数、分差、有效次数及缺失原因。用诊断 20 → 45、留出 80 → 80 回放，切换页面后分别保持 +25 分、0 分，逐题负差、零分和缺失均有独立测试。
 
 ### 对外契约和包发布
 
-[PRFC-0028](../PRFC-0028-rsi-api.md) 第 102 行仍描述 /api/rsi/v1 和 11 个方法。[实际 L2 路由](../../packages/rsi-adapter/src/http/routes.ts) 使用 /v1 并包含 targets 与异步任务。第三方实现需要知道哪些能力是必选的、哪些能按版本协商。建议保留 PRFC 的决策历史，增加独立发行规范与绑定表，明确旧前缀适用环境。分别描述 L2 控制、L3 接收、L3 Console/Admin 和 Penguin 私有桥接。独立 Adapter 无须实现宿主或整个控制台。
+[PRFC-0028](../../PRFC-0028-rsi-api.md) 第 102 行仍描述 /api/rsi/v1 和 11 个方法。[实际 L2 路由](../../../packages/rsi-adapter/src/http/routes.ts) 使用 /v1 并包含 targets 与异步任务。第三方实现需要知道哪些能力是必选的、哪些能按版本协商。建议保留 PRFC 的决策历史，增加独立发行规范与绑定表，明确旧前缀适用环境。分别描述 L2 控制、L3 接收、L3 Console/Admin 和 Penguin 私有桥接。独立 Adapter 无须实现宿主或整个控制台。
 
 1. 发布机器可读 schema、HTTP 操作清单、错误码、能力协商与签名输入字节。先覆盖 info、快照、增量、证明、Target 授权、回滚。用真实路由跑样例，避免只有 TypeScript 类型可参考。
 2. 发布无需 Penguin 的一致性测试工具。固定向量覆盖 JCS、Gap、乱序、丢 ACK、重复写回、签名与密钥轮换。加入一个不引用 TS 实现的独立验证器，检查不同语言对摘要的理解。
-3. 保留 [协议仲裁](../../packages/rsi-protocol/src/merge.ts)、[共用接收路径](../../packages/rsi-server/src/service/ingest.ts) 和 [Skill 写入恢复机制](../../packages/rsi-adapter/src/skills/engine.ts)。为 Skill 与 Target 两条签发流程建立相同输入的判定对照测试，再抽取共用闸门，保留不同签名载荷。
-4. 现有 [发布工作流](../../.github/workflows/release-plugin.yml) 和 [打包检查](../../scripts/pack-check.mjs) 面向插件。新增五个独立包的 pnpm pack 及干净安装测试。核验 workspace 依赖已转换、二进制和声明可解析。在仓库外启动、导入、停止、重启并验证持久化。文档分别给出源码命令和已安装 CLI 命令。插件测试覆盖最低支持宿主、锁定宿主和下一宿主构建。
-5. [Penguin 读取器](../../packages/rsi-adapter/src/drivers/penguin/reader.ts) 直接读取 web.db 和 trace_files。宿主 `library/db/src/schema.ts:276` 明确后者是派生缓存，[驱动](../../packages/rsi-adapter/src/drivers/penguin/driver.ts) 在无分片索引时直接返回会话不存在。插件在线路径优先通过宿主读取并遵守项目权限。独立离线读取保留为兼容模式，做 schema 检查、受限目录核对、缺口标记。用实际存在分片但索引滞后的夹具验收。
+3. 保留 [协议仲裁](../../../packages/rsi-protocol/src/merge.ts)、[共用接收路径](../../../packages/rsi-server/src/service/ingest.ts) 和 [Skill 写入恢复机制](../../../packages/rsi-adapter/src/skills/engine.ts)。为 Skill 与 Target 两条签发流程建立相同输入的判定对照测试，再抽取共用闸门，保留不同签名载荷。
+4. 现有 [发布工作流](../../../.github/workflows/release-plugin.yml) 和 [打包检查](../../../scripts/pack-check.mjs) 面向插件。新增五个独立包的 pnpm pack 及干净安装测试。核验 workspace 依赖已转换、二进制和声明可解析。在仓库外启动、导入、停止、重启并验证持久化。文档分别给出源码命令和已安装 CLI 命令。插件测试覆盖最低支持宿主、锁定宿主和下一宿主构建。
+5. [Penguin 读取器](../../../packages/rsi-adapter/src/drivers/penguin/reader.ts) 直接读取 web.db 和 trace_files。宿主 `library/db/src/schema.ts:276` 明确后者是派生缓存，[驱动](../../../packages/rsi-adapter/src/drivers/penguin/driver.ts) 在无分片索引时直接返回会话不存在。插件在线路径优先通过宿主读取并遵守项目权限。独立离线读取保留为兼容模式，做 schema 检查、受限目录核对、缺口标记。用实际存在分片但索引滞后的夹具验收。
 
 ## 四、建议合并顺序
 

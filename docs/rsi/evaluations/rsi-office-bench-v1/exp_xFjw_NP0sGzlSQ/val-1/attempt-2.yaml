@@ -1,0 +1,24 @@
+- source:
+    - benchmark_id: "office-xls-strat42-k4-r3-diagnostic"
+      task_id: "CASE-003-osworld-8e116af7"
+  time: "2026-12-14T11:07:14.526903Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 367827
+  n_input_tokens: 443916
+  n_cache_tokens: 416640
+  n_output_tokens: 15176
+  trace_filepath: "01a27439-7125-70f0-af9f-7888adfa2eae"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-xls-strat42-k4-r3-diagnostic"
+      task_id: "CASE-004-tac-0262a8e0b7d9"
+  time: "2026-12-14T11:08:16.007681Z"
+  score: 60
+  cost: 0.0
+  duration_ms: 429240
+  n_input_tokens: 759337
+  n_cache_tokens: 726656
+  n_output_tokens: 18668
+  trace_filepath: "01a27439-a10c-7e30-b184-4ab5911dfc66"
+  error_reason: ""

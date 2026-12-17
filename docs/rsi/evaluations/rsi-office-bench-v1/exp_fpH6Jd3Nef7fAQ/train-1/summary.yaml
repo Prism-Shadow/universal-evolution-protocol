@@ -1,0 +1,12 @@
+time: "2026-12-14T10:52:02.491Z"
+summary: "Diagnostic baseline (v0) on 4 Presentation (PPTX) tasks across 3 attempts."
+summary_zh: "Presentation 演示文稿诊断集基线（v0）4 题 × 3 次独立评测。"
+score_mean: 33.33
+score_std: 14.43
+pass@k: 50
+n_attempt: 3
+cost: 0.0
+duration_ms: 940994
+n_input_tokens: 574007
+n_cache_tokens: 528555
+n_output_tokens: 19102

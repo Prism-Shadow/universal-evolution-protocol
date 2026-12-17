@@ -795,6 +795,7 @@ export class ExperimentEngine {
   private readonly algorithms: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   private readonly inFlightRuns = new Set<Promise<void>>();
   private readonly expTails = new Map<string, Promise<void>>();
+  private readonly pausedExpIds = new Set<string>();
 
   constructor(private readonly deps: ExperimentEngineDeps) {
     this.drivers = deps.drivers ?? {};
@@ -1375,6 +1376,7 @@ export class ExperimentEngine {
 
       const runId = `run_${randomBytes(10).toString("base64url")}`;
       const nowIso = this.deps.now().toISOString();
+      this.pausedExpIds.delete(row.expId);
       const runRow: RsiExperimentRunRow = {
         runId,
         expId: row.expId,
@@ -1398,6 +1400,32 @@ export class ExperimentEngine {
       this.inFlightRuns.add(task);
       return { run_id: runId, status: "queued" as const };
     });
+  }
+
+  pauseStageRun(
+    auth: ConsoleAuthContext,
+    expId: string,
+    round: number,
+  ): { exp_id: string; round: number; status: "pause_requested" | "idle" } {
+    const row = this.assertExperimentOwned(auth, expId);
+    if (!Number.isInteger(round) || round < 1 || round > row.currentRound) {
+      throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
+    }
+    const active = this.deps.repo
+      .listExperimentRuns(expId)
+      .find((r) => r.round === round && (r.status === "queued" || r.status === "running"));
+    if (!active) {
+      return { exp_id: expId, round, status: "idle" };
+    }
+    this.pausedExpIds.add(expId);
+    return { exp_id: expId, round, status: "pause_requested" };
+  }
+
+  private assertNotPaused(expId: string): void {
+    if (this.pausedExpIds.has(expId)) {
+      this.pausedExpIds.delete(expId);
+      throw new ConsoleError(409, "run_paused", "实验已按请求暂停，可随时点击继续运行。");
+    }
   }
 
   getRunForSubscriber(
@@ -1897,6 +1925,7 @@ export class ExperimentEngine {
         requestedStage === "auto" ? AUTO_STAGE_ORDER : [requestedStage];
 
       for (const stage of stagesToRun) {
+        this.assertNotPaused(runRow.expId);
         const exp = this.assertExperimentOwned(auth, runRow.expId);
         const state = this.stateOf(exp);
         let roundState: ExperimentRoundState | undefined;
@@ -1930,6 +1959,7 @@ export class ExperimentEngine {
           } else {
             verification = await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
           }
+          this.assertNotPaused(runRow.expId);
           roundState.stages[stage] = {
             status: "completed",
             updated_at: this.deps.now().toISOString(),
@@ -1970,14 +2000,24 @@ export class ExperimentEngine {
             roundState = state.rounds[String(runRow.round)];
             if (roundState?.stages[stage].status !== "pending") throw err;
           }
+          const isPaused = err instanceof ConsoleError && err.code === "run_paused";
           const message = err instanceof Error ? err.message : String(err);
-          roundState.stages[stage] = {
-            status: "failed",
-            updated_at: this.deps.now().toISOString(),
-            error: message,
-          };
-          markRoundFailed(roundState);
-          exp.status = "failed";
+          roundState.stages[stage] = isPaused
+            ? {
+                status: "pending",
+                updated_at: this.deps.now().toISOString(),
+              }
+            : {
+                status: "failed",
+                updated_at: this.deps.now().toISOString(),
+                error: message,
+              };
+          if (isPaused) {
+            roundState.status = "paused";
+          } else {
+            markRoundFailed(roundState);
+          }
+          exp.status = isPaused ? "ready" : "failed";
           exp.state = state as unknown as Record<string, unknown>;
           await this.saveExperiment(exp, this.deps.now().toISOString());
           throw err;
@@ -2079,13 +2119,15 @@ export class ExperimentEngine {
       side: "baseline",
       cases: diagCases,
       skillBundle: roundState.base_bundle ?? seededBundle,
-      onCaseDone: (caseId, score) =>
+      onCaseDone: (caseId, score) => {
         emit("case.completed", {
           round: roundState.round,
           stage: "diagnose_eval",
           case_id: caseId,
           score,
-        }),
+        });
+        this.assertNotPaused(exp.expId);
+      },
     });
     roundState.diagnostic_baseline = baseEval;
 
@@ -2250,7 +2292,7 @@ export class ExperimentEngine {
     if (roundState.clusters === undefined) {
       throw new ConsoleError(409, "stage_precondition_failed", "Run diagnose before propose.");
     }
-    const onCaseDone = (caseId: string, score: number) =>
+    const onCaseDone = (caseId: string, score: number) => {
       emit("case.completed", {
         round: roundState.round,
         stage: "propose",
@@ -2258,6 +2300,8 @@ export class ExperimentEngine {
         case_id: caseId,
         score,
       });
+      this.assertNotPaused(exp.expId);
+    };
     const targetInfo = experimentTargetOf(exp);
     const unified = isUnifiedTargetExperiment(exp);
 
@@ -2638,8 +2682,10 @@ export class ExperimentEngine {
         ? { candidateBinding: roundState.candidate_binding }
         : {}),
       ...(roundState.base_asset !== undefined ? { baseAsset: roundState.base_asset } : {}),
-      onCaseDone: (caseId, score) =>
-        emit("case.completed", { round: roundState.round, stage: "holdout_eval", side, case_id: caseId, score }),
+      onCaseDone: (caseId, score) => {
+        emit("case.completed", { round: roundState.round, stage: "holdout_eval", side, case_id: caseId, score });
+        this.assertNotPaused(exp.expId);
+      },
     });
     // Independent Harbor homes allow both frozen versions to run in the same time window.
     // Always drain both jobs before releasing the run lock, even when one fails.
@@ -2970,6 +3016,10 @@ export class ExperimentEngine {
         diagnostic_candidate_score: r.diagnostic_candidate?.metrics.score ?? null,
         holdout_baseline_score: r.holdout_baseline?.metrics.score ?? null,
         holdout_candidate_score: r.holdout_candidate?.metrics.score ?? null,
+        diagnostic_baseline_metrics: r.diagnostic_baseline?.metrics ?? null,
+        diagnostic_candidate_metrics: r.diagnostic_candidate?.metrics ?? null,
+        holdout_baseline_metrics: r.holdout_baseline?.metrics ?? null,
+        holdout_candidate_metrics: r.holdout_candidate?.metrics ?? null,
         baseline_score:
           r.holdout_baseline?.metrics.score ?? r.diagnostic_baseline?.metrics.score ?? null,
         candidate_score:

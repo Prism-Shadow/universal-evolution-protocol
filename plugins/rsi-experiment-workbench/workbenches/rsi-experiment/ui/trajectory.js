@@ -51,9 +51,12 @@ const trajectory = (() => {
           ? exp.split?.diagnostic?.length
           : null;
     // A run can fail before its first stage is recorded, including between two polls.
-    const runFailed = exp.latest_run?.round === round.round
-      ? exp.latest_run.status === "failed"
-      : events.at(-1)?.event === "run.failed";
+    const lastEvt = events.at(-1);
+    const runFailed = round.status === "paused"
+      ? false
+      : exp.latest_run?.round === round.round
+        ? exp.latest_run.status === "failed"
+        : lastEvt?.event === "run.failed" && lastEvt?.code !== "run_paused";
     const failed = !run && pending !== -1 &&
       (round.status === "failed" || round.stages[key]?.status === "failed" || runFailed);
     return {
@@ -90,7 +93,7 @@ const trajectory = (() => {
           "stage.completed": title + "完成",
           "proof.issued": "生成验证凭证",
           "run.completed": index === 3 ? "汇总验证结果" : "阶段运行结束",
-          "run.failed": "运行失败",
+          "run.failed": e.code === "run_paused" ? "已暂停运行" : "运行失败",
         }[e.event] ?? "运行事件";
       return { ...e, id: id(e), key, index, label };
     });

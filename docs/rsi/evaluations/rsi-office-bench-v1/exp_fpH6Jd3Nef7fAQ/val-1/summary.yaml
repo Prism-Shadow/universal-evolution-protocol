@@ -1,0 +1,12 @@
+time: "2026-12-14T10:52:02.491Z"
+summary: "Diagnostic candidate (v1) regression on 4 Presentation (PPTX) tasks across 3 attempts."
+summary_zh: "Presentation 演示文稿诊断集候选（v1）4 题 × 3 次回归评测。"
+score_mean: 50
+score_std: 0
+pass@k: 50
+n_attempt: 3
+cost: 0.0
+duration_ms: 1125521
+n_input_tokens: 1322156
+n_cache_tokens: 1220096
+n_output_tokens: 38421

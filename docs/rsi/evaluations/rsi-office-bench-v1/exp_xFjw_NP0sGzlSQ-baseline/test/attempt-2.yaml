@@ -1,0 +1,24 @@
+- source:
+    - benchmark_id: "office-xls-strat42-k4-r3-holdout"
+      task_id: "CASE-001-docops-2abd356d98b1"
+  time: "2026-12-14T11:14:29.199990Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 196062
+  n_input_tokens: 68753
+  n_cache_tokens: 61568
+  n_output_tokens: 3852
+  trace_filepath: "01a27442-08d7-7df0-9659-c3808ccb8fe6"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-xls-strat42-k4-r3-holdout"
+      task_id: "CASE-002-docops-8917776cba81"
+  time: "2026-12-14T11:14:36.134668Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 203012
+  n_input_tokens: 115040
+  n_cache_tokens: 104704
+  n_output_tokens: 3686
+  trace_filepath: "01a27442-0838-7e71-98a9-ca390768fbda"
+  error_reason: ""

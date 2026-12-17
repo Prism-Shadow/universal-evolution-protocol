@@ -1,0 +1,60 @@
+- source:
+    - benchmark_id: "office-doc-strat42-k10-r3-holdout"
+      task_id: "CASE-002-docops-916221e19ef5"
+  time: "2026-12-14T10:05:34.351996Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 228583
+  n_input_tokens: 111169
+  n_cache_tokens: 100096
+  n_output_tokens: 7186
+  trace_filepath: "01a27402-ac6b-75f1-b909-78eb318d5d2a"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-doc-strat42-k10-r3-holdout"
+      task_id: "CASE-003-docops-cfd1b39ca485"
+  time: "2026-12-14T10:01:20.168135Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 223684
+  n_input_tokens: 169320
+  n_cache_tokens: 149760
+  n_output_tokens: 7673
+  trace_filepath: "01a273fe-9bc1-7281-ac9f-c0487c22bc8a"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-doc-strat42-k10-r3-holdout"
+      task_id: "CASE-006-osworld-0e763496"
+  time: "2026-12-14T10:05:45.483933Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 261024
+  n_input_tokens: 235191
+  n_cache_tokens: 216832
+  n_output_tokens: 9049
+  trace_filepath: "01a27402-7f04-7d90-a645-71a67d26163c"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-doc-strat42-k10-r3-holdout"
+      task_id: "CASE-007-osworld-72b810ef"
+  time: "2026-12-14T10:01:45.729898Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 249195
+  n_input_tokens: 262654
+  n_cache_tokens: 243584
+  n_output_tokens: 9836
+  trace_filepath: "01a273fe-ad99-7ef0-ada1-14cc98a19724"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-doc-strat42-k10-r3-holdout"
+      task_id: "CASE-008-osworld-81c425f5"
+  time: "2026-12-14T10:13:23.852272Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 458334
+  n_input_tokens: 1702131
+  n_cache_tokens: 1639424
+  n_output_tokens: 31021
+  trace_filepath: "01a27405-e5dc-74c3-b5b6-3d468168043a"
+  error_reason: ""

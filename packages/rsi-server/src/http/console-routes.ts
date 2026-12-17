@@ -1301,6 +1301,24 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
+  app.post(
+    "/experiments/:expId/rounds/:round/pause",
+    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
+    (c) => {
+      const auth = c.get("consoleAuth");
+      const round = parseNonNegativeInt(c.req.param("round") ?? "");
+      if (round === null || round < 1) {
+        fail(400, "invalid_request", "round must be a positive integer.");
+      }
+      const res = deps.experiments.pauseStageRun(
+        auth,
+        c.req.param("expId") ?? "",
+        round,
+      );
+      return c.json(res, 200);
+    },
+  );
+
   const subscribe = (format: (ev: RunEventRecord) => string) => (c: Context<ConsoleEnv>) => {
     const auth = c.get("consoleAuth");
     const runId = c.req.param("runId") ?? "";

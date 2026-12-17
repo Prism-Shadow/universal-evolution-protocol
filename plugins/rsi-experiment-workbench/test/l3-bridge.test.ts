@@ -197,6 +197,24 @@ describe("RSI Experiment Workbench L3 bridge", () => {
       url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/attempts",
       method: "GET",
     });
+    const pauseRes = await main.handle(req({
+      method: "POST",
+      path: "/workbench/experiments/exp_1/rounds/2/pause",
+      body: {},
+    }));
+    expect(pauseRes.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/pause",
+      method: "POST",
+    });
+    const importSessRes = await main.handle(req({
+      method: "POST",
+      path: "/workbench/sessions/import",
+      body: { source_id: "src-1", records: [] },
+    }));
+    expect(importSessRes.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/sessions/import",
+      method: "POST",
+    });
   });
 
   it("auto-connects via PENGUIN_RSI_HANDOFF_FILE without exposing console_token", async () => {

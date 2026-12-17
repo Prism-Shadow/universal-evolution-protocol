@@ -37,7 +37,7 @@ node packages/rsi-stack/dist/bin.js down --driver penguin --json
 | L3 Console | http://127.0.0.1:7373/console/v1 | 按项目授权的 console 令牌，管理题库与实验 |
 | L3 Admin | http://127.0.0.1:7373/admin/v1 | 管理令牌，注册来源和签发凭据 |
 
-[HTTP 操作表](../../packages/rsi-protocol/http-v1.json) 随 `@prismshadow/rsi-protocol/http-v1.json` 发布。表中包含 15 个 Adapter 操作和 1 个 Receiver 操作。路径中的花括号表示参数。any_scope 中任一权限即可满足该操作的范围检查，实际执行仍取决于来源能力和业务前置条件。管理接口与 Console 属于 L3 服务接口，未纳入此表。
+[HTTP 操作表](../../../packages/rsi-protocol/http-v1.json) 随 `@prismshadow/rsi-protocol/http-v1.json` 发布。表中包含 15 个 Adapter 操作和 1 个 Receiver 操作。路径中的花括号表示参数。any_scope 中任一权限即可满足该操作的范围检查，实际执行仍取决于来源能力和业务前置条件。管理接口与 Console 属于 L3 服务接口，未纳入此表。
 
 两个进程均提供 `GET /healthz`。独立 CLI 还会通过持有 control:read 的 `GET /v1/info` 核对协议版本、来源、驱动以及 `extensions.binding` 中的项目和 Agent。未指定 Agent 时，本地编排器传给 L2 的默认值为 `default_agent`。已有进程不会因新调用者指定不同父 PID 而被重新绑定。版本升级前，请先用原版本 CLI 停止旧服务。缺少绑定扩展的活动 Adapter 无法通过新版编排器的身份核验。
 
@@ -60,4 +60,4 @@ node packages/rsi-stack/dist/bin.js down --driver penguin --json
 - 重跑上游阶段会撤销下游结果的当前有效性。旧候选保存在实验状态的 superseded 中。已部署轮次须另开一轮。新候选必须重新评测，才能导出当前证明或申请覆盖。
 - L3 对新签发的 Skill 和 Target 证明执行更严格的检查。空题集、覆盖不完整和两侧观测不对称均阻止签发，人工覆盖也适用。已有 v1 证明的序列化及验签规则保持不变。
 
-更多参数见 [CLI 参考](./cli.md)。[PRFC-0028](../PRFC-0028-rsi-api.zh.md) 保留原提案的历史路由表，独立部署请使用上面的 /v1 绑定。
+更多参数见 [CLI 参考](../cli.md)。[PRFC-0028](../../PRFC-0028-rsi-api.zh.md) 保留原提案的历史路由表，独立部署请使用上面的 /v1 绑定。

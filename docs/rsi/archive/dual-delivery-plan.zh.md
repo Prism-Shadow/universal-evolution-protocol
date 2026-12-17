@@ -13,7 +13,7 @@
 
 ### 里程碑一 · 两种入口能安全共存
 
-**01　实例所有权与只读连接。** 先在 [stack.test.ts](../../packages/rsi-stack/test/stack.test.ts) 和 [plugin.test.ts](../../plugins/rsi-experiment-workbench/test/plugin.test.ts) 固化复现。调整 [stack-service.ts](../../plugins/rsi-experiment-workbench/src/stack-service.ts) 和 [stack.ts](../../packages/rsi-stack/src/stack.ts)。将连接关系与进程归属分开。独立 CLI 启动持久实例，插件默认连接已有实例，用户启用托管且无冲突时才创建宿主绑定实例。连接操作不能重绑、停机、换密钥或安装 Hook。仅托管者可自动清理自身实例。旧锁归属未知时禁止自动接管。
+**01　实例所有权与只读连接。** 先在 [stack.test.ts](../../../packages/rsi-stack/test/stack.test.ts) 和 [plugin.test.ts](../../../plugins/rsi-experiment-workbench/test/plugin.test.ts) 固化复现。调整 [stack-service.ts](../../../plugins/rsi-experiment-workbench/src/stack-service.ts) 和 [stack.ts](../../../packages/rsi-stack/src/stack.ts)。将连接关系与进程归属分开。独立 CLI 启动持久实例，插件默认连接已有实例，用户启用托管且无冲突时才创建宿主绑定实例。连接操作不能重绑、停机、换密钥或安装 Hook。仅托管者可自动清理自身实例。旧锁归属未知时禁止自动接管。
 
 **验收**　临时 HOME 启动两个真实服务，连接、重载、退出插件后核对 PID、锁、凭据摘要及进行中任务。覆盖两种启动顺序、自动启动开关、双宿主、半启动和并发 up/down。托管退出只回收自身子进程。
 
@@ -27,11 +27,11 @@
 
 ### 里程碑二 · 能复核每一个分数和每一份证明
 
-**04　题库身份。** 修改 [导入存储](../../packages/rsi-server/src/benchmarks/store.ts) 和 [目录检查](../../scripts/check-benchmarks.mjs)。符合 v1 的官方清单保留原字节。确需转换时分开记录源摘要、转换版本和执行摘要，导入时间单独保存。证明绑定冻结后的执行摘要。
+**04　题库身份。** 修改 [导入存储](../../../packages/rsi-server/src/benchmarks/store.ts) 和 [目录检查](../../../scripts/check-benchmarks.mjs)。符合 v1 的官方清单保留原字节。确需转换时分开记录源摘要、转换版本和执行摘要，导入时间单独保存。证明绑定冻结后的执行摘要。
 
 **验收**　官方四题经过真实 CLI 导入、导出复导、第二实例导入后逐项核对 catalog。覆盖尾换行、缺省 runs、缺 origin、不同时间以及内容真实变化。旧摘要和已签名文件保持原样。
 
-**05　分组成绩与页面。** 先在 [实验接口](../../packages/rsi-server/src/experiments/engine.ts) 增加 diagnostic 和 holdout 的独立只读摘要，按题号对齐两侧分数，返回分差、有效次数及 Gap。再改 [工作台页面](../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/app.js)，使用 0–100 分和分差，旧数据分组未知时明确标记。保留旧字段供兼容读取。
+**05　分组成绩与页面。** 先在 [实验接口](../../../packages/rsi-server/src/experiments/engine.ts) 增加 diagnostic 和 holdout 的独立只读摘要，按题号对齐两侧分数，返回分差、有效次数及 Gap。再改 [工作台页面](../../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/app.js)，使用 0–100 分和分差，旧数据分组未知时明确标记。保留旧字段供兼容读取。
 
 **验收**　诊断 20 → 45、留出 80 → 80，完成、刷新、回看后分别显示 +25 分和 0 分。覆盖负差、真实零分、单侧缺失、逐题比较与旧接口。
 
@@ -39,7 +39,7 @@
 
 **验收**　A 通过后生成 B，A 的迟到事件不能改变 B，B 复验前不能借用 A 的证明。线上资产先 A 后 B 再恢复 A，驱动只能评测冻结的 A 或报告不匹配。历史记录仍能查看。
 
-**07　有效观测与签发。** [Harbor](../../packages/rsi-server/src/experiments/drivers/harbor.ts) 按题号、重复序号、尝试号记录终态。区分有效零分、缺奖励、超时和执行失败。引擎对齐两侧运行，按证据复算覆盖和成绩。为 Skill 与 Target 签发器建立同输入判定对照测试，再共享闸门逻辑。新签名格式绑定清单与实载证据摘要，先提供验证器和版本协商，再启用签发。
+**07　有效观测与签发。** [Harbor](../../../packages/rsi-server/src/experiments/drivers/harbor.ts) 按题号、重复序号、尝试号记录终态。区分有效零分、缺奖励、超时和执行失败。引擎对齐两侧运行，按证据复算覆盖和成绩。为 Skill 与 Target 签发器建立同输入判定对照测试，再共享闸门逻辑。新签名格式绑定清单与实载证据摘要，先提供验证器和版本协商，再启用签发。
 
 **验收**　缺失、重复、额外试次、无轨迹、基线异常、重试耗尽、清单变化均按策略阻断或标记缺口。人工覆盖不得补造观测。旧证明可按原版本验签，无法证明新要求时需重新评测。
 
@@ -51,7 +51,7 @@
 
 ### 里程碑四 · 两条发布线可独立验收
 
-**09　协议与一致性工具。** 在 [PRFC](../PRFC-0028-rsi-api.md) 基础上补独立绑定表、机器可读 schema、操作与错误码清单，区分 /v1、Console、Admin 和宿主桥接。覆盖 targets/1、异步任务、能力协商与密钥轮换。同步中英文文档及展示页。提供无需宿主的测试命令和独立于 TypeScript 的签名输入验证样例。
+**09　协议与一致性工具。** 在 [PRFC](../../PRFC-0028-rsi-api.md) 基础上补独立绑定表、机器可读 schema、操作与错误码清单，区分 /v1、Console、Admin 和宿主桥接。覆盖 targets/1、异步任务、能力协商与密钥轮换。同步中英文文档及展示页。提供无需宿主的测试命令和独立于 TypeScript 的签名输入验证样例。
 
 **验收**　用真实 HTTP 路由核对样例。跨实现运行 JCS、Gap、乱序、丢 ACK、增量、签名、重复发布与回滚向量。第三方只实现所声明能力即可获得分项测试结果。
 
@@ -70,4 +70,4 @@
 1. 先落地 01 的失败测试和修复。02 依赖 01。03 可与 04、05 分开评审。06 使用 04 的内容身份，07 使用 06 的修订。09、10 的现有契约和安装测试可提前建立。
 2. 01–07 通过后做 08 的真实闭环验收。公开交付还须通过 09、10。11 在单目标实载与回滚验收后启用。
 3. 数据库先做增量迁移和旧数据只读兼容，保留迁移前备份。旧数据不推断缺失证据。新写入能力按实例启用，回退时先停新写入、保留审计与回执，再切换兼容版本。恢复演练须核对未完成的写入意图和磁盘实际摘要。
-4. 每批先跑受影响包测试。合并前按 [CI](../../.github/workflows/ci.yml) 依次执行 build、生成文件差异检查、typecheck、test、pack:check、bench:check。展示页与宿主按各自仓库单独验证。真实模型、Docker、App Center 和本地宿主结果分开记录，模拟成功不可替代实载验收。
+4. 每批先跑受影响包测试。合并前按 [CI](../../../.github/workflows/ci.yml) 依次执行 build、生成文件差异检查、typecheck、test、pack:check、bench:check。展示页与宿主按各自仓库单独验证。真实模型、Docker、App Center 和本地宿主结果分开记录，模拟成功不可替代实载验收。

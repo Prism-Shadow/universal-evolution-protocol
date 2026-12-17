@@ -16,6 +16,7 @@ export interface StackUpBody {
   l3Port?: number;
   l2Port?: number;
   installHooks?: boolean;
+  clientId?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -40,7 +41,9 @@ function parsePort(value: unknown): number | "invalid" | undefined {
   return value;
 }
 
-function parseUpBody(raw: unknown): { ok: true; opts: Partial<RsiUpOptions> } | { ok: false } {
+function parseUpBody(
+  raw: unknown,
+): { ok: true; opts: Partial<RsiUpOptions>; clientId?: string } | { ok: false } {
   if (raw !== undefined && raw !== null && !isPlainObject(raw)) return { ok: false };
   const body = (raw ?? {}) as StackUpBody & Record<string, unknown>;
   const driver = parseDriver(body.driver);
@@ -55,8 +58,12 @@ function parseUpBody(raw: unknown): { ok: true; opts: Partial<RsiUpOptions> } | 
   if (body.installHooks !== undefined && typeof body.installHooks !== "boolean") {
     return { ok: false };
   }
+  if (body.clientId !== undefined && typeof body.clientId !== "string") return { ok: false };
   return {
     ok: true,
+    ...(typeof body.clientId === "string" && body.clientId.trim() !== ""
+      ? { clientId: body.clientId.trim() }
+      : {}),
     opts: {
       ...(driver !== undefined ? { driver } : {}),
       ...(body.projectId !== undefined ? { projectId: body.projectId } : {}),
@@ -100,8 +107,41 @@ export function createRsiWorkbenchRoutes(stack: RsiWorkbenchStack): Hono<AppEnv>
     if (!parsed.ok) {
       return c.json({ error: { code: "invalid_body", message: "Invalid stack/up request body." } }, 400);
     }
+    if (parsed.clientId) {
+      stack.acquireLease?.(parsed.clientId);
+    }
     const result = await stack.up(parsed.opts);
     return c.json(sanitizeStackJson(result), result.ok ? 200 : 502);
+  });
+
+  app.post("/stack/heartbeat", async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+    if (!isPlainObject(body) || typeof body.clientId !== "string" || body.clientId.trim() === "") {
+      return c.json(
+        { error: { code: "invalid_body", message: "clientId is required." } },
+        400,
+      );
+    }
+    stack.acquireLease?.(body.clientId.trim());
+    return c.json({ ok: true });
+  });
+
+  app.post("/stack/release", async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+    if (isPlainObject(body) && typeof body.clientId === "string" && body.clientId.trim() !== "") {
+      stack.releaseLease?.(body.clientId.trim());
+    }
+    return c.json({ ok: true });
   });
 
   app.post("/stack/down", async (c) => {

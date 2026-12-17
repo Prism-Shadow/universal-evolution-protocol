@@ -110,6 +110,11 @@ let activeEventSource = null;
 let subscribedRunId = null;
 let toastTimer = null;
 let pollTimer = null;
+let pollTickCount = 0;
+let leaseActive = false;
+let hydratingStack = false;
+let autoBootAttempted = false;
+const WB_CLIENT_ID = `wb-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
 let actionPending = false;
 let refreshInFlight = null;
 let deferredRefresh = false;
@@ -118,6 +123,7 @@ const selectedSessionKeys = new Set();
 const expandedSessionDetails = new Map();
 let extractedTurnsByIdx = [];
 let extractedPresetSkill = "";
+let pendingSeedSessionIds = [];
 
 function buildAgentOnboardingPrompt(opts = {}) {
   const harnessType = opts.harnessType || "claude_code";
@@ -127,66 +133,44 @@ function buildAgentOnboardingPrompt(opts = {}) {
     `${harnessType.replace(/_/g, "-")}-local`;
   const l3Url = state?.connection?.l3_url || "http://127.0.0.1:7373";
   return [
-    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），自动拉起所需服务，并将我们刚刚的所有对话记录和本地 Skills 上传过去，以便我在 RSI 工作台中挑选 Skill 并开展进化实验。请直接在终端执行以下 3 步：`,
+    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），并将我们刚刚的会话轨迹（包括卡顿步骤、耗时或工具调用记录）以及用到的本地 Skill 导入 UEP，以便进行诊断与 RSI 优化。`,
     "",
-    "### 步骤 1：确认或拉起本机 RSI 服务栈",
-    `先检查 \`${l3Url}/healthz\` 是否在线；若未运行，优先执行 \`penguin exec rsi.up\`（或检查 \`~/.penguin/rsi-server/admin-token\`）。`,
+    "### 方式 A：使用内置 `$uep` Skill CLI（推荐）",
+    "如果当前仓库包含 `skills/uep/scripts/uep.mjs`：",
+    "```bash",
+    "# 1. 将当前会话导出为轻量 JSON（含 session_id、active_skills、summary、records）并导入：",
+    `node skills/uep/scripts/uep.mjs import-session ${sourceId} ./session.json`,
+    "# 2. 导入公有题库目录或编写 mini-bench JSON：",
+    "node skills/uep/scripts/uep.mjs import-bench mini-bench-v1 ./mini-bench.json",
+    "# 3. 绑定本地 Skill 目录、种子会话与 pareto 性能门禁创建并启动实验：",
+    `node skills/uep/scripts/uep.mjs create ${sourceId} <SKILL_NAME> mini-bench-v1 --skill-dir <SKILL_DIR> --seed-session <SESSION_ID> --gate pareto`,
+    "```",
     "",
-    "### 步骤 2：整理刚刚的对话与本地 Skills 写入临时文件",
-    "回顾我们刚刚的完整对话（所有用户提问、你的关键执行动作与最终回答），并扫描当前项目与用户目录下的 Skills（如 `.claude/skills/*/SKILL.md`、`~/.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`、`~/.codex/skills/*/SKILL.md`），用 Node 写入临时文件：",
+    "### 方式 B：零依赖直连 `/console/v1/sessions/import` 上传当前对话",
+    "若在外部工作目录运行，可直接读取本机 `~/.penguin/rsi-server/workbench-handoff.json` 上传会话：",
     "```bash",
     "node -e '",
     'const fs = require("node:fs"), os = require("node:os"), path = require("node:path");',
-    "const payload = {",
-    `  source_id: ${JSON.stringify(sourceId)},`,
-    `  harness_type: ${JSON.stringify(harnessType)},`,
-    "  workspace: process.cwd(),",
-    '  session_id: "sess-" + Date.now(),',
-    '  active_skills: ["<填入本次对话用到或本地发现的 Skill 名称>"],',
-    '  skill_dirs: ["<可选：本地包含 SKILL.md 的 Skill 目录路径>"],',
-    "  messages: [",
-    '    { role: "user", text: "<填入用户刚才的提问>" },',
-    '    { role: "assistant", text: "<填入你的执行过程与最终回答>" }',
-    "  ]",
-    "};",
-    'fs.writeFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), JSON.stringify(payload, null, 2));',
-    "'",
-    "```",
-    "",
-    "### 步骤 3：执行以下零依赖同步脚本上传对话与 Skills 到 RSI 工作台",
-    "```bash",
-    "node -e '",
-    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto"), cp = require("node:child_process");',
     "(async () => {",
     '  const home = process.env.RSI_SERVER_HOME || path.join(os.homedir(), ".penguin", "rsi-server");',
-    `  const l3 = ${JSON.stringify(l3Url)};`,
-    '  const ok = await fetch(l3 + "/healthz").then(r => r.ok).catch(() => false);',
-    '  if (!ok) { try { cp.execSync("penguin exec rsi.up", { stdio: "inherit" }); } catch {} }',
-    '  const raw = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), "utf8"));',
-    '  raw.active_skills = Array.isArray(raw.active_skills) ? raw.active_skills.filter(Boolean) : [];',
-    '  const codexSkills = path.join(os.homedir(), ".codex", "skills");',
-    "  for (const dir of raw.skill_dirs || []) {",
-    '    if (dir && fs.existsSync(path.join(dir, "SKILL.md"))) {',
-    "      const name = path.basename(dir);",
-    "      const dest = path.join(codexSkills, name);",
-    "      if (path.resolve(dir) !== path.resolve(dest)) fs.cpSync(dir, dest, { recursive: true, force: true });",
-    "      if (!raw.active_skills.includes(name)) raw.active_skills.push(name);",
-    "    }",
-    "  }",
-    '  const adminTok = (process.env.RSI_ADMIN_TOKEN || fs.readFileSync(path.join(home, "admin-token"), "utf8")).trim();',
-    '  const jcs = (v) => Array.isArray(v) ? "[" + v.map(jcs).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + jcs(v[k])).join(",") + "}" : JSON.stringify(v);',
-    '  const sha = (p, b) => crypto.createHash("sha256").update(p).update(b).digest("hex");',
-    '  const post = (u, tok, b) => fetch(l3 + u, { method: "POST", headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());',
-    '  await post("/admin/v1/sources", adminTok, { source_id: raw.source_id, project_id: "default_project", harness_type: raw.harness_type || "codex", access_level: "gray_box", connection_modes: ["push", "pull"], endpoint_url: "http://127.0.0.1:7374" });',
-    '  const tokRes = await post("/admin/v1/sources/" + encodeURIComponent(raw.source_id) + "/tokens", adminTok, { role: "ingest", name: "agent-upload", scopes: ["traces:push"] });',
-    "  const now = new Date().toISOString();",
-    '  const records = (raw.messages || []).map((m, i) => ({ id: "msg_" + (i + 1), ts: m.ts || now, type: "model_msg", payload: { role: m.role || "user", text: String(m.text || m.content || "") } }));',
-    '  const vis = { messages: "available", tool_calls: "available", skill_usage: "available", subagents: "available", raw_log: "unavailable" };',
-    '  const meta = { session_id: raw.session_id, source_id: raw.source_id, harness_type: raw.harness_type || "codex", normalization: "normalized", ...(raw.workspace ? { workspace: raw.workspace } : {}), started_at: now, started_at_source: "agent_ingest", status: "idle", visibility: vis };',
-    '  const snap = { ...meta, updated_at: now, revision: 1, content_sha256: sha("rsi-session-v1\\0", jcs(records)), metadata_sha256: sha("rsi-metadata-v1\\0", jcs(meta)), ...(raw.active_skills.length ? { active_skills: raw.active_skills } : {}), records };',
-    '  const res = await post("/v1/traces/push", tokRes.secret, { mode: "snapshot", source_id: raw.source_id, snapshot: snap });',
-    '  console.log("RSI Workbench synced:", JSON.stringify({ source_id: raw.source_id, session_id: raw.session_id, active_skills: raw.active_skills, status: res.status }));',
-    "}).catch(e => { console.error(e); process.exit(1); });'",
+    '  const handoff = JSON.parse(fs.readFileSync(path.join(home, "workbench-handoff.json"), "utf8"));',
+    `  const sourceId = handoff.source_id || ${JSON.stringify(sourceId)};`,
+    '  const sessionId = "sess-" + Date.now();',
+    "  const res = await fetch(handoff.l3_url + \"/console/v1/sessions/import\", {",
+    '    method: "POST",',
+    '    headers: { authorization: "Bearer " + handoff.console_token, "content-type": "application/json" },',
+    "    body: JSON.stringify({",
+    "      source_id: sourceId,",
+    "      session_id: sessionId,",
+    '      active_skills: ["<填入用到的 Skill 名称>"],',
+    "      records: [",
+    '        { id: "r1", ts: new Date().toISOString(), type: "model_msg", payload: { role: "user", type: "text", text: "<填入用户任务>" } },',
+    '        { id: "r2", ts: new Date().toISOString(), type: "model_msg", payload: { role: "assistant", type: "text", text: "<填入执行过程与瓶颈说明>" } }',
+    "      ]",
+    "    })",
+    "  }).then(r => r.json());",
+    '  console.log("Session imported:", JSON.stringify(res));',
+    "})().catch(e => { console.error(e); process.exit(1); });'",
     "```",
   ].join("\n");
 }
@@ -462,13 +446,56 @@ async function syncLocalSessions(silent = false) {
   return res;
 }
 
-async function startLocalRsiStack() {
-  announce("正在通过插件启动本机 RSI 栈…");
+async function sendStackHeartbeat() {
+  if (!isBrowser) return;
+  try {
+    await fetch("/api/rsi-workbench/stack/heartbeat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: WB_CLIENT_ID }),
+    });
+  } catch {
+    // Non-fatal when running standalone outside Penguin plugin host.
+  }
+}
+
+function releaseStackLease() {
+  if (!isBrowser) return;
+  const payload = JSON.stringify({ clientId: WB_CLIENT_ID });
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      const blob = new Blob([payload], { type: "application/json" });
+      if (navigator.sendBeacon("/api/rsi-workbench/stack/release", blob)) {
+        return;
+      }
+    }
+  } catch {
+    // Fall back to keepalive fetch below.
+  }
+  try {
+    void fetch("/api/rsi-workbench/stack/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Ignore teardown network errors.
+  }
+}
+
+async function startLocalRsiStack(opts = {}) {
+  const silent = Boolean(opts.silent);
+  if (hydratingStack) return;
+  hydratingStack = true;
+  leaseActive = true;
+  canvasView?.render();
+  if (!silent) announce("正在通过插件启动本机 RSI 栈…");
   try {
     const res = await fetch("/api/rsi-workbench/stack/up", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: "{}",
+      body: JSON.stringify({ clientId: WB_CLIENT_ID }),
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -478,12 +505,21 @@ async function startLocalRsiStack() {
     if (payload?.ok === false) {
       throw new Error(payload.detail || "RSI stack did not start");
     }
+    await api("/connection/use-local", { method: "POST", body: {} }).catch(() => null);
     await syncLocalSessions(true).catch(() => null);
-    announce("本机 RSI 栈已启动并同步存量会话，正在刷新工作台…");
+    if (!silent) {
+      announce("本机 RSI 栈已启动并同步存量会话，正在刷新工作台…");
+    }
+    signature = "";
     await refresh(true);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    announce(`插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`);
+    if (!silent) {
+      announce(`插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`);
+    }
+  } finally {
+    hydratingStack = false;
+    canvasView?.render();
   }
 }
 
@@ -802,6 +838,7 @@ function pickedSessions() {
 
 function updateExtractButtonState() {
   const btn = document.getElementById("extract-bench-btn");
+  const seedExpBtn = document.getElementById("seed-exp-btn");
   const selectAllEl = document.getElementById("sessions-select-all");
   const filtered = filteredSessions();
   const selectedCount = pickedSessions().length;
@@ -811,6 +848,11 @@ function updateExtractButtonState() {
     btn.disabled = selectedCount < 1;
     btn.textContent =
       selectedCount > 0 ? `从已选会话提取题库 (${selectedCount})` : "从已选会话提取题库";
+  }
+  if (seedExpBtn) {
+    seedExpBtn.disabled = selectedCount < 1;
+    seedExpBtn.textContent =
+      selectedCount > 0 ? `以已选会话诊断新建实验 (${selectedCount})` : "以已选会话诊断新建实验";
   }
   if (selectAllEl) {
     selectAllEl.checked = filtered.length > 0 && selectedCount === filtered.length;
@@ -895,6 +937,18 @@ async function refresh(force = false, selectionChanged = false) {
       render();
     } else if (!activeEventSource && next.active_experiment?.active_run) {
       syncSseSubscription();
+    }
+    const stagesDisabled = next.session?.features?.experiment_stages?.diagnose_eval === false;
+    const needsAutoBoot =
+      !autoBootAttempted &&
+      !hydratingStack &&
+      ((!next.session && !next.configured) || stagesDisabled);
+    if (needsAutoBoot && isBrowser) {
+      autoBootAttempted = true;
+      void startLocalRsiStack({ silent: true });
+    } else if (!leaseActive && isBrowser && typeof navigator !== "undefined" && next.session) {
+      leaseActive = true;
+      void sendStackHeartbeat();
     }
     deferredRefresh = false;
   } catch (err) {
@@ -1206,13 +1260,44 @@ function fillAlgorithmSelect(selected = "default") {
     .join("");
 }
 
-function openExpDialog(presetSkill, benchmarkId) {
+function openExpDialog(presetSkill, benchmarkId, seedIds) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
   const benchList = benchmarks.filter(usableBenchmark);
   if (!benchList.length || (benchmarkId && !benchList.some((b) => b.benchmark_id === benchmarkId))) {
     announce("请先选择至少包含两道题的题库。");
     return;
+  }
+  const picked = pickedSessions();
+  pendingSeedSessionIds = Array.isArray(seedIds)
+    ? seedIds.filter(Boolean)
+    : picked.map((s) => s.session_id).filter(Boolean);
+  let effectivePresetSkill = typeof presetSkill === "string" ? presetSkill : "";
+  if (!effectivePresetSkill && picked.length) {
+    for (const sess of picked) {
+      for (const sk of sess.active_skills ?? []) {
+        const n = skillNameOf(sk);
+        if (n) {
+          effectivePresetSkill = n;
+          break;
+        }
+      }
+      if (effectivePresetSkill) break;
+    }
+  }
+  const seedWrap = field("exp-seed-sessions-wrap");
+  const seedCheck = field("exp-seed-sessions-check");
+  const seedSummary = field("exp-seed-sessions-summary");
+  if (seedWrap && seedCheck && seedSummary) {
+    if (pendingSeedSessionIds.length > 0) {
+      seedWrap.hidden = false;
+      seedCheck.checked = true;
+      seedSummary.textContent = `${pendingSeedSessionIds.length} 条: ${pendingSeedSessionIds.map(shortSessionId).join(", ")}`;
+    } else {
+      seedWrap.hidden = true;
+      seedCheck.checked = false;
+      seedSummary.textContent = "0 条";
+    }
   }
   const targetBenchId =
     benchmarkId ||
@@ -1240,7 +1325,7 @@ function openExpDialog(presetSkill, benchmarkId) {
   field("exp-target-kind").value = "skill";
   fillAlgorithmSelect("default");
   field("exp-source").disabled = true;
-  syncExpSkillFields(typeof presetSkill === "string" ? presetSkill : "");
+  syncExpSkillFields(effectivePresetSkill);
   field("exp-error").hidden = true;
   expDialog.showModal();
 }
@@ -1405,6 +1490,8 @@ expForm?.addEventListener("submit", async (ev) => {
   field("exp-error").hidden = true;
   try {
     const targetPayload = resolvedExpTargetPayload();
+    const useSeedSessions =
+      field("exp-seed-sessions-check")?.checked && pendingSeedSessionIds.length > 0;
     const res = await api("/experiments", {
       body: {
         source_id: field("exp-source").value,
@@ -1414,6 +1501,7 @@ expForm?.addEventListener("submit", async (ev) => {
         gate_policy: field("exp-gate").value,
         runs_per_case: Number(field("exp-runs").value || 2),
         algorithm: field("exp-algorithm")?.value || "default",
+        ...(useSeedSessions ? { seed_session_ids: pendingSeedSessionIds } : {}),
       },
     });
     const expId = res?.experiment?.exp_id;
@@ -1659,8 +1747,27 @@ if (isBrowser) {
     if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target);
     if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
     if (act === "open-extract-bench") return void openExtractBenchDialog();
+    if (act === "open-seed-exp") {
+      const picked = pickedSessions();
+      if (!picked.length) {
+        announce("请先勾选至少一个会话");
+        return;
+      }
+      return void openExpDialog("", undefined, picked.map((s) => s.session_id));
+    }
     if (act === "toggle-session-detail") {
       return void toggleSessionDetail(btn);
+    }
+    if (act === "pause-run") {
+      const exp = state?.active_experiment;
+      if (!exp) return;
+      return void runAction(async () => {
+        await api(
+          `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/pause`,
+          { method: "POST", body: {} },
+        );
+        announce("已请求暂停当前实验运行，正在保存已完成进度…");
+      });
     }
     if (act === "run-auto" || act === "run-recommended-stage") {
       const exp = state?.active_experiment;
@@ -1860,11 +1967,23 @@ if (isBrowser) {
   void refresh();
   pollTimer = setInterval(() => {
     void refresh();
+    if (leaseActive && ++pollTickCount % 4 === 0) {
+      void sendStackHeartbeat();
+    }
   }, 1500);
-  window.addEventListener("beforeunload", () => {
+  const handleUnload = () => {
     if (pollTimer) clearInterval(pollTimer);
     closeSseSubscription();
+    if (leaseActive) releaseStackLease();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && leaseActive) {
+      void sendStackHeartbeat();
+      void refresh();
+    }
   });
+  window.addEventListener("pagehide", handleUnload);
+  window.addEventListener("beforeunload", handleUnload);
 }
 
 globalThis.__RSI_WB_MODEL__ = {

@@ -155,5 +155,21 @@ describe("Astra live trajectory", () => {
       },
     };
     expect(trajectory.progress({}, rejected, [])).toMatchObject({ done: true, failed: false });
+    const pausedRound = {
+      round: 2,
+      status: "paused",
+      stages: {
+        diagnose_eval: complete,
+        diagnose: { status: "pending" },
+        propose: { status: "pending" },
+        holdout_eval: { status: "pending" },
+      },
+    };
+    expect(
+      trajectory.progress(earlyFailure, pausedRound, [{ run_id: "r2", seq: 2, event: "run.failed", code: "run_paused" }]),
+    ).toMatchObject({ failed: false, done: false });
+    expect(
+      trajectory.describe([{ run_id: "r2", seq: 2, event: "run.failed", code: "run_paused" }])[0]?.label,
+    ).toBe("已暂停运行");
   });
 });

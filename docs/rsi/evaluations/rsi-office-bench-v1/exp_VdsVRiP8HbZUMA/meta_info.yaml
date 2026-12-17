@@ -1,0 +1,23 @@
+experiment_id: "exp_VdsVRiP8HbZUMA"
+status: "published"
+submit_time: "2026-12-14T10:13:27.238Z"
+harness_name: "Codex"
+harness_version: "0.177.4"
+harness_setting:
+  concurrency: 6
+  gate_policy: "score_strict"
+  skill_name: "office-document-v0"
+  role: "rsi_candidate"
+model_name: "deepseek-flash"
+model_provider: "deepseek"
+thinking_level: "low"
+algorithm: "uep-harbor-rsi-v1"
+training_data:
+  - "office-doc-strat42-k10-r3-diagnostic"
+validation_data:
+  - "office-doc-strat42-k10-r3-diagnostic"
+test_data:
+  - "office-doc-strat42-k10-r3-holdout"
+author:
+  name: "Chasen Liao"
+  homepage: "https://github.com/Prism-Shadow/universal-evolution-protocol"

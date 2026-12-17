@@ -96,21 +96,29 @@ function createAstra() {
     $("next").innerHTML = icon(exp ? "play" : "arrow") + (progress?.run ? "查看运行轨迹" : label);
     $("status").innerHTML =
       `<i class="led ${healthy ? "on" : ""}"></i>` +
-      (!state.session
-        ? "等待连接"
-        : !s
-          ? "等待接入"
-          : healthy
-            ? "环境已连接"
-            : healthy === false
-              ? "检查连接"
-              : "状态未知");
+      (hydratingStack
+        ? "正在启动服务并注水…"
+        : !state.session
+          ? "等待连接"
+          : !s
+            ? "等待接入"
+            : healthy
+              ? "环境已连接"
+              : healthy === false
+                ? "检查连接"
+                : "状态未知");
     const harness = s
       ? `<div class="between">${btn("Harness", "harness", "out", "")}<small>${count} 个</small></div>
       <button class="source" data-astra="harness">${icon("terminal")}<span>${esc(display(s))}</span><i class="led ${healthy ? "on" : ""}"></i></button>
       <small title="${esc(s.source_id)}">${esc(s.source_id)}</small>${command("＋ 添加来源", "new-source", "flat")}`
       : `<button class="open" data-astra="harness">${art("harness")}<strong>Harness</strong></button>
-       ${state.session ? command("添加来源", "new-source", "primary") : command("启动本机 RSI", "start-local-rsi", "primary")}
+       ${
+         state.session
+           ? command("添加来源", "new-source", "primary")
+           : hydratingStack
+             ? command("正在启动服务…", "start-local-rsi", "primary", true)
+             : command("启动本机 RSI", "start-local-rsi", "primary")
+       }
        ${state.session ? command("接入外部 Agent", "open-agent-onboard", "flat") : command("配置连接", "open-l3", "flat")}`;
     const phase = progress?.run
       ? STAGES[progress.step]?.title || "排队中"
@@ -120,11 +128,21 @@ function createAstra() {
           ? round?.status === "no_change" ? "诊断完成" : "评测完成"
           : exp
             ? "准备就绪"
-            : "等待绑定";
+            : hydratingStack && !state.session
+              ? "后台注水中…"
+              : "等待绑定";
     const data = {
       adapter: [
         healthy,
-        healthy ? "已连接" : !s ? "等待连接" : healthy === false ? "检查连接" : "状态未知",
+        healthy
+          ? "已连接"
+          : hydratingStack && !state.session
+            ? "后台启动中…"
+            : !s
+              ? "等待连接"
+              : healthy === false
+                ? "检查连接"
+                : "状态未知",
       ],
       trace: [
         sessions?.length,
@@ -132,7 +150,9 @@ function createAstra() {
           ? "暂不可用"
           : sessions?.length
             ? sessions.length + " 条近期会话"
-            : "查看会话",
+            : hydratingStack && !state.session
+              ? "等待同步…"
+              : "查看会话",
       ],
       bench: [usableBenches.length, benches.length ? benches.length + " 套题库" : "导入题库"],
       target: [resources.length, resources.length ? resources.length + " 个目标" : "选择目标"],
@@ -207,15 +227,26 @@ function createAstra() {
   function resources() {
     if (!state.session) {
       sheet(
-        "连接进化服务",
-        "启动本机 RSI 或连接已有服务。",
+        hydratingStack ? "正在启动进化服务" : "连接进化服务",
+        hydratingStack ? "后台正在拉起本机 RSI 服务并注水，请稍候…" : "启动本机 RSI 或连接已有服务。",
         empty(
           "adapter",
-          state.configured ? "服务暂不可用" : "连接后即可选择实验目标",
-          state.configured
-            ? "检查进化服务地址和连接凭据后重试。"
-            : "已启动过服务时，可以直接使用本机连接。",
-          command("启动本机 RSI", "start-local-rsi", "primary") +
+          hydratingStack
+            ? "正在后台拉起服务进程…"
+            : state.configured
+              ? "服务暂不可用"
+              : "连接后即可选择实验目标",
+          hydratingStack
+            ? "服务就绪后将自动加载本机来源、会话与评测题库。"
+            : state.configured
+              ? "检查进化服务地址和连接凭据后重试。"
+              : "已启动过服务时，可以直接使用本机连接。",
+          command(
+            hydratingStack ? "正在启动本机 RSI…" : "启动本机 RSI",
+            "start-local-rsi",
+            "primary",
+            hydratingStack,
+          ) +
             (state.connection?.handoff_available ? command("使用本机连接", "use-local-l3") : "") +
             command("配置连接", "open-l3") +
             btn("刷新", "refresh"),
@@ -322,6 +353,7 @@ function createAstra() {
         filterEl +
           command("接入外部 Agent", "open-agent-onboard") +
           command("同步本机会话", "sync-sessions") +
+          `<button id="seed-exp-btn" class="btn" data-action="open-seed-exp"${selectedCount < 1 ? " disabled" : ""}>${selectedCount > 0 ? `以已选会话诊断新建实验 (${selectedCount})` : "以已选会话诊断新建实验"}</button>` +
           `<button id="extract-bench-btn" class="primary" data-action="open-extract-bench"${selectedCount < 1 ? " disabled" : ""}>${selectedCount > 0 ? `从已选会话提取题库 (${selectedCount})` : "从已选会话提取题库"}</button>`,
       );
       updateExtractButtonState();
@@ -491,10 +523,37 @@ function createAstra() {
     const [base, candidate] = trajectory.scores(r, holdout);
     const delta = Number.isFinite(base) && Number.isFinite(candidate) ? candidate - base : null;
     const diff = delta == null ? "—" : (delta > 0 ? "+" : "") + scoreText(delta);
+    const bm = holdout ? r.holdout_baseline_metrics : r.diagnostic_baseline_metrics;
+    const cm = holdout ? r.holdout_candidate_metrics : r.diagnostic_candidate_metrics;
+    const extra = [];
+    if (Number.isFinite(bm?.duration_ms) && Number.isFinite(cm?.duration_ms)) {
+      const dDelta = cm.duration_ms - bm.duration_ms;
+      extra.push([
+        "耗时对比",
+        `${Math.round(bm.duration_ms)}ms → ${Math.round(cm.duration_ms)}ms`,
+        dDelta < 0 ? "good" : dDelta > 0 ? "hot" : "",
+      ]);
+    }
+    const bTok =
+      bm?.tokens && Number.isFinite(bm.tokens.input) && Number.isFinite(bm.tokens.output)
+        ? bm.tokens.input + bm.tokens.output
+        : null;
+    const cTok =
+      cm?.tokens && Number.isFinite(cm.tokens.input) && Number.isFinite(cm.tokens.output)
+        ? cm.tokens.input + cm.tokens.output
+        : null;
+    if (bTok !== null && cTok !== null && (bTok > 0 || cTok > 0)) {
+      extra.push([
+        "Token 对比",
+        `${bTok} → ${cTok}`,
+        cTok < bTok ? "good" : cTok > bTok ? "hot" : "",
+      ]);
+    }
     return facts(
       ["基线均分", scoreText(base)],
       ["候选均分", scoreText(candidate)],
       ["变化", diff, delta > 0 ? "good" : delta < 0 ? "hot" : ""],
+      ...extra,
     );
   }
 
@@ -575,12 +634,20 @@ function createAstra() {
 
   function evidence(e, r, exp) {
     if (e.event === "run.failed") {
+      if (e.code === "run_paused") {
+        return `<p>实验已按请求暂停，已完成阶段的结果已保存，可随时点击右上角继续执行。</p><code>run_paused</code>`;
+      }
+      const stageErr =
+        r?.stages?.[e.stage]?.error ||
+        Object.values(r?.stages || {}).find((s) => s?.error)?.error;
       const reason =
+        stageErr ||
         {
           benchmark_drift: "题库版本已变化，请检查题库或新建实验。",
           unsupported_capability: "请检查服务端驱动是否支持本阶段。",
           stage_precondition_failed: "请检查前置阶段和输入资源。",
-        }[e.code] || "检查运行环境和上一步的结果后重试。";
+        }[e.code] ||
+        "检查运行环境和上一步的结果后重试。";
       return `<p>${esc(reason)}</p><code>${esc(e.code || "run.failed")}</code>`;
     }
     if (e.event === "run.started")
@@ -734,20 +801,29 @@ function createAstra() {
     const disabled = !canRun() || !avail[stage?.key] || !current || !!exp.active_run;
     const pending = p.step === 0 && !p.failed;
     const unchanged = r.status === "no_change";
+    const isPaused = r.status === "paused";
     const controls = p.done
       ? (current && canRun() && !exp.active_run ? command("开启下一轮", "next-round") : "") +
         (unchanged ? "" : primary("验证与交付", "gate"))
       : p.run
-        ? btn("刷新状态", "refresh")
+        ? command("暂停运行", "pause-run", "btn", !canRun()) + btn("刷新状态", "refresh")
         : current
           ? command(
-              (p.failed ? "重试" : "运行") + (stage?.title || "当前阶段"),
+              (isPaused ? "继续" : p.failed ? "重试" : "运行") + (stage?.title || "当前阶段"),
               "run-recommended-stage",
               pending && avail.auto ? "btn" : "primary",
               disabled,
             ) + (pending && avail.auto ? command("运行完整实验", "run-auto", "primary", disabled) : "")
           : "";
-    const phase = p.run ? (p.step < 0 ? "排队中" : "运行中") : p.failed ? "运行失败" : "待运行";
+    const phase = p.run
+      ? p.step < 0
+        ? "排队中"
+        : "运行中"
+      : isPaused
+        ? "已暂停"
+        : p.failed
+          ? "运行失败"
+          : "待运行";
     const heading = p.done ? gateLabel(r) : stage?.title || "等待执行";
     const amount = p.total ? Math.min(1, p.count / p.total) : 0;
     const caption = p.done
@@ -758,8 +834,10 @@ function createAstra() {
         ? "当前连接只有查看权限。"
         : !p.run && !avail[stage?.key]
           ? "当前服务未启用本阶段驱动，请检查 RSI 服务配置。"
-          : p.failed
-            ? "本次运行已停止。查看轨迹中的失败记录，再重试当前阶段。"
+          : isPaused
+            ? "实验已暂停并冻结当前进度，点击右上角可继续执行。"
+            : p.failed
+              ? "本次运行已停止。查看轨迹中的失败记录，再重试当前阶段。"
             : p.run && p.total && p.count
               ? (p.step === 3 ? "基线与候选盲测" : "诊断集评测") +
                 " · 已完成 " +
@@ -799,9 +877,13 @@ function createAstra() {
     const inspectTargetBtn = exp.target_id
       ? `<button class="link" data-action="inspect-target" data-target="${esc(exp.target_id)}">查看当前目标资产 ${icon("out")}</button>`
       : "";
+    const seedInfo = exp.seed_session_ids?.length
+      ? `<p>种子诊断会话 · ${exp.seed_session_ids.length} 条 (${esc(exp.seed_session_ids.map(shortSessionId).join(", "))})</p>`
+      : "";
     const config = `<div class="split"><article class="panel stack">
-      <div class="between"><div class="row">${art("target")}<h2>实验目标</h2></div>${pill(exp.target_kind || "skill")}</div>
+      <div class="between"><div class="row">${art("target")}<h2>实验目标</h2></div>${pill(exp.target_kind || "skill")}${exp.seeded_skill ? pill("内置 Skill 包", "ready") : ""}</div>
       <div><h3>${esc(targetName(exp))}</h3><p>${esc(exp.source_id)} · ${esc(exp.runtime?.model_id)} · ${esc(exp.eval_environment)}</p></div>
+      ${seedInfo}
       <p>启动后会调用已配置的评测和改写驱动，可能产生模型费用。写回需单独审核。</p>
       ${inspectTargetBtn}
       </article><article class="panel stack">

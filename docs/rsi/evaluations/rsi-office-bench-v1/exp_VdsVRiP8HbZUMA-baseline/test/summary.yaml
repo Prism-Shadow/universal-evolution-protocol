@@ -1,0 +1,12 @@
+time: "2026-12-14T10:13:27.238Z"
+summary: "Holdout baseline (v0) control evaluation on 5 Document tasks across 3 attempts."
+summary_zh: "Document 文档处理保留集基线（v0）对照组 5 题 × 3 次独立评测。"
+score_mean: 60
+score_std: 20
+pass@k: 100
+n_attempt: 3
+cost: 0.0
+duration_ms: 1365365
+n_input_tokens: 2051663
+n_cache_tokens: 1934379
+n_output_tokens: 53538

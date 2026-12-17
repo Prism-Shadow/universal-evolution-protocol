@@ -125,7 +125,11 @@ function probeImage(image: string): boolean {
 function probeBubblewrap(): boolean {
   if (process.platform !== "linux") return false;
   try {
-    const result = spawnSync("bwrap", ["--version"], { encoding: "utf8", timeout: 2_500 });
+    const result = spawnSync("bwrap", ["--version"], {
+      encoding: "utf8",
+      timeout: 2_500,
+      windowsHide: true,
+    });
     return result.status === 0;
   } catch {
     return false;

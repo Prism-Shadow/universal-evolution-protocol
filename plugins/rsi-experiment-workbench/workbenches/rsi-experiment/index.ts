@@ -1409,6 +1409,13 @@ export default {
                   }
                 }
 
+                if (request.method === "POST" && route === "/sessions/import") {
+                  return forwardL3(cfg, "POST", "/sessions/import", {
+                    body: request.body,
+                    timeoutMs: 60_000,
+                  });
+                }
+
                 if (
                   request.method === "GET" &&
                   (match = route.match(/^\/sessions\/([^/]+)\/([^/]+)$/)) !== null
@@ -1536,6 +1543,18 @@ export default {
                     `/experiments/${expId}/rounds/${round}/stages/${encodeURIComponent(stage)}/run`,
                     { body: request.body },
                   );
+                }
+
+                if (
+                  request.method === "POST" &&
+                  (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/pause$/)) !== null
+                ) {
+                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const round = match[2]!;
+                  if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
+                  return forwardL3(cfg, "POST", `/experiments/${expId}/rounds/${round}/pause`, {
+                    body: request.body,
+                  });
                 }
 
                 if (

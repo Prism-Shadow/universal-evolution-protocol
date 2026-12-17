@@ -1,0 +1,18 @@
+experiment_id: "exp_xFjw_NP0sGzlSQ-baseline"
+status: "published"
+submit_time: "2026-12-14T11:18:40.309Z"
+harness_name: "Codex"
+harness_version: "0.177.4"
+harness_setting:
+  concurrency: 6
+  gate_policy: "score_strict"
+  skill_name: "office-spreadsheet-v0"
+  role: "baseline_control"
+model_name: "deepseek-flash"
+model_provider: "deepseek"
+thinking_level: "low"
+test_data:
+  - "office-xls-strat42-k4-r3-holdout"
+author:
+  name: "Chasen Liao"
+  homepage: "https://github.com/Prism-Shadow/universal-evolution-protocol"

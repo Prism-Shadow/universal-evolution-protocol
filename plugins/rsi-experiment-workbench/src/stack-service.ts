@@ -59,10 +59,18 @@ function stackEffects(overrides?: Partial<RsiStackEffects>): RsiStackEffects {
   };
 }
 
+const LEASE_TTL_MS = 10 * 60_000;
+const LEASE_SWEEP_MS = 30_000;
+const RELEASE_GRACE_MS = 5_000;
+
 export class RsiStackService implements RsiWorkbenchStack {
   private readonly fx: RsiStackEffects;
   private cached: RsiStatusResult | null = null;
   private lastAutoStart = false;
+  private upInFlight: Promise<RsiUpResult> | null = null;
+  private readonly activeLeases = new Map<string, number>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private releaseTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly config: RsiWorkbenchConfigReader,
@@ -94,9 +102,25 @@ export class RsiStackService implements RsiWorkbenchStack {
   }
 
   async up(overrides?: Partial<RsiUpOptions>): Promise<RsiUpResult> {
-    const result = await rsiUp(this.mergeOptions(overrides), this.fx);
-    await this.refreshStatus();
-    return result;
+    const hasCustom = overrides !== undefined && Object.keys(overrides).length > 0;
+    if (!hasCustom && this.upInFlight !== null) {
+      return this.upInFlight;
+    }
+    const run = (async () => {
+      const result = await rsiUp(this.mergeOptions(overrides), this.fx);
+      await this.refreshStatus();
+      return result;
+    })();
+    if (!hasCustom) {
+      this.upInFlight = run;
+    }
+    try {
+      return await run;
+    } finally {
+      if (this.upInFlight === run) {
+        this.upInFlight = null;
+      }
+    }
   }
 
   async status(overrides?: Partial<RsiUpOptions>): Promise<RsiStatusResult> {
@@ -109,6 +133,89 @@ export class RsiStackService implements RsiWorkbenchStack {
     const result = await rsiDown(this.mergeOptions(overrides), this.fx);
     await this.refreshStatus();
     return result;
+  }
+
+  acquireLease(clientId: string): void {
+    const id = clientId.trim();
+    if (!id) return;
+    if (this.releaseTimer !== null) {
+      clearTimeout(this.releaseTimer);
+      this.releaseTimer = null;
+    }
+    this.activeLeases.set(id, Date.now() + LEASE_TTL_MS);
+    if (this.sweepTimer === null) {
+      this.sweepTimer = setInterval(() => {
+        this.sweepExpiredLeases();
+      }, LEASE_SWEEP_MS);
+      this.sweepTimer.unref?.();
+    }
+  }
+
+  releaseLease(clientId: string): void {
+    const id = clientId.trim();
+    if (!id) return;
+    this.activeLeases.delete(id);
+    if (this.activeLeases.size === 0) {
+      this.scheduleIdleShutdown();
+    }
+  }
+
+  private sweepExpiredLeases(): void {
+    const now = Date.now();
+    for (const [id, expiresAt] of this.activeLeases) {
+      if (now >= expiresAt) {
+        this.activeLeases.delete(id);
+      }
+    }
+    if (this.activeLeases.size === 0) {
+      if (this.sweepTimer !== null) {
+        clearInterval(this.sweepTimer);
+        this.sweepTimer = null;
+      }
+      this.scheduleIdleShutdown();
+    }
+  }
+
+  private scheduleIdleShutdown(): void {
+    if (this.settings().autoStart) return;
+    if (this.releaseTimer !== null) return;
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = null;
+      if (this.activeLeases.size === 0 && !this.settings().autoStart) {
+        void this.hasRunningExperiment()
+          .then((busy) => {
+            if (this.activeLeases.size > 0 || this.settings().autoStart) return;
+            if (busy) {
+              this.scheduleIdleShutdown();
+              return;
+            }
+            return this.down();
+          })
+          .catch(() => {});
+      }
+    }, RELEASE_GRACE_MS);
+    this.releaseTimer.unref?.();
+  }
+
+  private async hasRunningExperiment(): Promise<boolean> {
+    try {
+      const s = this.settings();
+      const handoffPath = path.join(this.fx.homedir(), ".penguin", "rsi-server", "workbench-handoff.json");
+      const raw = await this.fx.readTextFile(handoffPath);
+      if (!raw) return false;
+      const handoff = JSON.parse(raw) as { l3_url?: string; console_token?: string };
+      const l3Url = handoff.l3_url || `http://127.0.0.1:${s.l3Port}`;
+      if (!handoff.console_token) return false;
+      const res = await this.fx.fetch(`${l3Url}/console/v1/experiments`, {
+        headers: { authorization: `Bearer ${handoff.console_token}` },
+        signal: AbortSignal.timeout(2_500),
+      });
+      if (!res.ok) return false;
+      const body = (await res.json()) as { experiments?: Array<{ status?: string }> };
+      return Boolean(body.experiments?.some((exp) => exp.status === "running"));
+    } catch {
+      return false;
+    }
   }
 
   async importBenchmarkDir(

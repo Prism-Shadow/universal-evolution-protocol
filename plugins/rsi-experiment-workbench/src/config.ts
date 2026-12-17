@@ -29,4 +29,6 @@ export interface RsiWorkbenchStack {
   cachedStatus(): RsiStatusResult | null;
   refreshStatus(): Promise<RsiStatusResult>;
   handleSaved(): Promise<void>;
+  acquireLease?(clientId: string): void;
+  releaseLease?(clientId: string): void;
 }

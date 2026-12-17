@@ -1,0 +1,12 @@
+time: "2026-12-14T10:52:02.491Z"
+summary: "Holdout baseline (v0) control evaluation on 4 Presentation tasks across 3 attempts."
+summary_zh: "Presentation 演示文稿保留集基线（v0）对照组 4 题 × 3 次独立评测。"
+score_mean: 42.17
+score_std: 8.13
+pass@k: 50
+n_attempt: 3
+cost: 0.0
+duration_ms: 1054584
+n_input_tokens: 1112776
+n_cache_tokens: 1035563
+n_output_tokens: 28321
