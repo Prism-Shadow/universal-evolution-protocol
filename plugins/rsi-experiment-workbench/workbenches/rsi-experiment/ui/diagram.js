@@ -233,10 +233,10 @@ function createDiagram(navigate) {
       receipt: "查看目标环境",
     };
     const tones = {
-      source: "mint",
-      receipt: "mint",
-      candidate: "signal",
-      deliver: "mint",
+      source: "graphite",
+      receipt: "graphite",
+      candidate: states.working ? "signal" : "graphite",
+      deliver: "graphite",
     };
     let wires = "";
     let ports = "";
@@ -348,9 +348,10 @@ function createDiagram(navigate) {
   </button>`;
         }
         const { live, name, sub, statusText = "", statusTone = "", bodyHtml = "", working = false } = entry;
-        const dot = statusTone ? `<i class="led ${statusTone}"></i>` : "";
+        const completed = statusTone === "ok" && (id === "core" || id === "gate");
+        const marker = completed ? icon("check") : statusTone ? `<i class="led ${statusTone}"></i>` : "";
         const statusChip = statusText
-          ? `<span class="n-status ${statusTone}">${dot}${esc(statusText)}</span>`
+          ? `<span class="n-status ${statusTone}">${marker}${esc(statusText)}</span>`
           : `<i class="led ${live ? "on" : ""}"></i>`;
         return `<button class="node ${live || id === "core" ? "" : "empty"} ${working ? "working" : ""}" data-node="${id}" title="${esc(name + " · " + sub)}" style="${pos}" data-workbench-action="${id}">
    <div class="n-head">${art(id)}<div class="n-titles"><div class="n-name">${esc(name)}</div><div class="n-sub">${esc(sub)}</div></div>${statusChip}</div>
@@ -562,7 +563,7 @@ function createDiagram(navigate) {
       edge === "collect" || edge === "samples"
         ? "var(--ink)"
         : edge === "deliver" || edge === "receipt"
-          ? "var(--mint)"
+          ? "var(--graphite)"
           : "var(--signal)";
     return `<circle r="4.5" fill="${color}" stroke="var(--surface)" stroke-width="1.6"/>`;
   }
@@ -650,7 +651,7 @@ function createDiagram(navigate) {
   <use href="#plate" y="20" fill="#151e32" opacity=".18" filter="url(#blur)"/>
   <use href="#plate" transform="translate(0 17) scale(.9)" fill="#111c29" opacity=".24" filter="url(#blur)"/>
   <use href="#footing"/>
-  <path d="M14 37.6 29 29.5" stroke="#a2e5df" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M14 37.6 29 29.5" stroke="#d7dfe8" stroke-width="1.4" stroke-linecap="round"/>
   <path class="current" d="M14 37.6 29 29.5" stroke-width="2.4" pathLength="100" stroke-dasharray="32 97"/>
   <use href="#plate" transform="translate(0 -4) scale(.94)" fill="#424f67" opacity=".26" filter="url(#blur)"/>
   <g class="standoffs">

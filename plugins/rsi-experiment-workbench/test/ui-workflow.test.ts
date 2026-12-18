@@ -271,6 +271,18 @@ describe("RSI workbench round progression state machine", () => {
 });
 
 describe("UI assets contract", () => {
+  it("keeps both Workbench themes aligned with the graphite and orange palette", () => {
+    const ui = new URL("../workbenches/rsi-experiment/ui/", import.meta.url);
+    const css = readFileSync(new URL("workbench.css", ui), "utf8");
+    const colors = (token: string) =>
+      Array.from(css.matchAll(new RegExp(`--${token}:\\s*(#[a-f0-9]{6});`, "gi")), (match) => match[1]);
+    expect(colors("graphite")).toEqual(["#616b78", "#adb6c2"]);
+    expect(colors("signal")).toEqual(["#d95d1e", "#f07b42"]);
+    for (const file of ["workbench.css", "overlays.css", "conversation.css", "diagram.js", "index.html", "icon.svg"]) {
+      expect(readFileSync(new URL(file, ui), "utf8"), file).not.toMatch(/--mint|--mild|#(?:1b8a5a|38c98a|3fb950)\b/i);
+    }
+  });
+
   it("keeps required workbench DOM hooks in index.html and removes legacy #classic workbench", () => {
     const uiDir = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
@@ -500,6 +512,64 @@ describe("UI assets contract", () => {
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
     return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection };
   }
+
+  it("reserves the live accent for running work and marks completed results without relying on color", async () => {
+    const { elements, makeState, reply, pollCallbacks } = openWorkbench("", {
+      EventSource: class {
+        addEventListener() {}
+        close() {}
+      },
+    });
+    const state = makeState("session");
+    const stages = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const round = { round: 1, candidate_hash: "candidate", stages };
+    const exp = { exp_id: "exp", current_round: 1, rounds: [round] };
+    const nodes = elements.get("nodes")!;
+    const wires = elements.get("wires")!;
+    await reply({
+      ...state,
+      active_experiment: {
+        ...exp,
+        active_run: { run_id: "run", round: 1, stage: "holdout_eval", status: "running" },
+        rounds: [{ ...round, stages: { ...stages, holdout_eval: { status: "running" } } }],
+      },
+    });
+    expect(nodes.innerHTML).toContain('class="n-status live"');
+    expect(wires.innerHTML).toContain('class="wire flow signal"');
+
+    pollCallbacks[0]!();
+    await reply({
+      ...state,
+      active_experiment: {
+        ...exp,
+        rounds: [{ ...round, gate_status: "approved", baseline_score: 78, candidate_score: 86.5 }],
+      },
+    });
+    expect(nodes.innerHTML).not.toContain('class="n-status live"');
+    expect(nodes.innerHTML.match(/class="n-status ok"><svg/g)).toHaveLength(2);
+    expect(nodes.innerHTML).toContain("+8.5");
+    expect(wires.innerHTML).not.toContain('class="wire flow signal"');
+    expect(wires.innerHTML).toContain('class="wire flow graphite"');
+  });
+
+  it.each([
+    ["paused", "pending", "idle"],
+    ["failed", "failed", "failed"],
+  ])("does not light the engine for a %s round", async (status, step, trail) => {
+    const { elements, makeState, reply } = openWorkbench("#core");
+    await reply({
+      ...makeState("session"),
+      active_experiment: {
+        exp_id: "exp", current_round: 1,
+        rounds: [{ round: 1, status, stages: { diagnose_eval: { status: "completed" } } }],
+      },
+    });
+    const page = elements.get("page")!.innerHTML;
+    expect(page).toContain('id="enginePanel" class="panel"');
+    expect(page).toContain(`class="${step}"`);
+    expect(page).toContain(`data-state="${trail}"`);
+    expect(page).not.toContain('class="now"');
+  });
 
   it("preserves off-center Ctrl+wheel zoom on Escape and still allows an explicit fit", async () => {
     const { elements, listeners, makeState, reply, click } = openWorkbench("", {

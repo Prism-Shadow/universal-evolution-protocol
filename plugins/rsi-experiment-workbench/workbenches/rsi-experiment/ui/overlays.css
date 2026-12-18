@@ -165,13 +165,9 @@
     color: var(--sub);
     font-size: 12px;
   }
-  .badge.ok {
-    background: var(--mild);
-    color: var(--mint);
-  }
-  .badge.info {
-    background: var(--lilac);
-    color: var(--lav);
+  .badge.ok, .badge.info {
+    background: var(--graphite-soft);
+    color: var(--graphite);
   }
   @media (max-width: 590px) {
     .drawer-header, .drawer-content, .config-form {

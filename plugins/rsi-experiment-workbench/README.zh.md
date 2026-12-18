@@ -49,6 +49,8 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 
 ## 构建（monorepo）
 
+修改界面前请阅读 [Workbench 设计规范](design.md)，沿用其中的配色、组件状态、布局和动效约定。
+
 ```bash
 pnpm --filter @penguinharness/rsi-experiment-workbench build
 pnpm --filter @penguinharness/rsi-experiment-workbench test

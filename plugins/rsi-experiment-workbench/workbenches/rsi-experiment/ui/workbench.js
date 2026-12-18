@@ -604,7 +604,7 @@ function createWorkbench() {
         ? "ok"
         : round?.gate_status === "rejected"
           ? "bad"
-          : progress?.run
+          : progress?.run && progress.step === 3
             ? "live"
             : "";
     const canQuickDeploy =
@@ -960,7 +960,7 @@ function createWorkbench() {
         statusTone: "",
         bodyHtml: `<div class="kv-list">
           <div class="kv-row"><span class="k">类型</span><span class="v mono">${esc(exp?.target_kind || activeTargetObj?.kind || "skill")}</span></div>
-          <div class="kv-row"><span class="k">候选状态</span><span class="v ${round?.candidate_hash ? "live" : "sub"} mono">${diffCount ? `${diffCount} 处变更` : round?.candidate_hash ? "已生成候选" : "尚未改写"}</span></div>
+          <div class="kv-row"><span class="k">候选状态</span><span class="v ${round?.candidate_hash ? "ok" : "sub"} mono">${diffCount ? `${diffCount} 处变更` : round?.candidate_hash ? "已生成候选" : "尚未改写"}</span></div>
         </div>
         <div class="n-foot-note"><span>Skill ${byKind.skill} · Prompt ${byKind.prompt} · Loop ${byKind.loop}</span></div>`,
       },
@@ -1010,6 +1010,7 @@ function createWorkbench() {
     };
 
     const edgeStates = {
+      working: data.core.working,
       source: healthy,
       collect: sessions?.length,
       get: resources.length,
@@ -1168,7 +1169,7 @@ function createWorkbench() {
       sheet(
         names[view],
         "选择一个已配置的来源，查看它的实验目标与接入状态。",
-        (healthErr ? `<p class="hot">${esc(healthErr)}</p>` : "") +
+        (healthErr ? `<p class="danger">${esc(healthErr)}</p>` : "") +
           (rows
             ? '<div class="list">' + rows + "</div>"
             : empty(
@@ -1336,7 +1337,7 @@ function createWorkbench() {
               gate_rejected: "未通过验证",
               deployed: "已写回",
             }[e.status] || e.status,
-            running.has(e.exp_id) ? "ready" : "",
+            running.has(e.exp_id) ? "live" : ["failed", "gate_rejected"].includes(e.status) ? "bad" : "",
           ),
           btn("查看轨迹", "experiment/" + e.exp_id, "arrow"),
         ),
@@ -1442,7 +1443,7 @@ function createWorkbench() {
     return facts(
       ["基线均分", scoreText(base)],
       ["候选均分", scoreText(candidate)],
-      ["变化", diff, delta > 0 ? "good" : delta < 0 ? "hot" : ""],
+      ["变化", diff, delta > 0 ? "good" : delta < 0 ? "danger" : ""],
       ...extra,
     );
   }
@@ -1503,7 +1504,7 @@ function createWorkbench() {
           ${facts(
             ["基线得分", scoreText(bScore)],
             ["候选得分", scoreText(cScore)],
-            ["变化", deltaText, delta > 0 ? "good" : delta < 0 || item.regression ? "hot" : ""],
+            ["变化", deltaText, delta > 0 ? "good" : delta < 0 || item.regression ? "danger" : ""],
           )}
           ${stmt ? `<details data-detail-id="holdout-stmt-${esc(r.round)}-${esc(caseId)}"><summary>题干 (${esc(caseId)})</summary><pre>${esc(stmt)}</pre></details>` : ""}
           ${cData ? renderCaseRunsList("候选回答", cData, `holdout-${r.round}-${caseId}-candidate`) : ""}
@@ -1732,13 +1733,14 @@ function createWorkbench() {
       .map((e, i) => {
         const latest = p.run && e === events.at(-1);
         const failed = e.event === "run.failed";
-        return `<button data-workbench-action="event/${i}" aria-pressed="${e === current}" class="${latest ? "currentEvent" : failed ? "failed" : ""}">
+        const tone = latest ? "currentEvent" : failed && e.code !== "run_paused" ? "failed" : "";
+        return `<button data-workbench-action="event/${i}" aria-pressed="${e === current}" class="${tone}">
         <time>${clock(e.ts)}</time><span class="eventDot"><i>${latest ? "" : icon(failed ? "x" : "check")}</i></span>
         <span class="eventName" title="${esc(e.label)}">${esc(e.label)}</span>${icon("next")}</button>`;
       })
       .join("");
     const detail = current
-      ? `<div class="row eventMeta">${pill(STAGES[current.index]?.title || "实验", "warn")}
+      ? `<div class="row eventMeta">${pill(STAGES[current.index]?.title || "实验", p.run ? "live" : "")}
       <small>${clock(current.ts)}</small><small class="push">${esc(current.run_id)}</small></div>
       <h3>${esc(current.label)}</h3>${evidence(current, r, exp)}`
       : `<p>${trail.loading ? "正在恢复运行记录…" : "暂无事件记录。"}${p.done ? "可查看已保存的验证结果。" : ""}</p>`;
@@ -1762,7 +1764,7 @@ function createWorkbench() {
       </details>`,
       )
       .join("");
-    return `<section id="runTrail" class="panel" data-state="${p.done ? "done" : "live"}">
+    return `<section id="runTrail" class="panel" data-state="${p.run ? "live" : p.failed ? "failed" : p.done ? "done" : "idle"}">
       <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}${pill(exp.algorithm || "default")}<small>${events.length} 条事件</small>
         ${hint ? '<small class="hot">' + hint + "</small>" + btn("重试", "reload", "", "link") : ""}
         <button class="liveLink push" data-workbench-action="follow" ${trail.pin ? "" : "disabled"}>
@@ -1809,7 +1811,7 @@ function createWorkbench() {
       r.status === "no_change"
         ? `<article class="panel stack"><h2>无需改动</h2><p>诊断基线 ${scoreText(trajectory.scores(r, false)[0])}。未生成候选，已跳过盲测。</p></article>`
         : `<div class="split">
-        <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : "warn")}</div>
+        <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : r.gate_status === "rejected" ? "bad" : "")}</div>
         ${verification(r, exp)}
         ${deployStatus}</article>
         <article class="panel stack"><h2>诊断集复测</h2>${comparison(r, false)}${diagnosticCasesOverview(r, exp, true, "gate-diag")}${changes(r)}${repairBlocks(r.propose_repairs, `gate-r-${r.round}-repair`)}</article>
@@ -1852,7 +1854,7 @@ function createWorkbench() {
           : "尚未评测";
       const sideAttr = cScore != null ? "candidate" : "baseline";
       return `<div class="between bench-case-row">
-        <div class="row">${pill(split === "holdout" ? "盲测" : "诊断", split === "holdout" ? "warn" : "")}<b>${esc(title)}</b><small class="mono">${esc(scoreSummary)}</small></div>
+        <div class="row">${pill(split === "holdout" ? "盲测" : "诊断")}<b>${esc(title)}</b><small class="mono">${esc(scoreSummary)}</small></div>
         <button class="link" data-case="${esc(caseId)}" data-round="${esc(r.round)}" data-side="${sideAttr}" data-split="${split}">查看题目与运行详情 ${icon("out")}</button>
       </div>`;
     };
@@ -1920,8 +1922,9 @@ function createWorkbench() {
     const steps = STAGES.map((s, i) => {
       const completed = p.run ? i < p.step : r.stages[s.key]?.status === "completed";
       const selected = i === p.step;
+      const tone = selected ? (p.run ? "now" : p.failed ? "failed" : "pending") : completed ? "past" : "";
       const recorded = trail.events.some((e) => e.stage === s.key && e.event.startsWith("stage."));
-      return `<button data-workbench-action="phase/${i}" ${recorded ? "" : "disabled"} class="${selected ? "now" : completed ? "past" : ""}"
+      return `<button data-workbench-action="phase/${i}" ${recorded ? "" : "disabled"} class="${tone}"
         ${selected ? 'aria-current="step"' : ""} style="--cursor:${selected ? amount * 100 : 0}%">
         <div class="track"><b ${selected ? 'style="transform:scaleX(' + amount + ')"' : ""}></b></div><span>0${i + 1}</span>${s.title}</button>`;
     }).join("");
@@ -1929,9 +1932,9 @@ function createWorkbench() {
       exp.rounds.length < 2
         ? ""
         : `<select id="round-select" aria-label="实验轮次">${exp.rounds.map((x) => option(x.round, "第 " + x.round + " 轮", x.round === r.round)).join("")}</select>`;
-    const panel = `<section id="enginePanel" class="panel">
+    const panel = `<section id="enginePanel" class="panel${p.run ? " working" : ""}">
       <div class="reactor">${motor(true)}</div><div class="engineInfo">
-      <div class="between"><h2 id="stageName" aria-live="polite">${heading}${p.done ? "" : (stage ? "<small>0" + (p.step + 1) + " / 04</small>" : "") + pill(phase, "warn")}</h2>
+      <div class="between"><h2 id="stageName" aria-live="polite">${heading}${p.done ? "" : (stage ? "<small>0" + (p.step + 1) + " / 04</small>" : "") + pill(phase, p.run ? "live" : p.failed ? "bad" : "")}</h2>
       <div class="actions" id="engineControls">${controls}</div></div>
       <p id="stageDetail">${esc(caption)}</p><div id="stages" role="group" aria-label="实验阶段">${steps}</div>
       </div></section>`;

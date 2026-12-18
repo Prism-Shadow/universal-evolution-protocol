@@ -3,6 +3,7 @@
   inset: 0;
   overflow: hidden;
   color-scheme: light;
+  accent-color: var(--signal);
   &, * {
     box-sizing: border-box;
   }
@@ -27,21 +28,15 @@
     --signal: #d95d1e;
     --accent: #1d1d1f;
     --accent-inv: #ffffff;
-    --hot: #c94c12;
+    --hot: #aa4211;
     --apricot: rgba(217, 93, 30, 0.1);
     --signal-border: rgba(217, 93, 30, 0.28);
-    --orange: #e06324;
     --danger: #c9343e;
     --danger-soft: rgba(201, 52, 62, 0.09);
     --danger-border: rgba(201, 52, 62, 0.26);
-    --mint: #1b8a5a;
-    --mild: rgba(27, 138, 90, 0.09);
-    --mint-border: rgba(27, 138, 90, 0.24);
-    --amber: #b87309;
-    --lav: #6c5ce0;
-    --lilac: rgba(108, 92, 224, 0.1);
-    --loop-bg: rgba(45, 118, 216, 0.1);
-    --loop-fg: #2b74d4;
+    --graphite: #616b78;
+    --graphite-soft: color-mix(in srgb, var(--graphite) 11%, transparent);
+    --graphite-border: color-mix(in srgb, var(--graphite) 25%, transparent);
     --shade: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.035);
     --lift: 0 4px 14px rgba(0, 0, 0, 0.07), 0 22px 48px rgba(0, 0, 0, 0.14);
     --mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace;
@@ -81,20 +76,13 @@
     --signal: #f07b42;
     --accent: #f5f5f7;
     --accent-inv: #141416;
-    --hot: #f28a57;
+    --hot: #ff9c67;
     --apricot: rgba(240, 123, 66, 0.14);
     --signal-border: rgba(240, 123, 66, 0.34);
     --danger: #f26d77;
     --danger-soft: rgba(242, 109, 119, 0.13);
     --danger-border: rgba(242, 109, 119, 0.32);
-    --mint: #38c98a;
-    --mild: rgba(56, 201, 138, 0.12);
-    --mint-border: rgba(56, 201, 138, 0.28);
-    --amber: #e6a943;
-    --lav: #b4a6ff;
-    --lilac: rgba(180, 166, 255, 0.14);
-    --loop-bg: rgba(104, 174, 255, 0.14);
-    --loop-fg: #68aeff;
+    --graphite: #adb6c2;
     --shade: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.24);
     --lift: 0 6px 18px rgba(0, 0, 0, 0.42), 0 24px 56px rgba(0, 0, 0, 0.56);
   }
@@ -206,7 +194,8 @@
     color: var(--hot);
   }
   .good {
-    color: var(--mint);
+    color: var(--graphite);
+    font-weight: 580;
   }
   .art,
   .sf-ico {
@@ -347,14 +336,20 @@
     color: var(--sub);
   }
   .pill.ready {
-    background: var(--mild);
-    border-color: var(--mint-border);
-    color: var(--mint);
+    background: var(--graphite-soft);
+    border-color: var(--graphite-border);
+    color: var(--graphite);
   }
+  .pill.live,
   .pill.warn {
     background: var(--apricot);
     border-color: var(--signal-border);
     color: var(--hot);
+  }
+  .pill.bad {
+    background: var(--danger-soft);
+    border-color: var(--danger-border);
+    color: var(--danger);
   }
   .led {
     display: inline-block;
@@ -366,8 +361,8 @@
   }
   .led.on,
   .led.ok {
-    background: var(--mint);
-    box-shadow: 0 0 0 2.5px var(--mild);
+    background: var(--graphite);
+    box-shadow: 0 0 0 2.5px var(--graphite-soft);
   }
   .led.live {
     background: var(--signal);
@@ -515,7 +510,7 @@
   .waiting {
     stroke-dasharray: 4 6;
   }
-  .live {
+  .wire.live {
     stroke: var(--wire-live);
   }
   .wire.flow {
@@ -531,8 +526,8 @@
     stroke: var(--signal);
     opacity: 0.85;
   }
-  .wire.flow.mint {
-    stroke: var(--mint);
+  .wire.flow.graphite {
+    stroke: var(--graphite);
     opacity: 0.8;
   }
   .hit {
@@ -657,17 +652,17 @@
     border-style: solid;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 12px 26px rgba(0, 0, 0, 0.08);
   }
-  .node[data-node="core"] {
+  .node[data-node="core"].working {
     background:
       radial-gradient(ellipse 85% 55% at 50% 0%, var(--apricot), transparent 70%),
       var(--surface);
     border: 1px solid var(--signal-border);
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04), 0 10px 26px rgba(0, 0, 0, 0.075);
   }
-  .node[data-node="core"] .sf-ico {
+  .node[data-node="core"].working .sf-ico {
     background: var(--apricot);
     border-color: var(--signal-border);
-    color: var(--signal);
+    color: var(--hot);
   }
   .node[data-node="core"]:hover,
   .node[data-node="core"].is-hovered {
@@ -719,12 +714,16 @@
     white-space: nowrap;
   }
   .n-status.ok {
-    color: var(--mint);
-    background: var(--mild);
-    border-color: var(--mint-border);
+    color: var(--graphite);
+    background: var(--graphite-soft);
+    border-color: var(--graphite-border);
+  }
+  .n-status .icon {
+    width: 11px;
+    height: 11px;
   }
   .n-status.live {
-    color: var(--signal);
+    color: var(--hot);
     background: var(--apricot);
     border-color: var(--signal-border);
   }
@@ -773,11 +772,11 @@
     font-weight: 450;
   }
   .kv-row .v.ok {
-    color: var(--mint);
+    color: var(--graphite);
     font-weight: 580;
   }
   .kv-row .v.live {
-    color: var(--signal);
+    color: var(--hot);
     font-weight: 580;
   }
   .kv-row .v.bad {
@@ -828,11 +827,11 @@
     background: var(--surface-3);
   }
   .sp-dot.pass {
-    background: var(--mint);
+    background: var(--graphite);
     opacity: 0.85;
   }
   .sp-dot.warn {
-    background: var(--amber);
+    background: var(--signal);
     opacity: 0.9;
   }
   .sp-dot.fail {
@@ -866,8 +865,7 @@
   }
   .st-seg.done i {
     width: 100%;
-    background: var(--ink);
-    opacity: 0.72;
+    background: var(--graphite);
   }
   .st-seg.now i {
     background: var(--signal);
@@ -882,7 +880,7 @@
     text-align: center;
   }
   .st-col.now .st-lbl {
-    color: var(--signal);
+    color: var(--hot);
     font-weight: 600;
   }
   .st-col.done .st-lbl {
@@ -918,7 +916,7 @@
     opacity: 0.65;
   }
   .g-fill.cand {
-    background: var(--mint);
+    background: var(--graphite);
     opacity: 0.9;
   }
   .g-fill.bad {
@@ -931,7 +929,7 @@
     font-weight: 580;
   }
   .g-val.ok {
-    color: var(--mint);
+    color: var(--graphite);
   }
   .g-val.bad {
     color: var(--danger);
@@ -1023,14 +1021,14 @@
     margin-left: auto;
   }
   .hs-badge.ok {
-    background: var(--mild);
-    border-color: var(--mint-border);
-    color: var(--mint);
+    background: var(--graphite-soft);
+    border-color: var(--graphite-border);
+    color: var(--graphite);
   }
   .hs-badge.live {
     background: var(--apricot);
     border-color: var(--signal-border);
-    color: var(--signal);
+    color: var(--hot);
   }
   .hs-badge.bad {
     background: var(--danger-soft);
@@ -1042,7 +1040,7 @@
     height: 24px !important;
   }
   .hs-pin.pinned {
-    color: var(--signal);
+    color: var(--hot);
     background: var(--apricot);
     border-color: var(--signal-border);
   }
@@ -1122,7 +1120,7 @@
     flex: none;
   }
   .hs-row .val.good {
-    color: var(--mint);
+    color: var(--graphite);
     font-weight: 580;
   }
   .hs-row .val.bad {
@@ -1130,7 +1128,7 @@
     font-weight: 580;
   }
   .hs-row .val.live {
-    color: var(--signal);
+    color: var(--hot);
     font-weight: 580;
   }
   .hs-foot {
@@ -1388,19 +1386,6 @@
     background: var(--tint);
     color: var(--sub);
   }
-  .kind.Skill {
-    background: var(--apricot);
-    border-color: var(--signal-border);
-    color: var(--hot);
-  }
-  .kind.Prompt {
-    background: var(--lilac);
-    color: var(--lav);
-  }
-  .kind.Loop {
-    background: var(--loop-bg);
-    color: var(--loop-fg);
-  }
   .kind .icon:last-child {
     color: inherit;
     width: 14px;
@@ -1510,7 +1495,7 @@
     position: absolute;
     right: -2px;
     bottom: -2px;
-    background: var(--mint);
+    background: var(--graphite);
     border: 2px solid var(--back);
     width: 8px;
     height: 8px;
@@ -1728,7 +1713,7 @@
     --lane: #fb9536;
   }
   .motor .channel.bench {
-    --lane: #9371f5;
+    --lane: var(--graphite);
   }
   .motor .channel.candidate {
     --lane: var(--signal);
@@ -1837,6 +1822,9 @@
     overflow: hidden;
     background: radial-gradient(closest-side, #ff9e391c, transparent);
   }
+  #enginePanel:not(.working) .reactor {
+    filter: grayscale(1);
+  }
   .reactor:before {
     content: "";
     position: absolute;
@@ -1880,7 +1868,7 @@
   }
   #stageName small {
     font: 12px var(--mono);
-    color: var(--hot);
+    color: var(--graphite);
     letter-spacing: 0.6px;
   }
   #stageName .pill {
@@ -1943,9 +1931,21 @@
     background: var(--back);
     color: var(--sub);
   }
+  #enginePanel.working #stageName small,
   #stages .now {
     color: var(--hot);
     font-weight: 600;
+  }
+  #stages .pending {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  #stages .failed,
+  #stages .failed span {
+    color: var(--danger);
+  }
+  #stages .failed span {
+    background: var(--danger-soft);
   }
   #stages .now span {
     background: var(--apricot);
@@ -1969,14 +1969,15 @@
     color: var(--ink);
   }
   #stages .past b {
+    background: var(--graphite);
     transform: scaleX(1);
   }
   #stages .past span {
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--hot);
-    background: var(--apricot);
+    color: var(--graphite);
+    background: var(--graphite-soft);
     font-size: 0;
   }
   #stages .past span:before {
@@ -2159,7 +2160,6 @@
   #runTrail {
     padding: 0;
     border-radius: 18px;
-    --mark: var(--signal);
   }
   .trailBar {
     padding: 13px 22px;
@@ -2172,12 +2172,16 @@
     font-size: 16px;
   }
   .trailBar .led {
-    background: var(--mark);
+    background: var(--signal);
     box-shadow: 0 0 0 4px var(--apricot);
   }
-  #runTrail[data-state="done"] .led {
-    background: var(--mint);
-    box-shadow: 0 0 0 4px var(--mild);
+  #runTrail:not([data-state="live"]) .led {
+    background: var(--graphite);
+    box-shadow: 0 0 0 4px var(--graphite-soft);
+  }
+  #runTrail[data-state="failed"] .led {
+    background: var(--danger);
+    box-shadow: 0 0 0 4px var(--danger-soft);
   }
   .liveLink {
     font-size: 13px;
@@ -2268,8 +2272,8 @@
     display: grid;
     place-items: center;
     border-radius: 50%;
-    color: var(--mint);
-    background: var(--mild);
+    color: var(--graphite);
+    background: var(--graphite-soft);
     width: 17px;
     height: 17px;
   }
@@ -2485,8 +2489,8 @@
     border-color: var(--stroke);
   }
   #eventList .failed i {
-    color: var(--hot);
-    background: var(--apricot);
+    color: var(--danger);
+    background: var(--danger-soft);
   }
   #eventDetail .eventMeta {
     flex-wrap: wrap;

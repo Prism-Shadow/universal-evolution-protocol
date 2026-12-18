@@ -49,6 +49,8 @@ This plugin provides only `rsi-experiment`. PenguinHarness distributes the separ
 
 ## Build (monorepo)
 
+For UI changes, follow the [Workbench design guidelines](design.md) for colors, component states, layout, and motion.
+
 ```bash
 pnpm --filter @penguinharness/rsi-experiment-workbench build
 pnpm --filter @penguinharness/rsi-experiment-workbench test
