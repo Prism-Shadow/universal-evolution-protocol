@@ -1055,33 +1055,42 @@ export class RsiRepo {
 
       let liveVersionNum: number;
       let syncState: RsiTargetLiveSyncState;
+      let versionMutated = false;
 
       if (matched !== undefined) {
         liveVersionNum = matched.versionNum;
+        const prevAssetJson = matched.asset !== null ? JSON.stringify(matched.asset) : null;
+        const prevValJson =
+          matched.targetValue !== null && matched.targetValue !== undefined
+            ? JSON.stringify(matched.targetValue)
+            : null;
         const nextAssetJson =
           input.asset !== undefined && input.asset !== null
             ? JSON.stringify(input.asset)
-            : matched.asset !== null
-              ? JSON.stringify(matched.asset)
-              : null;
+            : prevAssetJson;
         const nextValJson =
-          input.targetValue !== undefined
-            ? JSON.stringify(input.targetValue)
-            : matched.targetValue !== null && matched.targetValue !== undefined
-              ? JSON.stringify(matched.targetValue)
-              : null;
-        this.run(
-          `UPDATE rsi_target_versions
-              SET asset_json = ?, target_value_json = ?, harness_generation = ?
-            WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
-          nextAssetJson,
-          nextValJson,
-          actualGen,
-          sourceId,
-          scope,
-          targetId,
-          liveVersionNum,
-        );
+          input.targetValue !== undefined ? toJson(input.targetValue) : prevValJson;
+        if (
+          nextAssetJson !== prevAssetJson ||
+          nextValJson !== prevValJson ||
+          matched.harnessGeneration !== actualGen
+        ) {
+          this.run(
+            `UPDATE rsi_target_versions
+                SET asset_json = ?, target_value_json = ?, harness_generation = ?
+              WHERE source_id = ? AND scope = ? AND target_id = ? AND version_num = ?`,
+            nextAssetJson,
+            nextValJson,
+            actualGen,
+            sourceId,
+            scope,
+            targetId,
+            liveVersionNum,
+          );
+          if (nextAssetJson !== prevAssetJson || nextValJson !== prevValJson) {
+            versionMutated = true;
+          }
+        }
         const hasNewerRsi = versions.some(
           (v) =>
             v.versionNum > liveVersionNum &&
@@ -1102,6 +1111,7 @@ export class RsiRepo {
         // v0 was created as an absent placeholder before the file existed on disk; hydrate v0.
         liveVersionNum = 0;
         syncState = "in_sync";
+        versionMutated = true;
         this.run(
           `UPDATE rsi_target_versions
               SET asset_digest = ?, asset_json = ?, target_value_json = ?,
@@ -1121,6 +1131,7 @@ export class RsiRepo {
         const maxNum = versions.reduce((acc, v) => Math.max(acc, v.versionNum), 0);
         liveVersionNum = maxNum + 1;
         const versionTag = `v${liveVersionNum}`;
+        versionMutated = true;
         this.run(
           `UPDATE rsi_target_versions
               SET status = CASE WHEN version_num = 0 THEN 'baseline' ELSE 'superseded' END
@@ -1154,6 +1165,19 @@ export class RsiRepo {
         syncState = "external_drift";
       }
 
+      const targetChanged =
+        versionMutated ||
+        existing.agentId !== agentId ||
+        existing.bindingId !== descriptor.binding_id ||
+        existing.kind !== descriptor.kind ||
+        existing.locator !== descriptor.locator ||
+        JSON.stringify(existing.operations) !== JSON.stringify(descriptor.operations) ||
+        JSON.stringify(existing.capabilities) !== JSON.stringify(descriptor.capabilities) ||
+        existing.liveVersionNum !== liveVersionNum ||
+        existing.liveAssetDigest !== actualDigest ||
+        existing.liveGeneration !== actualGen ||
+        existing.liveSyncState !== syncState;
+
       this.run(
         `UPDATE rsi_targets
             SET agent_id = ?, binding_id = ?, kind = ?, locator = ?,
@@ -1172,7 +1196,7 @@ export class RsiRepo {
         actualGen,
         syncState,
         at,
-        at,
+        targetChanged ? at : existing.updatedAt,
         sourceId,
         scope,
         targetId,

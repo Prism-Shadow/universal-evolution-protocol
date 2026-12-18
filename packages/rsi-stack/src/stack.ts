@@ -592,6 +592,9 @@ async function ensureL2Running(
   const adapterEnv = { ...fx.env };
   delete adapterEnv.RSI_EXPERIMENT_ENV_FILE;
   delete adapterEnv.RSI_EXPERIMENT_MODEL_API_KEY;
+  if (adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
+    adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
+  }
   const spawned = await fx.spawnDetached({
     command: binary.command,
     args: buildSpawnArgs(binary, serveArgs),
@@ -830,10 +833,14 @@ async function verifyConsoleSession(
       body?.project_id === opts.projectId && body.agent_id === opts.agentId &&
       Array.isArray(body.scopes) && body.scopes.includes("experiment:read")
     ) {
+      const features = body.features as
+        | { experiment_stages?: { diagnose_eval?: boolean } }
+        | undefined;
       return {
         consoleToken,
         proofKeys: Array.isArray(body.proof_keys) ? body.proof_keys : [],
         publisherKeys: Array.isArray(body.publisher_keys) ? body.publisher_keys : [],
+        stagesDisabled: features?.experiment_stages?.diagnose_eval === false,
       };
     }
   } catch {
@@ -878,6 +885,99 @@ async function mintConsoleSession(
     }),
   });
   return verifyConsoleSession(fx, opts, await issuedToken(res, "console"));
+}
+
+const SUPPORTED_EXPERIMENT_CLIENT_TYPES = new Set([
+  "openai-chat",
+  "openai-chat-vllm-adapter",
+  "zai-official",
+  "moonshot-official",
+  "mmsp",
+]);
+
+function parseTomlStringField(block: string, key: string): string | undefined {
+  const re = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]+)"`, "m");
+  return re.exec(block)?.[1]?.trim() || undefined;
+}
+
+export function parsePenguinProjectExperimentModel(
+  tomlText: string,
+): { url: string; model: string; apiKey: string } | null {
+  const defaultBlock = /^\s*default_model\s*=\s*\{([^}]+)\}/m.exec(tomlText)?.[1] ?? "";
+  const defaultProvider = /provider\s*=\s*"([^"]+)"/.exec(defaultBlock)?.[1]?.trim();
+  const defaultModelId = /model_id\s*=\s*"([^"]+)"/.exec(defaultBlock)?.[1]?.trim();
+
+  const providers = new Map<string, { baseUrl: string; apiKey: string; clientType: string }>();
+  const sections = tomlText.split(/^\s*(?=\[)/m);
+  for (const section of sections) {
+    const header = /^\s*\[providers\.([^\].\s]+)\]\s*$/m.exec(section);
+    if (!header?.[1]) continue;
+    const baseUrl = parseTomlStringField(section, "base_url");
+    const apiKey = parseTomlStringField(section, "api_key");
+    const clientType = parseTomlStringField(section, "client_type") ?? "openai-chat";
+    if (baseUrl && apiKey && SUPPORTED_EXPERIMENT_CLIENT_TYPES.has(clientType)) {
+      providers.set(header[1].trim(), { baseUrl, apiKey, clientType });
+    }
+  }
+  if (providers.size === 0) return null;
+
+  const normalizeProviderModel = (
+    p: { baseUrl: string; apiKey: string; clientType: string },
+    modelId: string,
+  ): { url: string; model: string; apiKey: string } => {
+    if (p.clientType === "mmsp" && p.baseUrl.includes("go.penguin.ooo")) {
+      return {
+        url: "https://go.penguin.ooo/api/openai",
+        model: "deepseek-flash",
+        apiKey: p.apiKey,
+      };
+    }
+    return {
+      url: p.clientType === "mmsp" ? `${p.baseUrl.replace(/\/+$/, "")}/stream` : p.baseUrl,
+      model: modelId,
+      apiKey: p.apiKey,
+    };
+  };
+
+  if (defaultProvider && defaultModelId) {
+    const p = providers.get(defaultProvider);
+    if (p) return normalizeProviderModel(p, defaultModelId);
+  }
+
+  for (const section of sections) {
+    if (!/^\s*\[\[models\]\]\s*$/m.test(section)) continue;
+    const prov = parseTomlStringField(section, "provider");
+    const modelId = parseTomlStringField(section, "model_id");
+    const modelClientType = parseTomlStringField(section, "client_type");
+    if (!prov || !modelId) continue;
+    const p = providers.get(prov);
+    if (!p) continue;
+    const effectiveType = modelClientType ?? p.clientType;
+    if (!SUPPORTED_EXPERIMENT_CLIENT_TYPES.has(effectiveType)) continue;
+    const baseUrl = parseTomlStringField(section, "base_url") ?? p.baseUrl;
+    return normalizeProviderModel({ baseUrl, apiKey: p.apiKey, clientType: effectiveType }, modelId);
+  }
+  return null;
+}
+
+async function resolveProjectExperimentModel(
+  projectId: string,
+  fx: RsiStackEffects,
+): Promise<{ url: string; model: string; apiKey: string } | null> {
+  const candidates = [
+    fx.env.PENGUIN_HOME?.trim()
+      ? path.join(fx.env.PENGUIN_HOME.trim(), "projects", projectId, ".project_config.toml")
+      : null,
+    path.join(fx.homedir(), ".penguin", "data", "projects", projectId, ".project_config.toml"),
+    path.join(fx.homedir(), ".penguin", "dev-data", "projects", projectId, ".project_config.toml"),
+  ].filter((c): c is string => Boolean(c));
+  for (const filePath of candidates) {
+    const text = await fx.readTextFile(filePath).catch(() => null);
+    if (!text) continue;
+    const parsed = parsePenguinProjectExperimentModel(text);
+    if (parsed) return parsed;
+  }
+  return null;
 }
 
 async function prepareHandoff(
@@ -1056,11 +1156,31 @@ export async function rsiUp(
   }
 
   const env = effects.env;
-  const serverEffects =
+  let serverEnv: NodeJS.ProcessEnv =
     env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" && !env.RSI_EXPERIMENT_CODEX_HOME
-      ? { ...effects, env: { ...env, RSI_EXPERIMENT_CODEX_HOME: resolved.codexHome } }
-      : effects;
-  const l3 = await ensureL3Running(
+      ? { ...env, RSI_EXPERIMENT_CODEX_HOME: resolved.codexHome }
+      : { ...env };
+  if (serverEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
+    serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
+  }
+  if (
+    !serverEnv.RSI_EXPERIMENT_MODEL &&
+    !serverEnv.RSI_EXPERIMENT_MODEL_URL &&
+    !serverEnv.RSI_EXPERIMENT_DRIVERS_MODULE &&
+    serverEnv.RSI_EXPERIMENT_MODEL_DRIVER !== "codex-cli"
+  ) {
+    const autoModel = await resolveProjectExperimentModel(resolved.projectId, effects);
+    if (autoModel) {
+      serverEnv = {
+        ...serverEnv,
+        RSI_EXPERIMENT_MODEL_URL: autoModel.url,
+        RSI_EXPERIMENT_MODEL: autoModel.model,
+        RSI_EXPERIMENT_MODEL_API_KEY: autoModel.apiKey,
+      };
+    }
+  }
+  const serverEffects = { ...effects, env: serverEnv };
+  let l3 = await ensureL3Running(
     l3Url,
     resolved.l3Port,
     resolved.l3DataDir,
@@ -1077,7 +1197,7 @@ export async function rsiUp(
     };
   }
 
-  const adminToken =
+  let adminToken =
     effects.env.RSI_ADMIN_TOKEN?.trim() ||
     (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
     "";
@@ -1094,9 +1214,35 @@ export async function rsiUp(
   let tokens, prepared;
   try {
     const handoffText = await effects.readTextFile(resolved.handoffFile);
-    const existing = await existingConsoleSession(effects, resolved, handoffText);
+    let existing = await existingConsoleSession(effects, resolved, handoffText);
     tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
-    const session = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+    let session = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+    if (
+      l3.status === "already_running" &&
+      session.stagesDisabled &&
+      Boolean(serverEnv.RSI_EXPERIMENT_MODEL)
+    ) {
+      const stopped = await stopByLockPid(path.join(resolved.l3DataDir, "server.lock"), effects);
+      if (stopped) {
+        const restarted = await ensureL3Running(
+          l3Url,
+          resolved.l3Port,
+          resolved.l3DataDir,
+          serverEffects,
+          resolved.watchParentPid,
+        );
+        if (restarted.ok) {
+          l3 = restarted;
+          adminToken =
+            effects.env.RSI_ADMIN_TOKEN?.trim() ||
+            (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
+            adminToken;
+          existing = await existingConsoleSession(effects, resolved, handoffText);
+          tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
+          session = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+        }
+      }
+    }
     prepared = await prepareHandoff(effects, resolved, session);
   } catch (err) {
     return {
@@ -1357,7 +1503,7 @@ export const realEffects: RsiStackEffects = {
         resolve(result);
       };
       const child = spawn(command, args, {
-        detached: true,
+        detached: process.platform !== "win32",
         windowsHide: true,
         stdio: ["ignore", fd, fd],
         env: {

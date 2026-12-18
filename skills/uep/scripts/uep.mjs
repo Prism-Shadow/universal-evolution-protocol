@@ -1,8 +1,8 @@
 // Local Console client for the portable UEP skill. Never print raw Console responses.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 function requireValue(condition, message) {
@@ -50,7 +50,7 @@ function packBenchmarkInput(benchmarkId, targetPath) {
     return {
       format: "pr48_legacy",
       benchmark: { id: benchmarkId, title: raw.title ?? benchmarkId, ...(raw.benchmark ?? {}) },
-      cases: raw.cases ?? [],
+      cases: (raw.cases ?? []).map((c) => ({ id: c.id ?? c.case_id, ...c })),
     };
   }
   requireValue(st.isDirectory(), "Benchmark path must be a file or directory.");
@@ -117,7 +117,8 @@ async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
-      "handoff-file": { type: "string" }, algorithm: { type: "string" }, runs: { type: "string" },
+      "handoff-file": { type: "string" }, "credentials-file": { type: "string" },
+      driver: { type: "string" }, algorithm: { type: "string" }, runs: { type: "string" },
       model: { type: "string" }, provider: { type: "string" }, thinking: { type: "string" },
       "skill-dir": { type: "string" }, "seed-session": { type: "string" }, gate: { type: "string" },
     },
@@ -125,17 +126,97 @@ async function main() {
   const [action, id, arg, benchmark] = positionals;
   const creating = action === "create";
   const starting = action === "start";
-  const arity = { list: 1, show: 2, create: 4, start: 3, "import-session": 3, "import-bench": 3 };
+  const deploying = action === "deploy";
+  const binding = action === "bind-source";
+  const arity = {
+    list: 1, show: 2, create: 4, start: 3, deploy: 3,
+    "import-session": 3, "import-bench": 3, "bind-source": 3,
+  };
   requireValue(arity[action] === positionals.length &&
-    (creating || Object.keys(values).every((k) => k === "handoff-file")),
-    "Use list | show EXP_ID | import-session SOURCE_ID FILE | import-bench BENCHMARK_ID PATH | create SOURCE_ID SKILL BENCHMARK [--algorithm NAME] [--runs N] [--skill-dir DIR] [--seed-session ID[,ID...]] [--gate score_strict|pareto] | start EXP_ID ROUND");
-  if (starting || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
-  if (starting) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
+    (creating || binding || Object.keys(values).every((k) => k === "handoff-file")),
+    "Use list | show EXP_ID | bind-source SOURCE_ID ENDPOINT_URL [--driver custom|codex|penguin] [--credentials-file FILE] [--handoff-file FILE] | import-session SOURCE_ID FILE | import-bench BENCHMARK_ID PATH | create SOURCE_ID SKILL BENCHMARK [--algorithm NAME] [--runs N] [--skill-dir DIR] [--seed-session ID[,ID...]] [--gate score_strict|pareto] | start EXP_ID ROUND | deploy EXP_ID ROUND");
+  if (starting || deploying || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
+  if (starting || deploying) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
   const runs = values.runs === undefined ? undefined : Number(values.runs);
   requireValue(runs === undefined || (Number.isInteger(runs) && runs >= 2 && runs <= 50),
     "Specify 2 to 50 runs per case.");
 
   const home = process.env.RSI_SERVER_HOME || join(homedir(), ".penguin", "rsi-server");
+  if (binding) {
+    requireValue(/^[A-Za-z0-9_-]{1,64}$/.test(id), "Invalid source ID.");
+    requireValue(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(arg), "Endpoint URL must be a local http://127.0.0.1:PORT URL.");
+    const driver = values.driver ?? "custom";
+    requireValue(["custom", "codex", "penguin", "claude_code", "opencode"].includes(driver), "Unsupported driver type.");
+    const adminFile = join(home, "admin-token");
+    requireValue(existsSync(adminFile), "Missing local L3 admin token.");
+    const adminToken = readFileSync(adminFile, "utf8").trim();
+    const l3Url = process.env.RSI_L3_URL || "http://127.0.0.1:7373";
+    const projectId = process.env.RSI_PROJECT_ID || "default_project";
+    const adminReq = async (route, body) => {
+      const res = await fetch(l3Url + route, {
+        method: body ? "POST" : "GET",
+        headers: { authorization: "Bearer " + adminToken, "content-type": "application/json" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const json = await res.json().catch(() => null);
+      requireValue(res.ok && json, `L3 admin request failed (${res.status}).`);
+      return json;
+    };
+    const baseCaps = {
+      traces: { list: true, pull: true, push: true, source_replay: true },
+      skills: { pull: true, push: true, rollback: true, needs_manual_approval: false, scopes: ["user"], writable: true },
+      hooks: { install: false, events: [] },
+      eval: { run: true },
+    };
+    await adminReq("/admin/v1/sources", {
+      source_id: id, project_id: projectId, agent_id: null, harness_type: driver,
+      access_level: "gray_box", connection_modes: ["push", "pull"],
+      capabilities: baseCaps, endpoint_url: arg,
+    });
+    const ingest = await adminReq(`/admin/v1/sources/${encodeURIComponent(id)}/tokens`, {
+      role: "ingest", name: "uep-bind-ingest", scopes: ["traces:push"],
+    });
+    const control = await adminReq(`/admin/v1/sources/${encodeURIComponent(id)}/tokens`, {
+      role: "control", name: "uep-bind-control",
+      scopes: ["control:read", "skills:write", "hooks:read", "hooks:manage", "eval:run"],
+    });
+    await adminReq("/admin/v1/sources", {
+      source_id: id, project_id: projectId, agent_id: null, harness_type: driver,
+      access_level: "gray_box", connection_modes: ["push", "pull"],
+      capabilities: baseCaps, endpoint_url: arg, control_token: control.secret,
+    });
+    const consoleIssued = await adminReq("/admin/v1/console-tokens", {
+      project_id: projectId, agent_id: null, name: `uep-${id}`,
+      scopes: ["experiment:read", "experiment:run", "sources:manage", "skills:deploy_approved", "skills:override", "skills:rollback"],
+    });
+    const sessRes = await fetch(`${l3Url}/console/v1/session`, {
+      headers: { authorization: "Bearer " + consoleIssued.secret },
+    });
+    const sess = await sessRes.json();
+    const toKeyMap = (list) => Object.fromEntries(
+      (Array.isArray(list) ? list : [])
+        .filter((k) => k && typeof k.key_id === "string" && typeof k.public_key === "string")
+        .map((k) => [k.key_id, k.public_key]),
+    );
+    const handoffOut = resolve(values["handoff-file"] ?? join(home, `handoff-${id}.json`));
+    const credsOut = resolve(values["credentials-file"] ?? join(home, `credentials-${id}.json`));
+    mkdirSync(dirname(handoffOut), { recursive: true });
+    mkdirSync(dirname(credsOut), { recursive: true });
+    writeFileSync(handoffOut, JSON.stringify({
+      version: 1, l3_url: l3Url, console_token: consoleIssued.secret,
+      project_id: projectId, agent_id: null, source_id: id, driver,
+      updated_at: new Date().toISOString(),
+    }, null, 2) + "\n", { mode: 0o600 });
+    writeFileSync(credsOut, JSON.stringify({
+      version: 1, source_id: id, l2_url: arg, l3_url: l3Url,
+      project_id: projectId, agent_id: null, driver,
+      ingest_token: ingest.secret, control_token: control.secret,
+      proof_keys: toKeyMap(sess.proof_keys), publisher_keys: toKeyMap(sess.publisher_keys),
+      updated_at: new Date().toISOString(),
+    }, null, 2) + "\n", { mode: 0o600 });
+    return { ok: true, source_id: id, endpoint_url: arg, driver, handoff_file: handoffOut, credentials_file: credsOut };
+  }
+
   const h = readHandoff(values["handoff-file"] ?? process.env.PENGUIN_RSI_HANDOFF_FILE ??
     join(home, "workbench-handoff.json"));
   requireValue(h?.version === 1 && typeof h.l3_url === "string" &&
@@ -187,7 +268,26 @@ async function main() {
   if (action === "import-session") {
     requireValue(canRun && h.source_id === id, "Check source ID and experiment:run permission.");
     const raw = JSON.parse(readFileSync(resolve(arg), "utf8"));
-    const ack = await request("/sessions/import", { ...raw, source_id: id });
+    const records = Array.isArray(raw.records)
+      ? raw.records
+      : Array.isArray(raw.messages)
+        ? raw.messages.map((m, i) => ({
+            id: m.id ?? `msg_${i + 1}`,
+            seq: i + 1,
+            type: "model_msg",
+            ts: m.ts ?? new Date().toISOString(),
+            payload: {
+              role: m.role === "assistant" ? "assistant" : "user",
+              type: "text",
+              text: m.text ?? m.content ?? "",
+            },
+          }))
+        : undefined;
+    const ack = await request("/sessions/import", {
+      ...raw,
+      ...(records ? { records } : {}),
+      source_id: id,
+    });
     return { source_id: id, session_id: ack.session_id, stored_revision: ack.stored_revision, accepted: ack.accepted };
   }
   if (action === "import-bench") {
@@ -217,6 +317,19 @@ async function main() {
   const path = "/experiments/" + id;
   const { experiment: exp } = await request(path);
   requireValue(bound(exp) && exp.exp_id === id, "Experiment does not match this source.");
+  if (deploying) {
+    const round = exp.rounds.find((r) => r.round === Number(arg));
+    requireValue(round && round.gate_status === "approved" && round.candidate_hash, "Round is not approved for deployment.");
+    const deployed = await request(`${path}/rounds/${arg}/deploy`, {
+      candidate_hash: round.candidate_hash,
+      rollout_stage: "canary",
+    });
+    return {
+      exp_id: id, round: Number(arg), gate_decision: deployed.gate_decision,
+      proof_sha256: deployed.proof_sha256, applied: deployed.push?.applied ?? [],
+      backup_id: deployed.push?.backup_id ?? null,
+    };
+  }
   if (!starting) return report(exp);
   requireValue(exp.current_round === Number(arg), "Requested round is not current.");
   requireValue("latest_run" in exp, "Update the local server for first-start support.");

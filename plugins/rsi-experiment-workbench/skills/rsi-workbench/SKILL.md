@@ -15,10 +15,10 @@ When a user asks you to connect to the RSI workbench, start the local RSI stack,
 1. Check if L3 is already healthy at `http://127.0.0.1:7373/healthz`.
 2. If not running, start the stack idempotently:
    ```bash
-   penguin exec rsi.up -- --json
+   penguin exec rsi.up --json
    ```
    - This starts or attaches to L3 (`127.0.0.1:7373`) and L2 (`127.0.0.1:7374`), registers the default source, installs Codex hooks when applicable, and writes `~/.penguin/rsi-server/workbench-handoff.json` (`0600` / owner-only ACL) so the Workbench UI auto-connects without token copy-paste.
-   - Other CLI commands: `penguin exec rsi.status -- --json`, `penguin exec rsi.down`, `penguin exec rsi.benchmark.import <dir>`.
+   - Other CLI commands: `penguin exec rsi.status --json`, `penguin exec rsi.down`, `penguin exec rsi.benchmark.import <dir>`.
 
 ## 2. Upload Conversation & Local Skills (External Agent Self-Onboarding)
 

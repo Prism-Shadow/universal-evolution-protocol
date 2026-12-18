@@ -89,7 +89,9 @@ const trajectory = (() => {
           "run.started": e.stage === "auto" ? "启动本轮实验" : "启动单个阶段",
           "stage.started": "开始" + title,
           "case.completed":
-            index === 3 ? side + "盲测 · 完成一题" : side + " · " + (e.case_id ?? "完成一题"),
+            index === 3
+              ? side + "盲测 · " + (e.case_id ?? "完成一题")
+              : side + " · " + (e.case_id ?? "完成一题"),
           "stage.completed": title + "完成",
           "proof.issued": "生成验证凭证",
           "run.completed": index === 3 ? "汇总验证结果" : "阶段运行结束",

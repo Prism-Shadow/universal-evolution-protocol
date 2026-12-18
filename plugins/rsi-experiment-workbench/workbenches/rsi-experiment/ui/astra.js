@@ -25,6 +25,35 @@ function createAstra() {
   let trail = null;
   let waiting = false;
   let frame = 0;
+  let renderingSheet = false;
+  const detailOpenState = new Map();
+
+  function detailKey(det) {
+    if (!det) return "";
+    if (det.dataset?.detailId) return `id:${det.dataset.detailId}`;
+    if (det.id) return `#${det.id}`;
+    const sum = det.querySelector(":scope > summary")?.textContent?.trim();
+    if (!sum) return "";
+    const parentDet = det.parentElement?.closest("details");
+    const parentSum = parentDet?.querySelector(":scope > summary")?.textContent?.trim() || "";
+    const section =
+      det.closest("article, section")?.querySelector("h2, h3")?.textContent?.trim() || "";
+    const sessKey = det.closest("[data-session-key]")?.dataset?.sessionKey || "";
+    return `${view}:${section}:${sessKey}:${parentSum}:${sum}`;
+  }
+
+  $("page")?.addEventListener(
+    "toggle",
+    (e) => {
+      if (renderingSheet) return;
+      const det = e.target;
+      if (!det || det.tagName !== "DETAILS") return;
+      const key = detailKey(det);
+      if (!key) return;
+      detailOpenState.set(key, Boolean(det.open));
+    },
+    true,
+  );
 
   const btn = (title, action, glyph = "", type = "btn", disabled = false) =>
     `<button class="${type}" data-astra="${esc(action)}" ${disabled ? "disabled" : ""}>${glyph ? icon(glyph) : ""}${esc(title)}</button>`;
@@ -193,22 +222,54 @@ function createAstra() {
     if (progress?.run) diagram.runMotor($("board").querySelector(".motor"), progress.step);
   }
 
-  function sheet(title, subtitle, content, actions = "") {
+  function sheet(title, subtitle, content, actions = "", roundKey = "") {
     const page = $("page");
-    const scroll = page.scrollTop;
-    const focus = document.activeElement?.dataset?.astra;
-    const expanded = new Set(
-      [...page.querySelectorAll("#eventDetail details[open] summary")].map((el) => el.textContent),
-    );
-    const list = $("eventList");
-    const pos = list?.scrollTop;
-    page.innerHTML = `<div><div id="crumbs">${btn("系统图", "map", "back", "")} ${icon("next")} ${names[view]}</div>
+    const nextHtml = `<div><div id="crumbs">${btn("系统图", "map", "back", "")} ${icon("next")} ${names[view]}</div>
       <div class="between title"><div class="row">${art(view === "history" ? "core" : view)}<div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>
       <div class="actions">${actions}</div></div>${content}</div>`;
-    if (trail?.pin) {
-      for (const summary of page.querySelectorAll("#eventDetail summary")) {
-        if (expanded.has(summary.textContent)) summary.parentElement.open = true;
+    if (page.dataset.renderedView === view && page.dataset.renderedHtml === nextHtml) {
+      return;
+    }
+    const sameView = page.dataset.renderedView === view;
+    const sameSelection = page.dataset.renderedSelection === selectionKey;
+    const sameRound = page.dataset.renderedRound === String(roundKey);
+    if (sameView) {
+      for (const det of page.querySelectorAll("details")) {
+        const k = detailKey(det);
+        if (k) detailOpenState.set(k, Boolean(det.open));
       }
+    }
+    const savedSelects = new Map();
+    if (sameView && sameSelection) {
+      for (const sid of ["round-select", "sessions-skill-filter", "swap-from", "swap-to"]) {
+        if (sid === "round-select" && !sameRound) continue;
+        const sel = $(sid);
+        if (sel && sel.tagName === "SELECT") savedSelects.set(sid, sel.value);
+      }
+    }
+    const scroll = page.scrollTop;
+    const focus = document.activeElement?.dataset?.astra;
+    const list = $("eventList");
+    const pos = list?.scrollTop;
+    renderingSheet = true;
+    try {
+      page.dataset.renderedView = view;
+      page.dataset.renderedSelection = selectionKey;
+      page.dataset.renderedRound = String(roundKey);
+      page.dataset.renderedHtml = nextHtml;
+      page.innerHTML = nextHtml;
+      for (const det of page.querySelectorAll("details")) {
+        const k = detailKey(det);
+        if (k && detailOpenState.has(k)) det.open = Boolean(detailOpenState.get(k));
+      }
+      for (const [sid, val] of savedSelects) {
+        const sel = $(sid);
+        if (sel && [...(sel.options || [])].some((o) => o.value === val)) {
+          sel.value = val;
+        }
+      }
+    } finally {
+      renderingSheet = false;
     }
     if (focus)
       [...page.querySelectorAll("[data-astra]")]
@@ -557,7 +618,74 @@ function createAstra() {
     );
   }
 
-  function verification(r) {
+  function holdoutCasesOverview(r, exp) {
+    const comparisons = Array.isArray(r?.case_comparisons) ? r.case_comparisons : [];
+    const hBaseList = r?.holdout_case_scores?.baseline ?? [];
+    const hCandList = r?.holdout_case_scores?.candidate ?? [];
+    let rows = comparisons;
+    if (!rows.length && (hBaseList.length || hCandList.length)) {
+      const ids = [
+        ...new Set([...hBaseList.map((x) => x.case_id), ...hCandList.map((x) => x.case_id)]),
+      ];
+      rows = ids.map((caseId) => {
+        const b = hBaseList.find((x) => x.case_id === caseId);
+        const c = hCandList.find((x) => x.case_id === caseId);
+        const bScore = b?.score ?? null;
+        const cScore = c?.score ?? null;
+        const delta = Number.isFinite(bScore) && Number.isFinite(cScore) ? cScore - bScore : null;
+        return {
+          case_id: caseId,
+          baseline_score: bScore,
+          candidate_score: cScore,
+          delta,
+          regression: Number.isFinite(delta) ? delta < 0 : false,
+        };
+      });
+    }
+    if (!rows.length && r?.stages?.holdout_eval?.status === "completed" && exp?.split?.holdout?.length) {
+      rows = exp.split.holdout.map((caseId) => ({
+        case_id: caseId,
+        baseline_score: null,
+        candidate_score: null,
+        delta: null,
+        regression: false,
+      }));
+    }
+    if (!rows.length) return "";
+    const benchCases = new Map((state?.active_benchmark?.cases ?? []).map((c) => [c.case_id, c]));
+    return rows
+      .map((item) => {
+        const caseId = item.case_id;
+        const bData = hBaseList.find((x) => x.case_id === caseId);
+        const cData = hCandList.find((x) => x.case_id === caseId);
+        const bScore = item.baseline_score ?? bData?.score ?? null;
+        const cScore = item.candidate_score ?? cData?.score ?? null;
+        const delta = Number.isFinite(item.delta)
+          ? item.delta
+          : Number.isFinite(bScore) && Number.isFinite(cScore)
+            ? cScore - bScore
+            : null;
+        const deltaText = delta == null ? "—" : (delta > 0 ? "+" : "") + scoreText(delta);
+        const bc = benchCases.get(caseId);
+        const stmt = bc?.statement || bc?.prompt || "";
+        const regTag = item.regression ? " · 退步" : "";
+        return `<details data-detail-id="holdout-case-${esc(r.round)}-${esc(caseId)}">
+          <summary>盲测题 · ${esc(caseId)} · ${esc(scoreText(bScore))} → ${esc(scoreText(cScore))} (${esc(deltaText)})${esc(regTag)}</summary>
+          ${facts(
+            ["基线得分", scoreText(bScore)],
+            ["候选得分", scoreText(cScore)],
+            ["变化", deltaText, delta > 0 ? "good" : delta < 0 || item.regression ? "hot" : ""],
+          )}
+          ${stmt ? `<details data-detail-id="holdout-stmt-${esc(r.round)}-${esc(caseId)}"><summary>题干 (${esc(caseId)})</summary><pre>${esc(stmt)}</pre></details>` : ""}
+          ${cData ? renderCaseRunsList("候选回答", cData, `holdout-${r.round}-${caseId}-candidate`) : ""}
+          ${bData ? renderCaseRunsList("基线回答", bData, `holdout-${r.round}-${caseId}-baseline`) : ""}
+          <button class="link" data-case="${esc(caseId)}" data-round="${esc(r.round)}" data-side="candidate" data-split="holdout">查看题目与运行详情 ${icon("out")}</button>
+        </details>`;
+      })
+      .join("");
+  }
+
+  function verification(r, exp = state?.active_experiment) {
     const reasons = new Set(r.gate_reasons || []);
     const coverage = (r.comparability_warnings || []).filter((w) => !reasons.has(w));
     const messages = [];
@@ -584,14 +712,15 @@ function createAstra() {
       comparison(r, true) +
       (r.regressions?.length ? `<p class="hot">有 ${r.regressions.length} 道盲测题退步。</p>` : "") +
       messages.map((w) => `<p class="hot">${esc(w)}</p>`).join("") +
+      holdoutCasesOverview(r, exp) +
       (notices.length
-        ? `<details><summary class="hot">数据覆盖提示 · ${notices.length} 项</summary>${notices.map((w) => "<p>" + esc(w) + "</p>").join("")}</details>`
+        ? `<details data-detail-id="holdout-notices-${esc(r.round)}"><summary class="hot">数据覆盖提示 · ${notices.length} 项</summary>${notices.map((w) => "<p>" + esc(w) + "</p>").join("")}</details>`
         : "") +
       (r.proof_sha256
-        ? `<details><summary>验证凭证 · SHA-256</summary><code>${esc(r.proof_sha256)}</code></details>`
+        ? `<details data-detail-id="holdout-proof-${esc(r.round)}"><summary>验证凭证 · SHA-256</summary><code>${esc(r.proof_sha256)}</code></details>`
         : "<p>尚无验证凭证。</p>") +
       (receipt
-        ? `<details><summary>写回回执 · gen ${esc(receipt.previous_version?.generation ?? 0)} → gen ${esc(receipt.applied_version?.generation ?? 1)}</summary><code>${esc(receipt.restore_ref || "")}</code></details>`
+        ? `<details data-detail-id="holdout-receipt-${esc(r.round)}"><summary>写回回执 · gen ${esc(receipt.previous_version?.generation ?? 0)} → gen ${esc(receipt.applied_version?.generation ?? 1)}</summary><code>${esc(receipt.restore_ref || "")}</code></details>`
         : "")
     );
   }
@@ -608,27 +737,68 @@ function createAstra() {
     return (
       `<p>${esc(r.propose_rationale || "本轮尚未返回改写说明。")}</p>` +
       (paths.length ? "<pre>" + esc(paths.join("\n")) + "</pre>" : "") +
+      (r.base_value != null
+        ? `<details data-detail-id="base-val-${esc(r.round)}"><summary>基线内容预览</summary><pre>${esc(formatVal(r.base_value))}</pre></details>`
+        : "") +
       (r.candidate_value != null
-        ? `<details><summary>候选内容预览</summary><pre>${esc(formatVal(r.candidate_value))}</pre></details>`
+        ? `<details data-detail-id="cand-val-${esc(r.round)}"><summary>候选内容预览</summary><pre>${esc(formatVal(r.candidate_value))}</pre></details>`
         : "") +
       (r.candidate_hash
-        ? `<details><summary>候选版本 · SHA-256</summary><code>${esc(r.candidate_hash)}</code></details>`
+        ? `<details data-detail-id="cand-hash-${esc(r.round)}"><summary>候选版本 · SHA-256</summary><code>${esc(r.candidate_hash)}</code></details>`
         : "")
     );
   }
 
-  function traceBlock(title, summary, raw) {
+  function traceBlock(title, summary, raw, detailId = "") {
     if (!summary && !raw) return "";
-    return `<details><summary>${esc(title)}</summary>${summary ? `<p>${esc(summary)}</p>` : ""}${raw ? `<pre>${esc(raw)}</pre>` : ""}</details>`;
+    const attr = detailId ? ` data-detail-id="${esc(detailId)}"` : "";
+    return `<details${attr}><summary>${esc(title)}</summary>${summary ? `<p>${esc(summary)}</p>` : ""}${raw ? `<pre>${esc(raw)}</pre>` : ""}</details>`;
   }
 
-  function repairBlocks(repairs) {
+  function repairBlocks(repairs, idPrefix = "repair") {
     if (!Array.isArray(repairs) || !repairs.length) return "";
     return repairs
       .map(
-        (item) =>
-          `<details><summary>${esc(item.cluster_id || "修复建议")}</summary><p>${esc(item.change || "")}</p><p>${esc(item.expected_behavior || "")}</p></details>`,
+        (item, idx) =>
+          `<details data-detail-id="${esc(idPrefix)}-${idx}"><summary>${esc(item.cluster_id || "修复建议")}</summary><p>${esc(item.change || "")}</p><p>${esc(item.expected_behavior || "")}</p></details>`,
       )
+      .join("");
+  }
+
+  function renderCaseRunsList(label, caseData, idPrefix = "case") {
+    if (!caseData || !Array.isArray(caseData.runs) || !caseData.runs.length) return "";
+    return caseData.runs
+      .map(
+        (run, idx) =>
+          `<details data-detail-id="${esc(idPrefix)}-run-${esc(run.run_index ?? idx)}"><summary>${esc(label)} #${(run.run_index ?? idx) + 1} · ${esc(scoreText(run.score))}${Number.isFinite(run.duration_ms) ? ` · ${Math.round(run.duration_ms)}ms` : ""}</summary>${run.grader_reason ? `<p><b>评分理由：</b>${esc(run.grader_reason)}</p>` : ""}${run.final_output ? `<pre>${esc(run.final_output)}</pre>` : '<p class="muted">（无文本回答输出）</p>'}</details>`,
+      )
+      .join("");
+  }
+
+  function diagnosticCasesOverview(r, exp, includeCandidate = true, idPrefix = "diag") {
+    const diagIds = exp?.split?.diagnostic ?? [];
+    if (!diagIds.length) return "";
+    const baseList = r?.diagnostic_case_scores?.baseline ?? [];
+    const candList = r?.diagnostic_case_scores?.candidate ?? [];
+    const benchCases = new Map((state?.active_benchmark?.cases ?? []).map((c) => [c.case_id, c]));
+    return diagIds
+      .map((caseId) => {
+        const b = baseList.find((x) => x.case_id === caseId);
+        const c = includeCandidate ? candList.find((x) => x.case_id === caseId) : null;
+        const bc = benchCases.get(caseId);
+        const stmt = bc?.statement || bc?.prompt || "";
+        const scoreSummary = c
+          ? `${scoreText(b?.score)} → ${scoreText(c.score)}`
+          : `基线 ${scoreText(b?.score)}`;
+        const sideAttr = c ? "candidate" : "baseline";
+        return `<details data-detail-id="${esc(idPrefix)}-case-${esc(r.round)}-${esc(caseId)}">
+          <summary>诊断题 · ${esc(caseId)} · ${esc(scoreSummary)}</summary>
+          ${stmt ? `<details data-detail-id="${esc(idPrefix)}-stmt-${esc(r.round)}-${esc(caseId)}"><summary>题干 (${esc(caseId)})</summary><pre>${esc(stmt)}</pre></details>` : ""}
+          ${c ? renderCaseRunsList("候选回答", c, `${idPrefix}-${r.round}-${caseId}-candidate`) : ""}
+          ${b ? renderCaseRunsList("基线回答", b, `${idPrefix}-${r.round}-${caseId}-baseline`) : ""}
+          <button class="link" data-case="${esc(caseId)}" data-round="${esc(r.round)}" data-side="${sideAttr}" data-split="diagnostic">查看完整题目与工作区详情 ${icon("out")}</button>
+        </details>`;
+      })
       .join("");
   }
 
@@ -658,14 +828,26 @@ function createAstra() {
       );
     if (e.event === "case.completed") {
       const holdout = e.index === 3;
+      const sideKey = e.side === "candidate" ? "candidate" : "baseline";
+      const sideLabel = sideKey === "candidate" ? "候选回答" : "基线回答";
+      const caseData = (
+        holdout ? r?.holdout_case_scores?.[sideKey] : r?.diagnostic_case_scores?.[sideKey]
+      )?.find((x) => x.case_id === e.case_id) ?? null;
+      const benchCase =
+        (state?.active_benchmark?.cases ?? []).find((c) => c.case_id === e.case_id) ?? null;
+      const stmt = benchCase?.statement || benchCase?.prompt || "";
       return (
         facts(
           [holdout ? "盲测题" : "诊断题", e.case_id],
           ["版本", e.side === "candidate" ? "候选" : "基线"],
           ["得分", scoreText(e.score)],
         ) +
-        (e.current && !holdout && exp.split?.diagnostic?.includes(e.case_id)
-          ? `<button class="link" data-case="${esc(e.case_id)}" data-round="${esc(r.round)}" data-side="${e.side === "candidate" ? "candidate" : "baseline"}">查看题目与运行详情 ${icon("out")}</button>`
+        (stmt
+          ? `<details data-detail-id="ev-stmt-${esc(e.id)}-${esc(e.case_id)}"><summary>查看题干 (${esc(e.case_id)})</summary><pre>${esc(stmt)}</pre></details>`
+          : "") +
+        renderCaseRunsList(sideLabel, caseData, `ev-${e.id}-${sideKey}`) +
+        (e.case_id
+          ? `<button class="link" data-case="${esc(e.case_id)}" data-round="${esc(r.round)}" data-side="${sideKey}" data-split="${holdout ? "holdout" : "diagnostic"}">查看题目与运行详情 ${icon("out")}</button>`
           : "")
       );
     }
@@ -675,30 +857,43 @@ function createAstra() {
     if (!e.current)
       return "<p>这是此前一次执行的记录。本轮已重新执行，以最新结果为准。被覆盖的诊断和提案见下方尝试列表。</p>";
     if (e.index === 0)
-      return facts(
-        ["诊断题", exp.split?.diagnostic?.length],
-        ["基线均分", scoreText(trajectory.scores(r, false)[0])],
-        ["每题运行", exp.runs_per_case],
+      return (
+        facts(
+          ["诊断题", exp.split?.diagnostic?.length],
+          ["基线均分", scoreText(trajectory.scores(r, false)[0])],
+          ["每题运行", exp.runs_per_case],
+        ) + diagnosticCasesOverview(r, exp, false, "core-diag-0")
       );
     if (e.index === 1)
       return (
         `<p>${esc(r.diagnosis_summary || "暂未收到诊断摘要。")}</p>` +
         (r.clusters || [])
           .map(
-            (c) =>
-              `<details><summary>${esc(c.label)}</summary><p>${esc(c.evidence_summary)}</p></details>`,
+            (c, idx) =>
+              `<details data-detail-id="cluster-${esc(r.round)}-${idx}"><summary>${esc(c.label)}</summary><p>${esc(c.evidence_summary)}</p></details>`,
           )
           .join("") +
-        traceBlock("诊断输入与模型回复", r.diagnose_input_summary, r.diagnose_raw_reply)
+        traceBlock(
+          "诊断输入与模型回复",
+          r.diagnose_input_summary,
+          r.diagnose_raw_reply,
+          `diagnose-trace-${r.round}`,
+        )
       );
     if (e.index === 2)
       return (
         changes(r) +
         comparison(r, false) +
-        repairBlocks(r.propose_repairs) +
-        traceBlock("提案输入与模型回复", r.propose_input_summary, r.propose_raw_reply)
+        diagnosticCasesOverview(r, exp, true, "core-diag-2") +
+        repairBlocks(r.propose_repairs, `core-r-${r.round}-repair`) +
+        traceBlock(
+          "提案输入与模型回复",
+          r.propose_input_summary,
+          r.propose_raw_reply,
+          `propose-trace-${r.round}`,
+        )
       );
-    return `<p>盲测 · ${gateLabel(r)}</p>` + verification(r);
+    return `<p>盲测 · ${gateLabel(r)}</p>` + verification(r, exp);
   }
 
   function runPane(exp, r, p) {
@@ -725,13 +920,13 @@ function createAstra() {
         : "";
     const attempts = (trail.attempts || [])
       .map(
-        (attempt, index) => `<details>
+        (attempt, index) => `<details data-detail-id="attempt-${esc(r.round)}-${index}">
         <summary>被覆盖的尝试 ${index + 1}${attempt.candidate_hash ? " · " + esc(String(attempt.candidate_hash).slice(0, 12)) : ""}</summary>
         <p>${esc(attempt.diagnosis_summary || "无诊断摘要")}</p>
-        ${traceBlock("诊断输入与模型回复", attempt.diagnose_input_summary, attempt.diagnose_raw_reply)}
+        ${traceBlock("诊断输入与模型回复", attempt.diagnose_input_summary, attempt.diagnose_raw_reply, `attempt-${r.round}-${index}-diagnose-trace`)}
         <p>${esc(attempt.propose_rationale || "无提案说明")}</p>
-        ${repairBlocks(attempt.propose_repairs)}
-        ${traceBlock("提案输入与模型回复", attempt.propose_input_summary, attempt.propose_raw_reply)}
+        ${repairBlocks(attempt.propose_repairs, `attempt-${r.round}-${index}-repair`)}
+        ${traceBlock("提案输入与模型回复", attempt.propose_input_summary, attempt.propose_raw_reply, `attempt-${r.round}-${index}-propose-trace`)}
         ${(attempt.holdout_case_scores?.candidate || [])
           .map((item) => `<p>盲测 ${esc(item.case_id)} · ${esc(scoreText(item.score))}</p>`)
           .join("")}
@@ -786,12 +981,59 @@ function createAstra() {
         ? `<article class="panel stack"><h2>无需改动</h2><p>诊断基线 ${scoreText(trajectory.scores(r, false)[0])}。未生成候选，已跳过盲测。</p></article>`
         : `<div class="split">
         <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : "warn")}</div>
-        ${verification(r)}
+        ${verification(r, exp)}
         ${deployStatus}</article>
-        <article class="panel stack"><h2>诊断集复测</h2>${comparison(r, false)}${changes(r)}</article>
+        <article class="panel stack"><h2>诊断集复测</h2>${comparison(r, false)}${diagnosticCasesOverview(r, exp, true, "gate-diag")}${changes(r)}${repairBlocks(r.propose_repairs, `gate-r-${r.round}-repair`)}</article>
       </div>`,
       controls,
+      r.round,
     );
+  }
+
+  function benchmarkCasesList(exp, r) {
+    const diagIds = exp?.split?.diagnostic ?? [];
+    const holdoutIds = exp?.split?.holdout ?? [];
+    if (!diagIds.length && !holdoutIds.length) return "";
+    const caseMap = new Map((state?.active_benchmark?.cases ?? []).map((c) => [c.case_id, c]));
+    const diagBase = r?.diagnostic_case_scores?.baseline ?? [];
+    const diagCand = r?.diagnostic_case_scores?.candidate ?? [];
+    const holdBase = r?.holdout_case_scores?.baseline ?? [];
+    const holdCand = r?.holdout_case_scores?.candidate ?? [];
+    const comps = r?.case_comparisons ?? [];
+    const renderRow = (caseId, split) => {
+      const bc = caseMap.get(caseId);
+      const title = bc?.title && bc.title !== caseId ? `${bc.title} (${caseId})` : caseId;
+      let bScore = null;
+      let cScore = null;
+      if (split === "holdout") {
+        const comp = comps.find((x) => x.case_id === caseId);
+        const hb = holdBase.find((x) => x.case_id === caseId);
+        const hc = holdCand.find((x) => x.case_id === caseId);
+        bScore = comp?.baseline_score ?? hb?.score ?? null;
+        cScore = comp?.candidate_score ?? hc?.score ?? null;
+      } else {
+        const db = diagBase.find((x) => x.case_id === caseId);
+        const dc = diagCand.find((x) => x.case_id === caseId);
+        bScore = db?.score ?? null;
+        cScore = dc?.score ?? null;
+      }
+      const scoreSummary =
+        bScore != null || cScore != null
+          ? `${scoreText(bScore)} → ${scoreText(cScore)}`
+          : "尚未评测";
+      const sideAttr = cScore != null ? "candidate" : "baseline";
+      return `<div class="between" style="padding:8px 0;border-top:1px solid var(--line)">
+        <div class="row">${pill(split === "holdout" ? "盲测" : "诊断", split === "holdout" ? "warn" : "")}<b>${esc(title)}</b><small>${esc(scoreSummary)}</small></div>
+        <button class="link" data-case="${esc(caseId)}" data-round="${esc(r.round)}" data-side="${sideAttr}" data-split="${split}">查看题目与运行详情 ${icon("out")}</button>
+      </div>`;
+    };
+    return `<details data-detail-id="bench-cases-${esc(exp.exp_id)}">
+      <summary>题库题目明细（诊断 ${diagIds.length} 题 · 盲测 ${holdoutIds.length} 题）</summary>
+      <div style="margin-top:10px">
+        ${diagIds.map((id) => renderRow(id, "diagnostic")).join("")}
+        ${holdoutIds.map((id) => renderRow(id, "holdout")).join("")}
+      </div>
+    </details>`;
   }
 
   function engine(exp, r, p) {
@@ -872,8 +1114,9 @@ function createAstra() {
       exp.split?.diagnostic?.length &&
       exp.split?.holdout?.length;
     const splitControls = editableSplit
-      ? `<details id="split-panel"${$("split-panel")?.open ? " open" : ""}><summary>调整诊断集与盲测集分组</summary><div class="row" style="margin-top:10px"><select id="swap-from" aria-label="从诊断集移出">${exp.split.diagnostic.map((id) => option(id, "诊断 · " + (caseMap.get(id)?.title || id))).join("")}</select><select id="swap-to" aria-label="从盲测集换入">${exp.split.holdout.map((id) => option(id, "盲测 · " + (caseMap.get(id)?.title || id))).join("")}</select>${command("交换分组", "swap-split")}</div></details>`
+      ? `<details id="split-panel" data-detail-id="split-panel-${esc(exp.exp_id)}"><summary>调整诊断集与盲测集分组</summary><div class="row" style="margin-top:10px"><select id="swap-from" aria-label="从诊断集移出">${exp.split.diagnostic.map((id) => option(id, "诊断 · " + (caseMap.get(id)?.title || id))).join("")}</select><select id="swap-to" aria-label="从盲测集换入">${exp.split.holdout.map((id) => option(id, "盲测 · " + (caseMap.get(id)?.title || id))).join("")}</select>${command("交换分组", "swap-split")}</div></details>`
       : "";
+    const benchCases = benchmarkCasesList(exp, r);
     const inspectTargetBtn = exp.target_id
       ? `<button class="link" data-action="inspect-target" data-target="${esc(exp.target_id)}">查看当前目标资产 ${icon("out")}</button>`
       : "";
@@ -890,13 +1133,14 @@ function createAstra() {
       <div class="between"><div class="row">${art("bench")}<h2>评测题库</h2></div>${pill(exp.split_locked ? "分组已锁定" : "可调整分组")}</div>
       <div><h3>${esc(exp.benchmark_id)}</h3><p>诊断 ${exp.split?.diagnostic?.length ?? "—"} 题 · 盲测 ${exp.split?.holdout?.length ?? "—"} 题 · 每题 ${esc(exp.runs_per_case ?? "—")} 次</p></div>
       <p>${esc(exp.algorithm || "default")} · ${esc(exp.gate_policy)} · ${esc(exp.benchmark_content_sha256?.slice(0, 12))}</p>
-      ${splitControls}</article></div>`;
+      ${splitControls}${benchCases}</article></div>`;
     const hasTrace = trail.events.length || p.run || p.done || p.failed || p.step > 0;
     sheet(
       names.core,
       [exp.source_id, targetName(exp), exp.benchmark_id].join(" · "),
       panel + (hasTrace ? runPane(exp, r, p) : "") + config,
       rounds + btn("运行记录", "history", "history") + btn("新建实验", "target", "plus"),
+      r.round,
     );
     if (p.run) diagram.runMotor($("enginePanel").querySelector(".motor"), p.step);
   }
@@ -1187,6 +1431,8 @@ function createAstra() {
       waiting = true;
       $("canvas").hidden = true;
       $("page").hidden = false;
+      delete $("page").dataset.renderedHtml;
+      delete $("page").dataset.renderedView;
       $("page").innerHTML =
         "<div>" +
         empty(

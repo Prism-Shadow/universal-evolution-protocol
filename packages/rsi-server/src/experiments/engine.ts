@@ -1178,6 +1178,117 @@ export class ExperimentEngine {
     return null;
   }
 
+  getDiagnosticCaseEval(
+    auth: ConsoleAuthContext,
+    expId: string,
+    benchmarkId: string,
+    caseId: string,
+    round?: number,
+  ) {
+    const row = this.assertExperimentOwned(auth, expId);
+    if (row.benchmarkId !== benchmarkId) {
+      throw new ConsoleError(404, "experiment_not_found", "No experiment with that id.");
+    }
+    const state = this.stateOf(row);
+    const roundKeys =
+      round !== undefined
+        ? [String(round)]
+        : Object.keys(state.rounds)
+            .map((key) => Number(key))
+            .filter((n) => Number.isFinite(n))
+            .sort((a, b) => b - a)
+            .map(String);
+    const mapSide = (sideOut: SideEvalOutput | undefined) => {
+      const hit = sideOut?.case_scores.find((entry) => entry.case_id === caseId);
+      if (hit === undefined) return null;
+      return {
+        case_id: hit.case_id,
+        score: hit.score,
+        duration_ms: hit.duration_ms,
+        runs: hit.runs.map((run, idx) => ({
+          run_index: idx,
+          score: run.score,
+          duration_ms: run.duration_ms,
+          session_id: run.session_id,
+          final_output: run.diagnostic?.final_output ?? null,
+          grader_reason: run.diagnostic?.grader_reason ?? null,
+        })),
+      };
+    };
+    for (const roundKey of roundKeys) {
+      const roundState = state.rounds[roundKey];
+      if (roundState === undefined) continue;
+      const baseline = mapSide(roundState.diagnostic_baseline);
+      const candidate = mapSide(roundState.diagnostic_candidate);
+      if (baseline !== null || candidate !== null) {
+        return {
+          exp_id: row.expId,
+          round: Number(roundKey),
+          case_id: caseId,
+          baseline,
+          candidate,
+        };
+      }
+    }
+    return null;
+  }
+
+  getHoldoutCaseEval(
+    auth: ConsoleAuthContext,
+    expId: string,
+    benchmarkId: string,
+    caseId: string,
+    round?: number,
+  ) {
+    const row = this.assertExperimentOwned(auth, expId);
+    if (row.benchmarkId !== benchmarkId) {
+      throw new ConsoleError(404, "experiment_not_found", "No experiment with that id.");
+    }
+    const state = this.stateOf(row);
+    const roundKeys =
+      round !== undefined
+        ? [String(round)]
+        : Object.keys(state.rounds)
+            .map((key) => Number(key))
+            .filter((n) => Number.isFinite(n))
+            .sort((a, b) => b - a)
+            .map(String);
+    const mapSide = (sideOut: SideEvalOutput | undefined) => {
+      const hit = sideOut?.case_scores.find((entry) => entry.case_id === caseId);
+      if (hit === undefined) return null;
+      return {
+        case_id: hit.case_id,
+        score: hit.score,
+        duration_ms: hit.duration_ms,
+        runs: hit.runs.map((run, idx) => ({
+          run_index: idx,
+          score: run.score,
+          duration_ms: run.duration_ms,
+          session_id: run.session_id,
+        })),
+      };
+    };
+    for (const roundKey of roundKeys) {
+      const roundState = state.rounds[roundKey];
+      if (roundState === undefined) continue;
+      const baseline = mapSide(roundState.holdout_baseline);
+      const candidate = mapSide(roundState.holdout_candidate);
+      if (baseline !== null || candidate !== null) {
+        const comparison =
+          roundState.case_comparisons?.find((entry) => entry.case_id === caseId) ?? null;
+        return {
+          exp_id: row.expId,
+          round: Number(roundKey),
+          case_id: caseId,
+          baseline,
+          candidate,
+          comparison,
+        };
+      }
+    }
+    return null;
+  }
+
   async getExperimentOverview(
     auth: ConsoleAuthContext,
     expId: string,
@@ -3048,6 +3159,58 @@ export class ExperimentEngine {
         propose_repairs: r.propose_repairs ?? [],
         algorithm: this.algorithmOf(row),
         case_comparisons: r.case_comparisons ?? [],
+        diagnostic_case_scores: {
+          baseline: (r.diagnostic_baseline?.case_scores ?? []).map((cs) => ({
+            case_id: cs.case_id,
+            score: cs.score,
+            duration_ms: cs.duration_ms,
+            runs: cs.runs.map((run, idx) => ({
+              run_index: idx,
+              score: run.score,
+              duration_ms: run.duration_ms,
+              session_id: run.session_id,
+              final_output: run.diagnostic?.final_output ?? null,
+              grader_reason: run.diagnostic?.grader_reason ?? null,
+            })),
+          })),
+          candidate: (r.diagnostic_candidate?.case_scores ?? []).map((cs) => ({
+            case_id: cs.case_id,
+            score: cs.score,
+            duration_ms: cs.duration_ms,
+            runs: cs.runs.map((run, idx) => ({
+              run_index: idx,
+              score: run.score,
+              duration_ms: run.duration_ms,
+              session_id: run.session_id,
+              final_output: run.diagnostic?.final_output ?? null,
+              grader_reason: run.diagnostic?.grader_reason ?? null,
+            })),
+          })),
+        },
+        holdout_case_scores: {
+          baseline: (r.holdout_baseline?.case_scores ?? []).map((cs) => ({
+            case_id: cs.case_id,
+            score: cs.score,
+            duration_ms: cs.duration_ms,
+            runs: cs.runs.map((run, idx) => ({
+              run_index: idx,
+              score: run.score,
+              duration_ms: run.duration_ms,
+              session_id: run.session_id,
+            })),
+          })),
+          candidate: (r.holdout_candidate?.case_scores ?? []).map((cs) => ({
+            case_id: cs.case_id,
+            score: cs.score,
+            duration_ms: cs.duration_ms,
+            runs: cs.runs.map((run, idx) => ({
+              run_index: idx,
+              score: run.score,
+              duration_ms: run.duration_ms,
+              session_id: run.session_id,
+            })),
+          })),
+        },
         proof_sha256: r.verification_proof?.proof_sha256 ?? null,
         proof_key_id: r.verification_proof?.signature?.key_id ?? null,
         target_proof_ref: r.target_proof_ref ?? null,

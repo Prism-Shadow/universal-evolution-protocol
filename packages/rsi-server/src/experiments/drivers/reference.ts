@@ -387,6 +387,8 @@ async function evaluateCases(
 ): Promise<SideEvalOutput> {
   const runsPerCase = ctx.experiment.runsPerCase;
   const caseScores: SideEvalOutput["case_scores"] = [];
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
   for (const caseInput of ctx.cases) {
     const detail = await deps.benchmarks.getCaseDetail(
       ctx.experiment.projectId,
@@ -437,6 +439,10 @@ async function evaluateCases(
           artifacts: result.artifacts,
         }),
       });
+      if (result.tokens !== undefined) {
+        totalInputTokens += result.tokens.input;
+        totalOutputTokens += result.tokens.output;
+      }
       runs.push({
         score: clampScore(verdict.score),
         cost: result.cost_usd ?? null,
@@ -483,7 +489,7 @@ async function evaluateCases(
         ? caseScores.reduce((sum, item) => sum + item.cost!, 0)
         : null,
       duration_ms: caseScores.reduce((sum, item) => sum + item.duration_ms, 0),
-      tokens: { input: 0, output: 0 },
+      tokens: { input: totalInputTokens, output: totalOutputTokens },
     },
     data_coverage: evalCoverage(caseScores.reduce((sum, item) => sum + item.runs.length, 0)),
     summary_title: `${ctx.splitName} ${ctx.side} round ${ctx.round}`,
@@ -527,7 +533,7 @@ export function createReferenceExperimentDrivers(
           phase: "eval",
         });
       }
-      checkCell(info);
+      if (source.harnessType === "codex") checkCell(info);
     },
     async evaluateSide(ctx) {
       let allowPull = ctx.source.connectionModes.includes("pull");
@@ -552,7 +558,9 @@ export function createReferenceExperimentDrivers(
             { phase: "eval" },
           );
         }
-        if (deps.codexCell) checkCell(await deps.adapterClient.getInfo?.(ctx.source));
+        if (deps.codexCell && ctx.source.harnessType === "codex") {
+          checkCell(await deps.adapterClient.getInfo?.(ctx.source));
+        }
         execute = (request) => runEval(deps, ctx.source, request);
       }
 

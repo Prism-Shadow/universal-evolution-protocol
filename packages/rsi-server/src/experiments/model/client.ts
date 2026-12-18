@@ -48,9 +48,18 @@ function chatCompletionsUrl(base: string): string {
 
 function parseJsonContent(content: string): unknown {
   const trimmed = content.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  const text = fenced?.[1] ?? trimmed;
-  return JSON.parse(text);
+  const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  const text = (fenced?.[1] ?? trimmed).trim();
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(text.slice(start, end + 1));
+    }
+    throw err;
+  }
 }
 
 /** OpenAI-compatible chat client used by the reference experiment drivers. */

@@ -171,5 +171,12 @@ describe("Astra live trajectory", () => {
     expect(
       trajectory.describe([{ run_id: "r2", seq: 2, event: "run.failed", code: "run_paused" }])[0]?.label,
     ).toBe("已暂停运行");
+    expect(
+      trajectory.describe([
+        { run_id: "r2", seq: 3, event: "stage.started", stage: "holdout_eval" },
+        { run_id: "r2", seq: 4, event: "case.completed", stage: "holdout_eval", side: "candidate", case_id: "h-1" },
+        { run_id: "r2", seq: 5, event: "case.completed", stage: "holdout_eval", side: "baseline" },
+      ]).slice(1).map((e: { label: string }) => e.label),
+    ).toEqual(["候选盲测 · h-1", "基线盲测 · 完成一题"]);
   });
 });

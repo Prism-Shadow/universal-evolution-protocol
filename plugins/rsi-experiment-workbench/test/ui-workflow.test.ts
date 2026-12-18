@@ -336,30 +336,42 @@ describe("UI assets contract", () => {
       readFileSync(path.join(uiDir, "app.js"), "utf8"),
     ].join("\n");
 
-    const makeEl = () => ({
-      innerHTML: "",
-      textContent: "",
-      hidden: false,
-      scrollTop: 0,
-      clientHeight: 200,
-      offsetHeight: 40,
-      offsetTop: 0,
-      style: {},
-      dataset: {} as Record<string, string>,
-      classList: {
-        toggle: () => {},
-        add: () => {},
-        remove: () => {},
-        contains: () => false,
-      },
-      setAttribute: () => {},
-      getAttribute: () => null,
-      addEventListener: () => {},
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      animate: () => ({ finished: Promise.resolve() }),
-      getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 100 }),
-    });
+    const makeEl = () => {
+      const elListeners = new Map<string, Array<(ev: unknown) => void>>();
+      return {
+        innerHTML: "",
+        textContent: "",
+        hidden: false,
+        scrollTop: 0,
+        clientHeight: 200,
+        offsetHeight: 40,
+        offsetTop: 0,
+        style: {},
+        dataset: {} as Record<string, string>,
+        classList: {
+          toggle: () => {},
+          add: () => {},
+          remove: () => {},
+          contains: () => false,
+        },
+        setAttribute: () => {},
+        getAttribute: () => null,
+        addEventListener: (name: string, fn: (ev: unknown) => void) => {
+          const list = elListeners.get(name) ?? [];
+          list.push(fn);
+          elListeners.set(name, list);
+        },
+        dispatchEvent: (ev: unknown) => {
+          const type = (ev as { type?: string })?.type;
+          if (!type) return;
+          for (const fn of elListeners.get(type) ?? []) fn(ev);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        animate: () => ({ finished: Promise.resolve() }),
+        getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 100 }),
+      };
+    };
 
     const elements = new Map<string, ReturnType<typeof makeEl>>();
     for (const id of [
@@ -382,10 +394,17 @@ describe("UI assets contract", () => {
       "orb",
       "theme",
       "notice",
+      "case-drawer",
+      "drawer-title",
+      "drawer-content",
     ]) {
       elements.set(id, makeEl());
     }
     elements.get("shortcuts")!.hidden = true;
+    const caseDrawer = elements.get("case-drawer")! as ReturnType<typeof makeEl> & {
+      showModal?: () => void;
+    };
+    caseDrawer.showModal = () => {};
 
     const listeners = new Map<string, Array<(ev: unknown) => void>>();
     const body = { tagName: "BODY", closest: () => null };
@@ -699,6 +718,270 @@ describe("UI assets contract", () => {
     expect(pendingFetches).toHaveLength(1);
     await reply(makeState("new"));
     await selection;
+  });
+
+  it("ignores volatile sync/health timestamps in polling signatures to avoid unnecessary re-renders", async () => {
+    const { elements, makeState, reply, pollCallbacks } = openWorkbench("#core");
+    const page = elements.get("page")!;
+    const baseState = {
+      ...makeState("s1"),
+      active_source_health: { ok: true, checked_at: "2026-01-01T00:00:00Z", active_skills: ["s"] },
+      active_source_targets: [
+        { target_id: "skill:s", kind: "skill", last_synced_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
+      ],
+      active_experiment: {
+        exp_id: "exp-1",
+        current_round: 1,
+        target_replica: { last_synced_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
+        split: { diagnostic: ["d1"], holdout: ["h1"] },
+        rounds: [{ round: 1, stages: {} }],
+      },
+    };
+    await reply(baseState);
+    await reply({ exp_id: "exp-1", round: 1, events: [] });
+    await reply({ attempts: [] });
+
+    let writes = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(page, "innerHTML");
+    let htmlBuf = page.innerHTML;
+    Object.defineProperty(page, "innerHTML", {
+      configurable: true,
+      get: () => htmlBuf,
+      set: (v: string) => {
+        writes += 1;
+        htmlBuf = v;
+      },
+    });
+
+    pollCallbacks[0]!();
+    await reply({
+      ...baseState,
+      active_source_health: { ...baseState.active_source_health, checked_at: "2026-01-01T00:00:05Z" },
+      active_source_targets: [
+        { ...baseState.active_source_targets[0], last_synced_at: "2026-01-01T00:00:05Z", updated_at: "2026-01-01T00:00:05Z" },
+      ],
+      active_experiment: {
+        ...baseState.active_experiment,
+        target_replica: { last_synced_at: "2026-01-01T00:00:05Z", updated_at: "2026-01-01T00:00:05Z" },
+      },
+    });
+    expect(writes).toBe(0);
+    if (origDesc) Object.defineProperty(page, "innerHTML", origDesc);
+  });
+
+  it("preserves both open and closed <details> states and <select> values across re-renders", async () => {
+    const { elements, makeState, reply, pollCallbacks } = openWorkbench("#core");
+    const page = elements.get("page")!;
+
+    type StubDetails = {
+      tagName: string;
+      open: boolean;
+      id: string;
+      dataset: Record<string, string>;
+      parentElement: null;
+      closest: () => null;
+      querySelector: () => null;
+    };
+    let detailsNodes: StubDetails[] = [];
+    const swapFrom = {
+      tagName: "SELECT",
+      value: "d1",
+      options: [{ value: "d1" }, { value: "d2" }],
+    };
+    const origGetById = elements.get("page")!;
+    void origGetById;
+
+    const base = makeState("s1");
+    const state = {
+      ...base,
+      session: { ...base.session, scopes: ["experiment:read", "experiment:run"] },
+      active_benchmark: {
+        benchmark_id: "b1",
+        cases: [
+          { case_id: "d1", title: "D1" },
+          { case_id: "d2", title: "D2" },
+          { case_id: "h1", title: "H1" },
+        ],
+      },
+      active_experiment: {
+        exp_id: "exp-1",
+        benchmark_id: "b1",
+        current_round: 1,
+        split_locked: false,
+        split: { diagnostic: ["d1", "d2"], holdout: ["h1"] },
+        rounds: [{ round: 1, stages: {} }],
+      },
+    };
+
+    const syncStubDetailsFromHtml = (html: string) => {
+      const matches = [...html.matchAll(/<details([^>]*)>/g)];
+      detailsNodes = matches.map((m) => {
+        const attrs = m[1] || "";
+        const idMatch = attrs.match(/id="([^"]+)"/);
+        const detailIdMatch = attrs.match(/data-detail-id="([^"]+)"/);
+        const hasOpen = /\bopen\b/.test(attrs);
+        return {
+          tagName: "DETAILS",
+          open: hasOpen,
+          id: idMatch?.[1] || "",
+          dataset: detailIdMatch ? { detailId: detailIdMatch[1]! } : {},
+          parentElement: null,
+          closest: () => null,
+          querySelector: () => null,
+        };
+      });
+    };
+
+    let htmlBuf = "";
+    Object.defineProperty(page, "innerHTML", {
+      configurable: true,
+      get: () => htmlBuf,
+      set: (v: string) => {
+        htmlBuf = v;
+        syncStubDetailsFromHtml(v);
+      },
+    });
+    page.querySelectorAll = ((sel: string) => {
+      if (sel === "details") return detailsNodes as unknown as never[];
+      return [];
+    }) as typeof page.querySelectorAll;
+    elements.set("swap-from", swapFrom as unknown as ReturnType<typeof makeEl>);
+
+    await reply(state);
+    await reply({ exp_id: "exp-1", round: 1, events: [] });
+    await reply({ attempts: [] });
+
+    const benchDet = detailsNodes.find((d) => d.dataset.detailId === "bench-cases-exp-1")!;
+    const splitDet = detailsNodes.find((d) => d.dataset.detailId === "split-panel-exp-1")!;
+    expect(benchDet).toBeTruthy();
+    expect(splitDet).toBeTruthy();
+
+    // User opens bench-cases and keeps split-panel closed, and picks "d2" in #swap-from
+    benchDet.open = true;
+    page.dispatchEvent({ type: "toggle", target: benchDet });
+    splitDet.open = true;
+    page.dispatchEvent({ type: "toggle", target: splitDet });
+    splitDet.open = false;
+    page.dispatchEvent({ type: "toggle", target: splitDet });
+    swapFrom.value = "d2";
+
+    // Trigger a state change that re-renders #core
+    pollCallbacks[0]!();
+    await reply({
+      ...state,
+      active_experiment: {
+        ...state.active_experiment,
+        rounds: [{ round: 1, stages: { diagnose_eval: { status: "completed" } }, diagnostic_baseline_score: 80 }],
+      },
+    });
+    await reply({ exp_id: "exp-1", round: 1, events: [{ run_id: "r1", seq: 1, event: "run.started" }] });
+    await reply({ attempts: [] });
+
+    const newBenchDet = detailsNodes.find((d) => d.dataset.detailId === "bench-cases-exp-1")!;
+    const newSplitDet = detailsNodes.find((d) => d.dataset.detailId === "split-panel-exp-1")!;
+    expect(newBenchDet.open).toBe(true);
+    expect(newSplitDet.open).toBe(false);
+    expect(swapFrom.value).toBe("d2");
+  });
+
+  it("renders holdout per-case comparisons, base_value, repairs, historical case links, and holdout drawer", async () => {
+    const { listeners, elements, makeState, reply, click, requests, pendingFetches } = openWorkbench("#gate");
+    const stages = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const round = {
+      round: 1,
+      stages,
+      gate_status: "approved",
+      base_value: "old skill body",
+      candidate_value: "new skill body",
+      candidate_hash: "cand-sha",
+      proof_sha256: "proof-sha",
+      propose_repairs: [
+        { cluster_id: "c1", change: "clarify steps", expected_behavior: "output VERIFIED" },
+      ],
+      case_comparisons: [
+        { case_id: "h1", baseline_score: 40, candidate_score: 90, delta: 50, regression: false },
+      ],
+      diagnostic_case_scores: {
+        baseline: [{ case_id: "d1", score: 50, runs: [{ run_index: 0, score: 50, final_output: "base out", grader_reason: "missed" }] }],
+        candidate: [{ case_id: "d1", score: 100, runs: [{ run_index: 0, score: 100, final_output: "cand out", grader_reason: "passed" }] }],
+      },
+    };
+    const exp = {
+      exp_id: "exp-1",
+      benchmark_id: "bench-1",
+      current_round: 1,
+      split: { diagnostic: ["d1"], holdout: ["h1"] },
+      rounds: [round],
+    };
+    const state = {
+      ...makeState("s1"),
+      active_benchmark: {
+        benchmark_id: "bench-1",
+        cases: [
+          { case_id: "d1", title: "Diag 1", statement: "Diag prompt" },
+          { case_id: "h1", title: "Holdout 1", statement: "Holdout prompt" },
+        ],
+      },
+      active_experiment: exp,
+    };
+    await reply(state);
+
+    const gateHtml = elements.get("page")!.innerHTML;
+    expect(gateHtml).toContain("holdout-case-1-h1");
+    expect(gateHtml).toContain("40 分");
+    expect(gateHtml).toContain("90 分");
+    expect(gateHtml).toContain("+50 分");
+    expect(gateHtml).toContain('data-case="h1" data-round="1" data-side="candidate" data-split="holdout"');
+    expect(gateHtml).toContain("base-val-1");
+    expect(gateHtml).toContain("old skill body");
+    expect(gateHtml).toContain("clarify steps");
+
+    click("core");
+    await reply({
+      exp_id: "exp-1",
+      round: 1,
+      events: [
+        { run_id: "r0", seq: 1, event: "stage.started", stage: "holdout_eval" },
+        { run_id: "r0", seq: 2, event: "case.completed", stage: "holdout_eval", side: "candidate", case_id: "h1", score: 90 },
+        { run_id: "r1", seq: 1, event: "stage.started", stage: "diagnose_eval" },
+      ],
+    });
+    await reply({ attempts: [] });
+
+    const coreHtml = elements.get("page")!.innerHTML;
+    expect(coreHtml).toContain("bench-cases-exp-1");
+    expect(coreHtml).toContain("Diag 1 (d1)");
+    expect(coreHtml).toContain("Holdout 1 (h1)");
+
+    // Select the overwritten (e.current === false) holdout case.completed event and verify its button still renders
+    click("event/1");
+    const evHtml = elements.get("page")!.innerHTML;
+    expect(evHtml).toContain('data-case="h1" data-round="1" data-side="candidate" data-split="holdout"');
+
+    // Click the holdout case button to open #case-drawer
+    const closest = (selector: string) =>
+      selector === "[data-case]"
+        ? { dataset: { case: "h1", round: "1", side: "candidate", split: "holdout" } }
+        : null;
+    for (const listener of listeners.get("click") ?? []) listener({ target: { closest } });
+
+    expect(requests.at(-1)!.url).toContain("/benchmarks/bench-1/cases/h1?exp_id=exp-1&round=1&split=holdout&side=candidate");
+    expect(pendingFetches).toHaveLength(1);
+    await reply({
+      case: { case_id: "h1", title: "Holdout 1", statement: "Holdout prompt", rubric: "Holdout rubric" },
+      holdout_eval: {
+        round: 1,
+        baseline: { score: 40, duration_ms: 1200, runs: [{ run_index: 0, score: 40, duration_ms: 1200 }] },
+        candidate: { score: 90, duration_ms: 900, runs: [{ run_index: 0, score: 90, duration_ms: 900 }] },
+      },
+    });
+
+    const drawerHtml = elements.get("drawer-content")!.innerHTML;
+    expect(drawerHtml).toContain("盲测得分对比 (Holdout)");
+    expect(drawerHtml).toContain("40 分");
+    expect(drawerHtml).toContain("90 分");
+    expect(drawerHtml).toContain("+50 分");
+    expect(drawerHtml).toContain("Holdout 隔离策略隐藏");
   });
 });
 

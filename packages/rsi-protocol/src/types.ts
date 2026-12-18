@@ -298,6 +298,7 @@ export interface EvalRunResult {
   session_id: string;
   duration_ms: number;
   cost_usd?: number;
+  tokens?: { input: number; output: number };
   artifacts: EvalArtifact[];
   /** The agent's final message, when the harness emitted one. */
   final_output?: string;

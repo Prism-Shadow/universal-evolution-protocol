@@ -449,38 +449,47 @@ async function syncLocalSessions(silent = false) {
 async function sendStackHeartbeat() {
   if (!isBrowser) return;
   try {
-    await fetch("/api/rsi-workbench/stack/heartbeat", {
+    const res = await fetch("/api/rsi-workbench/stack/heartbeat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ clientId: WB_CLIENT_ID }),
     });
+    if (!res.ok) {
+      await api("/stack/heartbeat", { method: "POST", body: { clientId: WB_CLIENT_ID } });
+    }
   } catch {
-    // Non-fatal when running standalone outside Penguin plugin host.
+    try {
+      await api("/stack/heartbeat", { method: "POST", body: { clientId: WB_CLIENT_ID } });
+    } catch {
+      // Non-fatal when running standalone outside Penguin plugin host.
+    }
   }
 }
 
 function releaseStackLease() {
   if (!isBrowser) return;
   const payload = JSON.stringify({ clientId: WB_CLIENT_ID });
-  try {
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-      const blob = new Blob([payload], { type: "application/json" });
-      if (navigator.sendBeacon("/api/rsi-workbench/stack/release", blob)) {
-        return;
+  for (const target of [`${API_BASE}/stack/release`, "/api/rsi-workbench/stack/release"]) {
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        const blob = new Blob([payload], { type: "application/json" });
+        if (navigator.sendBeacon(target, blob)) {
+          continue;
+        }
       }
+    } catch {
+      // Fall back to keepalive fetch below.
     }
-  } catch {
-    // Fall back to keepalive fetch below.
-  }
-  try {
-    void fetch("/api/rsi-workbench/stack/release", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: payload,
-      keepalive: true,
-    }).catch(() => {});
-  } catch {
-    // Ignore teardown network errors.
+    try {
+      void fetch(target, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Ignore teardown network errors.
+    }
   }
 }
 
@@ -492,15 +501,19 @@ async function startLocalRsiStack(opts = {}) {
   canvasView?.render();
   if (!silent) announce("正在通过插件启动本机 RSI 栈…");
   try {
-    const res = await fetch("/api/rsi-workbench/stack/up", {
+    let res = await fetch("/api/rsi-workbench/stack/up", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ clientId: WB_CLIENT_ID }),
-    });
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const detail = payload?.detail || payload?.error?.message || `HTTP ${res.status}`;
-      throw new Error(detail);
+    }).catch(() => null);
+    let payload = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok) {
+      payload = await api("/stack/up", {
+        method: "POST",
+        body: { clientId: WB_CLIENT_ID },
+      });
+    } else if (payload?.ok === false) {
+      throw new Error(payload.detail || "RSI stack did not start");
     }
     if (payload?.ok === false) {
       throw new Error(payload.detail || "RSI stack did not start");
@@ -884,6 +897,38 @@ function statePath() {
   return query.size ? `/state?${query}` : "/state";
 }
 
+function stripTargetTimestamps(t) {
+  if (!t || typeof t !== "object") return t;
+  const { last_synced_at: _ls, checked_at: _ca, updated_at: _ua, ...rest } = t;
+  return rest;
+}
+
+function stateSignature(next) {
+  if (!next || typeof next !== "object") return "";
+  const sanitized = {
+    ...next,
+    ...(Array.isArray(next.active_source_targets)
+      ? { active_source_targets: next.active_source_targets.map(stripTargetTimestamps) }
+      : {}),
+    ...(next.target_replica && typeof next.target_replica === "object"
+      ? { target_replica: stripTargetTimestamps(next.target_replica) }
+      : {}),
+    ...(next.active_experiment && typeof next.active_experiment === "object"
+      ? {
+          active_experiment: {
+            ...next.active_experiment,
+            ...(next.active_experiment.target_replica
+              ? { target_replica: stripTargetTimestamps(next.active_experiment.target_replica) }
+              : {}),
+          },
+        }
+      : {}),
+  };
+  return JSON.stringify(sanitized, (k, v) =>
+    k === "last_synced_at" || k === "checked_at" ? undefined : v,
+  );
+}
+
 async function refresh(force = false, selectionChanged = false) {
   if (!force && (refreshInFlight || actionPending)) return;
   if (!force && isUserEditingMainDom()) {
@@ -913,7 +958,7 @@ async function refresh(force = false, selectionChanged = false) {
     ) {
       throw new Error(connection.error);
     }
-    const nextSig = JSON.stringify(next);
+    const nextSig = stateSignature(next);
     if (nextSig !== signature) {
       signature = nextSig;
       if (state?.connection?.l3_url !== next.connection?.l3_url ||
@@ -942,7 +987,7 @@ async function refresh(force = false, selectionChanged = false) {
     const needsAutoBoot =
       !autoBootAttempted &&
       !hydratingStack &&
-      ((!next.session && !next.configured) || stagesDisabled);
+      ((!next.session && !next.connection?.disconnected) || stagesDisabled);
     if (needsAutoBoot && isBrowser) {
       autoBootAttempted = true;
       void startLocalRsiStack({ silent: true });
@@ -1552,20 +1597,22 @@ overrideForm?.addEventListener("submit", async (ev) => {
   }
 });
 
-async function openCaseDrawer(caseId, round, side) {
+async function openCaseDrawer(caseId, round, side, split) {
   const exp = state?.active_experiment;
   const benchId = exp?.benchmark_id || state?.selection?.selected_benchmark_id;
   if (!benchId) return;
+  const effectiveSplit =
+    split || (exp?.split?.holdout?.includes(caseId) ? "holdout" : "diagnostic");
   field("drawer-title").textContent = "加载中…";
   field("drawer-content").innerHTML = "";
   drawer.showModal();
   try {
     const params = new URLSearchParams();
-    if (exp) params.set("exp_id", exp.exp_id);
-    if (round && side) {
-      params.set("round", round);
-      params.set("split", "diagnostic");
-      params.set("side", side);
+    if (exp) {
+      params.set("exp_id", exp.exp_id);
+      if (round) params.set("round", round);
+      params.set("split", effectiveSplit);
+      if (side) params.set("side", side);
     }
     const query = params.size ? "?" + params : "";
     const detail = await api(
@@ -1573,13 +1620,134 @@ async function openCaseDrawer(caseId, round, side) {
     );
     const c = detail.case || {};
     const diff = detail.workspace_diff;
+    const roundObj =
+      (round ? exp?.rounds?.find((r) => r.round === Number(round)) : null) ?? activeRound(exp);
+    const diagEval =
+      effectiveSplit !== "holdout"
+        ? detail.diagnostic_eval || {
+            round: roundObj?.round ?? Number(round || 1),
+            baseline:
+              roundObj?.diagnostic_case_scores?.baseline?.find((x) => x.case_id === caseId) || null,
+            candidate:
+              roundObj?.diagnostic_case_scores?.candidate?.find((x) => x.case_id === caseId) ||
+              null,
+          }
+        : null;
+    const holdoutComp =
+      effectiveSplit === "holdout"
+        ? roundObj?.case_comparisons?.find((x) => x.case_id === caseId) || null
+        : null;
+    const holdoutEval =
+      effectiveSplit === "holdout"
+        ? detail.holdout_eval || {
+            round: roundObj?.round ?? Number(round || 1),
+            baseline:
+              roundObj?.holdout_case_scores?.baseline?.find((x) => x.case_id === caseId) || null,
+            candidate:
+              roundObj?.holdout_case_scores?.candidate?.find((x) => x.case_id === caseId) || null,
+          }
+        : null;
+    const statementText = c.statement || c.prompt || "";
+    const rubricText =
+      typeof c.rubric === "string" ? c.rubric : c.rubric != null ? pretty(c.rubric) : "";
+    const sideOrder =
+      side === "baseline"
+        ? [
+            ["baseline", "基线版本 (Baseline)", diagEval?.baseline],
+            ["candidate", "候选版本 (Candidate)", diagEval?.candidate],
+          ]
+        : [
+            ["candidate", "候选版本 (Candidate)", diagEval?.candidate],
+            ["baseline", "基线版本 (Baseline)", diagEval?.baseline],
+          ];
+    const evalHtml = sideOrder
+      .filter(([, , data]) => data && Array.isArray(data.runs) && data.runs.length > 0)
+      .map(
+        ([sideKey, label, data]) => `
+        <section class="stack">
+          <h3>${esc(label)} · 均分 ${esc(scoreText(data.score))}${Number.isFinite(data.duration_ms) ? ` · 总耗时 ${Math.round(data.duration_ms)}ms` : ""}</h3>
+          ${data.runs
+            .map(
+              (run, idx) => `
+            <details class="file-card"${idx === 0 || sideKey === side ? " open" : ""}>
+              <summary>Run #${(run.run_index ?? idx) + 1} · 得分 ${esc(scoreText(run.score))}${Number.isFinite(run.duration_ms) ? ` · ${Math.round(run.duration_ms)}ms` : ""}${run.session_id ? ` · Session <code>${esc(shortSessionId(run.session_id))}</code>` : ""}</summary>
+              ${run.grader_reason ? `<p style="margin:8px 0"><b>评分理由：</b>${esc(run.grader_reason)}</p>` : ""}
+              <pre>${esc(run.final_output || "（无文本回答输出）")}</pre>
+            </details>`,
+            )
+            .join("")}
+        </section>`,
+      )
+      .join("");
+    let holdoutHtml = "";
+    if (
+      effectiveSplit === "holdout" &&
+      (detail.holdout_eval || holdoutComp || holdoutEval?.baseline || holdoutEval?.candidate)
+    ) {
+      const bData = holdoutEval?.baseline || null;
+      const cData = holdoutEval?.candidate || null;
+      const bScore = bData?.score ?? holdoutComp?.baseline_score ?? null;
+      const cScore = cData?.score ?? holdoutComp?.candidate_score ?? null;
+      const delta = Number.isFinite(holdoutComp?.delta)
+        ? holdoutComp.delta
+        : Number.isFinite(bScore) && Number.isFinite(cScore)
+          ? cScore - bScore
+          : null;
+      const deltaText = delta == null ? "—" : (delta > 0 ? "+" : "") + scoreText(delta);
+      const holdoutSides = (
+        side === "baseline"
+          ? [
+              ["baseline", "基线版本 (Baseline)", bData],
+              ["candidate", "候选版本 (Candidate)", cData],
+            ]
+          : [
+              ["candidate", "候选版本 (Candidate)", cData],
+              ["baseline", "基线版本 (Baseline)", bData],
+            ]
+      ).filter(([, , data]) => data && Array.isArray(data.runs) && data.runs.length > 0);
+      const hasFinalOutput = holdoutSides.some(([, , data]) =>
+        data.runs.some((run) => Boolean(run.final_output)),
+      );
+      const holdoutRunsHtml = holdoutSides
+        .map(
+          ([sideKey, label, data]) => `
+          <section class="stack">
+            <h4>${esc(label)} · 均分 ${esc(scoreText(data.score))}${Number.isFinite(data.duration_ms) ? ` · 总耗时 ${Math.round(data.duration_ms)}ms` : ""}</h4>
+            ${data.runs
+              .map(
+                (run, idx) => `
+              <details class="file-card"${idx === 0 || sideKey === side ? " open" : ""}>
+                <summary>Run #${(run.run_index ?? idx) + 1} · 得分 ${esc(scoreText(run.score))}${Number.isFinite(run.duration_ms) ? ` · ${Math.round(run.duration_ms)}ms` : ""}${run.session_id ? ` · Session <code>${esc(shortSessionId(run.session_id))}</code>` : ""}</summary>
+                ${run.grader_reason ? `<p style="margin:8px 0"><b>评分理由：</b>${esc(run.grader_reason)}</p>` : ""}
+                ${run.final_output ? `<pre>${esc(run.final_output)}</pre>` : '<p class="muted">（盲测原始回答按 Holdout 隔离策略隐藏）</p>'}
+              </details>`,
+              )
+              .join("")}
+          </section>`,
+        )
+        .join("");
+      holdoutHtml = `
+        <section class="stack">
+          <h3>盲测得分对比 (Holdout)</h3>
+          <dl class="specs">
+            ${spec("Baseline Score", esc(scoreText(bScore)))}
+            ${spec("Candidate Score", esc(scoreText(cScore)))}
+            ${spec("Delta", `<span class="${delta > 0 ? "good" : delta < 0 || holdoutComp?.regression ? "hot" : ""}">${esc(deltaText)}${holdoutComp?.regression ? " · 退步" : ""}</span>`)}
+          </dl>
+          ${holdoutRunsHtml}
+          ${!hasFinalOutput ? '<p class="muted">注：盲测原始回答按 Holdout 隔离策略隐藏，仅展示评分与耗时明细。</p>' : ""}
+        </section>`;
+    }
     field("drawer-title").textContent = c.title || caseId;
     field("drawer-content").innerHTML = `
       <div class="status-line">
         <code>${esc(c.case_id || caseId)}</code>
+        ${badge(effectiveSplit === "holdout" ? "Holdout 盲测" : "Diagnostic 诊断", effectiveSplit === "holdout" ? "warn" : "info")}
         ${c.stratum ? badge(c.stratum) : ""}
       </div>
-      <details class="file-card" open><summary>题干 (prompt.md)</summary><pre>${esc(c.prompt || "")}</pre></details>
+      <details class="file-card" open><summary>题干 (statement / prompt.md)</summary><pre>${esc(statementText || "（无题干内容）")}</pre></details>
+      ${rubricText ? `<details class="file-card"><summary>评分标准 (rubric.md)</summary><pre>${esc(rubricText)}</pre></details>` : ""}
+      ${(effectiveSplit === "holdout" ? holdoutHtml : evalHtml) || '<p class="muted">暂无该题目的评测回答与打分记录。</p>'}
       <section class="stack"><h3>初始工作区 (${(detail.workspace || []).length})</h3>
         ${(detail.workspace || []).map((f) => `<details class="file-card"><summary><code>${esc(f.rel_path)}</code></summary><pre>${esc(f.content)}</pre></details>`).join("") || '<p class="muted">空工作区</p>'}
       </section>
@@ -1679,7 +1847,12 @@ if (isBrowser) {
   document.addEventListener("click", (ev) => {
     const caseBtn = ev.target.closest("[data-case]");
     if (caseBtn) {
-      void openCaseDrawer(caseBtn.dataset.case, caseBtn.dataset.round, caseBtn.dataset.side);
+      void openCaseDrawer(
+        caseBtn.dataset.case,
+        caseBtn.dataset.round,
+        caseBtn.dataset.side,
+        caseBtn.dataset.split,
+      );
       return;
     }
     const btn = ev.target.closest("button[data-action]");

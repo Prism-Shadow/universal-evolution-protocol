@@ -48,7 +48,7 @@ function parseRecentSessions(payload: unknown): Array<Record<string, unknown>> {
 function selectExperiment(
   experiments: Array<Record<string, unknown>>,
   selection: UiSelection,
-  query: WorkbenchRequest["query"],
+  query: WorkbenchRequest["query"] = {},
 ) {
   const runningIds = experiments.flatMap((exp) => {
     // Older L3 summaries only carry stage status. An explicit null means no live run.
@@ -57,12 +57,12 @@ function selectExperiment(
       : typeof exp.active_run_id === "string" && exp.active_run_id.length > 0;
     return running && typeof exp.exp_id === "string" ? [exp.exp_id] : [];
   });
-  const listed = (id?: string | null) =>
-    id && experiments.some((e) => e.exp_id === id) ? id : null;
-  let activeExpId = listed(query.exp_id) ?? listed(selection.selected_exp_id);
+  const listed = (id?: unknown) =>
+    typeof id === "string" && id !== "" && experiments.some((e) => e.exp_id === id) ? id : null;
+  let activeExpId = listed(query?.exp_id) ?? listed(selection.selected_exp_id);
   // An explicit null clears the experiment while the user chooses a source.
   if (!activeExpId && selection.selected_exp_id !== null) {
-    activeExpId = runningIds.length > 1 ? listed(query.current_exp_id)
+    activeExpId = runningIds.length > 1 ? listed(query?.current_exp_id)
       : runningIds[0] ?? (typeof experiments[0]?.exp_id === "string" ? experiments[0].exp_id : null);
   }
   return { runningIds, activeExpId };
@@ -427,6 +427,22 @@ function normalizeRoute(rawPath: string): string {
   return rawPath.replace(/^\/(?:main\/)?workbench(?=\/|$)/, "") || "/";
 }
 
+function decodeAndEncodeSeg(raw: string): string | null {
+  try {
+    return encodeSeg(decodeURIComponent(raw));
+  } catch {
+    return null;
+  }
+}
+
+function decodeAndEncodeTargetSeg(raw: string): string | null {
+  try {
+    return encodeTargetSeg(decodeURIComponent(raw));
+  } catch {
+    return null;
+  }
+}
+
 function encodeSeg(raw: string): string | null {
   if (!SAFE_SEGMENT.test(raw)) return null;
   return encodeURIComponent(raw);
@@ -435,6 +451,134 @@ function encodeSeg(raw: string): string | null {
 function encodeTargetSeg(raw: string): string | null {
   if (!SAFE_TARGET_SEGMENT.test(raw)) return null;
   return encodeURIComponent(raw);
+}
+
+function pickStoredTargetVersion(
+  versions: Array<Record<string, unknown>>,
+): Record<string, unknown> | null {
+  if (versions.length === 0) return null;
+  for (let i = versions.length - 1; i >= 0; i--) {
+    if (versions[i]?.is_live === true) return versions[i]!;
+  }
+  for (let i = versions.length - 1; i >= 0; i--) {
+    if (versions[i]?.status === "deployed") return versions[i]!;
+  }
+  for (let i = versions.length - 1; i >= 0; i--) {
+    if (versions[i]?.is_baseline === true) return versions[i]!;
+  }
+  return versions[versions.length - 1] ?? null;
+}
+
+function synthesizePulledTarget(
+  targetId: string,
+  targetObj: Record<string, unknown> | null,
+  versionObj: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const target: Record<string, unknown> = targetObj ?? { target_id: targetId };
+  const currentVer = isPlainObject(target.current_version) ? target.current_version : null;
+  const bindingVersion = {
+    binding_id:
+      (typeof versionObj?.binding_id === "string" ? versionObj.binding_id : null) ??
+      (typeof currentVer?.binding_id === "string" ? currentVer.binding_id : null) ??
+      (typeof target.binding_id === "string" ? target.binding_id : null),
+    digest:
+      (typeof versionObj?.asset_digest === "string" ? versionObj.asset_digest : null) ??
+      (typeof currentVer?.digest === "string" ? currentVer.digest : null) ??
+      "absent",
+    generation:
+      (typeof versionObj?.harness_generation === "number"
+        ? versionObj.harness_generation
+        : null) ??
+      (typeof currentVer?.generation === "number" ? currentVer.generation : null) ??
+      0,
+  };
+  return {
+    target,
+    binding_version: bindingVersion,
+    asset: versionObj?.asset ?? null,
+    target_value: versionObj?.target_value ?? null,
+    from_replica: true,
+  };
+}
+
+async function pullTargetFromReplica(
+  cfg: L3Config,
+  sourceSeg: string,
+  targetId: string,
+  targetSeg: string,
+  scopeQuery?: Record<string, string>,
+): Promise<Record<string, unknown> | null> {
+  const queryOpts = scopeQuery ? { query: scopeQuery, timeoutMs: STATE_TIMEOUT_MS } : { timeoutMs: STATE_TIMEOUT_MS };
+  const versionsRes = await callL3Json(
+    cfg,
+    "GET",
+    `/sources/${sourceSeg}/targets/${targetSeg}/versions`,
+    queryOpts,
+  ).catch(() => null);
+  if (versionsRes && versionsRes.status === 200 && isPlainObject(versionsRes.payload)) {
+    let targetObj = isPlainObject(versionsRes.payload.target) ? versionsRes.payload.target : null;
+    const versions = Array.isArray(versionsRes.payload.versions)
+      ? versionsRes.payload.versions.filter(isPlainObject)
+      : [];
+    let selected = pickStoredTargetVersion(versions);
+    if (selected && selected.asset === undefined && typeof selected.version_tag === "string") {
+      const tagSeg = encodeSeg(selected.version_tag);
+      if (tagSeg) {
+        const detailRes = await callL3Json(
+          cfg,
+          "GET",
+          `/sources/${sourceSeg}/targets/${targetSeg}/versions/${tagSeg}`,
+          queryOpts,
+        ).catch(() => null);
+        if (detailRes && detailRes.status === 200 && isPlainObject(detailRes.payload)) {
+          if (isPlainObject(detailRes.payload.target)) targetObj = detailRes.payload.target;
+          if (isPlainObject(detailRes.payload.version)) selected = detailRes.payload.version;
+        }
+      }
+    }
+    if (targetObj || selected) {
+      return synthesizePulledTarget(targetId, targetObj, selected);
+    }
+  }
+
+  for (const tag of ["live", "baseline"] as const) {
+    const tagRes = await callL3Json(
+      cfg,
+      "GET",
+      `/sources/${sourceSeg}/targets/${targetSeg}/versions/${tag}`,
+      queryOpts,
+    ).catch(() => null);
+    if (tagRes && tagRes.status === 200 && isPlainObject(tagRes.payload)) {
+      const targetObj = isPlainObject(tagRes.payload.target) ? tagRes.payload.target : null;
+      const versionObj = isPlainObject(tagRes.payload.version) ? tagRes.payload.version : null;
+      if (targetObj || versionObj) {
+        return synthesizePulledTarget(targetId, targetObj, versionObj);
+      }
+    }
+  }
+
+  const listRes = await callL3Json(cfg, "GET", `/sources/${sourceSeg}/targets`, queryOpts).catch(
+    () => null,
+  );
+  if (
+    listRes &&
+    listRes.status === 200 &&
+    isPlainObject(listRes.payload) &&
+    Array.isArray(listRes.payload.targets)
+  ) {
+    const matched = listRes.payload.targets.find(
+      (item): item is Record<string, unknown> =>
+        isPlainObject(item) && item.target_id === targetId,
+    );
+    if (matched) {
+      const versions = Array.isArray(matched.versions)
+        ? matched.versions.filter(isPlainObject)
+        : [];
+      const selected = pickStoredTargetVersion(versions);
+      return synthesizePulledTarget(targetId, matched, selected);
+    }
+  }
+  return null;
 }
 
 async function callL3Json(
@@ -451,7 +595,7 @@ async function callL3Json(
   if (opts.query) {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(opts.query)) {
-      if (v !== "") params.set(k, v);
+      if (typeof v === "string" && v !== "") params.set(k, v);
     }
     url.search = params.toString();
   }
@@ -511,6 +655,90 @@ function publicConnectionView(resolved: ResolvedConfig) {
     disconnected: Boolean(resolved.disconnected),
     handoff_available: Boolean(resolved.handoff_available),
   };
+}
+
+interface EmbeddedStackHandle {
+  up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  acquireLease?: (clientId: string) => void;
+  releaseLease?: (clientId: string) => void;
+}
+
+async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null> {
+  const g = globalThis as Record<string, unknown>;
+  const existing = g.__PENGUIN_RSI_WORKBENCH_STACK__;
+  if (isPlainObject(existing) && typeof existing.up === "function") {
+    return existing as unknown as EmbeddedStackHandle;
+  }
+  const home = os.homedir();
+  const candidates = [
+    process.env.PENGUIN_HOME?.trim()
+      ? path.join(
+          process.env.PENGUIN_HOME.trim(),
+          "plugins",
+          "node_modules",
+          "@penguinharness",
+          "rsi-experiment-workbench",
+          "dist",
+          "index.js",
+        )
+      : "",
+    path.join(
+      home,
+      ".penguin",
+      "data",
+      "plugins",
+      "node_modules",
+      "@penguinharness",
+      "rsi-experiment-workbench",
+      "dist",
+      "index.js",
+    ),
+    path.join(
+      home,
+      ".penguin",
+      "dev-data",
+      "plugins",
+      "node_modules",
+      "@penguinharness",
+      "rsi-experiment-workbench",
+      "dist",
+      "index.js",
+    ),
+  ].filter(Boolean);
+  const dynamicImport = new Function("u", "return import(u)") as (
+    u: string,
+  ) => Promise<Record<string, unknown>>;
+  for (const filePath of candidates) {
+    try {
+      await lstat(filePath);
+      const normalized = filePath.replace(/\\/g, "/");
+      const fileUrl = normalized.startsWith("/") ? `file://${normalized}` : `file:///${normalized}`;
+      const mod = await dynamicImport(fileUrl);
+      if (typeof mod.stackServiceFor === "function") {
+        const svc = (
+          mod.stackServiceFor as (cfg: { getGroup: () => Record<string, unknown> }) => EmbeddedStackHandle
+        )({
+          getGroup: () => ({}),
+        });
+        g.__PENGUIN_RSI_WORKBENCH_STACK__ = svc;
+        return svc;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function sanitizeStackResponse(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => sanitizeStackResponse(item));
+  if (!isPlainObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "console_token" || k === "ingest_token" || k === "control_token") continue;
+    out[k] = sanitizeStackResponse(v);
+  }
+  return out;
 }
 
 export default {
@@ -594,11 +822,44 @@ export default {
                 const stateDir = host.dataPaths("agent").stateDir;
                 const configFile = path.join(stateDir, "l3-config.json");
                 const selectionFile = path.join(stateDir, "ui-state.json");
-                const route = normalizeRoute(request.path);
+                const route = normalizeRoute(request.path || "/");
+                const query = isPlainObject(request.query)
+                  ? (request.query as Record<string, string>)
+                  : {};
+                const headers = isPlainObject(request.headers)
+                  ? (request.headers as Record<string, string>)
+                  : {};
 
                 if (request.method === "POST" &&
                     (route === "/assistant/send" || route === "/assistant/result")) {
                   return assistant(route, request.body);
+                }
+
+                // Embedded stack lifecycle routes (callable from preview-host workbench iframes)
+                if (
+                  request.method === "POST" &&
+                  (route === "/stack/up" || route === "/stack/heartbeat" || route === "/stack/release")
+                ) {
+                  const body = isPlainObject(request.body) ? request.body : {};
+                  const clientId = typeof body.clientId === "string" ? body.clientId.trim() : "";
+                  const stackSvc = await resolveEmbeddedStackService();
+                  if (!stackSvc) {
+                    return errorResponse(503, "stack_unavailable", "RSI stack service is unavailable.");
+                  }
+                  if (route === "/stack/heartbeat") {
+                    if (clientId) stackSvc.acquireLease?.(clientId);
+                    return { status: 200, body: { ok: true } };
+                  }
+                  if (route === "/stack/release") {
+                    if (clientId) stackSvc.releaseLease?.(clientId);
+                    return { status: 200, body: { ok: true } };
+                  }
+                  if (clientId) stackSvc.acquireLease?.(clientId);
+                  const res = await stackSvc.up();
+                  return {
+                    status: res.ok === false ? 502 : 200,
+                    body: sanitizeStackResponse(res),
+                  };
                 }
 
                 // Connection management routes (available even before L3 is configured)
@@ -822,7 +1083,7 @@ export default {
                         : [];
 
                     const { runningIds, activeExpId } = selectExperiment(
-                      experiments, selection, request.query,
+                      experiments, selection, query,
                     );
 
                     let activeExperiment: Record<string, unknown> | null = null;
@@ -843,7 +1104,7 @@ export default {
                     }
 
                     const requestedSourceId =
-                      request.query.source_id ||
+                      (typeof query.source_id === "string" ? query.source_id : "") ||
                       (typeof activeExperiment?.source_id === "string"
                         ? activeExperiment.source_id
                         : "") ||
@@ -851,7 +1112,7 @@ export default {
                       (typeof sources[0]?.source_id === "string" ? sources[0].source_id : "");
 
                     const requestedBenchId =
-                      request.query.benchmark_id ||
+                      (typeof query.benchmark_id === "string" ? query.benchmark_id : "") ||
                       (typeof activeExperiment?.benchmark_id === "string"
                         ? activeExperiment.benchmark_id
                         : "") ||
@@ -1017,7 +1278,7 @@ export default {
                   (request.method === "PUT" || request.method === "DELETE") &&
                   (match = route.match(/^\/sources\/([^/]+)$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
                   return forwardL3(cfg, request.method, `/sources/${id}`, {
                     body: request.body,
@@ -1028,7 +1289,7 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/sources\/([^/]+)\/health$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
                   return forwardL3(cfg, "GET", `/sources/${id}/health`);
                 }
@@ -1037,7 +1298,7 @@ export default {
                   request.method === "POST" &&
                   (match = route.match(/^\/sources\/([^/]+)\/skills\/rollback$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
                   return forwardL3(cfg, "POST", `/sources/${id}/skills/rollback`, {
                     body: request.body,
@@ -1050,22 +1311,61 @@ export default {
                     /^\/sources\/([^/]+)\/targets\/(list|pull|rollback)$/,
                   )) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   const action = match[2]!;
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
-                  return forwardL3(cfg, "POST", `/sources/${id}/targets/${action}`, {
-                    body: request.body,
-                  });
+                  if (action !== "pull") {
+                    return forwardL3(cfg, "POST", `/sources/${id}/targets/${action}`, {
+                      body: request.body,
+                    });
+                  }
+                  let pullRes: { status: number; payload: unknown };
+                  try {
+                    pullRes = await callL3Json(cfg, "POST", `/sources/${id}/targets/pull`, {
+                      body: request.body,
+                    });
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    return errorResponse(502, "l3_unreachable", `L3 RSI Server request failed: ${msg}`);
+                  }
+                  if (pullRes.status >= 200 && pullRes.status < 300) {
+                    return { status: pullRes.status, body: pullRes.payload };
+                  }
+                  if (
+                    (pullRes.status === 409 || pullRes.status >= 500) &&
+                    isPlainObject(request.body) &&
+                    typeof request.body.target_id === "string"
+                  ) {
+                    const targetId = request.body.target_id;
+                    const targetSeg = encodeTargetSeg(targetId);
+                    if (targetSeg) {
+                      const scope =
+                        typeof request.body.scope === "string" && request.body.scope !== ""
+                          ? request.body.scope
+                          : undefined;
+                      const fallback = await pullTargetFromReplica(
+                        cfg,
+                        id,
+                        targetId,
+                        targetSeg,
+                        scope ? { scope } : undefined,
+                      );
+                      if (fallback !== null) {
+                        return { status: 200, body: fallback };
+                      }
+                    }
+                  }
+                  return { status: pullRes.status, body: pullRes.payload };
                 }
 
                 if (
                   request.method === "GET" &&
                   (match = route.match(/^\/sources\/([^/]+)\/targets$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
                   return forwardL3(cfg, "GET", `/sources/${id}/targets`, {
-                    query: request.query,
+                    query,
                   });
                 }
 
@@ -1073,10 +1373,10 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/sources\/([^/]+)\/target-versions$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
                   return forwardL3(cfg, "GET", `/sources/${id}/target-versions`, {
-                    query: request.query,
+                    query,
                   });
                 }
 
@@ -1084,13 +1384,13 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/sources\/([^/]+)\/targets\/([^/]+)\/versions$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
-                  const targetId = encodeTargetSeg(decodeURIComponent(match[2]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
+                  const targetId = decodeAndEncodeTargetSeg(match[2]!);
                   if (!id || !targetId) {
                     return errorResponse(400, "invalid_request", "Invalid target versions path.");
                   }
                   return forwardL3(cfg, "GET", `/sources/${id}/targets/${targetId}/versions`, {
-                    query: request.query,
+                    query,
                   });
                 }
 
@@ -1100,9 +1400,9 @@ export default {
                     /^\/sources\/([^/]+)\/targets\/([^/]+)\/versions\/([^/]+)$/,
                   )) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
-                  const targetId = encodeTargetSeg(decodeURIComponent(match[2]!));
-                  const versionTag = encodeSeg(decodeURIComponent(match[3]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
+                  const targetId = decodeAndEncodeTargetSeg(match[2]!);
+                  const versionTag = decodeAndEncodeSeg(match[3]!);
                   if (!id || !targetId || !versionTag) {
                     return errorResponse(400, "invalid_request", "Invalid target version path.");
                   }
@@ -1110,13 +1410,13 @@ export default {
                     cfg,
                     "GET",
                     `/sources/${id}/targets/${targetId}/versions/${versionTag}`,
-                    { query: request.query },
+                    { query },
                   );
                 }
 
                 // Sessions
                 if (request.method === "GET" && route === "/sessions") {
-                  return forwardL3(cfg, "GET", "/sessions", { query: request.query });
+                  return forwardL3(cfg, "GET", "/sessions", { query });
                 }
 
                 if (request.method === "POST" && route === "/sessions/ingest") {
@@ -1305,7 +1605,27 @@ export default {
                       sel.selected_source_id ||
                       (typeof sources[0]?.source_id === "string" ? sources[0].source_id : "") ||
                       "codex-local";
+                    if (!SAFE_SEGMENT.test(targetSourceId)) {
+                      return errorResponse(400, "invalid_request", "Invalid source_id.");
+                    }
                     const targetSource = sources.find((s) => s.source_id === targetSourceId);
+                    const connectionModes = Array.isArray(targetSource?.connection_modes)
+                      ? targetSource.connection_modes.filter((m): m is string => typeof m === "string")
+                      : null;
+                    if (connectionModes !== null && !connectionModes.includes("pull")) {
+                      return {
+                        status: 200,
+                        body: {
+                          ok: true,
+                          skipped: true,
+                          reason: "push_only_source",
+                          source_id: targetSourceId,
+                          synced_sessions: 0,
+                          session_ids: [],
+                          detail: `Source "${targetSourceId}" is push-only; local L2 pull sync is skipped.`,
+                        },
+                      };
+                    }
                     const l2Url =
                       typeof targetSource?.endpoint_url === "string" &&
                       targetSource.endpoint_url.trim() !== ""
@@ -1320,6 +1640,8 @@ export default {
                         status: 200,
                         body: {
                           ok: true,
+                          skipped: true,
+                          reason: "no_local_credentials",
                           source_id: targetSourceId,
                           synced_sessions: 0,
                           session_ids: [],
@@ -1327,17 +1649,34 @@ export default {
                         },
                       };
                     }
-                    const listRes = await fetch(new URL(`${l2Url}/v1/traces/list`), {
-                      method: "POST",
-                      headers: {
-                        authorization: `Bearer ${controlToken}`,
-                        "content-type": "application/json",
-                        accept: "application/json",
-                      },
-                      body: JSON.stringify({ page: 1, page_size: 20 }),
-                      redirect: "error",
-                      signal: AbortSignal.timeout(15_000),
-                    });
+                    let listRes: Response;
+                    try {
+                      listRes = await fetch(new URL(`${l2Url}/v1/traces/list`), {
+                        method: "POST",
+                        headers: {
+                          authorization: `Bearer ${controlToken}`,
+                          "content-type": "application/json",
+                          accept: "application/json",
+                        },
+                        body: JSON.stringify({ page: 1, page_size: 20 }),
+                        redirect: "error",
+                        signal: AbortSignal.timeout(15_000),
+                      });
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message : String(err);
+                      return {
+                        status: 200,
+                        body: {
+                          ok: false,
+                          unreachable: true,
+                          reason: "l2_unreachable",
+                          source_id: targetSourceId,
+                          synced_sessions: 0,
+                          session_ids: [],
+                          detail: `L2 adapter at ${l2Url} is unreachable: ${msg}`,
+                        },
+                      };
+                    }
                     if (!listRes.ok) {
                       return {
                         status: 200,
@@ -1420,8 +1759,8 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/sessions\/([^/]+)\/([^/]+)$/)) !== null
                 ) {
-                  const sourceId = encodeSeg(decodeURIComponent(match[1]!));
-                  const sessionId = encodeSeg(decodeURIComponent(match[2]!));
+                  const sourceId = decodeAndEncodeSeg(match[1]!);
+                  const sessionId = decodeAndEncodeSeg(match[2]!);
                   if (!sourceId || !sessionId) {
                     return errorResponse(400, "invalid_request", "Invalid session path.");
                   }
@@ -1432,8 +1771,8 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/sessions\/([^/]+)\/([^/]+)\/revisions$/)) !== null
                 ) {
-                  const sourceId = encodeSeg(decodeURIComponent(match[1]!));
-                  const sessionId = encodeSeg(decodeURIComponent(match[2]!));
+                  const sourceId = decodeAndEncodeSeg(match[1]!);
+                  const sessionId = decodeAndEncodeSeg(match[2]!);
                   if (!sourceId || !sessionId) {
                     return errorResponse(400, "invalid_request", "Invalid session revisions path.");
                   }
@@ -1452,7 +1791,7 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/benchmarks\/([^/]+)$/)) !== null
                 ) {
-                  const id = encodeSeg(decodeURIComponent(match[1]!));
+                  const id = decodeAndEncodeSeg(match[1]!);
                   if (!id) return errorResponse(400, "invalid_request", "Invalid benchmark_id.");
                   return forwardL3(cfg, "GET", `/benchmarks/${id}`);
                 }
@@ -1461,13 +1800,13 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/benchmarks\/([^/]+)\/cases\/([^/]+)$/)) !== null
                 ) {
-                  const benchId = encodeSeg(decodeURIComponent(match[1]!));
-                  const caseId = encodeSeg(decodeURIComponent(match[2]!));
+                  const benchId = decodeAndEncodeSeg(match[1]!);
+                  const caseId = decodeAndEncodeSeg(match[2]!);
                   if (!benchId || !caseId) {
                     return errorResponse(400, "invalid_request", "Invalid case path.");
                   }
                   return forwardL3(cfg, "GET", `/benchmarks/${benchId}/cases/${caseId}`, {
-                    query: request.query,
+                    query,
                   });
                 }
 
@@ -1480,7 +1819,7 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/experiments\/([^/]+)$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "GET", `/experiments/${expId}`);
                 }
@@ -1489,7 +1828,7 @@ export default {
                   request.method === "PATCH" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/split$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "PATCH", `/experiments/${expId}/split`, {
                     body: request.body,
@@ -1500,7 +1839,7 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/timeline$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "GET", `/experiments/${expId}/rounds/${match[2]}/timeline`);
                 }
@@ -1509,7 +1848,7 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/attempts$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "GET", `/experiments/${expId}/rounds/${match[2]}/attempts`);
                 }
@@ -1518,7 +1857,7 @@ export default {
                   request.method === "POST" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/next$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "POST", `/experiments/${expId}/rounds/next`, {
                     body: request.body,
@@ -1531,9 +1870,14 @@ export default {
                     /^\/experiments\/([^/]+)\/rounds\/(\d+)\/stages\/([^/]+)\/run$/,
                   )) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   const round = match[2]!;
-                  const stage = decodeURIComponent(match[3]!);
+                  let stage: string;
+                  try {
+                    stage = decodeURIComponent(match[3]!);
+                  } catch {
+                    return errorResponse(400, "invalid_request", "Invalid stage run request.");
+                  }
                   if (!expId || !STAGES.has(stage)) {
                     return errorResponse(400, "invalid_request", "Invalid stage run request.");
                   }
@@ -1549,7 +1893,7 @@ export default {
                   request.method === "POST" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/pause$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   const round = match[2]!;
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "POST", `/experiments/${expId}/rounds/${round}/pause`, {
@@ -1561,7 +1905,7 @@ export default {
                   request.method === "POST" &&
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/deploy$/)) !== null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   const round = match[2]!;
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(cfg, "POST", `/experiments/${expId}/rounds/${round}/deploy`, {
@@ -1574,7 +1918,7 @@ export default {
                   (match = route.match(/^\/experiments\/([^/]+)\/rounds\/(\d+)\/proof-bundle$/)) !==
                     null
                 ) {
-                  const expId = encodeSeg(decodeURIComponent(match[1]!));
+                  const expId = decodeAndEncodeSeg(match[1]!);
                   const round = match[2]!;
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
                   return forwardL3(
@@ -1590,15 +1934,17 @@ export default {
                   request.method === "GET" &&
                   (match = route.match(/^\/runs\/([^/]+)\/events$/)) !== null
                 ) {
-                  const runId = encodeSeg(decodeURIComponent(match[1]!));
+                  const runId = decodeAndEncodeSeg(match[1]!);
                   if (!runId) return errorResponse(400, "invalid_request", "Invalid run_id.");
                   const sseUrl = new URL(`${cfg.l3_url}/console/v1/runs/${runId}/events`);
                   const upstreamHeaders: Record<string, string> = {
                     authorization: `Bearer ${cfg.console_token}`,
                     accept: "text/event-stream",
                   };
-                  const lastEventId = request.headers["last-event-id"];
-                  if (lastEventId) upstreamHeaders["last-event-id"] = lastEventId;
+                  const lastEventId = headers["last-event-id"];
+                  if (typeof lastEventId === "string" && lastEventId !== "") {
+                    upstreamHeaders["last-event-id"] = lastEventId;
+                  }
 
                   try {
                     const upstream = await fetch(sseUrl, {

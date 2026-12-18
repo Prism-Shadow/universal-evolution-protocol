@@ -15,7 +15,7 @@ import { createRsiWorkbenchStatus } from "./status.js";
 import { RSI_WORKBENCH_GROUP, stackServiceFor } from "./stack-service.js";
 
 export { RsiWorkbenchConfigReader } from "./config.js";
-export { resolveBundledBinary } from "./stack-service.js";
+export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
 
 @Component({
   contributes: {

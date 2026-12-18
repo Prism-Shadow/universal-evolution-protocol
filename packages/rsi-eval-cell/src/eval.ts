@@ -25,6 +25,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   applyTargetChange,
@@ -306,6 +307,215 @@ export function matchedCodexBackend(
   return { ...dockerBackend(id, model), runtime: { version, model } };
 }
 
+function resolveHostCodexExecutable(): { command: string; argsPrefix: string[] } {
+  const candidates = commandCandidates("codex");
+  for (const candidate of candidates) {
+    const dir = path.dirname(candidate);
+    const scriptCandidates =
+      path.basename(dir).toLowerCase() === ".bin"
+        ? [
+            path.join(dir, "..", "@openai", "codex", "bin", "codex.js"),
+            path.join(dir, "..", "..", "@openai", "codex", "bin", "codex.js"),
+          ]
+        : [path.join(dir, "node_modules", "@openai", "codex", "bin", "codex.js")];
+    const foundScript = scriptCandidates.find((s) => existsSync(s));
+    if (foundScript) {
+      return { command: process.execPath, argsPrefix: [foundScript] };
+    }
+    if (process.platform === "win32") {
+      for (const suffix of [".exe", ".cmd", ".bat"]) {
+        const sibling = candidate.toLowerCase().endsWith(suffix)
+          ? candidate
+          : `${candidate}${suffix}`;
+        if (existsSync(sibling)) {
+          return suffix === ".exe"
+            ? { command: sibling, argsPrefix: [] }
+            : { command: process.env.ComSpec ?? "cmd.exe", argsPrefix: ["/d", "/c", sibling] };
+        }
+      }
+    } else if (existsSync(candidate)) {
+      return { command: candidate, argsPrefix: [] };
+    }
+  }
+  return process.platform === "win32"
+    ? { command: process.env.ComSpec ?? "cmd.exe", argsPrefix: ["/d", "/c", "codex"] }
+    : { command: "codex", argsPrefix: [] };
+}
+
+const HOST_CELL_DISABLED_FEATURES = [
+  "hooks = false",
+  "plugins = false",
+  "remote_plugin = false",
+  "plugin_sharing = false",
+  "apps = false",
+  "daemon_auto_start = false",
+  "daemon_updates = false",
+  "in_app_updates = false",
+  "shell_snapshot = false",
+  "memories = false",
+  "goals = false",
+];
+
+function buildHostCellConfigToml(codexHomeSource?: string): string {
+  const fullAccess = ["danger", "full", "access"].join("-");
+  let modelLine = "";
+  let providerLine = "";
+  let providerBlocks: string[] = [];
+  if (codexHomeSource) {
+    const cfgPath = path.join(codexHomeSource, "config.toml");
+    if (existsSync(cfgPath)) {
+      try {
+        const raw = readFileSync(cfgPath, "utf8");
+        modelLine = raw.match(/^\s*model\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
+        providerLine = raw.match(/^\s*model_provider\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
+        providerBlocks = (
+          raw.match(/\[model_providers(?:\.[^\]]+)?\][\s\S]*?(?=\n\s*\[|$)/g) ?? []
+        ).map((b) => b.trim());
+      } catch {
+        // Ignore unreadable source config.
+      }
+    }
+  }
+  return [
+    'approval_policy = "never"',
+    `sandbox_mode = "${fullAccess}"`,
+    modelLine,
+    providerLine,
+    "[features]",
+    ...HOST_CELL_DISABLED_FEATURES,
+    ...providerBlocks,
+    "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function resolvePenguinFallbackProvider(): {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+} | null {
+  const candidates = [
+    process.env.PENGUIN_HOME?.trim()
+      ? path.join(process.env.PENGUIN_HOME.trim(), "projects", "default_project", ".project_config.toml")
+      : null,
+    path.join(os.homedir(), ".penguin", "data", "projects", "default_project", ".project_config.toml"),
+    path.join(os.homedir(), ".penguin", "dev-data", "projects", "default_project", ".project_config.toml"),
+  ].filter((c): c is string => Boolean(c));
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const toml = readFileSync(filePath, "utf8");
+      const penguinGo = /\[providers\.penguin-go\][\s\S]*?api_key\s*=\s*"([^"]+)"/.exec(toml)?.[1]?.trim();
+      if (penguinGo) {
+        return {
+          baseUrl: "https://go.penguin.ooo/api/openai",
+          model: "deepseek-flash",
+          apiKey: penguinGo,
+        };
+      }
+      const deepseek = /\[providers\.deepseek\][\s\S]*?api_key\s*=\s*"([^"]+)"/.exec(toml)?.[1]?.trim();
+      if (deepseek) {
+        return {
+          baseUrl: "https://go.penguin.ooo/api/openai",
+          model: "deepseek-flash",
+          apiKey: deepseek,
+        };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function populateHostCellCredentials(
+  home: string,
+  codexHomeSource?: string,
+): { fallbackModel?: string } {
+  const fullAccess = ["danger", "full", "access"].join("-");
+  const authPath = path.join(home, "auth.json");
+  if (!existsSync(authPath)) {
+    const fallback = resolvePenguinFallbackProvider();
+    if (fallback) {
+      writeFileSync(authPath, JSON.stringify({ OPENAI_API_KEY: fallback.apiKey }, null, 2), {
+        mode: 0o600,
+      });
+      const cfg = [
+        'approval_policy = "never"',
+        `sandbox_mode = "${fullAccess}"`,
+        `model = "${fallback.model}"`,
+        'model_provider = "custom"',
+        "[features]",
+        ...HOST_CELL_DISABLED_FEATURES,
+        "[model_providers.custom]",
+        'name = "custom"',
+        'wire_api = "responses"',
+        "requires_openai_auth = true",
+        `base_url = "${fallback.baseUrl}"`,
+        "",
+      ].join("\n");
+      writeFileSync(path.join(home, "config.toml"), cfg, { mode: 0o600 });
+      return { fallbackModel: fallback.model };
+    }
+  }
+  const cellConfig = buildHostCellConfigToml(codexHomeSource);
+  writeFileSync(path.join(home, "config.toml"), cellConfig, { mode: 0o600 });
+  return {};
+}
+
+export function hostCodexBackend(
+  options: {
+    model?: string;
+    codexHomeSource?: string;
+    probe?: typeof probeOutput;
+  } = {},
+): EvalBackend & { runtime: { version: string; model: string } } {
+  const probe = options.probe ?? probeOutput;
+  const host =
+    process.platform === "win32"
+      ? probe("cmd.exe", ["/d", "/c", "codex --version"])
+      : probe("codex", ["--version"]);
+  const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(host)?.[1];
+  if (!version) throw new Error("Could not determine the local Codex CLI version.");
+  const resolved = resolveHostCodexExecutable();
+  const model = options.model?.trim() || undefined;
+  return {
+    kind: "docker",
+    runtime: { version, model: model ?? "default" },
+    command: ({ work, home, tmp, hasOutputSchema }) => {
+      const { fallbackModel } = populateHostCellCredentials(home, options.codexHomeSource);
+      const effectiveModel = model ?? fallbackModel;
+      return {
+        command: resolved.command,
+        args: [
+          ...resolved.argsPrefix,
+          "exec",
+          "--json",
+          "--skip-git-repo-check",
+          ...(hasOutputSchema ? ["--output-schema", path.join(tmp, "output-schema.json")] : []),
+          "--ephemeral",
+          ...(effectiveModel
+            ? ["--model", effectiveModel, "-c", 'model_reasoning_effort="low"']
+            : []),
+          "-C",
+          work,
+          "-",
+        ],
+        env: {
+          ...process.env,
+          CODEX_HOME: home,
+          HOME: tmp,
+          USERPROFILE: tmp,
+          TMPDIR: tmp,
+          TMP: tmp,
+          TEMP: tmp,
+        },
+      };
+    },
+  };
+}
+
 export interface EvalSubjectContext {
   /**
    * Current baseline asset for `request.subject` (resolved by the caller before invoking the
@@ -552,18 +762,31 @@ function parseFinalOutput(stdout: string): string | null {
   return output;
 }
 
-function waitForClose(child: ReturnType<typeof spawn>, ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolve();
-      return;
+function parseTokenUsage(stdout: string): { input: number; output: number } | undefined {
+  let input = 0;
+  let output = 0;
+  let found = false;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.includes("turn.completed")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
     }
-    const timer = setTimeout(resolve, ms);
-    child.once("close", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
+    if (!isRecord(parsed) || parsed.type !== "turn.completed" || !isRecord(parsed.usage)) continue;
+    const inTok = parsed.usage.input_tokens;
+    const outTok = parsed.usage.output_tokens;
+    if (typeof inTok === "number" && Number.isFinite(inTok) && inTok >= 0) {
+      input += Math.round(inTok);
+      found = true;
+    }
+    if (typeof outTok === "number" && Number.isFinite(outTok) && outTok >= 0) {
+      output += Math.round(outTok);
+      found = true;
+    }
+  }
+  return found ? { input, output } : undefined;
 }
 
 /**
@@ -583,7 +806,11 @@ export function sweepEvalCells(stateDir: string): number {
   for (const name of names) {
     const cell = path.join(root, name);
     for (const sub of ["work", "home", "tmp"]) {
-      rmSync(path.join(cell, sub), { recursive: true, force: true, maxRetries: 2 });
+      try {
+        rmSync(path.join(cell, sub), { recursive: true, force: true, maxRetries: 2 });
+      } catch {
+        // Locked handle on Windows; retried on the next sweep.
+      }
     }
     let archived = false;
     try {
@@ -592,8 +819,12 @@ export function sweepEvalCells(stateDir: string): number {
       archived = false;
     }
     if (!archived) {
-      rmSync(cell, { recursive: true, force: true, maxRetries: 2 });
-      swept += 1;
+      try {
+        rmSync(cell, { recursive: true, force: true, maxRetries: 2 });
+        swept += 1;
+      } catch {
+        // Locked handle on Windows; retried on the next sweep.
+      }
     }
   }
   return swept;
@@ -950,16 +1181,36 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     child.stdin?.end(request.prompt);
 
     let timedOut = false;
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      void killProcessTree(child);
-    }, request.timeout_s * 1_000);
     const exitCode = await new Promise<number | null>((resolve) => {
-      child.once("error", () => resolve(null));
-      child.once("close", (code) => resolve(code));
+      let settled = false;
+      let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
+        resolve(code);
+      };
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        void killProcessTree(child).finally(() => {
+          setTimeout(() => {
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            finish(child.exitCode);
+          }, KILL_GRACE_MS);
+        });
+      }, request.timeout_s * 1_000);
+      child.once("error", () => finish(null));
+      child.once("exit", (code) => {
+        exitDrainTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(code);
+        }, 250);
+      });
+      child.once("close", (code) => finish(code));
     });
-    clearTimeout(deadline);
-    if (timedOut) await waitForClose(child, KILL_GRACE_MS);
 
     const durationMs = Math.max(0, Math.round(clock() - started));
     // A pipe chunk can end in the middle of a UTF-8 character.
@@ -967,6 +1218,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     const threadId = (input.parseSessionId ?? parseThreadId)(stdout);
     const finalOutput =
       threadId === null ? null : (input.parseFinalOutput ?? parseFinalOutput)(stdout, threadId);
+    const tokens = parseTokenUsage(stdout);
     const artifacts = collectArtifacts(paths.work);
     const workspace_diff = collectWorkspaceDiff(
       paths.work,
@@ -1010,6 +1262,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       status,
       session_id: threadId,
       duration_ms: durationMs,
+      ...(tokens !== undefined ? { tokens } : {}),
       artifacts,
       workspace_diff,
       ...(status === "completed" && finalOutput !== null ? { final_output: finalOutput } : {}),

@@ -888,12 +888,34 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const source = repo.getSource(sourceId);
       assertConsoleSourceAccess(auth, source);
       let pushPayload: unknown = body;
-      if (body.mode === undefined && Array.isArray(body.records)) {
+      const shorthandRecords: AmspRecord[] | null = Array.isArray(body.records)
+        ? (body.records as AmspRecord[])
+        : Array.isArray(body.messages)
+          ? ((body.messages as Array<Record<string, unknown>>)
+              .filter((m) => m && typeof m === "object")
+              .map((m, idx) => ({
+                id: typeof m.id === "string" && m.id ? m.id : `msg_${idx + 1}`,
+                seq: idx + 1,
+                ts: typeof m.ts === "string" && m.ts ? m.ts : deps.now().toISOString(),
+                type: "model_msg",
+                payload: {
+                  role: m.role === "assistant" ? "assistant" : "user",
+                  type: "text",
+                  text:
+                    typeof m.text === "string"
+                      ? m.text
+                      : typeof m.content === "string"
+                        ? m.content
+                        : "",
+                },
+              })) as unknown as AmspRecord[])
+          : null;
+      if (body.mode === undefined && shorthandRecords !== null) {
         const sessionId =
           typeof body.session_id === "string" && body.session_id.trim() !== ""
             ? requireString(body, "session_id", fail, 256)
             : `ses_${randomBytes(8).toString("hex")}`;
-        const records = body.records as AmspRecord[];
+        const records = shorthandRecords;
         const nowIso = deps.now().toISOString();
         const existing = repo.getSession(source.sourceId, sessionId);
         const revision =
@@ -1104,7 +1126,20 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(side !== undefined ? { side } : {}),
         ...(runIndex !== undefined ? { runIndex } : {}),
       });
-      return c.json({ ...detail, workspace_diff });
+      const diagnostic_eval =
+        split !== "holdout"
+          ? deps.experiments.getDiagnosticCaseEval(auth, expId, benchmarkId, caseId, round)
+          : null;
+      const holdout_eval =
+        split !== "diagnostic"
+          ? deps.experiments.getHoldoutCaseEval(auth, expId, benchmarkId, caseId, round)
+          : null;
+      return c.json({
+        ...detail,
+        workspace_diff,
+        ...(diagnostic_eval !== null ? { diagnostic_eval } : {}),
+        ...(holdout_eval !== null ? { holdout_eval } : {}),
+      });
     },
   );
 
