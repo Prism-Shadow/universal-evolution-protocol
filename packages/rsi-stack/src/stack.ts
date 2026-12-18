@@ -1503,7 +1503,7 @@ export const realEffects: RsiStackEffects = {
         resolve(result);
       };
       const child = spawn(command, args, {
-        detached: process.platform !== "win32",
+        detached: true,
         windowsHide: true,
         stdio: ["ignore", fd, fd],
         env: {
