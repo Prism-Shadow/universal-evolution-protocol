@@ -2,7 +2,7 @@ function createAstra() {
   const $ = field;
   const diagram = createDiagram(go);
   const dock = matchMedia("(min-width: 1160px)");
-  const { icon, art, motor } = diagram;
+  const { icon, art, motor, Spring, wakeLoop } = diagram;
   const names = {
     harness: "Harness",
     adapter: "Adapter",
@@ -27,6 +27,224 @@ function createAstra() {
   let frame = 0;
   let renderingSheet = false;
   const detailOpenState = new Map();
+  let lastHoverContext = null;
+
+  // ── L2 Physics-Driven Retargetable Hover Shell ─────────
+  const shellAnim = {
+    visible: false,
+    hoveredId: null,
+    pinned: false,
+    openTimer: null,
+    closeTimer: null,
+    x: new Spring(0, { stiffness: 320, damping: 23, precision: 0.1 }),
+    y: new Spring(0, { stiffness: 320, damping: 23, precision: 0.1 }),
+    w: new Spring(280, { stiffness: 340, damping: 24, precision: 0.1 }),
+    h: new Spring(140, { stiffness: 330, damping: 22, precision: 0.1 }),
+    scale: new Spring(0.93, { stiffness: 420, damping: 21, precision: 0.0005 }),
+    opacity: new Spring(0, { stiffness: 380, damping: 28, precision: 0.003 }),
+  };
+
+  function getShellPresentationRect() {
+    return {
+      left: shellAnim.x.value,
+      top: shellAnim.y.value,
+      width: shellAnim.w.value,
+      height: shellAnim.h.value,
+    };
+  }
+
+  function setBoardFocus(id) {
+    const boardEl = $("board");
+    if (!boardEl) return;
+    boardEl.classList.toggle("focusing", Boolean(id));
+    $("nodes")?.querySelectorAll(".node").forEach((el) => {
+      el.classList.toggle("is-hovered", el.dataset.node === id);
+    });
+    $("wires")?.querySelectorAll(".edge").forEach((el) => {
+      const rel = id && (el.dataset.from === id || el.dataset.to === id);
+      el.classList.toggle("related", Boolean(rel));
+    });
+  }
+
+  function stepShell(dt) {
+    const shellEl = $("hover-shell");
+    if (!shellEl) return false;
+    const a = shellAnim.x.step(dt);
+    const b = shellAnim.y.step(dt);
+    const c = shellAnim.w.step(dt);
+    const d = shellAnim.h.step(dt);
+    const e = shellAnim.scale.step(dt);
+    const f = shellAnim.opacity.step(dt);
+    const vxStretch = Math.max(-0.024, Math.min(0.024, Math.abs(shellAnim.x.velocity) * 0.000018));
+    const vyStretch = Math.max(-0.024, Math.min(0.024, Math.abs(shellAnim.y.velocity) * 0.000018));
+    const sx = shellAnim.scale.value * (1 + vxStretch - vyStretch * 0.5);
+    const sy = shellAnim.scale.value * (1 + vyStretch - vxStretch * 0.5);
+    shellEl.style.transform = `translate3d(${shellAnim.x.value.toFixed(2)}px, ${shellAnim.y.value.toFixed(2)}px, 0) scale3d(${sx.toFixed(4)}, ${sy.toFixed(4)}, 1)`;
+    shellEl.style.width = Math.max(120, shellAnim.w.value).toFixed(1) + "px";
+    shellEl.style.height = Math.max(60, shellAnim.h.value).toFixed(1) + "px";
+    shellEl.style.opacity = Math.max(0, Math.min(1, shellAnim.opacity.value)).toFixed(3);
+    if (!shellAnim.visible && shellAnim.opacity.value < 0.02) {
+      shellEl.classList.remove("interactive");
+    }
+    return a || b || c || d || e || f;
+  }
+
+  function closeHoverShell(force = false) {
+    const shellEl = $("hover-shell");
+    if (!shellEl || (shellAnim.pinned && !force)) return;
+    clearTimeout(shellAnim.openTimer);
+    clearTimeout(shellAnim.closeTimer);
+    const prevId = shellAnim.hoveredId;
+    shellAnim.pinned = false;
+    shellAnim.hoveredId = null;
+    setBoardFocus(null);
+    if (!shellAnim.visible) return;
+    shellAnim.visible = false;
+    shellEl.classList.remove("interactive");
+    const originEl = prevId ? $("nodes")?.querySelector(`[data-node="${prevId}"]`) : null;
+    if (originEl && typeof originEl.getBoundingClientRect === "function") {
+      const r = originEl.getBoundingClientRect();
+      shellAnim.x.set(r.left, { stiffness: 360, damping: 28 });
+      shellAnim.y.set(r.top, { stiffness: 360, damping: 28 });
+      shellAnim.w.set(r.width, { stiffness: 360, damping: 28 });
+      shellAnim.h.set(r.height, { stiffness: 360, damping: 28 });
+    }
+    shellAnim.scale.set(0.93, { stiffness: 380, damping: 28 });
+    shellAnim.opacity.set(0, { stiffness: 420, damping: 30 });
+    wakeLoop(stepShell);
+  }
+
+  function scheduleHoverClose() {
+    if (shellAnim.pinned) return;
+    clearTimeout(shellAnim.openTimer);
+    clearTimeout(shellAnim.closeTimer);
+    shellAnim.closeTimer = setTimeout(() => closeHoverShell(false), 160);
+  }
+
+  function computeShellRect(id, rect, width, height) {
+    const margin = 14;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 760;
+    let left, top;
+    if (id === "bench") {
+      if (rect.right + 12 + width < vw - margin) {
+        left = rect.right + 10;
+        top = Math.max(54, rect.top - 2);
+      } else {
+        left = Math.min(vw - width - margin, rect.left - 4);
+        top = rect.top - 2;
+      }
+    } else if (id === "trace") {
+      if (rect.left - 12 - width > margin) {
+        left = rect.left - width - 10;
+        top = Math.max(54, rect.top - 2);
+      } else {
+        left = Math.max(margin, rect.left - 4);
+        top = rect.top - 2;
+      }
+    } else {
+      left = rect.left + (rect.width - width) / 2;
+      left = Math.max(margin, Math.min(vw - width - margin, left));
+      top = rect.top - 2;
+      if (top + height > vh - 72) {
+        top = Math.max(54, rect.bottom - height + 2);
+      }
+    }
+    return { left: Math.round(left), top: Math.round(top) };
+  }
+
+  // ── L3 Interruptible Shared-Surface Spring Transition ──
+  const pageMorph = {
+    mode: "map",
+    originId: null,
+    active: false,
+    progress: new Spring(0, { stiffness: 280, damping: 24, precision: 0.001 }),
+    x: new Spring(0, { stiffness: 300, damping: 24, precision: 0.1 }),
+    y: new Spring(0, { stiffness: 300, damping: 24, precision: 0.1 }),
+    w: new Spring(240, { stiffness: 300, damping: 24, precision: 0.1 }),
+    h: new Spring(150, { stiffness: 300, damping: 24, precision: 0.1 }),
+    r: new Spring(14, { stiffness: 300, damping: 24, precision: 0.05 }),
+  };
+
+  function getDetailTargetRect() {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 760;
+    const w = Math.min(1040, vw - 44);
+    const left = (vw - w) / 2;
+    const top = 64;
+    const h = Math.min(vh - 92, 620);
+    return { left, top, width: w, height: h };
+  }
+
+  function stepPageMorph(dt) {
+    const canvasEl = $("canvas");
+    const pageEl = $("page");
+    const ghostEl = $("morph-ghost");
+    if (!canvasEl || !pageEl || !ghostEl) return false;
+    const pMoving = pageMorph.progress.step(dt);
+    const ax = pageMorph.x.step(dt);
+    const ay = pageMorph.y.step(dt);
+    const aw = pageMorph.w.step(dt);
+    const ah = pageMorph.h.step(dt);
+    const ar = pageMorph.r.step(dt);
+    const p = Math.max(0, Math.min(1.15, pageMorph.progress.value));
+    const clamped = Math.max(0, Math.min(1, p));
+
+    const canvasScale = 1 - clamped * 0.025;
+    canvasEl.style.transform = `scale3d(${canvasScale.toFixed(4)}, ${canvasScale.toFixed(4)}, 1)`;
+    canvasEl.style.opacity = (1 - Math.min(1, clamped * 1.15)).toFixed(3);
+    canvasEl.style.pointerEvents = clamped > 0.3 ? "none" : "auto";
+
+    const ghostAlpha =
+      pageMorph.mode === "detail"
+        ? Math.max(0, 1 - Math.max(0, (clamped - 0.55) / 0.45))
+        : Math.max(0, Math.min(1, clamped * 1.6));
+    const moving = pMoving || ax || ay || aw || ah || ar;
+    if (moving && ghostAlpha > 0.01) {
+      ghostEl.style.display = "block";
+      ghostEl.style.transform = `translate3d(${pageMorph.x.value.toFixed(2)}px, ${pageMorph.y.value.toFixed(2)}px, 0)`;
+      ghostEl.style.width = Math.max(40, pageMorph.w.value).toFixed(1) + "px";
+      ghostEl.style.height = Math.max(40, pageMorph.h.value).toFixed(1) + "px";
+      ghostEl.style.borderRadius = Math.max(8, pageMorph.r.value).toFixed(1) + "px";
+      ghostEl.style.opacity = ghostAlpha.toFixed(3);
+    } else {
+      ghostEl.style.display = "none";
+    }
+
+    const pageAlpha = Math.max(0, Math.min(1, (clamped - 0.25) / 0.72));
+    pageEl.style.opacity = pageAlpha.toFixed(3);
+    const inner = pageEl.firstElementChild;
+    if (inner) {
+      const dy = (1 - p) * 18;
+      const sc = 0.97 + p * 0.03;
+      inner.style.transform = `translate3d(0, ${dy.toFixed(2)}px, 0) scale3d(${sc.toFixed(4)}, ${sc.toFixed(4)}, 1)`;
+    }
+
+    if (!moving) {
+      pageMorph.active = false;
+      ghostEl.style.display = "none";
+      if (pageMorph.mode === "map") {
+        pageEl.hidden = true;
+        pageEl.style.opacity = "";
+        canvasEl.hidden = false;
+        canvasEl.style.transform = "";
+        canvasEl.style.opacity = "";
+        canvasEl.style.pointerEvents = "auto";
+      } else {
+        canvasEl.hidden = true;
+        canvasEl.style.transform = "";
+        canvasEl.style.opacity = "";
+        pageEl.hidden = false;
+        pageEl.style.opacity = "";
+        if (inner) inner.style.transform = "";
+      }
+    }
+    return moving;
+  }
+
+  diagram.setOnInteract?.(() => closeHoverShell(true));
+  $("hover-shell")?.addEventListener("pointerenter", () => clearTimeout(shellAnim.closeTimer));
+  $("hover-shell")?.addEventListener("pointerleave", () => scheduleHoverClose());
 
   function detailKey(det) {
     if (!det) return "";
@@ -112,15 +330,521 @@ function createAstra() {
     return ["选择实验目标", "target"];
   }
 
+  function buildStageMiniBar(r, p) {
+    const labels = ["基准", "诊断", "改写", "盲测"];
+    const amt = p?.total ? Math.min(100, Math.round((p.count / p.total) * 100)) : 35;
+    return `<div class="stage-bars">${STAGES.map((st, i) => {
+      const done = p?.run ? i < p.step : r?.stages?.[st.key]?.status === "completed";
+      const isNow = p?.run && i === p.step;
+      const isFail = !p?.run && p?.failed && i === p.step;
+      const cls = isFail ? "fail" : isNow ? "now" : done ? "done" : "";
+      return `<div class="st-col ${cls}"><span class="st-seg ${cls}"><i${isNow ? ` style="width:${amt}%"` : ""}></i></span><span class="st-lbl">${labels[i]}</span></div>`;
+    }).join("")}</div>`;
+  }
+
+  function buildBenchDots(exp, r) {
+    const diagIds = exp?.split?.diagnostic ?? [];
+    const holdIds = exp?.split?.holdout ?? [];
+    if (!diagIds.length && !holdIds.length) {
+      const benches = state.benchmarks ?? [];
+      const usable = readyBenches();
+      return `<div class="kv-list">
+        <div class="kv-row"><span class="k">可用题库</span><span class="v mono">${usable.length} / ${benches.length} 套</span></div>
+        <div class="kv-row"><span class="k">切分要求</span><span class="v sub">≥ 2 题 (诊断+盲测)</span></div>
+      </div><div class="n-foot-note"><span>点击导入或管理题库</span></div>`;
+    }
+    const dBase = r?.diagnostic_case_scores?.baseline ?? [];
+    const dCand = r?.diagnostic_case_scores?.candidate ?? [];
+    const hBase = r?.holdout_case_scores?.baseline ?? [];
+    const hCand = r?.holdout_case_scores?.candidate ?? [];
+    const comps = r?.case_comparisons ?? [];
+    const renderDots = (ids, isHoldout) => {
+      const shown = ids.slice(0, 8);
+      let doneCnt = 0;
+      const dots = shown.map((cid) => {
+        if (isHoldout) {
+          const comp = comps.find((x) => x.case_id === cid);
+          const hc = hCand.find((x) => x.case_id === cid);
+          const hb = hBase.find((x) => x.case_id === cid);
+          if (comp || hc || hb) doneCnt += 1;
+          if (comp?.regression) return '<i class="sp-dot fail"></i>';
+          if (comp && Number.isFinite(comp.delta) && comp.delta < 0) return '<i class="sp-dot warn"></i>';
+          if (comp || hc) return '<i class="sp-dot pass"></i>';
+          return '<i class="sp-dot pend"></i>';
+        }
+        const dc = dCand.find((x) => x.case_id === cid);
+        const db = dBase.find((x) => x.case_id === cid);
+        if (dc || db) doneCnt += 1;
+        if (dc && db && dc.score < db.score) return '<i class="sp-dot warn"></i>';
+        if (dc || db) return '<i class="sp-dot pass"></i>';
+        return '<i class="sp-dot pend"></i>';
+      });
+      return { html: dots.join(""), done: doneCnt, total: ids.length };
+    };
+    const dRes = renderDots(diagIds, false);
+    const hRes = renderDots(holdIds, true);
+    const sha = exp.benchmark_content_sha256 ? exp.benchmark_content_sha256.slice(0, 8) : "—";
+    const regCount = r?.regressions?.length ?? 0;
+    return `<div class="split-prog">
+      <div class="sp-row"><span>诊断</span><div class="sp-dots">${dRes.html}</div><span>${dRes.done}/${dRes.total}</span></div>
+      <div class="sp-row"><span>盲测</span><div class="sp-dots">${hRes.html}</div><span${regCount ? ' class="bad"' : ""}>${regCount ? "-" + regCount : hRes.done + "/" + hRes.total}</span></div>
+    </div>
+    <div class="n-foot-note"><span>${esc(exp.runs_per_case ?? 2)} runs/题 · ${regCount ? regCount + " 退步" : "0 退步"}</span><span class="hi">${esc(sha)}</span></div>`;
+  }
+
+  function buildHoverSpec(id, ctx) {
+    const { exp, round, progress, s, healthy, sessions, benches, usableBenches, resources } = ctx;
+    const skills = collectSkillNames(sessions || []);
+    const l3Url = state.connection?.l3_url || "未连接";
+
+    if (id === "harness") {
+      if (!s) {
+        return {
+          title: "Harness",
+          sub: state.session ? "尚未注册来源" : "等待连接进化服务",
+          badge: [state.session ? "待接入" : "未连接", ""],
+          kv: [
+            ["L3 地址", l3Url, Boolean(state.connection?.l3_url)],
+            ["状态", state.session ? "已登录，请添加被测环境" : "可启动本机 RSI 或配置远程连接"],
+          ],
+          rows: [],
+          action: state.session
+            ? { label: "添加来源", attr: 'data-action="new-source"', primary: true }
+            : { label: "启动本机 RSI", attr: 'data-action="start-local-rsi"', primary: true },
+        };
+      }
+      return {
+        title: "Harness",
+        sub: `${display(s)} · ${s.access_level || "gray_box"}`,
+        badge: [healthy ? "在线" : healthy === false ? "异常" : "未知", healthy ? "ok" : healthy === false ? "bad" : ""],
+        kv: [
+          ["Source ID", s.source_id, true],
+          ["L3 地址", l3Url, true],
+          ["连接模式", (s.connection_modes || []).join(" + ") || "—"],
+          ["来源数量", `${state.sources?.length ?? 0} 个已注册`],
+        ],
+        rows: [
+          [
+            "已发现 Skills",
+            skills.length ? skills.slice(0, 3).join(", ") + (skills.length > 3 ? ` +${skills.length - 3}` : "") : "暂未扫描到",
+            skills.length ? "good" : "",
+          ],
+        ],
+        action: { label: "接入外部 Agent", attr: 'data-action="open-agent-onboard"' },
+      };
+    }
+
+    if (id === "adapter") {
+      const errMsg = state.active_source_health && !healthy ? state.active_source_health.error?.message : "";
+      const byKind = { skill: 0, prompt: 0, loop: 0 };
+      for (const t of resources) if (t.kind in byKind) byKind[t.kind] += 1;
+      return {
+        title: "Adapter",
+        sub: s?.endpoint_url || (s ? s.source_id : "未连接"),
+        badge: [healthy ? "健康" : healthy === false ? "异常" : "等待连接", healthy ? "ok" : healthy === false ? "bad" : ""],
+        kv: [
+          ["Endpoint", s?.endpoint_url || "仅推送 (push-only)", Boolean(s?.endpoint_url)],
+          ["扫描资产", `Skill ${byKind.skill} · Prompt ${byKind.prompt} · Loop ${byKind.loop}`],
+          ...(errMsg ? [["异常信息", errMsg]] : []),
+        ],
+        rows: resources.slice(0, 3).map((t) => [
+          t.target_id,
+          `${t.kind || "skill"} · gen ${t.current_version?.generation ?? 0}`,
+          "",
+        ]),
+        action: s ? { label: "检查连接", attr: 'data-action="check-health"' } : { label: "配置连接", attr: 'data-action="open-l3"' },
+      };
+    }
+
+    if (id === "trace") {
+      const list = sessions ?? [];
+      return {
+        title: "Traces",
+        sub: "近期执行会话与种子轨迹",
+        badge: [state.recent_sessions_error ? "暂不可用" : `${list.length} 条`, state.recent_sessions_error ? "bad" : ""],
+        kv: [
+          ["会话总量", `${list.length} 条近期记录`],
+          ["活跃 Skills", skills.length ? `${skills.length} 个` : "—"],
+          ...(exp?.seed_session_ids?.length ? [["种子诊断", `已注入 ${exp.seed_session_ids.length} 条`]] : []),
+        ],
+        rows: list.slice(0, 3).map((sess) => [
+          shortSessionId(sess.session_id),
+          (sess.active_skills ?? []).map(skillNameOf).filter(Boolean).slice(0, 2).join(", ") || sess.source_id || "—",
+          "",
+        ]),
+        action: { label: "同步本机会话", attr: 'data-action="sync-sessions"' },
+      };
+    }
+
+    if (id === "bench") {
+      const activeB =
+        (exp && benches.find((b) => b.benchmark_id === exp.benchmark_id)) ||
+        state.active_benchmark ||
+        usableBenches[0] ||
+        benches[0];
+      const diagLen = exp?.split?.diagnostic?.length ?? null;
+      const holdLen = exp?.split?.holdout?.length ?? null;
+      const comps = round?.case_comparisons ?? [];
+      return {
+        title: "Benchmark",
+        sub: activeB ? activeB.title || activeB.benchmark_id : "尚未导入题库",
+        badge: [
+          exp?.split_locked ? "分组已锁定" : usableBenches.length ? `${usableBenches.length} 套可用` : "待导入",
+          exp?.split_locked ? "" : usableBenches.length ? "ok" : "",
+        ],
+        kv: [
+          ["题库 ID", exp?.benchmark_id || activeB?.benchmark_id || "—", Boolean(exp?.benchmark_id || activeB?.benchmark_id)],
+          [
+            "题集切分",
+            diagLen != null
+              ? `诊断 ${diagLen} 题 · 盲测 ${holdLen} 题 · ${exp?.runs_per_case ?? 2} runs/题`
+              : `${benches.length} 套已导入`,
+          ],
+          ...(exp?.benchmark_content_sha256 ? [["SHA-256", exp.benchmark_content_sha256.slice(0, 12), true]] : []),
+        ],
+        rows: comps.slice(0, 3).map((c) => {
+          const d = Number.isFinite(c.delta) ? (c.delta > 0 ? "+" : "") + scoreText(c.delta) : "—";
+          return [
+            c.case_id,
+            `${scoreText(c.baseline_score)} → ${scoreText(c.candidate_score)} (${d})`,
+            c.regression ? "bad" : c.delta > 0 ? "good" : "",
+          ];
+        }),
+        action: usableBenches.length
+          ? { label: "导入新题库", attr: 'data-action="open-benchmark"' }
+          : { label: "导入入门题库", attr: 'data-action="import-starter-bench"', primary: true },
+      };
+    }
+
+    if (id === "target") {
+      const activeT = exp?.target_id ? resources.find((t) => t.target_id === exp.target_id) : resources[0];
+      const byKind = { skill: 0, prompt: 0, loop: 0 };
+      for (const t of resources) if (t.kind in byKind) byKind[t.kind] += 1;
+      return {
+        title: "Targets",
+        sub: exp ? targetName(exp) : `${resources.length} 个可进化目标`,
+        badge: [
+          activeT?.current_version?.generation != null ? `gen ${activeT.current_version.generation}` : `${resources.length} 个`,
+          "",
+        ],
+        kv: [
+          ["目标 ID", exp ? targetName(exp) : activeT?.target_id || "—", Boolean(exp || activeT)],
+          ["资产分布", `Skill ${byKind.skill} · Prompt ${byKind.prompt} · Loop ${byKind.loop}`],
+          ...(round?.candidate_hash ? [["候选哈希", String(round.candidate_hash).slice(0, 12), true]] : []),
+        ],
+        rows: resources.slice(0, 3).map((t) => [
+          t.target_id,
+          `${t.kind || "skill"} · gen ${t.current_version?.generation ?? 0}`,
+          exp && t.target_id === exp.target_id ? "live" : "",
+        ]),
+        action: exp?.target_id
+          ? { label: "检查目标资产", attr: `data-action="inspect-target" data-target="${esc(exp.target_id)}"` }
+          : { label: "手动创建实验", attr: 'data-astra="configure"' },
+      };
+    }
+
+    if (id === "core") {
+      if (!exp || !round) {
+        return {
+          title: "RSI 进化引擎",
+          sub: "等待绑定实验目标与题库",
+          badge: ["待配置", ""],
+          kv: [
+            ["实验数量", `${state.experiments?.length ?? 0} 个历史实验`],
+            ["下一步", next()[0]],
+          ],
+          rows: [],
+          action: { label: next()[0], attr: `data-astra="${next()[1]}"`, primary: true },
+        };
+      }
+      const stLabel = (st) => {
+        const sVal = round.stages?.[st.key]?.status;
+        if (progress?.run && STAGES[progress.step]?.key === st.key) {
+          return [progress.total ? `进行中 · ${progress.count}/${progress.total}` : "进行中", "live"];
+        }
+        if (sVal === "completed") return ["已完成", "good"];
+        if (sVal === "failed") return ["失败", "bad"];
+        if (sVal === "skipped") return ["已跳过", ""];
+        return ["待运行", ""];
+      };
+      const curAction = progress?.run
+        ? { label: "暂停运行", attr: 'data-action="pause-run"', primary: true }
+        : progress?.done
+          ? { label: "验证与交付", attr: 'data-astra="gate"', primary: true }
+          : canRun()
+            ? { label: "运行下一阶段", attr: 'data-action="run-recommended-stage"', primary: true }
+            : { label: "刷新状态", attr: 'data-astra="refresh"' };
+      return {
+        title: "RSI 进化引擎",
+        sub: `R${round.round} · ${exp.algorithm || "default"} · ${exp.gate_policy || "score_strict"}`,
+        badge: [
+          progress?.run ? `运行中 · 0${Math.max(1, progress.step + 1)}/04` : progress?.failed ? "运行失败" : progress?.done ? "已完成" : "待运行",
+          progress?.run ? "live" : progress?.failed ? "bad" : progress?.done ? "ok" : "",
+        ],
+        kv: [
+          ["实验 ID", exp.exp_id, true],
+          ["执行模型", exp.runtime?.model_id || "默认模型"],
+          ["评测环境", exp.eval_environment || "服务默认"],
+        ],
+        rows: STAGES.map((st, idx) => {
+          const [txt, cls] = stLabel(st);
+          return [`0${idx + 1} ${st.title}`, txt, cls];
+        }),
+        action: curAction,
+      };
+    }
+
+    // gate
+    const [dBase, dCand] = round ? trajectory.scores(round, false) : [null, null];
+    const [hBase, hCand] = round ? trajectory.scores(round, true) : [null, null];
+    const hDelta = Number.isFinite(hBase) && Number.isFinite(hCand) ? hCand - hBase : null;
+    const dDelta = Number.isFinite(dBase) && Number.isFinite(dCand) ? dCand - dBase : null;
+    const gTone =
+      round?.deployed || round?.gate_status === "approved"
+        ? "ok"
+        : round?.gate_status === "rejected"
+          ? "bad"
+          : progress?.run
+            ? "live"
+            : "";
+    const canQuickDeploy =
+      exp &&
+      round &&
+      round.round === exp.current_round &&
+      !exp.active_run &&
+      round.gate_status === "approved" &&
+      round.proof_sha256 &&
+      !round.deployed &&
+      hasScope("skills:deploy_approved") &&
+      (!Array.isArray(exp.connection_modes) || exp.connection_modes.includes("pull"));
+    return {
+      title: "验证与交付",
+      sub: exp ? `${exp.gate_policy || "score_strict"} 门禁` : "等待实验结果",
+      badge: [gateLabel(round), gTone],
+      kv: [
+        [
+          "诊断均分",
+          Number.isFinite(dBase) ? `${scoreText(dBase)} → ${scoreText(dCand)}${dDelta != null ? ` (${dDelta > 0 ? "+" : ""}${scoreText(dDelta)})` : ""}` : "—",
+        ],
+        [
+          "盲测均分",
+          Number.isFinite(hBase) ? `${scoreText(hBase)} → ${scoreText(hCand)}${hDelta != null ? ` (${hDelta > 0 ? "+" : ""}${scoreText(hDelta)})` : ""}` : "尚未完成",
+        ],
+        ...(round?.proof_sha256 ? [["验证凭证", round.proof_sha256.slice(0, 12), true]] : []),
+      ],
+      rows: [
+        [
+          "单题退步检查",
+          round?.regressions?.length ? `${round.regressions.length} 道盲测题退步` : round?.stages?.holdout_eval?.status === "completed" ? "0 退步" : "待盲测",
+          round?.regressions?.length ? "bad" : round?.stages?.holdout_eval?.status === "completed" ? "good" : "",
+        ],
+        [
+          "写回状态",
+          round?.deployed ? `已写回 (${round.deployed.request_id || "OK"})` : "需人工确认写回",
+          round?.deployed ? "good" : "",
+        ],
+      ],
+      action: canQuickDeploy
+        ? { label: "写回候选版本", attr: 'data-action="deploy-round"', primary: true }
+        : { label: "查看验证报告", attr: 'data-astra="gate"' },
+    };
+  }
+
+  function openHoverShell(id, nodeEl) {
+    const shellEl = $("hover-shell");
+    if (!shellEl || view !== "map" || !lastHoverContext || diagram.narrow?.matches) return;
+    if (typeof nodeEl?.getBoundingClientRect !== "function") return;
+    const wasOpen = shellAnim.visible || shellAnim.opacity.value > 0.12;
+    shellAnim.hoveredId = id;
+    setBoardFocus(id);
+
+    const spec = buildHoverSpec(id, lastHoverContext);
+    const rect = nodeEl.getBoundingClientRect();
+    const targetW = Math.max(Math.round(rect.width + 36), 296);
+
+    const kvHtml = spec.kv
+      .map(
+        ([k, v, copyable]) =>
+          `<dt>${esc(k)}</dt><dd><span class="${copyable ? "hs-code" : ""}" title="${esc(v)}">${esc(v)}</span>${copyable ? `<button class="copy-mini" data-copy-val="${esc(v)}" title="复制">${icon("copy", "icon-sm")}</button>` : ""}</dd>`,
+      )
+      .join("");
+    const rowsHtml = spec.rows.length
+      ? `<div class="hs-list">${spec.rows
+          .map(([l, v, cls]) => `<div class="hs-row"><span class="lbl" title="${esc(l)}">${esc(l)}</span><span class="val ${cls}">${esc(v)}</span></div>`)
+          .join("")}</div>`
+      : "";
+    const act = spec.action;
+    shellEl.className = "interactive" + (spec.badge[1] === "live" ? " tone-live" : spec.badge[1] === "bad" ? " tone-bad" : "");
+    shellEl.innerHTML = `<div class="hs-measure">
+      <div class="hs-head" data-hs-enter="${esc(id)}">
+        ${art(id)}
+        <div class="n-titles"><div class="hs-title">${esc(spec.title)}</div><div class="hs-sub">${esc(spec.sub)}</div></div>
+        <span class="hs-badge ${spec.badge[1]}">${esc(spec.badge[0])}</span>
+        <button class="tool hs-pin ${shellAnim.pinned ? "pinned" : ""}" id="hs-pin" title="${shellAnim.pinned ? "取消固定" : "固定展开卡"}" aria-label="固定展开卡">${icon("pin", "icon-xs")}</button>
+      </div>
+      <div class="hs-body hs-content-enter"><dl class="hs-kv">${kvHtml}</dl>${rowsHtml}</div>
+      <div class="hs-foot hs-content-enter">
+        ${act ? `<button class="${act.primary ? "primary" : "btn"} hs-act" ${act.attr}>${esc(act.label)}</button>` : "<span></span>"}
+        <button class="hs-enter" data-hs-enter="${esc(id)}">进入详情 ${icon("out", "icon-sm")}</button>
+      </div>
+    </div>`;
+
+    const prevW = shellEl.style.width;
+    const prevH = shellEl.style.height;
+    shellEl.style.width = targetW + "px";
+    shellEl.style.height = "auto";
+    const measured = shellEl.firstElementChild?.getBoundingClientRect?.().height;
+    const targetH = Math.ceil(measured || 250);
+    shellEl.style.width = prevW;
+    shellEl.style.height = prevH;
+
+    const pos = computeShellRect(id, rect, targetW, targetH);
+    if (!wasOpen) {
+      shellAnim.x.snap(rect.left);
+      shellAnim.y.snap(rect.top);
+      shellAnim.w.snap(rect.width);
+      shellAnim.h.snap(rect.height);
+      shellAnim.scale.snap(0.95);
+      shellAnim.opacity.snap(0.05);
+      shellAnim.scale.impulse(0.65);
+    } else {
+      shellAnim.scale.impulse(0.32);
+    }
+
+    shellAnim.visible = true;
+    shellAnim.x.set(pos.left, { stiffness: 320, damping: 23 });
+    shellAnim.y.set(pos.top, { stiffness: 320, damping: 23 });
+    shellAnim.w.set(targetW, { stiffness: 340, damping: 24 });
+    shellAnim.h.set(targetH, { stiffness: 310, damping: 21 });
+    shellAnim.scale.set(1, { stiffness: 400, damping: 20 });
+    shellAnim.opacity.set(1, { stiffness: 380, damping: 28 });
+    wakeLoop(stepShell);
+
+    shellEl.querySelector("#hs-pin")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      shellAnim.pinned = !shellAnim.pinned;
+      ev.currentTarget.classList.toggle("pinned", shellAnim.pinned);
+    });
+    shellEl.querySelectorAll("[data-copy-val]").forEach((b) => {
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void copyText(b.dataset.copyVal);
+      });
+    });
+    shellEl.querySelectorAll("[data-hs-enter]").forEach((b) => {
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        navigate(id, getShellPresentationRect());
+      });
+    });
+    shellEl.querySelector(".hs-body")?.addEventListener("click", (ev) => {
+      if (ev.target.closest("button, a, input")) return;
+      ev.stopPropagation();
+      navigate(id, getShellPresentationRect());
+    });
+    shellEl.querySelectorAll(".hs-act").forEach((b) => {
+      b.addEventListener("click", () => closeHoverShell(true));
+    });
+  }
+
+  function bindMapHovers() {
+    if (!$("hover-shell") || diagram.narrow?.matches) return;
+    $("nodes")?.querySelectorAll(".node").forEach((el) => {
+      const id = el.dataset.node;
+      if (!id) return;
+      el.addEventListener("pointerenter", () => {
+        if (view !== "map" || shellAnim.pinned) return;
+        clearTimeout(shellAnim.closeTimer);
+        if (shellAnim.hoveredId === id && shellAnim.visible) return;
+        clearTimeout(shellAnim.openTimer);
+        const delay = shellAnim.visible ? 40 : 110;
+        shellAnim.openTimer = setTimeout(() => openHoverShell(id, el), delay);
+      });
+      el.addEventListener("pointerleave", () => scheduleHoverClose());
+    });
+  }
+
+  function renderBottomDock(exp, round, progress) {
+    const dockEl = $("bottom-dock");
+    if (!dockEl) return;
+    if (!exp || !round) {
+      const [label, to] = next();
+      const s = source();
+      const healthy = state.active_source_health?.ok;
+      dockEl.hidden = false;
+      dockEl.innerHTML = `<span class="dock-item"><i class="led ${healthy ? "ok" : ""}"></i><strong>${esc(!state.session ? "待连接" : !s ? "待接入" : "已就绪")}</strong></span>
+        <span class="dock-div"></span>
+        <span class="dock-item">${esc(state.sources?.length ?? 0)} 来源 · ${esc(readyBenches().length)} 题库 · ${esc(targets().length)} 目标</span>
+        <button class="dock-cta" data-astra="${esc(to)}">${esc(label)}</button>`;
+      return;
+    }
+    const [dBase, dCand] = trajectory.scores(round, false);
+    const [hBase, hCand] = trajectory.scores(round, true);
+    const hasHoldout = Number.isFinite(hBase) && Number.isFinite(hCand);
+    const bScore = hasHoldout ? hBase : dBase;
+    const cScore = hasHoldout ? hCand : dCand;
+    const delta = Number.isFinite(bScore) && Number.isFinite(cScore) ? cScore - bScore : null;
+    const scoreSummary = Number.isFinite(bScore)
+      ? `${hasHoldout ? "盲测" : "诊断"} ${Number(bScore.toFixed(1))} → ${Number.isFinite(cScore) ? Number(cScore.toFixed(1)) : "—"}${delta != null ? ` (${delta > 0 ? "+" : ""}${Number(delta.toFixed(1))})` : ""}`
+      : `R${round.round} · ${exp.algorithm || "default"}`;
+    const ledCls = progress?.run
+      ? "live"
+      : round.deployed || round.gate_status === "approved"
+        ? "ok"
+        : progress?.failed || round.gate_status === "rejected"
+          ? "bad"
+          : "";
+    const statusTxt = progress?.run
+      ? "运行中"
+      : round.deployed
+        ? "已写回"
+        : round.gate_status === "approved"
+          ? "验证通过"
+          : round.gate_status === "rejected"
+            ? "门禁拦截"
+            : progress?.failed
+              ? "运行失败"
+              : "待运行";
+    const progTxt =
+      progress?.run && progress.total
+        ? `${STAGES[progress.step]?.title || "运行"} ${progress.count}/${progress.total}`
+        : `第 ${round.round} 轮 · ${exp.algorithm || "default"}`;
+    const quickBtn = progress?.run
+      ? `<button class="dock-mini" data-action="pause-run" title="暂停运行" aria-label="暂停运行">${icon("pause", "icon-xs")}</button>`
+      : "";
+    const ctaTarget = round.gate_status === "approved" || round.gate_status === "rejected" ? "gate" : "core";
+    const ctaLabel =
+      round.gate_status === "approved" && !round.deployed
+        ? "审核写回"
+        : round.gate_status === "rejected"
+          ? "查看拦截"
+          : progress?.run
+            ? "查看轨迹"
+            : "打开实验";
+    dockEl.hidden = false;
+    dockEl.innerHTML = `<span class="dock-item"><i class="led ${ledCls}"></i><strong>${esc(statusTxt)}</strong></span>
+      <span class="dock-div"></span>
+      <span class="dock-item mono">${esc(targetName(exp))}</span>
+      <span class="dock-div"></span>
+      <span class="dock-item mono">${esc(progTxt)}</span>
+      <span class="dock-div"></span>
+      <span class="dock-item mono"><strong>${esc(scoreSummary)}</strong></span>
+      ${quickBtn}
+      <button class="dock-cta" data-astra="${ctaTarget}">${esc(ctaLabel)}</button>`;
+  }
+
   function drawMap(exp, round, progress) {
-    const s = source(),
-      healthy = state.active_source_health?.ok;
+    const s = source();
+    const healthy = state.active_source_health?.ok;
     const count = state.sources?.length ?? 0;
     const sessions = state.recent_sessions;
     const benches = state.benchmarks ?? [];
     const usableBenches = readyBenches();
     const resources = targets();
+    const skills = collectSkillNames(sessions || []);
     const [label] = next();
+    lastHoverContext = { exp, round, progress, s, healthy, sessions, benches, usableBenches, resources };
+
     $("next").hidden = false;
     $("next").innerHTML = icon(exp ? "play" : "arrow") + (progress?.run ? "查看运行轨迹" : label);
     $("status").innerHTML =
@@ -136,11 +860,21 @@ function createAstra() {
               : healthy === false
                 ? "检查连接"
                 : "状态未知");
+
+    const accessText = (lv) =>
+      ({ white_box: "白盒", gray_box: "灰盒", black_box: "黑盒" })[lv] || lv || "灰盒";
     const harness = s
-      ? `<div class="between">${btn("Harness", "harness", "out", "")}<small>${count} 个</small></div>
-      <button class="source" data-astra="harness">${icon("terminal")}<span>${esc(display(s))}</span><i class="led ${healthy ? "on" : ""}"></i></button>
-      <small title="${esc(s.source_id)}">${esc(s.source_id)}</small>${command("＋ 添加来源", "new-source", "flat")}`
-      : `<button class="open" data-astra="harness">${art("harness")}<strong>Harness</strong></button>
+      ? `<div class="n-head" data-astra="harness">${art("harness")}<div class="n-titles"><div class="n-name">Harness</div><div class="n-sub">${esc(display(s))} · ${esc(accessText(s.access_level))}</div></div><span class="n-status ${healthy ? "ok" : healthy === false ? "bad" : ""}"><i class="led ${healthy ? "ok" : healthy === false ? "bad" : ""}"></i>${healthy ? "在线" : healthy === false ? "异常" : `${count}源`}</span></div>
+      <div class="n-body">
+        <div class="kv-list" data-astra="harness">
+          <div class="kv-row"><span class="k">来源</span><span class="v mono" title="${esc(s.source_id)}">${esc(s.source_id)}</span></div>
+          <div class="kv-row"><span class="k">模式</span><span class="v mono sub">${esc((s.connection_modes || []).join(" · ") || "—")}</span></div>
+          <div class="kv-row"><span class="k">技能</span><span class="v">${skills.length} 个已发现</span></div>
+        </div>
+        <div class="n-foot-note"><button class="flat h-mini-btn" data-astra="harness">${count} 个来源</button>${command("＋ 添加", "new-source", "flat h-mini-btn")}</div>
+      </div>`
+      : `<div class="n-head" data-astra="harness">${art("harness")}<div class="n-titles"><div class="n-name">Harness</div><div class="n-sub">${state.session ? "待添加被测环境" : "未连接进化服务"}</div></div></div>
+       <div class="n-body h-empty-actions">
        ${
          state.session
            ? command("添加来源", "new-source", "primary")
@@ -148,78 +882,173 @@ function createAstra() {
              ? command("正在启动服务…", "start-local-rsi", "primary", true)
              : command("启动本机 RSI", "start-local-rsi", "primary")
        }
-       ${state.session ? command("接入外部 Agent", "open-agent-onboard", "flat") : command("配置连接", "open-l3", "flat")}`;
+       ${state.session ? command("接入外部 Agent", "open-agent-onboard", "flat") : command("配置连接", "open-l3", "flat")}
+       </div>`;
+
     const phase = progress?.run
       ? STAGES[progress.step]?.title || "排队中"
       : progress?.failed
         ? "运行失败"
         : progress?.done
-          ? round?.status === "no_change" ? "诊断完成" : "评测完成"
+          ? round?.status === "no_change"
+            ? "诊断完成"
+            : "评测完成"
           : exp
             ? "准备就绪"
             : hydratingStack && !state.session
               ? "后台注水中…"
               : "等待绑定";
+
+    const byKind = { skill: 0, prompt: 0, loop: 0 };
+    for (const t of resources) if (t.kind in byKind) byKind[t.kind] += 1;
+
+    const latestSess = sessions?.[0];
+    const [dBase, dCand] = round ? trajectory.scores(round, false) : [null, null];
+    const [hBase, hCand] = round ? trajectory.scores(round, true) : [null, null];
+    const hasHoldout = Number.isFinite(hBase) && Number.isFinite(hCand);
+    const gBase = hasHoldout ? hBase : dBase;
+    const gCand = hasHoldout ? hCand : dCand;
+    const gDelta = Number.isFinite(gBase) && Number.isFinite(gCand) ? gCand - gBase : null;
+    const gBad = round?.gate_status === "rejected" || (gDelta != null && gDelta < 0);
+
+    const activeTargetObj = exp?.target_id ? resources.find((t) => t.target_id === exp.target_id) : resources[0];
+    const targetGen = activeTargetObj?.current_version?.generation;
+    const diffCount = round?.candidate_diff
+      ? (round.candidate_diff.added?.length ?? 0) +
+        (round.candidate_diff.modified?.length ?? 0) +
+        (round.candidate_diff.removed?.length ?? 0)
+      : 0;
+
     const data = {
-      adapter: [
-        healthy,
-        healthy
-          ? "已连接"
-          : hydratingStack && !state.session
-            ? "后台启动中…"
-            : !s
-              ? "等待连接"
-              : healthy === false
-                ? "检查连接"
-                : "状态未知",
-      ],
-      trace: [
-        sessions?.length,
-        state.recent_sessions_error
-          ? "暂不可用"
-          : sessions?.length
-            ? sessions.length + " 条近期会话"
-            : hydratingStack && !state.session
-              ? "等待同步…"
-              : "查看会话",
-      ],
-      bench: [usableBenches.length, benches.length ? benches.length + " 套题库" : "导入题库"],
-      target: [resources.length, resources.length ? resources.length + " 个目标" : "选择目标"],
-      core: [exp, phase],
-      gate: [round?.gate_status === "approved" || round?.deployed, gateLabel(round)],
+      adapter: {
+        live: !!healthy,
+        name: names.adapter,
+        sub: s?.endpoint_url ? s.endpoint_url.replace(/^https?:\/\//, "") : s ? "push-only" : "等待连接",
+        statusText: healthy ? "正常" : healthy === false ? "异常" : "待连",
+        statusTone: healthy ? "ok" : healthy === false ? "bad" : "",
+        bodyHtml: `<div class="kv-list">
+          <div class="kv-row"><span class="k">状态</span><span class="v ${healthy ? "ok" : healthy === false ? "bad" : "sub"}">${esc(healthy ? "已连接" : hydratingStack && !state.session ? "后台启动中…" : healthy === false ? "检查连接" : "等待接入")}</span></div>
+          <div class="kv-row"><span class="k">资产</span><span class="v mono sub">${byKind.skill}S · ${byKind.prompt}P · ${byKind.loop}L</span></div>
+        </div>
+        <div class="n-foot-note"><span>L2 控制面</span><span class="hi">${healthy ? "OK" : "—"}</span></div>`,
+      },
+      trace: {
+        live: !!(sessions?.length),
+        name: names.trace,
+        sub: state.recent_sessions_error ? "读取异常" : "近期执行会话",
+        statusText: sessions?.length ? `${sessions.length} 条` : "0 条",
+        statusTone: state.recent_sessions_error ? "bad" : "",
+        bodyHtml: `<div class="kv-list">
+          <div class="kv-row"><span class="k">种子注入</span><span class="v mono">${exp?.seed_session_ids?.length ? `${exp.seed_session_ids.length} 条已绑定` : "未注入"}</span></div>
+          <div class="kv-row"><span class="k">最近会话</span><span class="v mono sub">${latestSess ? esc(shortSessionId(latestSess.session_id)) : "—"}</span></div>
+        </div>
+        <div class="n-foot-note"><span>活跃 Skills</span><span class="hi">${skills.length} 个</span></div>`,
+      },
+      bench: {
+        live: !!(usableBenches.length),
+        name: names.bench,
+        sub: exp?.benchmark_id || (benches.length ? `${benches.length} 套题库` : "导入题库"),
+        statusText: exp?.split_locked ? "已锁定" : usableBenches.length ? `${usableBenches.length} 套` : "待导入",
+        statusTone: round?.regressions?.length ? "bad" : exp?.split_locked ? "" : usableBenches.length ? "ok" : "",
+        bodyHtml: buildBenchDots(exp, round),
+      },
+      target: {
+        live: !!(resources.length),
+        name: names.target,
+        sub: exp ? targetName(exp) : resources.length ? `${resources.length} 个目标` : "选择目标",
+        statusText: targetGen != null ? `gen ${targetGen}` : `${resources.length} 个`,
+        statusTone: "",
+        bodyHtml: `<div class="kv-list">
+          <div class="kv-row"><span class="k">类型</span><span class="v mono">${esc(exp?.target_kind || activeTargetObj?.kind || "skill")}</span></div>
+          <div class="kv-row"><span class="k">候选状态</span><span class="v ${round?.candidate_hash ? "live" : "sub"} mono">${diffCount ? `${diffCount} 处变更` : round?.candidate_hash ? "已生成候选" : "尚未改写"}</span></div>
+        </div>
+        <div class="n-foot-note"><span>Skill ${byKind.skill} · Prompt ${byKind.prompt} · Loop ${byKind.loop}</span></div>`,
+      },
+      core: {
+        live: !!exp,
+        working: !!progress?.run,
+        name: names.core,
+        sub: exp ? `R${round?.round ?? exp.current_round} · ${exp.algorithm || "default"} · ${exp.gate_policy || "strict"}` : "等待创建实验",
+        statusText: progress?.run ? "运行中" : progress?.failed ? "失败" : progress?.done ? "完成" : exp ? "就绪" : "空闲",
+        statusTone: progress?.run ? "live" : progress?.failed ? "bad" : progress?.done ? "ok" : "",
+        bodyHtml: exp
+          ? `<div class="kv-list">
+              <div class="kv-row"><span class="k">阶段</span><span class="v ${progress?.run ? "live" : progress?.failed ? "bad" : progress?.done ? "ok" : ""}">${esc(phase)}${progress?.run && progress.total ? ` (${progress.count}/${progress.total})` : ""}</span></div>
+              <div class="kv-row"><span class="k">模型</span><span class="v mono sub">${esc(exp.runtime?.model_id || "默认模型")}</span></div>
+            </div>
+            ${buildStageMiniBar(round, progress)}
+            <div class="n-foot-note"><span>${esc(exp.exp_id)}</span><span class="hi">${esc(exp.eval_environment || "default")}</span></div>`
+          : `<div class="kv-list">
+              <div class="kv-row"><span class="k">状态</span><span class="v sub">${esc(phase)}</span></div>
+              <div class="kv-row"><span class="k">历史实验</span><span class="v mono">${state.experiments?.length ?? 0} 个</span></div>
+            </div>
+            ${buildStageMiniBar(null, null)}
+            <div class="n-foot-note"><span>点击选择目标并启动进化</span></div>`,
+      },
+      gate: {
+        live: !!(round?.gate_status === "approved" || round?.deployed),
+        name: names.gate,
+        sub: exp ? `${exp.gate_policy || "score_strict"} 门禁` : "验证与安全写回",
+        statusText: gateLabel(round),
+        statusTone:
+          round?.deployed || round?.gate_status === "approved"
+            ? "ok"
+            : round?.gate_status === "rejected"
+              ? "bad"
+              : progress?.run && progress.step === 3
+                ? "live"
+                : "",
+        bodyHtml: `<div class="gate-bars">
+          <div class="g-row"><span>基线</span><div class="g-track"><div class="g-fill" style="width:${Number.isFinite(gBase) ? Math.max(0, Math.min(100, gBase)) : 0}%"></div></div><span class="g-val">${Number.isFinite(gBase) ? Number(gBase.toFixed(1)) : "—"}</span></div>
+          <div class="g-row"><span>候选</span><div class="g-track"><div class="g-fill ${gBad ? "bad" : "cand"}" style="width:${Number.isFinite(gCand) ? Math.max(0, Math.min(100, gCand)) : 0}%"></div></div><span class="g-val ${gBad ? "bad" : Number.isFinite(gCand) ? "ok" : ""}">${Number.isFinite(gCand) ? Number(gCand.toFixed(1)) : "—"}</span></div>
+        </div>
+        <div class="kv-list">
+          <div class="kv-row"><span class="k">${hasHoldout ? "盲测变化" : "诊断变化"}</span><span class="v mono ${gDelta != null ? (gDelta > 0 ? "ok" : gDelta < 0 ? "bad" : "sub") : "sub"}">${gDelta != null ? (gDelta > 0 ? "+" : "") + scoreText(gDelta) : "—"}</span></div>
+        </div>
+        <div class="n-foot-note"><span>${round?.deployed ? "已写回生效" : "需人工确认写回"}</span><span>${round?.proof_sha256 ? "Proof ✓" : "待签发"}</span></div>`,
+      },
     };
-    for (const [k, v] of Object.entries(data)) {
-      v[0] = !!v[0];
-      v.push(names[k]);
-    }
-    const edges = {
+
+    const edgeStates = {
       source: healthy,
       collect: sessions?.length,
       get: resources.length,
       bind: exp?.exp_id,
       benchmark: exp?.benchmark_id,
       candidate: round?.candidate_hash,
-      deliver: !!round?.deployed,
+      deliver: !!round?.deployed || round?.gate_status === "approved",
       receipt: !!round?.deployed,
     };
-    const key = JSON.stringify([data, harness, edges, progress?.step]);
-    if (mapKey === key) return;
-    const fit = !mapKey;
-    mapKey = key;
-    diagram.paint(
-      data,
-      harness,
-      edges,
-      round?.deployed
+    const edgeLabels = {
+      collect: sessions?.length ? `${sessions.length} 会话` : "拉取会话",
+      benchmark: exp?.split
+        ? `诊${exp.split.diagnostic?.length ?? 0}·盲${exp.split.holdout?.length ?? 0}`
+        : usableBenches.length
+          ? `${usableBenches.length} 题库`
+          : "题库",
+      get: skills.length ? `${skills.length} Skills` : "获取目标",
+      bind: targetGen != null ? `gen ${targetGen}` : "绑定",
+      candidate: gDelta != null ? `${gDelta > 0 ? "+" : ""}${Number(gDelta.toFixed(1))}` : "候选",
+      deliver: round?.deployed
         ? "已写回目标环境"
         : round?.gate_status === "approved"
-          ? "验证通过 · 等待审核写回"
-          : "验证通过后审核写回",
-    );
-    if (fit) diagram.fit();
+          ? "验证通过 · 待审核写回"
+          : round?.gate_status === "rejected"
+            ? "门禁拦截 · 未写回"
+            : "验证通过后审核写回",
+    };
+
+    renderBottomDock(exp, round, progress);
+
+    const key = JSON.stringify([data, harness, edgeStates, edgeLabels, progress?.step]);
+    if (mapKey === key) return;
+    const shouldFit = !mapKey;
+    mapKey = key;
+    diagram.paint(data, harness, edgeStates, edgeLabels);
+    bindMapHovers();
+    if (shouldFit) diagram.fit(true);
     if (progress?.run && progress.step === 0) diagram.transport(["bind", "benchmark"]);
     else if (round?.candidate_hash && progress?.step === 3) diagram.transport(["candidate"]);
-    if (progress?.run) diagram.runMotor($("board").querySelector(".motor"), progress.step);
   }
 
   function sheet(title, subtitle, content, actions = "", roundKey = "") {
@@ -1022,14 +1851,14 @@ function createAstra() {
           ? `${scoreText(bScore)} → ${scoreText(cScore)}`
           : "尚未评测";
       const sideAttr = cScore != null ? "candidate" : "baseline";
-      return `<div class="between" style="padding:8px 0;border-top:1px solid var(--line)">
-        <div class="row">${pill(split === "holdout" ? "盲测" : "诊断", split === "holdout" ? "warn" : "")}<b>${esc(title)}</b><small>${esc(scoreSummary)}</small></div>
+      return `<div class="between bench-case-row">
+        <div class="row">${pill(split === "holdout" ? "盲测" : "诊断", split === "holdout" ? "warn" : "")}<b>${esc(title)}</b><small class="mono">${esc(scoreSummary)}</small></div>
         <button class="link" data-case="${esc(caseId)}" data-round="${esc(r.round)}" data-side="${sideAttr}" data-split="${split}">查看题目与运行详情 ${icon("out")}</button>
       </div>`;
     };
-    return `<details data-detail-id="bench-cases-${esc(exp.exp_id)}">
+    return `<details class="case-details" data-detail-id="bench-cases-${esc(exp.exp_id)}">
       <summary>题库题目明细（诊断 ${diagIds.length} 题 · 盲测 ${holdoutIds.length} 题）</summary>
-      <div style="margin-top:10px">
+      <div class="case-details-body">
         ${diagIds.map((id) => renderRow(id, "diagnostic")).join("")}
         ${holdoutIds.map((id) => renderRow(id, "holdout")).join("")}
       </div>
@@ -1114,7 +1943,7 @@ function createAstra() {
       exp.split?.diagnostic?.length &&
       exp.split?.holdout?.length;
     const splitControls = editableSplit
-      ? `<details id="split-panel" data-detail-id="split-panel-${esc(exp.exp_id)}"><summary>调整诊断集与盲测集分组</summary><div class="row" style="margin-top:10px"><select id="swap-from" aria-label="从诊断集移出">${exp.split.diagnostic.map((id) => option(id, "诊断 · " + (caseMap.get(id)?.title || id))).join("")}</select><select id="swap-to" aria-label="从盲测集换入">${exp.split.holdout.map((id) => option(id, "盲测 · " + (caseMap.get(id)?.title || id))).join("")}</select>${command("交换分组", "swap-split")}</div></details>`
+      ? `<details id="split-panel" class="case-details" data-detail-id="split-panel-${esc(exp.exp_id)}"><summary>调整诊断集与盲测集分组</summary><div class="case-details-body"><div class="row"><select id="swap-from" aria-label="从诊断集移出">${exp.split.diagnostic.map((id) => option(id, "诊断 · " + (caseMap.get(id)?.title || id))).join("")}</select><select id="swap-to" aria-label="从盲测集换入">${exp.split.holdout.map((id) => option(id, "盲测 · " + (caseMap.get(id)?.title || id))).join("")}</select>${command("交换分组", "swap-split")}</div></div></details>`
       : "";
     const benchCases = benchmarkCasesList(exp, r);
     const inspectTargetBtn = exp.target_id
@@ -1178,8 +2007,10 @@ function createAstra() {
     const p = round && trajectory.progress(exp, round, trail?.events || []);
     showRunning(exp, round);
     $("project").textContent = state.session?.project_id || "RSI";
-    $("canvas").hidden = view !== "map";
-    $("page").hidden = view === "map";
+    if (!pageMorph.active) {
+      $("canvas").hidden = view !== "map";
+      $("page").hidden = view === "map";
+    }
     if (!$("shortcuts").hidden) shortcuts();
     if (view === "map") return drawMap(exp, round, p);
     if (view === "history") return historyPage();
@@ -1203,9 +2034,29 @@ function createAstra() {
     else engine(exp, round, p);
   }
 
-  function navigate(to) {
+  function navigate(to, fromRect) {
     const previous = view;
-    const previousNode = document.querySelector(`[data-node="${to}"]`)?.getBoundingClientRect();
+    const wasInFlight = pageMorph.active;
+    const shellRect =
+      fromRect ||
+      (shellAnim.visible && shellAnim.hoveredId === to ? getShellPresentationRect() : null);
+    const nodeEl = document.querySelector(`[data-node="${to}"]`);
+    const previousNode = shellRect || (typeof nodeEl?.getBoundingClientRect === "function" ? nodeEl.getBoundingClientRect() : null);
+
+    // Dismiss hover shell cleanly when leaving map
+    if (to !== "map") {
+      const shellEl = $("hover-shell");
+      shellAnim.pinned = false;
+      shellAnim.hoveredId = null;
+      shellAnim.visible = false;
+      shellAnim.opacity.snap(0);
+      if (shellEl) {
+        shellEl.style.opacity = "0";
+        shellEl.classList.remove("interactive");
+      }
+      setBoardFocus(null);
+    }
+
     view = to;
     if (to !== "core" && to !== "gate") roundNumber = null;
     if (to === "map") mapKey = "";
@@ -1217,22 +2068,79 @@ function createAstra() {
     const hash = to === "map" ? "" : "#" + to + (roundNumber ? "/" + roundNumber : "");
     if (location.hash !== hash)
       history.replaceState(null, "", location.pathname + location.search + hash);
-    render();
-    if (previous === "map" && previousNode && !diagram.reduced.matches) {
-      $("page").style.transformOrigin =
-        previousNode.x +
-        previousNode.width / 2 +
-        "px " +
-        (previousNode.y + previousNode.height / 2 - $("page").offsetTop) +
-        "px";
-      $("page").animate(
-        [
-          { opacity: 0.1, transform: "scale(.93)" },
-          { opacity: 1, transform: "scale(1)" },
-        ],
-        { duration: 270, easing: "cubic-bezier(.2,.75,.22,1)" },
-      );
+
+    const canMorph =
+      !diagram.reduced.matches &&
+      $("morph-ghost") &&
+      typeof window !== "undefined" &&
+      typeof window.innerWidth === "number";
+
+    if (canMorph && previous === "map" && to !== "map" && previousNode) {
+      pageMorph.originId = to;
+      pageMorph.mode = "detail";
+      pageMorph.active = true;
+      $("canvas").hidden = false;
+      $("page").hidden = false;
+      render();
+      const dest = getDetailTargetRect();
+      if (!wasInFlight) {
+        pageMorph.x.snap(previousNode.left);
+        pageMorph.y.snap(previousNode.top);
+        pageMorph.w.snap(previousNode.width);
+        pageMorph.h.snap(previousNode.height);
+        pageMorph.r.snap(14);
+        pageMorph.progress.snap(0);
+      }
+      const cfg = { stiffness: 300, damping: 24 };
+      pageMorph.x.set(dest.left, cfg);
+      pageMorph.y.set(dest.top, cfg);
+      pageMorph.w.set(dest.width, cfg);
+      pageMorph.h.set(dest.height, cfg);
+      pageMorph.r.set(13, cfg);
+      pageMorph.progress.set(1, { stiffness: 280, damping: 23 });
+      wakeLoop(stepPageMorph);
+      return;
     }
+
+    if (canMorph && previous !== "map" && to === "map") {
+      pageMorph.mode = "map";
+      pageMorph.active = true;
+      $("canvas").hidden = false;
+      $("page").hidden = false;
+      render();
+      const originNode = document.querySelector(`[data-node="${pageMorph.originId || previous}"]`);
+      const endRect =
+        typeof originNode?.getBoundingClientRect === "function"
+          ? originNode.getBoundingClientRect()
+          : {
+              left: window.innerWidth / 2 - 110,
+              top: window.innerHeight / 2 - 70,
+              width: 220,
+              height: 140,
+            };
+      if (!wasInFlight) {
+        const cur = getDetailTargetRect();
+        pageMorph.x.snap(cur.left);
+        pageMorph.y.snap(cur.top);
+        pageMorph.w.snap(cur.width);
+        pageMorph.h.snap(cur.height);
+        pageMorph.r.snap(13);
+        pageMorph.progress.snap(1);
+      }
+      const retCfg = { stiffness: 320, damping: 26 };
+      pageMorph.x.set(endRect.left, retCfg);
+      pageMorph.y.set(endRect.top, retCfg);
+      pageMorph.w.set(endRect.width, retCfg);
+      pageMorph.h.set(endRect.height, retCfg);
+      pageMorph.r.set(14, retCfg);
+      pageMorph.progress.set(0, { stiffness: 300, damping: 25 });
+      wakeLoop(stepPageMorph);
+      return;
+    }
+
+    pageMorph.active = false;
+    pageMorph.mode = to === "map" ? "map" : "detail";
+    render();
   }
 
   async function select(body, to) {
@@ -1345,10 +2253,17 @@ function createAstra() {
     }
   }
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || $("shortcuts").hidden || event.isComposing ||
-        document.querySelector("dialog[open]")) return;
-    if (chatExpanded()) expandChat(false);
-    else toggleAssistant();
+    if (event.key !== "Escape" || event.isComposing || document.querySelector("dialog[open]")) return;
+    if (!$("shortcuts").hidden) {
+      if (chatExpanded()) expandChat(false);
+      else toggleAssistant();
+      return;
+    }
+    if (view !== "map") {
+      navigate("map");
+      return;
+    }
+    if (shellAnim.visible) closeHoverShell(true);
   });
   $("astra")
     .querySelectorAll("[data-icon]")
@@ -1382,6 +2297,7 @@ function createAstra() {
     }
   });
   window.addEventListener("resize", () => {
+    closeHoverShell(true);
     if (view === "map") {
       mapKey = "";
       schedule();

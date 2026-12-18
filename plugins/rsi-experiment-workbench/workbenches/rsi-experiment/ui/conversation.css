@@ -178,10 +178,8 @@
       #page {
         --inset: 24px;
       }
-      #hint {
-        left: auto;
-        right: var(--inset);
-        transform: none;
+      #bottom-dock {
+        max-width: calc(100% - 210px);
       }
     }
     #shortcuts {
