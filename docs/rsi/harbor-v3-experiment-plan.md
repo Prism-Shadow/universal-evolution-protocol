@@ -1,6 +1,6 @@
 # Harbor 真机实验方案（自研算法主线 + 办公 30 题重跑 + 跨领域 8+8 扩展）
 
-本文档记录 UEP 合入算法注册表（PR #19）与 Astra 工作台统一视图（PR #18）后的真机实验执行方案。核心策略：**先聚焦自研 `default`（Cluster-Contract Repair）算法跑通端到端真机实验与 Workbench 可视化呈现**；内置的 `reflexion` 与 `gepa` 算法留在注册表备选，不分散首轮真机算力。
+本文档记录 UEP 合入算法注册表（PR #19）与 RSI 实验工作台统一视图（PR #18）后的真机实验执行方案。核心策略：**先聚焦自研 `default`（Cluster-Contract Repair）算法跑通端到端真机实验与 Workbench 可视化呈现**；内置的 `reflexion` 与 `gepa` 算法留在注册表备选，不分散首轮真机算力。
 
 ---
 
@@ -8,7 +8,7 @@
 
 | 阶段 | 实验范围 | 运行算法 | 题量与重复次数 | 核心验收目标 |
 | --- | --- | --- | --- | --- |
-| **阶段一：办公场景 30 题重跑（真机基线刷新）** | `rsi-office-bench-v1`（SQL 8 + Doc 10 + PPT 8 + XLS 4） | `default`（UEP 自研聚类契约修复） | 30 题（15 Train + 15 Test）× 3 次 = **180 trials**（`concurrency = 6`） | 在新版 UEP（含完整诊断/提案原始轨迹落盘、被覆盖尝试记录与新 Astra Workbench UI）上重跑办公 30 题，产出可直接展示的真机运行轨迹、均值 $\mu \pm \sigma$、方差 $\sigma^2$ 与 $\text{pass}@3$。 |
+| **阶段一：办公场景 30 题重跑（真机基线刷新）** | `rsi-office-bench-v1`（SQL 8 + Doc 10 + PPT 8 + XLS 4） | `default`（UEP 自研聚类契约修复） | 30 题（15 Train + 15 Test）× 3 次 = **180 trials**（`concurrency = 6`） | 在新版 UEP（含完整诊断/提案原始轨迹落盘、被覆盖尝试记录与新 RSI 实验工作台界面）上重跑办公 30 题，产出可直接展示的真机运行轨迹、均值 $\mu \pm \sigma$、方差 $\sigma^2$ 与 $\text{pass}@3$。 |
 | **阶段二：跨领域 8 + 8 深度实验（Office + Coding）** | 5 大领域：`sql`、`document`、`presentation`、`bugfix`、`implementation` | 主跑 `default`（可选对比 `reflexion` / `gepa`） | 每领域 8 Train（高难/坑多题为主）+ 8 Test（`Random(42)` 盲抽）= 16 题 × 3 次 = **96 trials / 领域** | 验证自研算法在高密度陷阱诊断集（5~6 道 `0` 分难题 + 2~3 道 `100` 分防回退锚点）下的提分幅度与零回退门禁表现。 |
 
 ---
@@ -20,7 +20,7 @@
   1. **均值与标准差（$\text{score\_mean} \pm \text{score\_std}$）**：跨 3 次独立 attempt 计算样本均值 $\mu$、样本方差 $\sigma^2$ 与标准差 $\sigma$。
   2. **$\text{pass}@3$**：3 次独立运行中至少 1 次拿到满分的题目占比。
   3. **单题回退（`regressions`）**：保留集上任何单题候选均分低于基线均分即触发 `score_strict` 门禁拦截。
-  4. **轨迹可审计性**：每轮自动保存 `diagnose_input_summary`、`diagnose_raw_reply`、`propose_input_summary`、`propose_raw_reply` 与 `propose_repairs`，在 Astra Workbench 中可直接点开核查。
+  4. **轨迹可审计性**：每轮自动保存 `diagnose_input_summary`、`diagnose_raw_reply`、`propose_input_summary`、`propose_raw_reply` 与 `propose_repairs`，在 RSI 实验工作台 中可直接点开核查。
 
 ---
 

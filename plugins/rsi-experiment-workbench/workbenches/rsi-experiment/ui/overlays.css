@@ -1,5 +1,5 @@
-/* Shared Astra overlays. Native dialogs inherit the workbench theme in the top layer. */
-#astra {
+/* Shared workbench overlays. Native dialogs inherit the workbench theme in the top layer. */
+#rsi-workbench {
   pre {
     margin: 0;
     padding: 12px;

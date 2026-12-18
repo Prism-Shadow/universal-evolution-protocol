@@ -1,4 +1,4 @@
-#astra {
+#rsi-workbench {
   position: fixed;
   inset: 0;
   overflow: hidden;
@@ -936,7 +936,7 @@
   .g-val.bad {
     color: var(--danger);
   }
-  #harness [data-astra="harness"] {
+  #harness [data-workbench-action="harness"] {
     cursor: pointer;
   }
   #harness .h-mini-btn {

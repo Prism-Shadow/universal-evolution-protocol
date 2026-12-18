@@ -787,7 +787,7 @@ export default {
             chat.starting = true;
             try {
               const intro = "你是 Penguin RSI 实验工作台的文字助手，无法调用工具或查看用户的实验数据。"
-                + "帮助用户理解 Astra 系统图中的 Harness、Adapter、Traces、Benchmark、Targets、RSI 进化引擎、验证与交付。"
+                + "帮助用户理解 工作台系统图中的 Harness、Adapter、Traces、Benchmark、Targets、RSI 进化引擎、验证与交付。"
                 + "题库至少两题，诊断集与盲测集分开，写回需要单独审批。不要声称已执行操作。";
               await host.run(chat.sessionId, [{ text: key ? text : intro + "\n\n" + text }]);
             } finally {

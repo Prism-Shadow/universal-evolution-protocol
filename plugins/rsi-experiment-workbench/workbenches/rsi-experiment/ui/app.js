@@ -7,7 +7,7 @@ const field = (id) => (isBrowser ? document.getElementById(id) : null);
 const notice = field("notice");
 const drawer = field("case-drawer");
 const targetDrawer = field("target-drawer");
-const canvasView = field("astra") ? createAstra() : null;
+const canvasView = field("rsi-workbench") ? createWorkbench() : null;
 
 const l3Dialog = field("l3-dialog");
 const l3Form = field("l3-form");
@@ -412,7 +412,7 @@ function resolvedExpTargetPayload() {
 }
 
 function announce(msg) {
-  (document.querySelector("dialog[open]") || field("astra")).appendChild(notice);
+  (document.querySelector("dialog[open]") || field("rsi-workbench")).appendChild(notice);
   notice.textContent = msg;
   notice.hidden = false;
   clearTimeout(toastTimer);

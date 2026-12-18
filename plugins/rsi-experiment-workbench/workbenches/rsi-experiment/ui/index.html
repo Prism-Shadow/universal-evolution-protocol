@@ -6,17 +6,17 @@
     <title>Penguin RSI 实验工作台</title>
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/workbench-ui.css" />
-    <link rel="stylesheet" href="./astra.css" />
+    <link rel="stylesheet" href="./workbench.css" />
     <link rel="stylesheet" href="./overlays.css" />
     <link rel="stylesheet" href="./conversation.css" />
     <script defer src="./diagram.js"></script>
     <script defer src="./trajectory.js"></script>
-    <script defer src="./astra.js"></script>
+    <script defer src="./workbench.js"></script>
     <script defer src="./conversation.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
-    <div id="astra">
+    <div id="rsi-workbench">
       <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
       <symbol id="penguin" viewBox="0 0 40 40">
        <path d="M2 29c0-4 2-7 2-11C4 8 10 2 20 2s16 6 16 16c0 4 2 7 2 11l-4-1c-2 6-7 10-14 10S8 34 6 28z" fill="#20242b" stroke="#ffffff77" stroke-width="1.2"/>
@@ -180,11 +180,11 @@
       </symbol>
       </defs></svg>
       <header>
-       <button id="brand" data-astra="map" aria-label="返回系统图"><svg><use href="#penguin"/></svg><span>Penguin</span></button>
+       <button id="brand" data-workbench-action="map" aria-label="返回系统图"><svg><use href="#penguin"/></svg><span>Penguin</span></button>
        <span class="divider">/</span><span class="app">RSI Workbench</span><span class="sim" id="project"></span>
        <div class="row push">
         <button id="running" class="pill ready" hidden></button>
-        <button class="flat" data-astra="history" aria-label="运行记录" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
+        <button class="flat" data-workbench-action="history" aria-label="运行记录" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
         <span class="rule"></span>
         <button id="theme" class="tool" title="切换主题" aria-label="切换主题"><i data-icon="moon"></i></button>
        </div>
@@ -192,17 +192,17 @@
       <main id="canvas">
        <div id="canvasHead" class="between">
         <div class="row"><h1>系统图</h1><span class="rule"></span><span id="status" role="status">连接中…</span></div>
-        <button class="btn" id="next" data-astra="next" hidden></button>
+        <button class="btn" id="next" data-workbench-action="next" hidden></button>
        </div>
        <div id="viewport">
         <div id="board"><svg id="wires" aria-label="资源传输路径"></svg><div id="nodes"></div></div>
        </div>
        <div class="row" id="controls">
-        <button class="tool" data-astra="out" aria-label="缩小"><i data-icon="minus"></i></button>
-        <button id="zoom" title="重置视图" data-astra="fit"></button>
-        <button class="tool" data-astra="in" aria-label="放大"><i data-icon="plus"></i></button>
+        <button class="tool" data-workbench-action="out" aria-label="缩小"><i data-icon="minus"></i></button>
+        <button id="zoom" title="重置视图" data-workbench-action="fit"></button>
+        <button class="tool" data-workbench-action="in" aria-label="放大"><i data-icon="plus"></i></button>
         <span class="rule"></span>
-        <button class="tool" title="适应屏幕" aria-label="适应屏幕" data-astra="fit"><i data-icon="fit"></i></button>
+        <button class="tool" title="适应屏幕" aria-label="适应屏幕" data-workbench-action="fit"><i data-icon="fit"></i></button>
        </div>
        <div id="bottom-dock" role="status" hidden></div>
       </main>
@@ -210,14 +210,14 @@
       <div id="morph-ghost" aria-hidden="true"></div>
       <main id="page" hidden></main>
       <aside id="assistant">
-       <button id="orb" data-astra="assistant" title="Penguin 助手" aria-label="Penguin 助手" aria-expanded="false" aria-controls="shortcuts"><svg><use href="#penguin"/></svg></button>
+       <button id="orb" data-workbench-action="assistant" title="Penguin 助手" aria-label="Penguin 助手" aria-expanded="false" aria-controls="shortcuts"><svg><use href="#penguin"/></svg></button>
        <section id="shortcuts" hidden aria-label="Penguin 助手">
         <div class="between">
           <div class="row"><svg width="26" height="26" aria-hidden="true"><use href="#penguin"/></svg><b>Penguin 助手</b></div>
           <div class="row">
             <button class="flat" id="chat-reset" hidden>新对话</button>
-            <button class="tool" id="chat-expand" data-astra="expand-chat" aria-label="展开对话" title="展开对话" aria-pressed="false"><i data-icon="fit"></i></button>
-            <button class="tool" data-astra="assistant" aria-label="收起助手"><i data-icon="minus"></i></button>
+            <button class="tool" id="chat-expand" data-workbench-action="expand-chat" aria-label="展开对话" title="展开对话" aria-pressed="false"><i data-icon="fit"></i></button>
+            <button class="tool" data-workbench-action="assistant" aria-label="收起助手"><i data-icon="minus"></i></button>
           </div>
         </div>
         <div id="chat-start" class="stack">

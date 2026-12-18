@@ -271,17 +271,17 @@ describe("RSI workbench round progression state machine", () => {
 });
 
 describe("UI assets contract", () => {
-  it("keeps required Astra DOM hooks in index.html and removes legacy #classic workbench", () => {
+  it("keeps required workbench DOM hooks in index.html and removes legacy #classic workbench", () => {
     const uiDir = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       "../workbenches/rsi-experiment/ui",
     );
     const html = readFileSync(path.join(uiDir, "index.html"), "utf8");
-    const astraJs = readFileSync(path.join(uiDir, "astra.js"), "utf8");
+    const workbenchJs = readFileSync(path.join(uiDir, "workbench.js"), "utf8");
     const js = readFileSync(path.join(uiDir, "app.js"), "utf8");
 
     for (const id of [
-      "astra",
+      "rsi-workbench",
       "canvas",
       "page",
       "board",
@@ -303,12 +303,12 @@ describe("UI assets contract", () => {
       expect(html).toContain(`id="${id}"`);
     }
 
-    for (const legacy of ['id="classic"', 'id="environment"', 'id="workbench"', 'data-astra="classic"']) {
+    for (const legacy of ['id="classic"', 'id="environment"', 'id="workbench"', 'data-workbench-action="classic"']) {
       expect(html).not.toContain(legacy);
     }
 
     expect(js).not.toMatch(/\bconst escape\s*=/);
-    expect(astraJs).not.toContain('"classic"');
+    expect(workbenchJs).not.toContain('"classic"');
     for (const hook of [
       "sessions-select-all",
       "sessions-skill-filter",
@@ -319,7 +319,7 @@ describe("UI assets contract", () => {
       "rollback-skill",
       "swap-split",
     ]) {
-      expect(astraJs).toContain(hook);
+      expect(workbenchJs).toContain(hook);
     }
   });
 
@@ -332,7 +332,7 @@ describe("UI assets contract", () => {
       readFileSync(path.join(uiDir, "diagram.js"), "utf8"),
       readFileSync(path.join(uiDir, "trajectory.js"), "utf8"),
       readFileSync(path.join(uiDir, "conversation.js"), "utf8"),
-      readFileSync(path.join(uiDir, "astra.js"), "utf8"),
+      readFileSync(path.join(uiDir, "workbench.js"), "utf8"),
       readFileSync(path.join(uiDir, "app.js"), "utf8"),
     ].join("\n");
 
@@ -375,7 +375,7 @@ describe("UI assets contract", () => {
 
     const elements = new Map<string, ReturnType<typeof makeEl>>();
     for (const id of [
-      "astra",
+      "rsi-workbench",
       "canvas",
       "page",
       "board",
@@ -486,13 +486,13 @@ describe("UI assets contract", () => {
       ...globals,
     };
     sandbox.globalThis = sandbox;
-    vm.runInNewContext(code, sandbox, { filename: "astra-bundle.js" });
+    vm.runInNewContext(code, sandbox, { filename: "workbench-bundle.js" });
     const reply = async (payload: unknown) => {
       pendingFetches.shift()!(Response.json(payload));
       await new Promise((resolve) => setImmediate(resolve));
     };
-    const click = (astra: string) => {
-      const closest = (selector: string) => selector === "[data-astra]" ? { dataset: { astra } } : null;
+    const click = (workbenchAction: string) => {
+      const closest = (selector: string) => selector === "[data-workbench-action]" ? { dataset: { workbenchAction } } : null;
       for (const listener of listeners.get("click") ?? []) listener({ target: { closest } });
     };
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
@@ -546,7 +546,7 @@ describe("UI assets contract", () => {
     expect(requests.at(-1)!.url).toContain("source_id=src-1");
     await reply({ ...state, running_exp_ids: ["external"] });
     expect(elements.get("page")!.innerHTML).toContain("从已选会话提取题库 (1)");
-    expect(elements.get("running")!.dataset.astra).toBe("experiment/external");
+    expect(elements.get("running")!.dataset.workbenchAction).toBe("experiment/external");
   });
 
   it("keeps evaluation, approved deployment, override and rollback permissions separate", async () => {
@@ -622,13 +622,13 @@ describe("UI assets contract", () => {
     await reply(state);
     const hint = elements.get("running")!;
     expect(hint.hidden).toBe(false);
-    expect(hint.dataset.astra).toBe("experiment/external");
+    expect(hint.dataset.workbenchAction).toBe("experiment/external");
     expect(elements.get("page")!.innerHTML).toContain("reviewing");
     pollCallbacks[0]!();
     await reply({ ...state, running_exp_ids: ["external", "other"] });
-    expect(hint.dataset.astra).toBe("history");
-    click(hint.dataset.astra!);
-    expect(elements.get("page")!.innerHTML).toContain('data-astra="experiment/external"');
+    expect(hint.dataset.workbenchAction).toBe("history");
+    click(hint.dataset.workbenchAction!);
+    expect(elements.get("page")!.innerHTML).toContain('data-workbench-action="experiment/external"');
     pollCallbacks[0]!();
     await reply({ ...state, experiments: [...state.experiments].reverse() });
     click("experiment/external");

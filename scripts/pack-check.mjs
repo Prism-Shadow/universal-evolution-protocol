@@ -168,7 +168,7 @@ function checkWorkbenchTree() {
     (mod) => mod.contributes?.["WebModule.sessionTabs"] ?? [],
   );
   if (tabs.length !== 1 || tabs[0].renderer?.iframe?.src !== "ui/index.html") {
-    fail("expected a single Astra UI entry point");
+    fail("expected a single RSI Workbench UI entry point");
   }
   walkWorkbench(dir);
 }

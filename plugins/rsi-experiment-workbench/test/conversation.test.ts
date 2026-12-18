@@ -18,7 +18,7 @@ function model() {
   ].join("\n"));
 }
 
-describe("Astra conversation review", () => {
+describe("RSI Workbench conversation review", () => {
   it("keeps every turn, excludes private reasoning and tool output, and escapes untrusted text", () => {
     const { extractConversationTurns, starterRubricFromTurn, sessionConversation } = model();
     const text = "long".repeat(500) + "<script>test</script>";

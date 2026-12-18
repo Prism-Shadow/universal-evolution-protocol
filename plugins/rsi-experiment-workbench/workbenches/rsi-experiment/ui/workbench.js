@@ -1,4 +1,4 @@
-function createAstra() {
+function createWorkbench() {
   const $ = field;
   const diagram = createDiagram(go);
   const dock = matchMedia("(min-width: 1160px)");
@@ -274,7 +274,7 @@ function createAstra() {
   );
 
   const btn = (title, action, glyph = "", type = "btn", disabled = false) =>
-    `<button class="${type}" data-astra="${esc(action)}" ${disabled ? "disabled" : ""}>${glyph ? icon(glyph) : ""}${esc(title)}</button>`;
+    `<button class="${type}" data-workbench-action="${esc(action)}" ${disabled ? "disabled" : ""}>${glyph ? icon(glyph) : ""}${esc(title)}</button>`;
   const primary = (title, action, glyph = "arrow") => btn(title, action, glyph, "primary");
   const command = (title, action, type = "btn", disabled = false) =>
     `<button class="${type}" data-action="${action}" ${disabled ? "disabled" : ""}>${esc(title)}</button>`;
@@ -539,7 +539,7 @@ function createAstra() {
         ]),
         action: exp?.target_id
           ? { label: "检查目标资产", attr: `data-action="inspect-target" data-target="${esc(exp.target_id)}"` }
-          : { label: "手动创建实验", attr: 'data-astra="configure"' },
+          : { label: "手动创建实验", attr: 'data-workbench-action="configure"' },
       };
     }
 
@@ -554,7 +554,7 @@ function createAstra() {
             ["下一步", next()[0]],
           ],
           rows: [],
-          action: { label: next()[0], attr: `data-astra="${next()[1]}"`, primary: true },
+          action: { label: next()[0], attr: `data-workbench-action="${next()[1]}"`, primary: true },
         };
       }
       const stLabel = (st) => {
@@ -570,10 +570,10 @@ function createAstra() {
       const curAction = progress?.run
         ? { label: "暂停运行", attr: 'data-action="pause-run"', primary: true }
         : progress?.done
-          ? { label: "验证与交付", attr: 'data-astra="gate"', primary: true }
+          ? { label: "验证与交付", attr: 'data-workbench-action="gate"', primary: true }
           : canRun()
             ? { label: "运行下一阶段", attr: 'data-action="run-recommended-stage"', primary: true }
-            : { label: "刷新状态", attr: 'data-astra="refresh"' };
+            : { label: "刷新状态", attr: 'data-workbench-action="refresh"' };
       return {
         title: "RSI 进化引擎",
         sub: `R${round.round} · ${exp.algorithm || "default"} · ${exp.gate_policy || "score_strict"}`,
@@ -646,7 +646,7 @@ function createAstra() {
       ],
       action: canQuickDeploy
         ? { label: "写回候选版本", attr: 'data-action="deploy-round"', primary: true }
-        : { label: "查看验证报告", attr: 'data-astra="gate"' },
+        : { label: "查看验证报告", attr: 'data-workbench-action="gate"' },
     };
   }
 
@@ -775,7 +775,7 @@ function createAstra() {
       dockEl.innerHTML = `<span class="dock-item"><i class="led ${healthy ? "ok" : ""}"></i><strong>${esc(!state.session ? "待连接" : !s ? "待接入" : "已就绪")}</strong></span>
         <span class="dock-div"></span>
         <span class="dock-item">${esc(state.sources?.length ?? 0)} 来源 · ${esc(readyBenches().length)} 题库 · ${esc(targets().length)} 目标</span>
-        <button class="dock-cta" data-astra="${esc(to)}">${esc(label)}</button>`;
+        <button class="dock-cta" data-workbench-action="${esc(to)}">${esc(label)}</button>`;
       return;
     }
     const [dBase, dCand] = trajectory.scores(round, false);
@@ -830,7 +830,7 @@ function createAstra() {
       <span class="dock-div"></span>
       <span class="dock-item mono"><strong>${esc(scoreSummary)}</strong></span>
       ${quickBtn}
-      <button class="dock-cta" data-astra="${ctaTarget}">${esc(ctaLabel)}</button>`;
+      <button class="dock-cta" data-workbench-action="${ctaTarget}">${esc(ctaLabel)}</button>`;
   }
 
   function drawMap(exp, round, progress) {
@@ -864,16 +864,16 @@ function createAstra() {
     const accessText = (lv) =>
       ({ white_box: "白盒", gray_box: "灰盒", black_box: "黑盒" })[lv] || lv || "灰盒";
     const harness = s
-      ? `<div class="n-head" data-astra="harness">${art("harness")}<div class="n-titles"><div class="n-name">Harness</div><div class="n-sub">${esc(display(s))} · ${esc(accessText(s.access_level))}</div></div><span class="n-status ${healthy ? "ok" : healthy === false ? "bad" : ""}"><i class="led ${healthy ? "ok" : healthy === false ? "bad" : ""}"></i>${healthy ? "在线" : healthy === false ? "异常" : `${count}源`}</span></div>
+      ? `<div class="n-head" data-workbench-action="harness">${art("harness")}<div class="n-titles"><div class="n-name">Harness</div><div class="n-sub">${esc(display(s))} · ${esc(accessText(s.access_level))}</div></div><span class="n-status ${healthy ? "ok" : healthy === false ? "bad" : ""}"><i class="led ${healthy ? "ok" : healthy === false ? "bad" : ""}"></i>${healthy ? "在线" : healthy === false ? "异常" : `${count}源`}</span></div>
       <div class="n-body">
-        <div class="kv-list" data-astra="harness">
+        <div class="kv-list" data-workbench-action="harness">
           <div class="kv-row"><span class="k">来源</span><span class="v mono" title="${esc(s.source_id)}">${esc(s.source_id)}</span></div>
           <div class="kv-row"><span class="k">模式</span><span class="v mono sub">${esc((s.connection_modes || []).join(" · ") || "—")}</span></div>
           <div class="kv-row"><span class="k">技能</span><span class="v">${skills.length} 个已发现</span></div>
         </div>
-        <div class="n-foot-note"><button class="flat h-mini-btn" data-astra="harness">${count} 个来源</button>${command("＋ 添加", "new-source", "flat h-mini-btn")}</div>
+        <div class="n-foot-note"><button class="flat h-mini-btn" data-workbench-action="harness">${count} 个来源</button>${command("＋ 添加", "new-source", "flat h-mini-btn")}</div>
       </div>`
-      : `<div class="n-head" data-astra="harness">${art("harness")}<div class="n-titles"><div class="n-name">Harness</div><div class="n-sub">${state.session ? "待添加被测环境" : "未连接进化服务"}</div></div></div>
+      : `<div class="n-head" data-workbench-action="harness">${art("harness")}<div class="n-titles"><div class="n-name">Harness</div><div class="n-sub">${state.session ? "待添加被测环境" : "未连接进化服务"}</div></div></div>
        <div class="n-body h-empty-actions">
        ${
          state.session
@@ -1077,7 +1077,7 @@ function createAstra() {
       }
     }
     const scroll = page.scrollTop;
-    const focus = document.activeElement?.dataset?.astra;
+    const focus = document.activeElement?.dataset?.workbenchAction;
     const list = $("eventList");
     const pos = list?.scrollTop;
     renderingSheet = true;
@@ -1101,8 +1101,8 @@ function createAstra() {
       renderingSheet = false;
     }
     if (focus)
-      [...page.querySelectorAll("[data-astra]")]
-        .find((b) => b.dataset.astra === focus)
+      [...page.querySelectorAll("[data-workbench-action]")]
+        .find((b) => b.dataset.workbenchAction === focus)
         ?.focus({ preventScroll: true });
     if ($("eventList")) {
       const current = $("eventList").querySelector('[aria-pressed="true"]');
@@ -1360,7 +1360,7 @@ function createAstra() {
     button.hidden = !ids.length || view === "history" || (ids.length === 1 && following);
     if (button.hidden) return;
     button.textContent = ids.length + " 个运行中";
-    button.dataset.astra = ids.length === 1 ? "experiment/" + ids[0] : "history";
+    button.dataset.workbenchAction = ids.length === 1 ? "experiment/" + ids[0] : "history";
     button.title = ids.length === 1 ? "查看运行轨迹 · " + ids[0] : "查看运行记录";
   }
 
@@ -1732,7 +1732,7 @@ function createAstra() {
       .map((e, i) => {
         const latest = p.run && e === events.at(-1);
         const failed = e.event === "run.failed";
-        return `<button data-astra="event/${i}" aria-pressed="${e === current}" class="${latest ? "currentEvent" : failed ? "failed" : ""}">
+        return `<button data-workbench-action="event/${i}" aria-pressed="${e === current}" class="${latest ? "currentEvent" : failed ? "failed" : ""}">
         <time>${clock(e.ts)}</time><span class="eventDot"><i>${latest ? "" : icon(failed ? "x" : "check")}</i></span>
         <span class="eventName" title="${esc(e.label)}">${esc(e.label)}</span>${icon("next")}</button>`;
       })
@@ -1765,7 +1765,7 @@ function createAstra() {
     return `<section id="runTrail" class="panel" data-state="${p.done ? "done" : "live"}">
       <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}${pill(exp.algorithm || "default")}<small>${events.length} 条事件</small>
         ${hint ? '<small class="hot">' + hint + "</small>" + btn("重试", "reload", "", "link") : ""}
-        <button class="liveLink push" data-astra="follow" ${trail.pin ? "" : "disabled"}>
+        <button class="liveLink push" data-workbench-action="follow" ${trail.pin ? "" : "disabled"}>
         <i class="led"></i>${trail.pin ? (p.run ? "回到当前步骤" : "回到最新结果") : p.run ? "跟随运行" : "最新记录"}</button></div>
       <div class="traceGrid"><div id="eventList" role="group" aria-label="按时间查看事件">${rows}</div>
         <div id="eventDetail" aria-live="polite">${detail}</div></div>
@@ -1921,7 +1921,7 @@ function createAstra() {
       const completed = p.run ? i < p.step : r.stages[s.key]?.status === "completed";
       const selected = i === p.step;
       const recorded = trail.events.some((e) => e.stage === s.key && e.event.startsWith("stage."));
-      return `<button data-astra="phase/${i}" ${recorded ? "" : "disabled"} class="${selected ? "now" : completed ? "past" : ""}"
+      return `<button data-workbench-action="phase/${i}" ${recorded ? "" : "disabled"} class="${selected ? "now" : completed ? "past" : ""}"
         ${selected ? 'aria-current="step"' : ""} style="--cursor:${selected ? amount * 100 : 0}%">
         <div class="track"><b ${selected ? 'style="transform:scaleX(' + amount + ')"' : ""}></b></div><span>0${i + 1}</span>${s.title}</button>`;
     }).join("");
@@ -2003,7 +2003,7 @@ function createAstra() {
     const round = exp?.rounds?.find((r) => r.round === displayedRound) ?? activeRound(exp);
     if (trail?.round !== round?.round) trail = null;
     if (round && (isLab || exp.active_run)) syncTrail(exp, round);
-    $("astra").classList.toggle("rejected", round?.gate_status === "rejected");
+    $("rsi-workbench").classList.toggle("rejected", round?.gate_status === "rejected");
     const p = round && trajectory.progress(exp, round, trail?.events || []);
     showRunning(exp, round);
     $("project").textContent = state.session?.project_id || "RSI";
@@ -2219,10 +2219,10 @@ function createAstra() {
       command("生成 Agent 接入提示词", "open-agent-onboard");
   }
 
-  const chatExpanded = () => $("astra").classList.contains("chatExpanded");
+  const chatExpanded = () => $("rsi-workbench").classList.contains("chatExpanded");
 
   function expandChat(expanded) {
-    $("astra").classList.toggle("chatExpanded", expanded);
+    $("rsi-workbench").classList.toggle("chatExpanded", expanded);
     if (!expanded && view === "map") diagram.fit();
     const control = $("chat-expand");
     control.setAttribute("aria-pressed", String(expanded));
@@ -2265,11 +2265,11 @@ function createAstra() {
     }
     if (shellAnim.visible) closeHoverShell(true);
   });
-  $("astra")
+  $("rsi-workbench")
     .querySelectorAll("[data-icon]")
     .forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
   const applyTheme = (dark) => {
-    $("astra").classList.toggle("dark", dark);
+    $("rsi-workbench").classList.toggle("dark", dark);
     $("theme").setAttribute("aria-pressed", String(dark));
     $("theme").innerHTML = icon(dark ? "sun" : "moon");
   };
@@ -2280,15 +2280,15 @@ function createAstra() {
     );
   } catch {}
   $("theme").onclick = () => {
-    const dark = !$("astra").classList.contains("dark");
+    const dark = !$("rsi-workbench").classList.contains("dark");
     applyTheme(dark);
     try {
       localStorage.setItem("rsi-wb-theme", dark ? "dark" : "light");
     } catch {}
   };
   document.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-astra]");
-    if (b && !b.disabled) go(b.dataset.astra);
+    const b = e.target.closest("[data-workbench-action]");
+    if (b && !b.disabled) go(b.dataset.workbenchAction);
   });
   document.addEventListener("change", (e) => {
     if (e.target.id === "round-select") {

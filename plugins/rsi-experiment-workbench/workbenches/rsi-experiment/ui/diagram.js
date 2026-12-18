@@ -343,7 +343,7 @@ function createDiagram(navigate) {
         const entry = data[id];
         if (Array.isArray(entry)) {
           const [live, sub, name] = entry;
-          return `<button class="node ${live || id === "core" ? "" : "empty"} ${["trace", "bench"].includes(id) ? "low" : ""}" data-node="${id}" title="${esc(name + " · " + sub)}" style="${pos}" data-astra="${id}">
+          return `<button class="node ${live || id === "core" ? "" : "empty"} ${["trace", "bench"].includes(id) ? "low" : ""}" data-node="${id}" title="${esc(name + " · " + sub)}" style="${pos}" data-workbench-action="${id}">
    <div class="n-head">${art(id)}<div class="n-titles"><div class="n-name">${esc(name)}</div><div class="n-sub">${esc(sub)}</div></div><i class="led ${live ? "on" : ""}"></i></div>
   </button>`;
         }
@@ -352,7 +352,7 @@ function createDiagram(navigate) {
         const statusChip = statusText
           ? `<span class="n-status ${statusTone}">${dot}${esc(statusText)}</span>`
           : `<i class="led ${live ? "on" : ""}"></i>`;
-        return `<button class="node ${live || id === "core" ? "" : "empty"} ${working ? "working" : ""}" data-node="${id}" title="${esc(name + " · " + sub)}" style="${pos}" data-astra="${id}">
+        return `<button class="node ${live || id === "core" ? "" : "empty"} ${working ? "working" : ""}" data-node="${id}" title="${esc(name + " · " + sub)}" style="${pos}" data-workbench-action="${id}">
    <div class="n-head">${art(id)}<div class="n-titles"><div class="n-name">${esc(name)}</div><div class="n-sub">${esc(sub)}</div></div>${statusChip}</div>
    ${bodyHtml ? `<div class="n-body">${bodyHtml}</div>` : ""}
   </button>`;

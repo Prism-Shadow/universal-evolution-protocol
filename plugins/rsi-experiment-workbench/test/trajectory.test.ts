@@ -8,7 +8,7 @@ const { trajectory, scoreText } = runInNewContext(
   [read("trajectory.js"), read("app.js"), "({ trajectory, scoreText })"].join("\n"),
 );
 
-describe("Astra live trajectory", () => {
+describe("RSI Workbench live trajectory", () => {
   const round = {
     round: 2,
     stages: { diagnose_eval: { status: "completed" }, diagnose: { status: "running" } },
