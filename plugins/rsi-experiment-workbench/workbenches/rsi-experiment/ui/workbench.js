@@ -266,6 +266,7 @@ function createWorkbench() {
       if (renderingSheet) return;
       const det = e.target;
       if (!det || det.tagName !== "DETAILS") return;
+      if (det.open && det.dataset.skill) void loadSkill(det);
       const key = detailKey(det);
       if (!key) return;
       detailOpenState.set(key, Boolean(det.open));
@@ -299,6 +300,12 @@ function createWorkbench() {
   const targetName = (exp) => exp.target_id || exp.skill_name;
   const hasScope = (scope) => state.session?.scopes?.includes(scope) === true;
   const canRun = () => hasScope("experiment:run");
+  const localTime = (ts) => {
+    const d = new Date(ts);
+    return ts && Number.isFinite(d.getTime())
+      ? d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })
+      : "";
+  };
   const clock = (ts) => {
     const d = new Date(ts);
     return Number.isFinite(d.getTime()) ? d.toLocaleTimeString("zh-CN", { hour12: false }) : "—";
@@ -517,7 +524,7 @@ function createWorkbench() {
     }
 
     if (id === "target") {
-      const activeT = exp?.target_id ? resources.find((t) => t.target_id === exp.target_id) : resources[0];
+      const activeT = ctx.activeTargetObj;
       const byKind = { skill: 0, prompt: 0, loop: 0 };
       for (const t of resources) if (t.kind in byKind) byKind[t.kind] += 1;
       return {
@@ -680,7 +687,7 @@ function createWorkbench() {
         ${art(id)}
         <div class="n-titles"><div class="hs-title">${esc(spec.title)}</div><div class="hs-sub">${esc(spec.sub)}</div></div>
         <span class="hs-badge ${spec.badge[1]}">${esc(spec.badge[0])}</span>
-        <button class="tool hs-pin ${shellAnim.pinned ? "pinned" : ""}" id="hs-pin" title="${shellAnim.pinned ? "取消固定" : "固定展开卡"}" aria-label="固定展开卡">${icon("pin", "icon-xs")}</button>
+        <button class="tool hs-pin ${shellAnim.pinned ? "pinned" : ""}" id="hs-pin" aria-pressed="${shellAnim.pinned}" title="${shellAnim.pinned ? "取消固定" : "固定展开卡"}" aria-label="固定展开卡">${icon("pin", "icon-xs")}</button>
       </div>
       <div class="hs-body hs-content-enter"><dl class="hs-kv">${kvHtml}</dl>${rowsHtml}</div>
       <div class="hs-foot hs-content-enter">
@@ -724,6 +731,8 @@ function createWorkbench() {
       ev.stopPropagation();
       shellAnim.pinned = !shellAnim.pinned;
       ev.currentTarget.classList.toggle("pinned", shellAnim.pinned);
+      ev.currentTarget.setAttribute("aria-pressed", String(shellAnim.pinned));
+      ev.currentTarget.title = shellAnim.pinned ? "取消固定" : "固定展开卡";
     });
     shellEl.querySelectorAll("[data-copy-val]").forEach((b) => {
       b.addEventListener("click", (ev) => {
@@ -840,10 +849,12 @@ function createWorkbench() {
     const sessions = state.recent_sessions;
     const benches = state.benchmarks ?? [];
     const usableBenches = readyBenches();
-    const resources = targets();
+    const allTargets = targets();
+    const resources = groupTargets(allTargets).map(({ target, root }) => target ?? { kind: "skill", target_id: root });
+    const activeTargetObj = exp?.target_id ? allTargets.find((t) => t.target_id === exp.target_id) : resources[0];
     const skills = collectSkillNames(sessions || []);
     const [label] = next();
-    lastHoverContext = { exp, round, progress, s, healthy, sessions, benches, usableBenches, resources };
+    lastHoverContext = { exp, round, progress, s, healthy, sessions, benches, usableBenches, resources, activeTargetObj };
 
     $("next").hidden = false;
     $("next").innerHTML = icon(exp ? "play" : "arrow") + (progress?.run ? "查看运行轨迹" : label);
@@ -911,7 +922,6 @@ function createWorkbench() {
     const gDelta = Number.isFinite(gBase) && Number.isFinite(gCand) ? gCand - gBase : null;
     const gBad = round?.gate_status === "rejected" || (gDelta != null && gDelta < 0);
 
-    const activeTargetObj = exp?.target_id ? resources.find((t) => t.target_id === exp.target_id) : resources[0];
     const targetGen = activeTargetObj?.current_version?.generation;
     const diffCount = round?.candidate_diff
       ? (round.candidate_diff.added?.length ?? 0) +
@@ -1079,6 +1089,7 @@ function createWorkbench() {
     }
     const scroll = page.scrollTop;
     const focus = document.activeElement?.dataset?.workbenchAction;
+    const activeSelect = document.activeElement?.tagName === "SELECT" ? document.activeElement.id : null;
     const list = $("eventList");
     const pos = list?.scrollTop;
     renderingSheet = true;
@@ -1101,6 +1112,7 @@ function createWorkbench() {
     } finally {
       renderingSheet = false;
     }
+    if (activeSelect && savedSelects.has(activeSelect)) $(activeSelect)?.focus({ preventScroll: true });
     if (focus)
       [...page.querySelectorAll("[data-workbench-action]")]
         .find((b) => b.dataset.workbenchAction === focus)
@@ -1113,6 +1125,65 @@ function createWorkbench() {
           current.offsetTop - $("eventList").clientHeight + current.offsetHeight + 10;
     }
     page.scrollTop = scroll;
+  }
+
+  function targetActions(target, index, label = "选择") {
+    const details = target.skillName
+      ? `<button class="btn" data-action="copy-skill-prompt" data-skill="${esc(target.skillName)}">复制测试词</button>`
+      : `<button class="btn" data-action="inspect-target" data-target="${esc(target.target_id)}" data-scope="${esc(target.scope ?? "")}">详情</button>`;
+    return details + btn(label, "pick/" + index, "arrow", "btn", !canRun());
+  }
+
+  async function loadSkill(groupEl) {
+    const panel = groupEl.querySelector(".skillTree");
+    if (panel.dataset.loaded || !panel.isConnected) return;
+    const list = targets();
+    const group = groupTargets(list).find((g) => g.root === groupEl.dataset.skill && (g.scope ?? "") === groupEl.dataset.scope);
+    const sourceId = source()?.source_id;
+    if (!group || !sourceId) return;
+    panel.dataset.loaded = "true";
+    panel.innerHTML = '<small role="status">正在读取 Skill 结构…</small>';
+    const target = group.target || list[group.sections.values().next().value];
+    const actions = (index) => targetActions(list[index], index);
+    try {
+      const result = await api(`/sources/${encodeURIComponent(sourceId)}/targets/pull`, {
+        method: "POST",
+        body: { target_id: target.target_id, scope: target.scope },
+      });
+      if (!panel.isConnected || source()?.source_id !== sourceId) return;
+      if (!result.asset?.body?.files?.some((file) => file.rel_path === "SKILL.md")) {
+        throw new Error("来源未提供 SKILL.md，当前仅显示可用分块。");
+      }
+      panel.innerHTML = renderSkillTree(group, result.asset, actions);
+    } catch (error) {
+      if (!panel.isConnected) return;
+      delete panel.dataset.loaded;
+      panel.innerHTML = `<div class="between"><small role="alert">无法读取文件结构 · ${esc(error.message)}</small>
+        <button class="btn" data-retry-tree>重试</button></div>` +
+        (group.sections.size ? renderSkillTree(group, null, actions) : "");
+    }
+  }
+
+  function targetRows(s) {
+    return groupTargets(targets()).map(({ root, target, index, sections, scope }) => {
+      const gen = target?.current_version?.generation;
+      const version = gen == null ? "" : " · gen " + gen;
+      if (!root) {
+        const type = target.kind === "prompt" ? "Prompt" : target.kind === "loop" ? "Loop" : "Skill";
+        return item(`<span class="kind">${icon(type)}</span>`, target.target_id,
+          display(s) + " · " + type + version, targetActions(target, index));
+      }
+      const key = JSON.stringify([selectionKey, scope, root]);
+      return `<div class="skillRow">
+        <details class="skillGroup" data-detail-id="${esc(key)}" data-skill="${esc(root)}" data-version="${esc(target?.current_version?.digest ?? "")}" data-scope="${esc(scope ?? "")}">
+          <summary>${icon("next")}<span class="kind">${icon("Skill")}</span>
+            <span class="grow"><b>${esc(root.slice(6))}</b><small>Skill${esc(version)}${sections.size ? " · " + sections.size + " 个分块" : ""}</small></span>
+          </summary>
+          <div class="skillTree"></div>
+        </details>
+        ${target ? `<div class="actions">${targetActions(target, index, "选择整个 Skill")}</div>` : ""}
+      </div>`;
+    }).join("");
   }
 
   function resources() {
@@ -1148,20 +1219,21 @@ function createWorkbench() {
     const s = source();
     if (view === "adapter" || view === "harness" || (!s && view === "target")) {
       const healthErr =
-        state.active_source_health && !state.active_source_health.ok
-          ? state.active_source_health.error?.message
+        state.active_source_health?.ok === false
+          ? state.active_source_health.error?.message || "连接异常，请检查来源设置。"
           : "";
       const rows = (state.sources ?? [])
         .map((entry, i) =>
           item(
             art("adapter"),
             display(entry),
-            [entry.source_id, entry.access_level, ...(entry.connection_modes || [])].join(" · "),
+            [entry.source_id, ({ white_box: "白盒", gray_box: "灰盒", black_box: "黑盒" })[entry.access_level] || entry.access_level,
+              ...(entry.connection_modes || []), entry.agent_id].filter(Boolean).join(" · "),
             entry === s
-              ? pill("当前来源", "ready") +
+              ? pill(healthErr ? "连接异常" : state.active_source_health?.ok ? "当前来源 · 已连接" : "当前来源", healthErr ? "bad" : "ready") +
                   command("检查连接", "check-health") +
                   command("编辑", "edit-source") +
-                  command("删除", "delete-source")
+                  command("删除", "delete-source", "btn destructive")
               : btn("选择", "source/" + i),
           ),
         )
@@ -1180,7 +1252,7 @@ function createWorkbench() {
                   command("接入外部 Agent", "open-agent-onboard"),
               )),
         command("服务设置", "open-l3") +
-          (state.configured ? command("断开服务", "remove-l3") : "") +
+          (state.configured ? command("断开服务", "remove-l3", "btn destructive") : "") +
           command("接入外部 Agent", "open-agent-onboard") +
           (s ? command("添加来源", "new-source") + primary("选择目标", "target") : ""),
       );
@@ -1201,7 +1273,6 @@ function createWorkbench() {
         .map((sess) => {
           const key = sessionRowKey(sess);
           const checked = selectedSessionKeys.has(key);
-          const detail = expandedSessionDetails.get(key);
           const badges = [
             ...(sess.active_skills ?? []).map((sk) => pill(skillNameOf(sk), "ready")),
             ...(sess.target_evidence ?? []).map((ev) =>
@@ -1211,19 +1282,21 @@ function createWorkbench() {
               ),
             ),
           ].join("");
-          const meta = [sess.source_id, sess.workspace, sess.updated_at].filter(Boolean).join(" · ");
+          const path = String(sess.workspace ?? "").replace(/[\\/]+$/, "");
+          const meta = [sess.source_id, path?.split(/[\\/]/).pop(), localTime(sess.updated_at)].filter(Boolean).join(" · ");
           return `<div data-session-key="${esc(key)}">
             <input type="checkbox" data-session-check="${esc(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${esc(sess.session_id)}"/>
-            ${art("trace")}
-            <div class="grow"><div class="row"><b title="${esc(sess.session_id)}">${esc(shortSessionId(sess.session_id))}</b>${badges}</div><small>${esc(meta)}</small></div>
-            <button class="btn" data-action="toggle-session-detail" aria-expanded="${Boolean(detail)}" aria-controls="${detailRowDomId(key)}">${detail ? "收起对话" : "查看对话"}</button>
-            <div id="${detailRowDomId(key)}" class="sessionDetail"${detail ? "" : " hidden"}>${detail ? sessionConversation(detail) : ""}</div>
+            <button class="traceOpen" data-action="open-session" aria-haspopup="dialog" aria-controls="trace-dialog">
+              ${art("trace")}
+              <span class="grow"><span class="row"><b title="${esc(sess.session_id)}">${esc(shortSessionId(sess.session_id))}</b>${badges}</span><small title="${esc(sess.workspace ?? "")}">${esc(meta)}</small></span>
+              <span class="btn">查看对话 ${icon("next")}</span>
+            </button>
           </div>`;
         })
         .join("");
       sheet(
         "Traces",
-        "查看对话，选择要提取为评测题的轮次。",
+        "点击会话查看完整轨迹，勾选会话用于提题。",
         err
           ? empty(
               "trace",
@@ -1254,13 +1327,15 @@ function createWorkbench() {
       const rows = (state.benchmarks ?? [])
         .map((b, i) => {
           const n = b.case_ids?.length;
+          const title = b.title || b.manifest?.title || b.benchmark_id;
           return item(
             art("bench"),
-            b.title || b.manifest?.title || b.benchmark_id,
-            [b.benchmark_id, Number.isInteger(n) ? n + " 道题" : "", b.content_sha256?.slice(0, 12)]
+            title,
+            [title === b.benchmark_id ? "" : b.benchmark_id, Number.isInteger(n) ? n + " 道题" : "", b.content_sha256?.slice(0, 12)]
               .filter(Boolean)
               .join(" · "),
-            !usableBenchmark(b) ? pill("至少需要两题", "warn") : btn("选择题库", "suite/" + i, "arrow"),
+            (b.benchmark_id === state.active_benchmark?.benchmark_id ? pill("当前题库", "ready") : "") +
+              (!usableBenchmark(b) ? pill("至少需要两题", "warn") : btn("选择题库", "suite/" + i, "arrow")),
           );
         })
         .join("");
@@ -1283,26 +1358,12 @@ function createWorkbench() {
       );
       return;
     }
-    const rows = targets()
-      .map((t, i) => {
-        const type = t.kind === "prompt" ? "Prompt" : t.kind === "loop" ? "Loop" : "Skill";
-        const gen = t.current_version?.generation;
-        return item(
-          `<span class="kind ${type}">${icon(type)}</span>`,
-          t.target_id,
-          display(s) + " · " + type + (gen == null ? "" : " · gen " + gen),
-          (t.skillName
-            ? `<button class="btn" data-action="copy-skill-prompt" data-skill="${esc(t.skillName)}">复制测试词</button>`
-            : `<button class="btn" data-action="inspect-target" data-target="${esc(t.target_id)}">详情</button>`) +
-            btn("选择", "pick/" + i, "arrow", "btn", !canRun()),
-        );
-      })
-      .join("");
+    const rows = targetRows(s);
     sheet(
       "Targets",
       presetBench
         ? "已选题库 · " + presetBench
-        : "选择 " + display(s) + " 中要改进的 Skill 或其他目标。",
+        : "展开 Skill 查看原始目录与章节，或直接选择整个 Skill。",
       rows
         ? '<div class="list">' + rows + "</div>"
         : empty(
@@ -1324,7 +1385,7 @@ function createWorkbench() {
         item(
           art("core"),
           targetName(e),
-          [e.source_id, e.benchmark_id, "第 " + e.current_round + " 轮", e.exp_id].join(" · "),
+          [e.source_id, e.benchmark_id, "第 " + e.current_round + " 轮", e.exp_id, localTime(e.updated_at)].filter(Boolean).join(" · "),
           pill(
             running.has(e.exp_id) ? "运行中" : {
               running: "已停止",
@@ -1345,7 +1406,7 @@ function createWorkbench() {
       .join("");
     sheet(
       names.history,
-      "打开实验，按轮次查看执行过程和验证结果。",
+      `共 ${state.experiments?.length ?? 0} 个实验 · 按轮次查看执行过程和验证结果。`,
       rows
         ? '<div class="list">' + rows + "</div>"
         : empty("core", "还没有实验", "从已连接的环境中选择一个目标。", primary(...next())),
@@ -2191,6 +2252,7 @@ function createWorkbench() {
     }
     if (to === "pick") {
       const t = targets()[id];
+      if (!t) return;
       presetTarget = t.skillName || t.target_id;
       return configure();
     }
@@ -2257,6 +2319,7 @@ function createWorkbench() {
   }
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing || document.querySelector("dialog[open]")) return;
+    if (globalThis.CSS?.supports("selector(select:open)") && document.querySelector("select:open")) return;
     if (!$("shortcuts").hidden) {
       if (chatExpanded()) expandChat(false);
       else toggleAssistant();
@@ -2290,6 +2353,8 @@ function createWorkbench() {
     } catch {}
   };
   document.addEventListener("click", (e) => {
+    const retry = e.target.closest("[data-retry-tree]");
+    if (retry) return void loadSkill(retry.closest(".skillGroup"));
     const b = e.target.closest("[data-workbench-action]");
     if (b && !b.disabled) go(b.dataset.workbenchAction);
   });
@@ -2311,7 +2376,7 @@ function createWorkbench() {
       return (view === "core" || view === "gate") && (roundNumber !== null || !!trail?.pin);
     },
     reviewingTraces() {
-      return view === "trace" && (selectedSessionKeys.size > 0 || expandedSessionDetails.size > 0);
+      return view === "trace" && (selectedSessionKeys.size > 0 || $("trace-dialog")?.open || selectedTraceTurns.size > 0);
     },
     render() {
       waiting = false;

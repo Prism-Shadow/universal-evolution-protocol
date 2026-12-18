@@ -1,41 +1,149 @@
 // Both archived traces and live chat render untrusted messages as plain text.
-function chatMessage(role, text) {
+function chatMessage(role, text, timestamp) {
   const user = role === "user";
   const label = user ? "用户" : "助手";
   return `<div class="message ${role}">
     <div class="messageMeta">${user ? "" : '<svg width="20" height="20" aria-hidden="true"><use href="#penguin"/></svg>'}
-      ${label}<button class="flat" data-copy-message aria-label="复制${label}消息">复制</button>
+      ${label}${traceTime(timestamp)}<button class="flat" data-copy-message aria-label="复制${label}消息">复制</button>
     </div>
     <div class="messageBody">${esc(text)}</div>
   </div>`;
 }
 
+function traceTime(ts) {
+  if (!ts) return "";
+  const date = new Date(ts);
+  if (!Number.isFinite(date.getTime())) return "";
+  return `<time datetime="${date.toISOString()}" title="${esc(date.toLocaleString())}">${date.toLocaleTimeString("zh-CN", { hour12: false })}</time>`;
+}
+
+function traceEvents(events) {
+  let html = "";
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    if (event.type === "assistant") {
+      html += chatMessage("assistant", event.text, event.timestamp);
+      continue;
+    }
+    const tools = [event];
+    while (events[i + 1]?.type === "tool") tools.push(events[++i]);
+    html += `<details class="toolTrace">
+      <summary>调用工具 · ${tools.length} 次 <code>${esc(event.name)}${tools.length > 1 ? " …" : ""}</code></summary>
+      <ol>${tools.map((t) => `<li>${traceTime(t.timestamp)} ${code(t.name)}</li>`).join("")}</ol></details>`;
+  }
+  return html;
+}
+
 function sessionConversation(detail) {
-  if (detail.error) return `<p class="callout error">${esc(detail.error)}</p>`;
-  if (!detail.turns) return '<p role="status">正在读取对话…</p>';
-  const { turns, index, toolCount, evidence } = detail;
-  const turn = turns[index];
+  const { turns, index, toolCount, prelude, evidence } = detail;
+  const questions = turns.map((turn) => traceContext(turn.userText) || turn.userText.replace(/\s+/g, " ").slice(0, 64));
+  const contents = turns.map((turn, i) => {
+    const context = traceContext(turn.userText);
+    const question = chatMessage("user", turn.userText, turn.timestamp);
+    return `<section class="traceSection" data-turn="${i}">
+      <div class="between traceHeading"><b>第 ${i + 1} 轮</b>
+        <button class="flat" data-use-turn="${i}" aria-pressed="${i === index}">${i === index ? "已选为提题轮次" : "选为提题轮次"}</button>
+      </div>
+      ${context ? `<details class="traceContext"><summary>${context}</summary>${question}</details>` : question}
+      ${traceEvents(turn.events)}
+      ${!context && !turn.assistantText ? "<small>未记录该轮助手回复。</small>" : ""}
+    </section>`;
+  }).join("");
   const proof = evidence.length
-    ? `<details><summary>Target 证据 · ${evidence.length}</summary>
+    ? `<details class="traceProof"><summary>Target 证据 · ${evidence.length}</summary>
         ${evidence.map((ev) => `<div>${code(ev.target_id)} · ${esc(ev.coverage)}</div>`).join("")}</details>`
     : "";
-  const picker = turns.length > 1
-    ? `<select class="traceTurn" aria-label="查看对话轮次">${turns.map((t, i) =>
-        option(i, `第 ${i + 1} 轮 · ${t.userText.replace(/\s+/g, " ").slice(0, 42)}`, i === index),
-      ).join("")}</select>`
-    : "";
-  const tools = turn?.tools.length
-    ? `<details class="toolTrace"${detail.toolsOpen ? " open" : ""}>
-        <summary>本轮调用了 ${turn.tools.length} 次工具</summary>
-        <ol>${turn.tools.map((name) => `<li>${code(name)}</li>`).join("")}</ol></details>`
-    : "";
-  return `<div class="between">
-      <small>${detail.count} 条记录 · ${turns.length} 轮对话 · ${toolCount} 次工具调用</small>${picker}
+  return `<div class="traceToolbar between">
+      <span>${turns.length} 轮对话 · ${toolCount} 次工具调用</span>
+      ${turns.length ? `<select aria-label="跳转到对话轮次" id="trace-jump">${questions.map((q, i) =>
+        option(i, `第 ${i + 1} 轮 · ${q}`, i === index)).join("")}</select>` : ""}
     </div>
-    ${turn ? chatMessage("user", turn.userText) + tools +
-      (turn.assistantText ? chatMessage("assistant", turn.assistantText) : "<p>未记录该轮助手回复。</p>")
-      : "<p>未记录用户提问，可在提取题库时手动填写。</p>"}
-    ${proof}`;
+    <div class="traceLayout">
+      ${turns.length ? `<nav aria-label="对话轮次">${questions.map((q, i) =>
+        `<button data-jump="${i}" aria-current="${i === index}"><span>${String(i + 1).padStart(2, "0")}</span><span>${esc(q)}</span></button>`).join("")}</nav>` : ""}
+      <div class="traceLog" role="region" aria-label="完整会话" tabindex="0">
+        ${traceEvents(prelude)}${contents || "<p>未记录用户提问，可在提取题库时手动填写。</p>"}${proof}
+      </div>
+    </div>`;
+}
+
+async function openTrace(session) {
+  const dialog = field("trace-dialog");
+  const content = field("trace-content");
+  const meta = field("trace-meta");
+  meta.textContent = [session.source_id, shortSessionId(session.session_id)].filter(Boolean).join(" · ");
+  meta.title = session.session_id;
+  const request = new AbortController();
+  const key = sessionRowKey(session);
+  content.innerHTML = '<p role="status">正在读取会话…</p>';
+  dialog.showModal();
+  dialog.onclose = () => {
+    request.abort();
+    content.replaceChildren();
+    content.onclick = content.onchange = null;
+  };
+  dialog.onclick = (e) => {
+    if (e.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dialog.close();
+  };
+  let detail;
+  try {
+    detail = await readTrace(session, request.signal);
+  } catch (err) {
+    if (!request.signal.aborted) content.innerHTML = `<p role="alert" class="callout error">${esc(err.message)}</p>`;
+    return;
+  }
+  if (!dialog.open || request.signal.aborted) return;
+  content.innerHTML = sessionConversation(detail);
+  const log = content.querySelector(".traceLog");
+  const sections = [...log.querySelectorAll("[data-turn]")];
+  const entries = [...content.querySelectorAll("[data-jump]")];
+  const jump = field("trace-jump");
+  let current;
+  let jumpScroll;
+  function highlight(i) {
+    if (!entries[i] || current === i) return;
+    entries[current]?.setAttribute("aria-current", "false");
+    current = i;
+    entries[i].setAttribute("aria-current", "true");
+    jump.value = String(i);
+    const nav = entries[i].parentElement;
+    const top = entries[i].offsetTop;
+    if (top < nav.scrollTop || top + entries[i].offsetHeight > nav.scrollTop + nav.clientHeight) {
+      nav.scrollTop = top - nav.clientHeight / 2;
+    }
+  }
+  function go(i) {
+    if (!sections[i]) return;
+    log.scrollTop = sections[i].offsetTop;
+    jumpScroll = log.scrollTop;
+    highlight(i);
+  }
+  log.onscroll = () => {
+    if (log.scrollTop === jumpScroll) return;
+    jumpScroll = undefined;
+    const i = sections.findLastIndex((section) => section.offsetTop <= log.scrollTop + 12);
+    highlight(Math.max(0, i));
+  };
+  content.onchange = (e) => {
+    if (e.target === jump) go(Number(jump.value));
+  };
+  content.onclick = (e) => {
+    const entry = e.target.closest("[data-jump]");
+    if (entry) return go(Number(entry.dataset.jump));
+    const use = e.target.closest("[data-use-turn]");
+    if (!use) return;
+    const index = Number(use.dataset.useTurn);
+    selectedTraceTurns.set(key, { index, revision: session.stored_revision ?? session.updated_at });
+    for (const button of content.querySelectorAll("[data-use-turn]")) {
+      const chosen = button === use;
+      button.setAttribute("aria-pressed", String(chosen));
+      button.textContent = chosen ? "已选为提题轮次" : "选为提题轮次";
+    }
+  };
+  if (detail.index > 0) go(detail.index);
+  else highlight(0);
 }
 
 function setupConversation() {

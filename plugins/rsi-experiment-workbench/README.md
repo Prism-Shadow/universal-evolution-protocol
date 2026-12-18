@@ -42,7 +42,8 @@ Run history groups events by experiment and round. Live events come from `/conso
 
 ## Review conversations and ask questions
 
-- Open **Traces** on the diagram, filter by Skill and choose **查看对话**. Select a turn to review the full exchange, copy messages or expand tool names. Extraction includes only checked sessions in the current filter and defaults to the turn on display for each session. Review the prompt and rubric before importing.
+- In **Traces**, open a session to read the conversation in order, copy messages and expand tool names. Jump between turns using the outline or the narrow-screen picker. Extraction starts with the first question outside project and environment context. Use **选为提题轮次** to choose another turn. Only checked sessions in the current filter are included. Review the prompt and rubric before importing.
+- Expand a Skill in **Targets** to browse its `SKILL.md` outline in document order and inspect bundled files. Pick the entire Skill or an available section for an experiment. Reference files are read-only.
 - Open **Penguin 助手** in the lower right. At workbench widths of 1160 px and above, the assistant docks beside the diagram or trace list. Use the expand button for a full conversation view. Enter sends, Shift + Enter inserts a line break and Escape exits the expanded view or minimizes the panel. Sending uses the project's default model and may incur charges. The host creates a text-only session with tools denied. The workbench does not automatically attach experiments or trace data. Minimizing retains the conversation. Reloading resets the panel while the host retains its session history.
 
 This plugin provides only `rsi-experiment`. PenguinHarness distributes the separate `benchmark` workbench through `@penguinharness/rsi-workbench`, with its own installation and data.

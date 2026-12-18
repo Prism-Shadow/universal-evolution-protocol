@@ -10,7 +10,7 @@ function model() {
     read("conversation.js"),
     read("app.js"),
     `({ extractConversationTurns, starterRubricFromTurn, sessionConversation, deriveReadiness,
-        sessionRowKey, detailRowDomId, pickedSessions, selectedSessionKeys,
+        sessionRowKey, traceTurnIndex, selectedTraceTurns, pickedSessions, selectedSessionKeys,
         setSessions(sessions, filter) {
           state = { recent_sessions: sessions };
           sessionsSkillFilter = filter;
@@ -40,7 +40,8 @@ describe("RSI Workbench conversation review", () => {
     expect(render(0)).toContain("&lt;first&gt;");
     expect(render(0)).not.toContain("private");
     expect(render(1)).toContain("&lt;script&gt;test&lt;/script&gt;");
-    expect(render(1)).not.toContain("answer 1");
+    expect(render(1)).toContain("answer 1");
+    expect(render(1)).not.toContain("partial");
     expect(starterRubricFromTurn(detail.turns[1])).not.toContain("工具调用");
     expect(starterRubricFromTurn(detail.turns[0])).toContain("answer 1");
   });
@@ -50,12 +51,40 @@ describe("RSI Workbench conversation review", () => {
     const a = { source_id: "s::a", session_id: "b", active_skills: ["one"] };
     const b = { source_id: "s", session_id: "a::b", active_skills: ["two"] };
     const keys = [a, b].map(m.sessionRowKey);
-    expect(m.detailRowDomId(keys[0])).not.toBe(m.detailRowDomId(keys[1]));
+    expect(keys[0]).not.toBe(keys[1]);
     keys.forEach((key) => m.selectedSessionKeys.add(key));
     m.setSessions([a, b], "two");
     expect(m.pickedSessions()).toEqual([b]);
     m.setSessions([a, b], "");
     expect(m.pickedSessions()).toEqual([a, b]);
+  });
+
+  it("keeps the order of visible messages and tool calls, even before the first question", () => {
+    const m = model();
+    const trace = m.extractConversationTurns([
+      { role: "assistant", text: "welcome" },
+      { role: "user", text: "request" },
+      { role: "assistant", text: "checking" },
+      { type: "tool_call", name: "lookup", arguments: "secret" },
+      { type: "tool_call_output", payload: { role: "assistant", text: "secret" } },
+      { role: "assistant", text: "result" },
+      { type: "tool_call", name: "verify" },
+    ]);
+    const html = m.sessionConversation({ ...trace, index: 0, evidence: [] });
+    expect(html).toMatch(/welcome[\s\S]+request[\s\S]+checking[\s\S]+lookup[\s\S]+result[\s\S]+verify/);
+    expect(html).not.toContain("secret");
+  });
+
+  it("starts at the first question and remembers explicit extraction choices only for the same revision", () => {
+    const m = model();
+    const sess = { source_id: "dev", session_id: "example", stored_revision: "r1" };
+    const turns = ["# AGENTS.md instructions", "<environment_context>test</environment_context>", "First", "Second"]
+      .map((userText) => ({ userText }));
+    expect(m.traceTurnIndex(sess, turns)).toBe(2);
+    m.selectedTraceTurns.set(m.sessionRowKey(sess), { revision: "r1", index: 3 });
+    expect(m.traceTurnIndex(sess, turns)).toBe(3);
+    expect(m.traceTurnIndex({ ...sess, stored_revision: "r2" }, turns)).toBe(2);
+    expect(m.traceTurnIndex(sess, [])).toBe(0);
   });
 
   it("keeps single-case or incomplete imports out of the experiment picker", () => {

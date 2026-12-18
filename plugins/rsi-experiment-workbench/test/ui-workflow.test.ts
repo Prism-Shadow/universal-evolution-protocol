@@ -309,6 +309,7 @@ describe("UI assets contract", () => {
       "agent-onboard-dialog",
       "override-dialog",
       "case-drawer",
+      "trace-dialog",
       "target-drawer",
       "notice",
     ]) {
@@ -344,6 +345,7 @@ describe("UI assets contract", () => {
       readFileSync(path.join(uiDir, "diagram.js"), "utf8"),
       readFileSync(path.join(uiDir, "trajectory.js"), "utf8"),
       readFileSync(path.join(uiDir, "conversation.js"), "utf8"),
+      readFileSync(path.join(uiDir, "targets.js"), "utf8"),
       readFileSync(path.join(uiDir, "workbench.js"), "utf8"),
       readFileSync(path.join(uiDir, "app.js"), "utf8"),
     ].join("\n");
@@ -512,6 +514,36 @@ describe("UI assets contract", () => {
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
     return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection };
   }
+
+  it("counts a Skill once on the map and loads its hierarchy only on demand", async () => {
+    const { elements, makeState, reply, requests, click } = openWorkbench("");
+    const ids = ["skill:research", "skill:research#body", "skill:research#sources"];
+    await reply({
+      ...makeState("demo"),
+      active_source_health: { ok: true, active_skills: ["research"] },
+      active_source_targets: ids.map((target_id) => ({ target_id, kind: "skill" })),
+    });
+    expect(elements.get("nodes")!.innerHTML).toContain("Skill 1 · Prompt 0 · Loop 0");
+    click("target");
+    const html = elements.get("page")!.innerHTML;
+    expect(html.match(/class="skillGroup"/g)).toHaveLength(1);
+    expect(html).toContain("选择整个 Skill");
+    expect(html).not.toContain("skill:research#sources");
+    expect(requests.some((r) => r.url.includes("/targets/pull"))).toBe(false);
+  });
+
+  it("opens trace sessions separately from the checkboxes and defers polling in a modal", async () => {
+    const { elements, doc, makeState, reply, pollCallbacks, requests } = openWorkbench();
+    await reply(makeState("session"));
+    const html = elements.get("page")!.innerHTML;
+    expect(html).toContain('aria-controls="trace-dialog"');
+    expect(html).toContain("data-session-check");
+    expect(html).not.toContain("sessionDetail");
+    const initial = requests.length;
+    Object.assign(doc, { querySelector: (selector: string) => selector === "dialog[open]" ? {} : null });
+    pollCallbacks[0]!();
+    expect(requests).toHaveLength(initial);
+  });
 
   it("reserves the live accent for running work and marks completed results without relying on color", async () => {
     const { elements, makeState, reply, pollCallbacks } = openWorkbench("", {

@@ -285,6 +285,14 @@
     background: var(--back);
     border-color: var(--line);
   }
+  .btn.destructive {
+    color: var(--danger);
+  }
+  .btn.destructive:hover:enabled {
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: var(--danger-border);
+  }
   .flat,
   .link,
   .tool {
@@ -691,7 +699,7 @@
   }
   .n-sub {
     font-size: 11px;
-    color: var(--light);
+    color: var(--sub);
     line-height: 1.3;
     white-space: nowrap;
     overflow: hidden;
@@ -1284,7 +1292,7 @@
     align-items: center;
     gap: 8px;
     font-size: 12px;
-    color: var(--light);
+    color: var(--sub);
     margin-bottom: 16px;
     flex-wrap: wrap;
   }
@@ -1301,6 +1309,11 @@
   .title {
     margin: 0 0 18px;
   }
+  .title > .row {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .title > .actions { max-width: 100%; }
   .title h1 {
     font-size: 19px;
     letter-spacing: -0.35px;
@@ -1350,6 +1363,13 @@
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
   }
+  .list > div:not(.skillRow):hover {
+    background: color-mix(in srgb, var(--tint) 60%, var(--surface));
+  }
+  .list > div:has([data-session-check]:checked) {
+    background: var(--graphite-soft);
+  }
+  .list > div .grow { min-width: 0; }
   .list > :last-child {
     border-bottom: 0;
   }
@@ -1412,6 +1432,110 @@
     max-width: 420px;
     margin-bottom: 4px;
   }
+  .list > .skillRow {
+    display: block;
+    position: relative;
+    padding: 0;
+  }
+  .skillGroup > summary, .treeItem > details > summary, .treeLeaf {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    list-style: none;
+    min-height: 42px;
+    padding: 6px 10px;
+    border-radius: 8px;
+  }
+  .treeLeaf { cursor: default; }
+  .skillGroup > summary {
+    padding: 11px 250px 11px 16px;
+    min-height: 62px;
+  }
+  .skillGroup > summary > .icon {
+    color: var(--sub);
+    transition: transform 0.18s;
+  }
+  .skillGroup[open] > summary > .icon { transform: rotate(90deg); }
+  .skillRow summary:hover, .treeLeaf:hover { background: var(--tint); }
+  .skillRow > .actions, .treeItem > .actions {
+    position: absolute;
+    top: 0;
+    right: 16px;
+    height: 62px;
+    gap: 6px;
+  }
+  .skillTree {
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--back) 55%, var(--surface));
+    padding: 10px 16px 12px 30px;
+  }
+  .treeItem { position: relative; }
+  .treeItem > .actions { height: 42px; right: 0; }
+  .treeItem > .actions .btn { font-size: 12px; padding: 4px 9px; }
+  .treeItem:has(> .actions) > .treeLeaf,
+  .treeItem:has(> .actions) > details > summary { padding-right: 150px; }
+  .treeChildren {
+    margin-left: 13px;
+    padding-left: 9px;
+    border-left: 1px solid var(--stroke);
+  }
+  .treeName { min-width: 0; overflow-wrap: anywhere; }
+  .skillTree > .treeItem > details > summary { font-weight: 580; }
+  .treeItem > .treeLeaf, .treeItem > details > summary { color: var(--ink); }
+  .skillRow summary:focus-visible { outline-offset: -3px; }
+  .skillRow .treeItem .btn:hover { color: var(--hot); border-color: var(--signal-border); }
+  .treeItem > details > summary::before, .treeLeaf::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    flex: none;
+    color: var(--graphite);
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+    transition: transform 0.16s;
+  }
+  .treeItem > details[open] > summary::before { transform: rotate(45deg); }
+  .treeLeaf::before { background: var(--light); border: 0; border-radius: 50%; }
+  .treeCaption { color: var(--sub); font-size: 12px; margin: 12px 10px 4px; }
+  .treeChildren pre { white-space: pre-wrap; max-height: 320px; overflow: auto; padding: 12px; }
+  @supports (interpolate-size: allow-keywords) {
+    .skillRow details::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      opacity: 0;
+      transition: block-size 0.22s ease, opacity 0.16s, content-visibility 0.22s allow-discrete;
+    }
+    .skillRow details[open]::details-content { block-size: auto; opacity: 1; }
+  }
+  @media (max-width: 590px) {
+    .skillGroup > summary {
+      padding: 10px 12px;
+      min-height: 60px;
+    }
+    .skillRow:has(> .actions) > .skillGroup > summary { margin-bottom: 43px; }
+    .skillRow > .actions {
+      top: 60px;
+      right: 12px;
+      height: 36px;
+      max-width: calc(100% - 24px);
+    }
+    .treeItem > .actions { gap: 4px; }
+    .treeItem > .actions .btn { padding: 5px 7px; }
+    .treeItem > .actions .icon { display: none; }
+    .skillRow:has(> .actions) .skillGroup > summary b {
+      display: block;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .skillTree { padding: 8px; }
+    .treeChildren { margin-left: 6px; padding-left: 5px; }
+    .treeItem:has(> .actions) > .treeLeaf, .treeItem:has(> .actions) > details > summary { padding-right: 100px; }
+  }
+
   /* Refined nested case & split <details> */
   .case-details {
     border: 1px solid var(--line);
@@ -1822,9 +1946,6 @@
     overflow: hidden;
     background: radial-gradient(closest-side, #ff9e391c, transparent);
   }
-  #enginePanel:not(.working) .reactor {
-    filter: grayscale(1);
-  }
   .reactor:before {
     content: "";
     position: absolute;
@@ -1976,8 +2097,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--graphite);
-    background: var(--graphite-soft);
+    color: var(--hot);
+    background: var(--apricot);
     font-size: 0;
   }
   #stages .past span:before {
@@ -2338,10 +2459,11 @@
     border-left: 0;
   }
   .factGrid dt {
-    color: var(--light);
+    color: var(--sub);
     font-size: 11px;
   }
   .factGrid dd {
+    margin-top: 3px;
     font-size: 14.5px;
     font-weight: 620;
     font-variant-numeric: tabular-nums;
@@ -2422,20 +2544,6 @@
     #eventDetail {
       padding: 14px 34px 17px 16px;
     }
-    &:has(#page:not([hidden]) #runTrail) #orb {
-      width: 40px;
-      height: 40px;
-    }
-    &:has(#page:not([hidden]) #runTrail) #orb svg {
-      width: 30px;
-      height: 30px;
-    }
-    &:has(#page:not([hidden]) #runTrail) #orb:after {
-      width: 7px;
-      height: 7px;
-      bottom: -2px;
-      right: -1px;
-    }
     #eventDetail h3 {
       font-size: 16px;
       margin: 7px 0 4px;
@@ -2479,10 +2587,116 @@
     font-size: 13px;
     padding: 7px 12px;
   }
+  #sessions-skill-filter {
+    max-width: min(260px, 100%);
+  }
   #split-panel select {
     flex: 1;
     font-size: 13px;
     padding: 7px 10px;
+  }
+  select {
+    max-width: 100%;
+    cursor: pointer;
+    text-overflow: ellipsis;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  }
+  select:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  select:enabled:hover:not(:focus) {
+    border-color: var(--graphite);
+  }
+  /* Style the native picker, preserving validation, typeahead and modal focus. */
+  @supports (appearance: base-select) {
+    select, select::picker(select) {
+      appearance: base-select;
+    }
+    select {
+      align-items: center;
+      gap: 12px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      overflow: hidden;
+    }
+    select:open {
+      border-color: var(--graphite);
+      box-shadow: 0 0 0 3px var(--graphite-soft);
+    }
+    select::picker-icon {
+      content: "";
+      flex: none;
+      width: 6px;
+      height: 6px;
+      margin: -3px 3px 0 auto;
+      border: solid var(--graphite);
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(45deg);
+      transition: transform 0.16s;
+    }
+    select:open::picker-icon {
+      transform: translateY(3px) rotate(225deg);
+      border-color: var(--hot);
+    }
+    select::picker(select) {
+      box-sizing: border-box;
+      margin-block: 5px;
+      min-width: anchor-size(width);
+      max-width: min(max(360px, anchor-size(width)), 100vw - 24px);
+      max-height: min(320px, 45dvh);
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 5px;
+      border: 1px solid var(--stroke);
+      border-radius: 12px;
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--lift);
+    }
+    select optgroup {
+      color: var(--sub);
+      font-size: 12px;
+      padding: 4px;
+    }
+    select option {
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 34px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      line-height: 1.5;
+      font-weight: 400;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+    select option:enabled:is(:hover, :focus-visible) {
+      background: var(--tint);
+      outline: 1px solid var(--line);
+      outline-offset: -1px;
+    }
+    select option:checked, select option:checked:enabled:is(:hover, :focus-visible) {
+      color: var(--hot);
+      background: var(--apricot);
+      font-weight: 580;
+    }
+    select option::checkmark {
+      order: 1;
+      flex: none;
+      color: var(--hot);
+    }
+    select option:disabled {
+      color: var(--light);
+      cursor: default;
+    }
+    @media (pointer: coarse) {
+      select option { min-height: 44px; }
+    }
   }
   #canvasHead #next {
     color: var(--ink);
@@ -2573,7 +2787,7 @@
     .list > div {
       flex-wrap: wrap;
     }
-    .list > div .actions {
+    .list > div:not(.skillRow) .actions {
       width: 100%;
     }
     .title .row {

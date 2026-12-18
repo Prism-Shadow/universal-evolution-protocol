@@ -120,7 +120,8 @@ let refreshInFlight = null;
 let deferredRefresh = false;
 let sessionsSkillFilter = "";
 const selectedSessionKeys = new Set();
-const expandedSessionDetails = new Map();
+// Remember explicit choices, never retain full transcripts in the list.
+const selectedTraceTurns = new Map();
 let extractedTurnsByIdx = [];
 let extractedPresetSkill = "";
 let pendingSeedSessionIds = [];
@@ -210,10 +211,6 @@ function sessionRowKey(sess) {
   return JSON.stringify([sess.source_id, sess.session_id]);
 }
 
-function detailRowDomId(key) {
-  return `detail-${encodeURIComponent(key)}`;
-}
-
 async function copyText(text) {
   const value = String(text ?? "");
   try {
@@ -253,40 +250,61 @@ function benchStampId() {
 }
 
 function extractConversationTurns(records) {
-  if (!Array.isArray(records)) return { turns: [], toolCount: 0 };
   const turns = [];
+  const prelude = [];
   let toolCount = 0;
-  let currentTurn = null;
-  for (const rec of records) {
+  let current;
+  for (const rec of Array.isArray(records) ? records : []) {
     if (!rec || typeof rec !== "object") continue;
     const body = rec.payload ?? rec.body ?? rec;
-    if (typeof body !== "object" || body === null) continue;
+    if (!body || typeof body !== "object") continue;
     const kind = rec.type ?? body.type;
+    const timestamp = rec.timestamp ?? rec.ts;
+    const events = current?.events ?? prelude;
     if (body.type === "tool_call" || kind === "tool_call") {
-      toolCount += 1;
-      if (currentTurn) currentTurn.tools.push(body.name || "未记录工具名称");
+      const name = typeof body.name === "string" && body.name ? body.name : "未记录工具名称";
+      toolCount++;
+      current?.tools.push(name);
+      events.push({ type: "tool", name, timestamp });
       continue;
     }
-    // Ignore reasoning, tool outputs and partial deltas, even when marked as assistant.
+    // Limit review to user-visible text and tool names, never arguments, results or reasoning.
     if (body.type && !["text", "message", "model_msg"].includes(body.type)) continue;
-    const role = body.role;
-    const text =
-      typeof body.text === "string" && body.text.trim()
-        ? body.text.trim()
-        : typeof body.content === "string" && body.content.trim()
-          ? body.content.trim()
-          : "";
+    if (kind && !["text", "message", "model_msg"].includes(kind)) continue;
+    const text = [body.text, body.content].find((v) => typeof v === "string" && v.trim())?.trim();
     if (!text) continue;
-    if (role === "user" || (kind === "model_msg" && role === undefined)) {
-      currentTurn = { userText: text, assistantText: "", tools: [] };
-      turns.push(currentTurn);
-    } else if (role === "assistant" && currentTurn) {
-      currentTurn.assistantText = currentTurn.assistantText
-        ? `${currentTurn.assistantText}\n${text}`
-        : text;
+    if (body.role === "user" || (kind === "model_msg" && body.role === undefined)) {
+      current = { userText: text, assistantText: "", tools: [], events: [], timestamp };
+      turns.push(current);
+    } else if (body.role === "assistant") {
+      events.push({ type: "assistant", text, timestamp });
+      if (current) current.assistantText += (current.assistantText ? "\n" : "") + text;
     }
   }
-  return { turns, toolCount };
+  return { turns, toolCount, prelude };
+}
+
+function traceContext(text) {
+  if (/^# AGENTS\.md instructions\b/i.test(text)) return "项目指令";
+  if (/^<environment_context>[\s\S]*<\/environment_context>$/.test(text)) return "环境信息";
+  return "";
+}
+
+function traceTurnIndex(session, turns) {
+  const saved = selectedTraceTurns.get(sessionRowKey(session));
+  if (saved && saved.revision === (session.stored_revision ?? session.updated_at) && turns[saved.index]) {
+    return saved.index;
+  }
+  return Math.max(0, turns.findIndex((turn) => !traceContext(turn.userText)));
+}
+
+async function readTrace(session, signal) {
+  const data = await api(
+    `/sessions/${encodeURIComponent(session.source_id)}/${encodeURIComponent(session.session_id)}`,
+    { signal },
+  );
+  const trace = extractConversationTurns(data.records);
+  return { ...trace, index: traceTurnIndex(session, trace.turns), evidence: data.session?.target_evidence ?? [] };
 }
 
 function starterRubricFromTurn(turn) {
@@ -336,7 +354,10 @@ function syncExpSkillFields(presetTarget) {
     if (!seenValues.has(tid)) {
       seenValues.add(tid);
       const gen = t.current_version?.generation ?? 0;
-      optionsList.push({ value: tid, label: `${tid} (gen ${gen})` });
+      const [skill, section] = tid.split("#");
+      const group = currentKind === "skill" && skill.startsWith("skill:") ? skill : "";
+      const label = group ? (section ? "章节 · " + section : "整个 Skill") : tid;
+      optionsList.push({ value: tid, group, label: `${label} (gen ${gen})` });
     }
   }
 
@@ -368,10 +389,18 @@ function syncExpSkillFields(presetTarget) {
   }
 
   const useCustomOnly = optionsList.length === 0;
-  select.innerHTML = [
-    ...optionsList.map((o) => option(o.value, o.label)),
-    option("__custom__", "手动输入自定义 Target ID / Skill…"),
-  ].join("");
+  const groups = new Map();
+  for (const item of optionsList) {
+    const key = item.group || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  select.innerHTML = [...groups].map(([group, items]) => {
+    const choices = items.map((item) =>
+      option(item.value, group ? group.slice(6) + " / " + item.label : item.label),
+    ).join("");
+    return group ? `<optgroup label="${esc(group)}">${choices}</optgroup>` : choices;
+  }).join("") + option("__custom__", "手动输入自定义 Target ID / Skill…");
 
   const presetKnown = trimmedPreset !== "" && seenValues.has(trimmedPreset);
   const presetCustom = trimmedPreset !== "" && !presetKnown;
@@ -965,15 +994,15 @@ async function refresh(force = false, selectionChanged = false) {
           state?.session?.project_id !== next.session?.project_id ||
           state?.session?.agent_id !== next.session?.agent_id) {
         selectedSessionKeys.clear();
-        expandedSessionDetails.clear();
+        selectedTraceTurns.clear();
         sessionsSkillFilter = "";
       }
       state = next;
       const validKeys = new Map((next.recent_sessions ?? []).map((s) => [sessionRowKey(s), s]));
-      for (const [key, detail] of expandedSessionDetails) {
+      for (const [key, detail] of selectedTraceTurns) {
         const session = validKeys.get(key);
         if (!session || detail.revision !== (session.stored_revision ?? session.updated_at)) {
-          expandedSessionDetails.delete(key);
+          selectedTraceTurns.delete(key);
         }
       }
       for (const k of selectedSessionKeys) {
@@ -1400,12 +1429,8 @@ async function openExtractBenchDialog() {
   try {
     const details = await Promise.all(
       picked.map(async (sess) => {
-        const preview = expandedSessionDetails.get(sessionRowKey(sess));
-        if (preview?.turns) return { sess, turns: preview.turns, index: preview.index };
-        const res = await api(
-          `/sessions/${encodeURIComponent(sess.source_id)}/${encodeURIComponent(sess.session_id)}`,
-        );
-        return { sess, turns: extractConversationTurns(res.records).turns, index: 0 };
+        const { turns, index } = await readTrace(sess);
+        return { sess, turns, index };
       }),
     );
     extractedTurnsByIdx = details;
@@ -1425,7 +1450,7 @@ async function openExtractBenchDialog() {
           turns.length > 1
             ? `<label class="label">选择提问轮次 (共 ${turns.length} 轮)
                 <select class="extract-turn-select" data-case-idx="${idx}">
-                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === index)).join("")}
+                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${traceContext(t.userText) || t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === index)).join("")}
                 </select>
               </label>`
             : "";
@@ -1451,56 +1476,29 @@ async function openExtractBenchDialog() {
   }
 }
 
-async function toggleSessionDetail(button) {
-  const key = button.closest("[data-session-key]").dataset.sessionKey;
-  const session = state.recent_sessions.find((s) => sessionRowKey(s) === key);
-  const row = field(detailRowDomId(key));
-  if (!row || !session) return;
-  const open = row.hidden;
-  row.hidden = !open;
-  button.setAttribute("aria-expanded", String(open));
-  button.textContent = open ? "收起对话" : "查看对话";
-  if (!open) {
-    expandedSessionDetails.delete(key);
-    row.replaceChildren();
-    return;
-  }
-
-  const detail = { revision: session.stored_revision ?? session.updated_at, index: 0 };
-  expandedSessionDetails.set(key, detail);
-  row.innerHTML = sessionConversation(detail);
-  try {
-    const data = await api(
-      `/sessions/${encodeURIComponent(session.source_id)}/${encodeURIComponent(session.session_id)}`,
-    );
-    Object.assign(detail, extractConversationTurns(data.records), {
-      count: Array.isArray(data.records) ? data.records.length : 0,
-      evidence: data.session?.target_evidence ?? [],
-    });
-  } catch (err) {
-    detail.error = err.message;
-  }
-  // Polling may replace the row, or the user may close and reopen it mid-request.
-  if (expandedSessionDetails.get(key) !== detail) return;
-  const current = field(detailRowDomId(key));
-  if (current) current.innerHTML = sessionConversation(detail);
-}
-
-async function openTargetDrawer(targetId) {
+async function openTargetDrawer(targetId, scope) {
   const sourceId =
     state?.selection?.selected_source_id || state?.sources?.[0]?.source_id || "";
   if (!sourceId || !targetId || !targetDrawer) return;
   field("target-drawer-title").textContent = targetId;
   field("target-drawer-content").innerHTML = `<p class="muted">正在从 L2 拉取 Target 资产…</p>`;
+  const request = new AbortController();
+  targetDrawer.onclose = () => request.abort();
   targetDrawer.showModal();
   try {
     const pulled = await api(`/sources/${encodeURIComponent(sourceId)}/targets/pull`, {
       method: "POST",
-      body: { target_id: targetId },
+      body: { target_id: targetId, scope: scope || undefined },
+      signal: request.signal,
     });
+    if (request.signal.aborted || !targetDrawer.open) return;
     const t = pulled.target || {};
     const ver = pulled.binding_version || t.current_version || {};
-    const val = pulled.target_value;
+    const files = pulled.asset?.body?.files;
+    const markdown = Array.isArray(files) && !targetId.includes("#")
+      ? files.find((file) => file.rel_path === "SKILL.md" && file.encoding === "utf8")?.content
+      : undefined;
+    const val = markdown ?? pulled.target_value;
     const valText =
       typeof val === "string" ? val : val === undefined || val === null ? "—" : pretty(val);
     const ops = (t.operations || []).map((o) => code(o.type)).join(", ");
@@ -1508,7 +1506,7 @@ async function openTargetDrawer(targetId) {
     field("target-drawer-content").innerHTML = `
       <div class="toolbar">
         <div class="status-line">
-          ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "ok")}
+          ${badge(t.kind || "target", "info")}
           <code>${esc(t.locator || targetId)}</code>
         </div>
         <button type="button" class="primary" data-action="pick-target-from-drawer" data-target="${esc(t.target_id || targetId)}">以此 Target 创建实验</button>
@@ -1521,10 +1519,11 @@ async function openTargetDrawer(targetId) {
         ${spec("支持操作 (operations)", ops || "—")}
       </dl>
       <details class="file-card" open>
-        <summary>当前 Target 值 (target_value)</summary>
+        <summary>${markdown == null ? "当前 Target 值" : "SKILL.md · 原文"}</summary>
         <pre>${esc(valText)}</pre>
       </details>`;
   } catch (err) {
+    if (request.signal.aborted) return;
     field("target-drawer-content").innerHTML = `<p class="callout error">${esc(err.message)}</p>`;
   }
 }
@@ -1917,7 +1916,7 @@ if (isBrowser) {
       targetDrawer?.close();
       return openExpDialog(btn.dataset.target);
     }
-    if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target);
+    if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target, btn.dataset.scope);
     if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
     if (act === "open-extract-bench") return void openExtractBenchDialog();
     if (act === "open-seed-exp") {
@@ -1928,8 +1927,11 @@ if (isBrowser) {
       }
       return void openExpDialog("", undefined, picked.map((s) => s.session_id));
     }
-    if (act === "toggle-session-detail") {
-      return void toggleSessionDetail(btn);
+    if (act === "open-session") {
+      const key = btn.closest("[data-session-key]").dataset.sessionKey;
+      const session = state.recent_sessions.find((s) => sessionRowKey(s) === key);
+      if (session) openTrace(session);
+      return;
     }
     if (act === "pause-run") {
       const exp = state?.active_experiment;
@@ -2074,16 +2076,7 @@ if (isBrowser) {
 
   document.addEventListener("change", (ev) => {
     const el = ev.target;
-    if (el.classList?.contains("traceTurn")) {
-      const key = el.closest("[data-session-key]").dataset.sessionKey;
-      const detail = expandedSessionDetails.get(key);
-      if (!detail?.turns?.[Number(el.value)]) return;
-      detail.index = Number(el.value);
-      detail.toolsOpen = false;
-      const row = field(detailRowDomId(key));
-      row.innerHTML = sessionConversation(detail);
-      row.querySelector(".traceTurn")?.focus({ preventScroll: true });
-    } else if (el.id === "sessions-skill-filter") {
+    if (el.id === "sessions-skill-filter") {
       sessionsSkillFilter = el.value;
       canvasView?.render();
     } else if (el.id === "sessions-select-all") {
@@ -2119,13 +2112,6 @@ if (isBrowser) {
       updateExtractButtonState();
     }
   });
-
-  document.addEventListener("toggle", (ev) => {
-    if (!ev.target.classList?.contains("toolTrace")) return;
-    const key = ev.target.closest("[data-session-key]")?.dataset.sessionKey;
-    const detail = expandedSessionDetails.get(key);
-    if (detail) detail.toolsOpen = ev.target.open;
-  }, true);
 
   document.addEventListener("focusout", () => {
     if (!deferredRefresh) return;

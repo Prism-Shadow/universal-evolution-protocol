@@ -77,6 +77,7 @@
     padding: 15px 22px;
   }
   .drawer-header form {
+    flex: none;
     margin: 0;
   }
   .eyebrow {
@@ -111,6 +112,9 @@
     font-size: 14px;
     font-weight: 400;
   }
+  .config-form select, .config-form input:not([type=checkbox]) {
+    min-height: 42px;
+  }
   .config-form textarea {
     min-height: 88px;
     line-height: 1.6;
@@ -143,6 +147,9 @@
     font-weight: 550;
   }
   .file-card pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.65;
     margin-top: 10px;
     background: var(--surface);
   }

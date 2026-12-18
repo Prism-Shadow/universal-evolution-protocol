@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="./conversation.css" />
     <script defer src="./diagram.js"></script>
     <script defer src="./trajectory.js"></script>
+    <script defer src="./targets.js"></script>
     <script defer src="./workbench.js"></script>
     <script defer src="./conversation.js"></script>
     <script defer src="./app.js"></script>
@@ -242,6 +243,20 @@
        </section>
       </aside>
       <div id="notice" class="notice" role="status" hidden></div>
+
+    <dialog id="trace-dialog" aria-labelledby="trace-title">
+      <div class="drawer-header">
+        <div class="row">
+          <span class="sf-ico"><i data-icon="trace"></i></span>
+          <div>
+            <h2 id="trace-title">会话轨迹</h2>
+            <small id="trace-meta"></small>
+          </div>
+        </div>
+        <form method="dialog"><button class="tool" autofocus aria-label="关闭会话轨迹"><i data-icon="x"></i></button></form>
+      </div>
+      <div id="trace-content"></div>
+    </dialog>
 
     <dialog id="l3-dialog" class="config-dialog" aria-labelledby="l3-title">
       <div class="drawer-header">
