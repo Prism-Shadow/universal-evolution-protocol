@@ -248,7 +248,10 @@ function createDiagram(navigate) {
       let pillSvg = "";
       if (text) {
         const w = pillWidth(text);
-        pillSvg = `<g class="edge-pill" transform="translate(${tx} ${ty})"><rect class="edge-pill-rect" x="${-w / 2}" y="-9.5" width="${w}" height="19"/><text class="edge-pill-text">${esc(text)}</text></g>`;
+        let tone = live ? "hot" : "";
+        if (id === "candidate") tone = states.scoreDelta > 0 ? "hot" : states.scoreDelta < 0 ? "bad" : "";
+        if (id === "deliver" && states.blocked) tone = "bad";
+        pillSvg = `<g class="edge-pill" transform="translate(${tx} ${ty})"><rect class="edge-pill-rect" x="${-w / 2}" y="-9.5" width="${w}" height="19"/><text class="edge-pill-text${tone ? " " + tone : ""}">${esc(text)}</text></g>`;
       }
       wires += `<g class="edge" id="edge-${id}" tabindex="0" role="button" aria-label="${d}" data-edge="${id}" data-from="${fromId}" data-to="${toId}">
    <title>${d}</title><path class="wire ${live ? "live" : "waiting"}" d="${path}"/>

@@ -278,6 +278,9 @@ describe("UI assets contract", () => {
       Array.from(css.matchAll(new RegExp(`--${token}:\\s*(#[a-f0-9]{6});`, "gi")), (match) => match[1]);
     expect(colors("graphite")).toEqual(["#616b78", "#adb6c2"]);
     expect(colors("signal")).toEqual(["#d95d1e", "#f07b42"]);
+    expect(colors("hot")).toEqual(["#aa4211", "#ff9c67"]);
+    expect(css).toMatch(/\.node\[data-node="core"\]\s*\{[^}]*border-color:[^;]*var\(--signal\)/);
+    expect(css).toMatch(/\.sf-ico\[data-art="core"\]\s*\{[^}]*background:\s*var\(--signal\)/);
     for (const file of ["workbench.css", "overlays.css", "conversation.css", "diagram.js", "index.html", "icon.svg"]) {
       expect(readFileSync(new URL(file, ui), "utf8"), file).not.toMatch(/--mint|--mild|#(?:1b8a5a|38c98a|3fb950)\b/i);
     }
@@ -545,7 +548,7 @@ describe("UI assets contract", () => {
     expect(requests).toHaveLength(initial);
   });
 
-  it("reserves the live accent for running work and marks completed results without relying on color", async () => {
+  it("reserves the live flow for running work and keeps the engine prominent after completion", async () => {
     const { elements, makeState, reply, pollCallbacks } = openWorkbench("", {
       EventSource: class {
         addEventListener() {}
@@ -579,9 +582,36 @@ describe("UI assets contract", () => {
     });
     expect(nodes.innerHTML).not.toContain('class="n-status live"');
     expect(nodes.innerHTML.match(/class="n-status ok"><svg/g)).toHaveLength(2);
+    expect(nodes.innerHTML).toContain('data-art="core"');
+    expect(nodes.innerHTML.match(/class="st-col done"/g)).toHaveLength(4);
     expect(nodes.innerHTML).toContain("+8.5");
+    expect(wires.innerHTML).toContain('class="edge-pill-text hot">+8.5</text>');
     expect(wires.innerHTML).not.toContain('class="wire flow signal"');
     expect(wires.innerHTML).toContain('class="wire flow graphite"');
+  });
+
+  it("distinguishes waiting, tied and regressing scores from orange path labels", async () => {
+    const { elements, makeState, reply, pollCallbacks } = openWorkbench("", {
+      matchMedia: (query: string) => ({ matches: query.includes("prefers-reduced-motion") }),
+    });
+    const state = makeState("session");
+    const wires = elements.get("wires")!;
+    await reply(state);
+    expect(wires.innerHTML).toContain('class="edge-pill-text hot">1 会话</text>');
+    expect(wires.innerHTML).toContain('class="edge-pill-text">候选</text>');
+    const round = { round: 1, stages: {}, candidate_hash: "candidate", diagnostic_baseline_score: 80 };
+    for (const score of [80, 75]) {
+      pollCallbacks[0]!();
+      await reply({
+        ...state,
+        active_experiment: {
+          exp_id: "exp", current_round: 1,
+          rounds: [{ ...round, diagnostic_candidate_score: score, gate_status: "rejected" }],
+        },
+      });
+      expect(wires.innerHTML).toContain(score === 80 ? 'class="edge-pill-text">0</text>' : 'class="edge-pill-text bad">-5</text>');
+      expect(wires.innerHTML).toContain('class="edge-pill-text bad">门禁拦截 · 未写回</text>');
+    }
   });
 
   it.each([

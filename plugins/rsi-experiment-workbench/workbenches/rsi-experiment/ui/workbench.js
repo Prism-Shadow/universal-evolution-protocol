@@ -1027,7 +1027,9 @@ function createWorkbench() {
       bind: exp?.exp_id,
       benchmark: exp?.benchmark_id,
       candidate: round?.candidate_hash,
+      scoreDelta: gDelta,
       deliver: !!round?.deployed || round?.gate_status === "approved",
+      blocked: !round?.deployed && round?.gate_status === "rejected",
       receipt: !!round?.deployed,
     };
     const edgeLabels = {
