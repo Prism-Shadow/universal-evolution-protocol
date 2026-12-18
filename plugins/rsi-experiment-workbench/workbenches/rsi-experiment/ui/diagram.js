@@ -379,6 +379,7 @@ function createDiagram(navigate) {
 
   // Velocity-preserving spring camera (pan + zoom + momentum + rubber-band)
   let baseScale = 1;
+  let fittedViewport = null;
   const cam = {
     x: new Spring(0, { stiffness: 310, damping: 26, precision: 0.05 }),
     y: new Spring(0, { stiffness: 310, damping: 26, precision: 0.05 }),
@@ -412,11 +413,19 @@ function createDiagram(navigate) {
       y: Math.max(minY, Math.min(maxY, ty)),
     };
   }
-  function fit(instant = false) {
+  function fit({ instant = false, onlyIfResized = false } = {}) {
     const w = $("viewport").clientWidth;
     const h = $("viewport").clientHeight;
     const m = narrow.matches;
     if (!w) return;
+    // Returning from a detail sheet repaints the nodes but keeps the same camera.
+    if (
+      onlyIfResized &&
+      fittedViewport?.width === w &&
+      fittedViewport.height === h &&
+      fittedViewport.narrow === m
+    ) return;
+    fittedViewport = { width: w, height: h, narrow: m };
     const frame = diagramFrame(w, h, m);
     baseScale = frame.scale;
     $("board").classList.toggle("compact", !m && frame.scale < 0.78);

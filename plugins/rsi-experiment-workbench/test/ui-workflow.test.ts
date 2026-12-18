@@ -343,10 +343,12 @@ describe("UI assets contract", () => {
         textContent: "",
         hidden: false,
         scrollTop: 0,
+        clientWidth: 0,
         clientHeight: 200,
         offsetHeight: 40,
         offsetTop: 0,
-        style: {},
+        onwheel: null as ((event: Partial<WheelEvent>) => void) | null,
+        style: {} as { transform?: string },
         dataset: {} as Record<string, string>,
         classList: {
           toggle: () => {},
@@ -498,6 +500,53 @@ describe("UI assets contract", () => {
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
     return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection };
   }
+
+  it("preserves off-center Ctrl+wheel zoom on Escape and still allows an explicit fit", async () => {
+    const { elements, listeners, makeState, reply, click } = openWorkbench("", {
+      matchMedia: (query: string) => ({ matches: query.includes("prefers-reduced-motion") }),
+    });
+    const viewport = elements.get("viewport")!;
+    viewport.clientWidth = 1440;
+    viewport.clientHeight = 852;
+    const board = elements.get("board")!;
+    const zoom = elements.get("zoom")!;
+    await reply(makeState("initial"));
+    const fitted = board.style.transform;
+    viewport.onwheel!({ ctrlKey: true, deltaY: -100, clientX: 540, clientY: 340, preventDefault() {} });
+    await Promise.resolve();
+    const zoomed = board.style.transform;
+    expect(zoom.textContent).toBe("108%");
+    expect(zoomed).not.toBe(fitted);
+
+    click("trace");
+    expect(elements.get("canvas")!.hidden).toBe(true);
+    for (const fn of listeners.get("keydown") ?? []) fn({ key: "Escape" });
+    expect(elements.get("canvas")!.hidden).toBe(false);
+    expect(zoom.textContent).toBe("108%");
+    expect(board.style.transform).toBe(zoomed);
+
+    click("fit");
+    expect(zoom.textContent).toBe("100%");
+    expect(board.style.transform).toBe(fitted);
+  });
+
+  it("refits on return if the viewport changed while the diagram was hidden", async () => {
+    const { elements, makeState, reply, click } = openWorkbench("");
+    const viewport = elements.get("viewport")!;
+    viewport.clientWidth = 390;
+    viewport.clientHeight = 800;
+    await reply(makeState("initial"));
+    const board = elements.get("board")!;
+    const fitted = board.style.transform;
+    click("in");
+    await Promise.resolve();
+    expect(elements.get("zoom")!.textContent).toBe("119%");
+    click("trace");
+    viewport.clientWidth = 320;
+    click("map");
+    expect(elements.get("zoom")!.textContent).toBe("100%");
+    expect(board.style.transform).not.toBe(fitted);
+  });
 
   it("defers in-flight refresh rendering while a main DOM select has focus and flushes on focusout", async () => {
     const { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, reply } = openWorkbench();

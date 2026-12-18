@@ -1042,11 +1042,11 @@ function createWorkbench() {
 
     const key = JSON.stringify([data, harness, edgeStates, edgeLabels, progress?.step]);
     if (mapKey === key) return;
-    const shouldFit = !mapKey;
+    const checkViewport = !mapKey;
     mapKey = key;
     diagram.paint(data, harness, edgeStates, edgeLabels);
     bindMapHovers();
-    if (shouldFit) diagram.fit(true);
+    if (checkViewport) diagram.fit({ instant: true, onlyIfResized: true });
     if (progress?.run && progress.step === 0) diagram.transport(["bind", "benchmark"]);
     else if (round?.candidate_hash && progress?.step === 3) diagram.transport(["candidate"]);
   }
