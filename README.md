@@ -126,17 +126,9 @@ The adapter advertises `eval.run` only when Docker and this image are available 
 
 To run tasks, grading and proposals with the same Codex CLI version as your host, see the [isolated Codex driver](docker/rsi-codex-cell/README.md).
 
-## Development commands
+## Development checks
 
-From the repository root:
-
-```bash
-pnpm build
-pnpm typecheck
-pnpm test
-pnpm pack:check
-pnpm bench:check
-```
+Run `pnpm check:fast` or `pnpm check`. For experiments, see `pnpm eval:context --help`.
 
 ## Landing page development
 

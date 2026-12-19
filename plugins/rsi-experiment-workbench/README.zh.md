@@ -48,14 +48,6 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 
 本插件仅提供 `rsi-experiment`。PenguinHarness 的 `@penguinharness/rsi-workbench` 单独提供 `benchmark`，有独立的安装和数据目录。
 
-## 构建（monorepo）
+## 开发
 
-修改界面前请阅读 [Workbench 设计规范](design.md)，沿用其中的配色、组件状态、布局和动效约定。
-
-```bash
-pnpm --filter @penguinharness/rsi-experiment-workbench build
-pnpm --filter @penguinharness/rsi-experiment-workbench test
-node ../../scripts/pack-check.mjs
-```
-
-开发依赖仅用于从 workspace 打包 `@prismshadow/rsi-*`；发布 tarball **不含**运行时 `dependencies`。
+在仓库根目录运行 `pnpm check`。界面和交互取舍见 [Workbench 设计规范](design.md)。

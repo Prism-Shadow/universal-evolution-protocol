@@ -31,10 +31,9 @@ node skills/uep/scripts/uep.mjs show EXP_ID
 node skills/uep/scripts/uep.mjs start EXP_ID 1
 ```
 
-- `list` 和 `show` 只读。`list` 返回当前绑定来源、题库、可自动运行的算法和实验。`show` 分开报告运行状态、阶段和门禁结果。运行完成仍可能被门禁拒绝。
-- 需要新建实验时，用 `node skills/uep/scripts/uep.mjs create SOURCE_ID SKILL_NAME BENCHMARK_ID`。题库需事先导入。`--algorithm NAME` 按 `list` 的结果选用，`--runs N` 是每题每侧的试次数。已绑定运行器时，`list` 返回 `runtime`，可沿用其模型，默认推理档位为 `medium`。旧版 Harbor 需显式提供 `--provider NAME --model ID --thinking LEVEL`。新建后另行启动。V0 不提供部署、覆盖门禁或回滚命令。
-- 服务尚未启动时，在获得启动和本机会话同步授权后，可按 [CLI 指南](cli.md) 使用 `uep-rsi up --driver codex --no-install-hooks --json`。该选项只跳过安装 Hook，仍可能将最近的 Codex 会话同步到本机 L3。实验可使用独立的 Codex 数据目录。用相同参数查看 `uep-rsi status --driver codex --json`。源码构建可用 `node packages/rsi-stack/dist/bin.js` 替换 `uep-rsi`。
-- Skill 可传 `--handoff-file PATH`，也可与 Workbench 共用 `PENGUIN_RSI_HANDOFF_FILE`。默认文件是 `~/.penguin/rsi-server/workbench-handoff.json`。Workbench 优先使用已保存的连接，其次是环境变量配置，最后读取本机连接文件。请确认指向同一 L3。手动断开后不会自动重连。
+`list` 和 `show` 只读。用 `node skills/uep/scripts/uep.mjs --help` 查看命令和参数。`create` 只创建实验，`start` 才会启动评测。运行完成、门禁通过和实际写回是三个不同的状态。`deploy` 需要单独授权和已通过门禁的候选。
+
+启动或同步本机会话前确认授权。`--no-install-hooks` 仍允许同步。自定义连接请保持 `--handoff-file` 一致，详见 [CLI 指南](cli.md#workbench-handoff)。
 
 ### 直接调用 Console API
 

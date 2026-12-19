@@ -164,6 +164,7 @@ describe("experiment run boundaries", () => {
       await expect(skill("create", sourceId, "helper", benchmarkId, "--runs", "bad"))
         .rejects.toThrow("2 to 50");
       const { exp_id } = await skill("create", sourceId, "helper", benchmarkId, "--runs", "2");
+      expect(stack.repo.listExperimentRuns(exp_id)).toHaveLength(0);
       const start = () => skill("start", exp_id, "1");
       const { run_id } = await start();
       await readSse(await stack.app.request(`/console/v1/runs/${run_id}/events`, { headers: bearer(token) }));

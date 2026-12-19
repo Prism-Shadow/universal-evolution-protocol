@@ -143,7 +143,7 @@ function buildAgentOnboardingPrompt(opts = {}) {
     `node skills/uep/scripts/uep.mjs import-session ${sourceId} ./session.json`,
     "# 2. 导入公有题库目录或编写 mini-bench JSON：",
     "node skills/uep/scripts/uep.mjs import-bench mini-bench-v1 ./mini-bench.json",
-    "# 3. 绑定本地 Skill 目录、种子会话与 pareto 性能门禁创建并启动实验：",
+    "# 3. 用本地 Skill、种子会话和 pareto 门禁创建实验。启动评测需另行授权。",
     `node skills/uep/scripts/uep.mjs create ${sourceId} <SKILL_NAME> mini-bench-v1 --skill-dir <SKILL_DIR> --seed-session <SESSION_ID> --gate pareto`,
     "```",
     "",

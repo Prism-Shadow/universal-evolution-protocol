@@ -19,6 +19,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { operations } from "@prismshadow/rsi-protocol/http-v1.json";
 import {
   computeEvaluationId,
   computeProofSha256,
@@ -234,7 +235,7 @@ describe("adapter HTTP routes", () => {
     }
   });
 
-  async function app() {
+  async function app(extraScopes: string[] = []) {
     const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-http-"));
     cleanupDirs.push(dir);
     const database = openAdapterDatabase(dir);
@@ -263,6 +264,7 @@ describe("adapter HTTP routes", () => {
         ]),
         controlCredential(READ, ["control:read"]),
         controlCredential(HOOKS, ["hooks:read", "hooks:manage", "eval:run"]),
+        ...extraScopes.map((scope) => controlCredential("only-" + scope, [scope])),
       ],
     });
   }
@@ -283,6 +285,34 @@ describe("adapter HTTP routes", () => {
       ...(body !== undefined ? { body } : {}),
     });
   }
+
+  it("enforces exactly the published v1 routes and alternative scopes before processing input", async () => {
+    const routes = Object.values(operations).filter((op) => op.service === "rsi-adapter");
+    const scopes = [...new Set(Object.values(operations).flatMap((op) => op.any_scope))];
+    const application = await app(scopes);
+    const actual = new Set(application.routes
+      .filter((r) => r.path.startsWith("/v1/") && r.method !== "ALL")
+      .map((r) => r.method + " " + r.path.replace(/:(\w+)/g, "{$1}")));
+    const expected = routes.map((op) => op.method + " " + op.path);
+    expect([...actual].sort()).toEqual(expected.sort());
+    for (const op of routes) {
+      const route = op.path.replace(/\{\w+\}/g, "probe");
+      const probe = (token?: string) =>
+        call(application, op.method, route, token, op.method === "POST" ? "{" : undefined);
+      expect((await probe()).status, route).toBe(401);
+      for (const scope of scopes) {
+        const response = await probe("only-" + scope);
+        const label = op.method + " " + route + " with " + scope;
+        if (op.any_scope.includes(scope)) {
+          // No mutation. Authorized POSTs see a deliberately malformed body, or an absent capability.
+          expect([200, 400, 501], label).toContain(response.status);
+        } else {
+          expect(response.status, label).toBe(403);
+          expect((await errorOf(response)).code, label).toBe("permission_denied");
+        }
+      }
+    }
+  });
 
   it("answers healthz without a token and describes real capabilities on /v1/info", async () => {
     const application = await app();

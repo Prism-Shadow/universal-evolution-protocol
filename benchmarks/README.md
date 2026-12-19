@@ -73,27 +73,7 @@ Import reads the directory tree, validates paths (no executable scripts under `e
 
 ## CI validation
 
-```bash
-pnpm bench:check
-# or
-node scripts/check-benchmarks.mjs
-```
-
-The checker validates every `benchmarks/public/<id>/` directory:
-
-- Valid `benchmark_id`, manifest TOML, `LICENSE`, `PROVENANCE.md`
-- At least one `CASE-*` with non-empty `statement/README.md` and `rubric/README.md`
-- No `.rsi/` or `scoreboard.yaml` in source trees
-- Path safety via `assertNoExecutableEvaluator`, no symlinks, ≤500 files, official import JSON payload ≤16 MiB
-- `content_sha256` via `hashBenchmarkDirectory`
-- `benchmarks/catalog.json` matches on-disk benchmarks (`license`, `case_count`, `content_sha256`)
-
-Regenerate the catalog after adding or changing benchmarks:
-
-```bash
-node scripts/check-benchmarks.mjs --write-catalog
-node scripts/check-benchmarks.mjs
-```
+Run `pnpm bench:check` after building. For intentional benchmark changes, regenerate the catalog with `node scripts/check-benchmarks.mjs --write-catalog` and review the diff.
 
 ---
 

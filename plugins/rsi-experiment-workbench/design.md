@@ -8,19 +8,7 @@
 
 ### 主题变量
 
-在 [workbench.css](workbenches/rsi-experiment/ui/workbench.css) 的 `#rsi-workbench` 内定义浅色，在同一根元素的 `.dark` 下覆盖深色。组件引用变量，避免在局部写死颜色。主题优先读取 `rsi-wb-theme`，没有保存值时跟随宿主根元素的 `.dark`。
-
-| 用途 | 变量 | 浅色 | 深色 |
-| --- | --- | --- | --- |
-| 画布与页面底色 | `--back` | `#F5F5F7` | `#141416` |
-| 节点、面板、弹窗 | `--surface` | `#FFFFFF` | `#1C1C1E` |
-| 次级底色、进度槽 | `--tint` / `--surface-3` | `#F5F5F7` / `#EBEBF0` | `#242427` / `#2C2C30` |
-| 正文、标题 | `--ink` | `#1D1D1F` | `#F5F5F7` |
-| 辅助文字 | `--sub` | `#6E6E73` | `#A1A1A6` |
-| 石墨灰 | `--graphite` | `#616B78` | `#ADB6C2` |
-| 引擎橙，实心标记与进度 | `--signal` | `#D95D1E` | `#F07B42` |
-| 橙色小字与图标 | `--hot` | `#AA4211` | `#FF9C67` |
-| 异常与危险操作 | `--danger` | `#C9343E` | `#F26D77` |
+浅色和深色的变量定义见 [workbench.css](workbenches/rsi-experiment/ui/workbench.css)。组件复用主题变量，避免在局部写死颜色。
 
 - 石墨色标签用 `--graphite-soft` 和 `--graphite-border`，分别从石墨灰派生 11% 和 25% 的颜色。橙色对应 `--apricot` 和 `--signal-border`，红色对应 `--danger-soft` 和 `--danger-border`。
 - 系统图的字段名和底部小字用 `--sub`。已连接的路径标签、活跃 Skill 数量、候选变更和正分差用 `--hot` 点缀。持平或待定的分差保留灰色，负分差与门禁拦截用 `--danger`。标识符和哈希保持中性色。
@@ -71,15 +59,6 @@
 - 返回系统图时保留平移和缩放。视口变化或用户明确选择适应屏幕时重新计算。轮询更新不得打断输入、已展开内容或正在查看的历史记录。
 - 保留键盘焦点环、按钮禁用态、阶段的 `aria-current` 和状态播报。Esc 优先处理当前弹层。遵守 `prefers-reduced-motion`，关闭非必要位移和循环动画，保留静态状态与数值。
 
-## 开发检查
+## 人工体验检查
 
-1. 先看 [workbench.js](workbenches/rsi-experiment/ui/workbench.js) 的状态映射、[targets.js](workbenches/rsi-experiment/ui/targets.js) 的目录映射、[conversation.js](workbenches/rsi-experiment/ui/conversation.js) 的会话展示、[overlays.css](workbenches/rsi-experiment/ui/overlays.css) 和 [conversation.css](workbenches/rsi-experiment/ui/conversation.css) 的现有组件。主题变更同时检查 [内联 SVG](workbenches/rsi-experiment/ui/index.html) 和 [应用图标](workbenches/rsi-experiment/ui/icon.svg)。
-2. 在浅色和深色下走一遍空闲、运行、暂停、失败、完成、通过与拒绝。核对地图、悬浮层、详情、底栏、记录和助手的状态一致性。检查键盘、减少动态效果、窄窗口与触屏竖屏。
-3. 在仓库根目录运行以下命令。[UI 回归测试](test/ui-workflow.test.ts) 固定主色和关键状态变化。新增状态时同步补充测试。
-
-```powershell
-pnpm --dir plugins/rsi-experiment-workbench test
-pnpm --dir plugins/rsi-experiment-workbench typecheck
-pnpm --dir plugins/rsi-experiment-workbench build
-pnpm pack:check
-```
+在浅色和深色下对照地图、悬浮层、详情、底栏、记录和助手，确认空闲、运行、暂停、失败、完成、通过和拒绝各自容易辨认。再用键盘、减少动态效果、窄窗口和触屏竖屏体验关键操作。

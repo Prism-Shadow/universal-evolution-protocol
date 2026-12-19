@@ -48,14 +48,6 @@ Run history groups events by experiment and round. Live events come from `/conso
 
 This plugin provides only `rsi-experiment`. PenguinHarness distributes the separate `benchmark` workbench through `@penguinharness/rsi-workbench`, with its own installation and data.
 
-## Build (monorepo)
+## Development
 
-For UI changes, follow the [Workbench design guidelines](design.md) for colors, component states, layout, and motion.
-
-```bash
-pnpm --filter @penguinharness/rsi-experiment-workbench build
-pnpm --filter @penguinharness/rsi-experiment-workbench test
-node ../../scripts/pack-check.mjs
-```
-
-DevDependencies pull workspace `@prismshadow/rsi-*` sources for bundling only; the published tarball has **no** runtime `dependencies`.
+Run `pnpm check` from the repository root. See [Workbench design](design.md) for visual and interaction choices.

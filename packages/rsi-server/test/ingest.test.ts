@@ -1,4 +1,5 @@
 import type { ConnectionSummary, RsiErrorEnvelope, VisibilityMap } from "@prismshadow/rsi-protocol";
+import { operations } from "@prismshadow/rsi-protocol/http-v1.json";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SESSIONS_IMPORT_MAX_BYTES, TRACES_PUSH_MAX_BYTES } from "../src/http/edge.js";
 import { MAX_SESSION_BYTES, MAX_SESSION_RECORDS } from "../src/service/ingest.js";
@@ -62,6 +63,20 @@ const connection = (over: Partial<ConnectionSummary> = {}): ConnectionSummary =>
 });
 
 describe("traces.push arbitration", () => {
+  it("accepts the published receiver method, path and single ingest scope", async () => {
+    const receiver = Object.entries(operations).filter(([, op]) => op.service === "rsi-server");
+    expect(receiver.map(([name]) => name)).toEqual(["traces.push"]);
+    const { method, path, any_scope } = operations["traces.push"];
+    expect(any_scope).toEqual(["traces:push"]);
+    const response = await stack.app.request(path, {
+      method,
+      headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
+      body: JSON.stringify(snapshotPush(recordsOf("contract"))),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ accepted: "stored", stored_revision: 1 });
+  });
+
   it("stores a snapshot, treats the resend as a duplicate, and extends it with a delta", async () => {
     const first = recordsOf("one");
     const stored = await push(stack.app, snapshotPush(first), secret);

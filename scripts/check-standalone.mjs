@@ -71,6 +71,15 @@ try {
   for (const key of Object.keys(env)) {
     if (/^(RSI_|PENGUIN_|CODEX_|NODE_PATH$)/.test(key)) delete env[key];
   }
+  const helpFlags = (cmd) => {
+    const help = execFileSync(process.execPath, [bin, cmd, "--help"], { cwd, env, encoding: "utf8" });
+    return new Set(Array.from(help.matchAll(/^\s+(--[\w-]+)/gm), (match) => match[1]));
+  };
+  const shared = helpFlags("status");
+  assert(shared.has("--handoff-file") && shared.has("--json") && shared.has("--driver"));
+  assert(!shared.has("--install-hooks") && !shared.has("--no-install-hooks"));
+  assert.deepEqual(helpFlags("down"), shared);
+  assert.deepEqual(helpFlags("up"), new Set([...shared, "--install-hooks", "--no-install-hooks"]));
   // Resolve the public ESM subpath from the installed stack, outside workspace links.
   execFileSync(process.execPath, [
     "--input-type=module", "-e",

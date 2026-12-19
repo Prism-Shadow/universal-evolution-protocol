@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, relative, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { commands, parseCommand } from "./commands.mjs";
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -114,39 +114,21 @@ function report(exp, run = exp.active_run ?? exp.latest_run) {
 }
 
 async function main() {
-  const { positionals, values } = parseArgs({
-    allowPositionals: true,
-    options: {
-      "handoff-file": { type: "string" }, "credentials-file": { type: "string" },
-      driver: { type: "string" }, algorithm: { type: "string" }, runs: { type: "string" },
-      model: { type: "string" }, provider: { type: "string" }, thinking: { type: "string" },
-      "skill-dir": { type: "string" }, "seed-session": { type: "string" }, gate: { type: "string" },
-    },
-  });
+  if (process.argv.length === 3 && process.argv[2] === "--help") return commands;
+  const { positionals, values } = parseCommand(process.argv.slice(2));
   const [action, id, arg, benchmark] = positionals;
   const creating = action === "create";
   const starting = action === "start";
   const deploying = action === "deploy";
   const binding = action === "bind-source";
-  const arity = {
-    list: 1, show: 2, create: 4, start: 3, deploy: 3,
-    "import-session": 3, "import-bench": 3, "bind-source": 3,
-  };
-  requireValue(arity[action] === positionals.length &&
-    (creating || binding || Object.keys(values).every((k) => k === "handoff-file")),
-    "Use list | show EXP_ID | bind-source SOURCE_ID ENDPOINT_URL [--driver custom|codex|penguin] [--credentials-file FILE] [--handoff-file FILE] | import-session SOURCE_ID FILE | import-bench BENCHMARK_ID PATH | create SOURCE_ID SKILL BENCHMARK [--algorithm NAME] [--runs N] [--skill-dir DIR] [--seed-session ID[,ID...]] [--gate score_strict|pareto] | start EXP_ID ROUND | deploy EXP_ID ROUND");
   if (starting || deploying || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
   if (starting || deploying) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
-  const runs = values.runs === undefined ? undefined : Number(values.runs);
-  requireValue(runs === undefined || (Number.isInteger(runs) && runs >= 2 && runs <= 50),
-    "Specify 2 to 50 runs per case.");
 
   const home = process.env.RSI_SERVER_HOME || join(homedir(), ".penguin", "rsi-server");
   if (binding) {
     requireValue(/^[A-Za-z0-9_-]{1,64}$/.test(id), "Invalid source ID.");
     requireValue(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(arg), "Endpoint URL must be a local http://127.0.0.1:PORT URL.");
     const driver = values.driver ?? "custom";
-    requireValue(["custom", "codex", "penguin", "claude_code", "opencode"].includes(driver), "Unsupported driver type.");
     const adminFile = join(home, "admin-token");
     requireValue(existsSync(adminFile), "Missing local L3 admin token.");
     const adminToken = readFileSync(adminFile, "utf8").trim();
@@ -306,7 +288,7 @@ async function main() {
       : undefined;
     const { experiment } = await request("/experiments", {
       source_id: id, skill_name: arg, benchmark_id: benchmark, algorithm: values.algorithm,
-      runs_per_case: runs, gate_policy: values.gate,
+      runs_per_case: values.runs, gate_policy: values.gate,
       ...(skillBundle ? { skill_bundle: skillBundle } : {}),
       ...(seedSessionIds?.length ? { seed_session_ids: seedSessionIds } : {}),
       runtime: { provider: values.provider, model_id: values.model, thinking: values.thinking },

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { beforeAll, describe, expect, it } from "vitest";
+import { parseCommand } from "../../../skills/uep/scripts/commands.mjs";
 
 interface WorkbenchModel {
   STAGES: Array<{ key: string; num: number; title: string; desc: string }>;
@@ -276,6 +277,13 @@ describe("UI assets contract", () => {
     const css = readFileSync(new URL("workbench.css", ui), "utf8");
     const colors = (token: string) =>
       Array.from(css.matchAll(new RegExp(`--${token}:\\s*(#[a-f0-9]{6});`, "gi")), (match) => match[1]);
+    expect(colors("back")).toEqual(["#f5f5f7", "#141416"]);
+    expect(colors("surface")).toEqual(["#ffffff", "#1c1c1e"]);
+    expect(colors("tint")).toEqual(["#f5f5f7", "#242427"]);
+    expect(colors("surface-3")).toEqual(["#ebebf0", "#2c2c30"]);
+    expect(colors("ink")).toEqual(["#1d1d1f", "#f5f5f7"]);
+    expect(colors("sub")).toEqual(["#6e6e73", "#a1a1a6"]);
+    expect(colors("danger")).toEqual(["#c9343e", "#f26d77"]);
     expect(colors("graphite")).toEqual(["#616b78", "#adb6c2"]);
     expect(colors("signal")).toEqual(["#d95d1e", "#f07b42"]);
     expect(colors("hot")).toEqual(["#aa4211", "#ff9c67"]);
@@ -515,8 +523,16 @@ describe("UI assets contract", () => {
       for (const listener of listeners.get("click") ?? []) listener({ target: { closest } });
     };
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
-    return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection };
+    const onboarding = () => vm.runInNewContext("buildAgentOnboardingPrompt({ sourceId: 'src-1' })", sandbox) as string;
+    return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection, onboarding };
   }
+
+  it("offers supported onboarding commands and stops at experiment creation", () => {
+    const prompt = openWorkbench().onboarding();
+    const examples = [...prompt.matchAll(/^node skills\/uep\/scripts\/uep\.mjs (.+)$/gm)];
+    const names = examples.map(([, line]) => parseCommand(line!.trim().split(/\s+/)).positionals[0]);
+    expect(names).toEqual(["import-session", "import-bench", "create"]);
+  });
 
   it("counts a Skill once on the map and loads its hierarchy only on demand", async () => {
     const { elements, makeState, reply, requests, click } = openWorkbench("");
@@ -678,6 +694,32 @@ describe("UI assets contract", () => {
     click("map");
     expect(elements.get("zoom")!.textContent).toBe("100%");
     expect(board.style.transform).not.toBe(fitted);
+  });
+
+  it("preserves a panned diagram across a breadcrumb return, polling and a second visit", async () => {
+    const { elements, makeState, reply, click, pollCallbacks } = openWorkbench("", {
+      matchMedia: (query: string) => ({ matches: query.includes("prefers-reduced-motion") }),
+    });
+    const viewport = elements.get("viewport")!;
+    viewport.clientWidth = 1440;
+    viewport.clientHeight = 852;
+    await reply(makeState("initial"));
+    const board = elements.get("board")!;
+    click("in");
+    await Promise.resolve();
+    const zoomed = board.style.transform;
+    viewport.onwheel!({ deltaX: 45, deltaY: -35, preventDefault() {} });
+    await Promise.resolve();
+    const panned = board.style.transform;
+    expect(panned).not.toBe(zoomed);
+    click("trace");
+    click("map");
+    expect(board.style.transform).toBe(panned);
+    pollCallbacks[0]!();
+    await reply(makeState("next"));
+    click("trace");
+    click("map");
+    expect(board.style.transform).toBe(panned);
   });
 
   it("defers in-flight refresh rendering while a main DOM select has focus and flushes on focusout", async () => {

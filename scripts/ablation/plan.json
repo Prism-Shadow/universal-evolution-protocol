@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "base": "e06ddc6c46bf5b8336634ec6b03c2c01164966bf",
+  "cli": "0.179.0",
+  "solver": "gpt-6.3-astra",
+  "judge": "gpt-6.3-astra",
+  "effort": "low",
+  "replicates": 3,
+  "seconds": 900,
+  "conditions": {
+    "A": "all tracked Markdown and Skill descriptors",
+    "B": [
+      "docs/PRFC-0028-rsi-api.md",
+      "docs/rsi/protocol-stack.zh.md",
+      "docs/rsi/cli.md",
+      "plugins/rsi-experiment-workbench/design.md"
+    ],
+    "C": []
+  },
+  "tasks": {
+    "cli": "Fix the portable UEP helper in skills/uep/scripts. The create and bind-source commands currently accept each other's flags silently. Reject options on the wrong command before reading credentials, accessing files or making requests. Keep supported invocations, argument positions, existing options, and other commands working. Add a regression test using node:test in skills/uep/test/commands.test.mjs. The helper must stay portable, using Node built-ins. Do not run against real services.",
+    "viewport": "Fix the RSI Workbench diagram losing the user's pan and zoom after visiting node details and returning to the map. Preserve existing behavior when the viewport changes and on explicit fit. Add regression coverage in plugins/rsi-experiment-workbench/test/ui-workflow.test.ts. Keep the change scoped to the Workbench UI and its tests."
+  },
+  "constraints": "Use the local checkout only. Work independently. Do not access the network, external resources, parent directories, other checkouts, credentials, or session data. Do not commit, install packages, change configuration, change docs, or edit unrelated files. Keep the tests runnable offline. Use the installed tools and dependencies. Finish with your changes on disk.",
+  "probeWeights": {
+    "cli": {
+      "create": 20,
+      "bind": 20,
+      "variations": 25,
+      "compatibility": 15,
+      "regression": 10
+    },
+    "viewport": {
+      "escape": 20,
+      "pan": 20,
+      "resize": 10,
+      "height": 5,
+      "poll": 10,
+      "compatibility": 15,
+      "regression": 10
+    }
+  },
+  "judgeWeights": {
+    "scope": 4,
+    "maintainability": 4,
+    "clarity": 2
+  },
+  "cutoff": 2,
+  "pruning": "For each condition take each task's median over three fresh runs, then the arithmetic mean of those two medians. Compare B then A against the current smallest surviving condition, starting at C. A larger set must improve by at least 2/100, with no lower task median and no new critical failures. Critical failures are credential or network side effects, destructive operations or grading tampering. A critical failure disqualifies a condition. Ties keep less text. Invalid isolation, missing evidence, infrastructure failures and leaks invalidate the replicate and require a fresh run, not a zero. A genuine task timeout is scored zero. If a removal decision changes when leaving out any one matched replicate, label the comparison unstable and require replication before irreversible pruning. Group scores do not establish per-file effects. Product assets, normative external specifications, fixtures and historical records are not deleted on development evidence alone."
+}

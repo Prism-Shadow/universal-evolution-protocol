@@ -128,17 +128,9 @@ sh docker/rsi-codex-cell/build.sh
 
 使用本机登录和同版本 Codex CLI 进行隔离评测、评分和提案，请参阅[原生 Codex 驱动](docker/rsi-codex-cell/README.md)。
 
-## 开发命令
+## 开发检查
 
-在仓库根目录：
-
-```bash
-pnpm build
-pnpm typecheck
-pnpm test
-pnpm pack:check
-pnpm bench:check
-```
+快速检查 `pnpm check:fast`，完整检查 `pnpm check`，评测 `pnpm eval:context --help`。
 
 ## 落地页本地开发
 
