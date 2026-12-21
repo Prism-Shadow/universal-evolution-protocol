@@ -52,8 +52,8 @@ export function refuse(
 
 export function inferPhase(path: string): RsiErrorPhase {
   if (path.includes("/traces")) return "pull_traces";
-  if (path.endsWith("-deployments")) return "push";
-  if (path.endsWith("-rollbacks")) return "rollback";
+  if (path.includes("/skill-deployments") || path.includes("/target-deployments")) return "push";
+  if (path.includes("/skill-rollbacks") || path.includes("/target-rollbacks")) return "rollback";
   if (path.includes("/skills") || path.includes("/targets")) return "skills";
   if (path.includes("/hooks")) return "hook";
   if (path.includes("/eval")) return "eval";

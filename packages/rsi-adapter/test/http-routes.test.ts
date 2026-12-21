@@ -14,6 +14,7 @@
  * - Given an ingest endpoint, the outbound push client sends session snapshots with bearer auth.
  */
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -310,6 +311,40 @@ describe("adapter HTTP routes", () => {
           expect(response.status, label).toBe(403);
           expect((await errorOf(response)).code, label).toBe("permission_denied");
         }
+      }
+    }
+  });
+
+  it("rejects non-blank bodies on every authorized GET before dispatch", async () => {
+    const application = await app();
+    function get(route: string, body: string, token = FULL) {
+      // Fetch omits GET bodies. Hono's Node server exposes the stream via env.incoming.
+      const incoming = Readable.from([Buffer.from(body)]);
+      const headers = {
+        authorization: `Bearer ${token}`,
+        "content-length": String(Buffer.byteLength(body)),
+      };
+      return application.request(route, { method: "GET", headers }, { incoming });
+    }
+    for (const op of Object.values(operations)) {
+      if (op.service !== "rsi-adapter" || op.method !== "GET") continue;
+      const route = op.path.replace(/\{\w+\}/g, "probe");
+      const res = await get(route, "{}");
+      expect(res.status, route).toBe(400);
+      expect((await errorOf(res)).code, route).toBe("invalid_request");
+    }
+    expect((await get("/v1/info", " \n")).status).toBe(200);
+    expect((await get("/v1/info", "{}", HOOKS)).status).toBe(403);
+  });
+
+  it("preserves the resource phase on unknown deployment and rollback subpaths", async () => {
+    const application = await app();
+    for (const resource of ["skill", "target"]) {
+      for (const [action, phase] of [["deployments", "push"], ["rollbacks", "rollback"]] as const) {
+        const route = `/v1/${resource}-${action}/extra`;
+        const res = await call(application, "POST", route, FULL, "{}");
+        expect(res.status, route).toBe(404);
+        expect(await errorOf(res), route).toMatchObject({ code: "invalid_request", phase });
       }
     }
   });

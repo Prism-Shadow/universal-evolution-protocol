@@ -2,6 +2,7 @@
  * The adapter resources. Capabilities come from the driver. A route the driver does not
  * implement still checks the token first, then answers 501.
  */
+import { Readable } from "node:stream";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
@@ -50,14 +51,20 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     await next();
   });
 
-  app.get("/v1/info", requireControl(tokens, { scope: "control:read", phase: "discovery" }), (c) => {
-    readQuery(c, "discovery", []);
-    return c.json(infoOf(options));
-  });
+  app.get(
+    "/v1/info",
+    requireControl(tokens, { scope: "control:read", phase: "discovery" }),
+    rejectBody("discovery"),
+    (c) => {
+      readQuery(c, "discovery", []);
+      return c.json(infoOf(options));
+    },
+  );
 
   app.get(
     "/v1/traces",
     requireControl(tokens, { scope: "control:read", phase: "pull_traces" }),
+    rejectBody("pull_traces"),
     async (c) => {
       requireCapability(driver.capabilities().traces.list, "pull_traces", "traces.list");
       const args = readQuery(c, "pull_traces", ["agent_id", "workspace", "page", "page_size"]);
@@ -68,6 +75,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.get(
     "/v1/traces/:session_id",
     requireControl(tokens, { scope: "control:read", phase: "pull_traces" }),
+    rejectBody("pull_traces"),
     async (c) => {
       requireCapability(driver.capabilities().traces.pull, "pull_traces", "traces.pull");
       const args = readQuery(c, "pull_traces", ["agent_id", "include_raw_path"]);
@@ -84,6 +92,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.get(
     "/v1/skills",
     requireControl(tokens, { scope: "control:read", phase: "skills" }),
+    rejectBody("skills"),
     async (c) => {
       requireCapability(driver.capabilities().skills.pull, "skills", "skills.pull");
       const body = readQuery(c, "skills", ["agent_id", "names"]);
@@ -143,6 +152,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.get(
     "/v1/targets",
     requireControl(tokens, { scope: ["targets:read", "control:read"], phase: "skills" }),
+    rejectBody("skills"),
     async (c) => {
       if (options.targets === undefined) {
         throw unsupported("skills", "targets.list is not supported.");
@@ -155,6 +165,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.get(
     "/v1/targets/:target_id",
     requireControl(tokens, { scope: ["targets:read", "control:read"], phase: "skills" }),
+    rejectBody("skills"),
     async (c) => {
       if (options.targets === undefined) {
         throw unsupported("skills", "targets.pull is not supported.");
@@ -217,6 +228,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.get(
     "/v1/hooks",
     requireControl(tokens, { scope: "hooks:read", phase: "hook" }),
+    rejectBody("hook"),
     async (c) => {
       if (driver.hooks === undefined) throw unsupported("hook", "Hook status is not supported.");
       const { hook_id } = readQuery(c, "hook", ["hook_id"]);
@@ -260,6 +272,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.get(
     "/v1/evaluations/:job_id",
     requireControl(tokens, { scope: "eval:run", phase: "eval" }),
+    rejectBody("eval"),
     async (c) => {
       if (!driver.capabilities().eval.run || driver.evalJob === undefined) {
         throw unsupported("eval", "Evaluation jobs are not supported.");
@@ -365,7 +378,16 @@ async function readBodyText(c: Context, phase: RsiErrorPhase): Promise<string> {
     const length = Number(declared);
     if (Number.isFinite(length) && length > limit) throw payloadTooLarge(phase, limit);
   }
-  const body = c.req.raw.body;
+  // Fetch omits GET bodies, but @hono/node-server retains the original request stream.
+  let body = c.req.raw.body;
+  if (
+    body === null &&
+    c.req.method === "GET" &&
+    (Number(declared) > 0 || c.req.header("transfer-encoding") !== undefined) &&
+    c.env?.incoming instanceof Readable
+  ) {
+    body = Readable.toWeb(c.env.incoming);
+  }
   if (body === null) return "";
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -435,6 +457,15 @@ interface ResourceQuery {
   limit?: number;
   hook_id?: string;
   purge_buffer?: boolean;
+}
+
+function rejectBody(phase: RsiErrorPhase): MiddlewareHandler {
+  return async (c, next) => {
+    if ((await readBodyText(c, phase)).trim() !== "") {
+      throw new RsiError("invalid_request", "GET requests do not accept a request body.", { phase });
+    }
+    await next();
+  };
 }
 
 /** Decode query values once. A misspelled filter must never turn into an unfiltered read. */
