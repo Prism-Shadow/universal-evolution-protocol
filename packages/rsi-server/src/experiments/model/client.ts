@@ -8,10 +8,16 @@ export interface ExperimentModelConfig {
   jsonMode?: boolean;
 }
 
+export interface ModelCallMetrics {
+  duration_ms?: number;
+  tokens?: { input: number; output: number };
+}
+
 export interface ModelJsonResult<T> {
   value: T;
   /** The model message content before JSON parsing. */
   raw: string;
+  metrics?: ModelCallMetrics;
 }
 
 interface ModelPrompt {
@@ -30,11 +36,24 @@ export async function recordedModelJson<T>(
   model: ExperimentModelClient,
   args: ModelPrompt,
 ): Promise<ModelJsonResult<T>> {
+  const startedAt = Date.now();
   if (typeof model.completeJsonDetailed === "function") {
-    return model.completeJsonDetailed<T>(args);
+    const detailed = await model.completeJsonDetailed<T>(args);
+    const durationMs = detailed.metrics?.duration_ms ?? Math.max(0, Date.now() - startedAt);
+    return {
+      ...detailed,
+      metrics: {
+        duration_ms: durationMs,
+        ...(detailed.metrics?.tokens !== undefined ? { tokens: detailed.metrics.tokens } : {}),
+      },
+    };
   }
   const value = await model.completeJson<T>(args);
-  return { value, raw: JSON.stringify(value) };
+  return {
+    value,
+    raw: JSON.stringify(value),
+    metrics: { duration_ms: Math.max(0, Date.now() - startedAt) },
+  };
 }
 
 export interface ExperimentModelClientOptions {
@@ -69,7 +88,10 @@ export function createExperimentModelClient(
 ): ExperimentModelClient {
   const fetchImpl = options.fetch ?? fetch;
   const endpoint = chatCompletionsUrl(config.url);
-  async function readMessageContent(args: ModelPrompt): Promise<string> {
+  async function readMessageContent(
+    args: ModelPrompt,
+  ): Promise<{ raw: string; metrics: ModelCallMetrics }> {
+    const startedAt = Date.now();
     const res = await fetchImpl(endpoint, {
       method: "POST",
       redirect: "error",
@@ -106,7 +128,27 @@ export function createExperimentModelClient(
     if (typeof content !== "string") {
       throw new Error("Experiment model returned no message content.");
     }
-    return content;
+    const usage = (parsed as { usage?: Record<string, unknown> } | null)?.usage;
+    const input =
+      typeof usage?.prompt_tokens === "number" && Number.isFinite(usage.prompt_tokens)
+        ? usage.prompt_tokens
+        : typeof usage?.input_tokens === "number" && Number.isFinite(usage.input_tokens)
+          ? usage.input_tokens
+          : undefined;
+    const output =
+      typeof usage?.completion_tokens === "number" && Number.isFinite(usage.completion_tokens)
+        ? usage.completion_tokens
+        : typeof usage?.output_tokens === "number" && Number.isFinite(usage.output_tokens)
+          ? usage.output_tokens
+          : undefined;
+    const tokens = input !== undefined && output !== undefined ? { input, output } : undefined;
+    return {
+      raw: content,
+      metrics: {
+        duration_ms: Math.max(0, Date.now() - startedAt),
+        ...(tokens !== undefined ? { tokens } : {}),
+      },
+    };
   }
   return {
     async completeJson<T>(args: ModelPrompt): Promise<T> {
@@ -114,9 +156,9 @@ export function createExperimentModelClient(
       return detailed.value;
     },
     async completeJsonDetailed<T>(args: ModelPrompt): Promise<ModelJsonResult<T>> {
-      const raw = await readMessageContent(args);
+      const { raw, metrics } = await readMessageContent(args);
       try {
-        return { value: parseJsonContent(raw) as T, raw };
+        return { value: parseJsonContent(raw) as T, raw, metrics };
       } catch {
         throw new Error("Experiment model returned invalid JSON content.");
       }
@@ -131,7 +173,9 @@ export function createCodexModelClient(config: {
   codexHomeSource: string;
   timeoutMs: number;
 }): ExperimentModelClient {
-  async function readFinalOutput(args: ModelPrompt): Promise<string> {
+  async function readFinalOutput(
+    args: ModelPrompt,
+  ): Promise<{ raw: string; metrics: ModelCallMetrics }> {
     const result = await runEvaluation({
       stateDir: config.stateDir,
       backend: config.backend,
@@ -153,16 +197,24 @@ export function createCodexModelClient(config: {
     if (result.status !== "completed" || !result.final_output) {
       throw new Error(`Isolated Codex returned no model response (${result.status}).`);
     }
-    return result.final_output;
+    return {
+      raw: result.final_output,
+      metrics: {
+        duration_ms: result.duration_ms,
+        ...(result.tokens !== undefined
+          ? { tokens: { input: result.tokens.input, output: result.tokens.output } }
+          : {}),
+      },
+    };
   }
   return {
     async completeJson<T>(args: ModelPrompt): Promise<T> {
       return (await this.completeJsonDetailed!<T>(args)).value;
     },
     async completeJsonDetailed<T>(args: ModelPrompt): Promise<ModelJsonResult<T>> {
-      const raw = await readFinalOutput(args);
+      const { raw, metrics } = await readFinalOutput(args);
       try {
-        return { value: parseJsonContent(raw) as T, raw };
+        return { value: parseJsonContent(raw) as T, raw, metrics };
       } catch {
         throw new Error("Isolated Codex returned invalid JSON content.");
       }

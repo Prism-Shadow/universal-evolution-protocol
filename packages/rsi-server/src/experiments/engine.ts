@@ -61,6 +61,7 @@ import type {
 } from "../store/types.js";
 import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
+import type { ModelCallMetrics } from "./model/client.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
 export type StageSlotName = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval";
@@ -146,6 +147,7 @@ export interface ExperimentDrivers {
     summary: string;
     input_summary?: string;
     raw_reply?: string;
+    metrics?: ModelCallMetrics;
   }>;
   proposeCandidate: (ctx: EvaluationContext & {
     round: number;
@@ -161,6 +163,7 @@ export interface ExperimentDrivers {
     repairs?: ProposalRepair[];
     input_summary?: string;
     raw_reply?: string;
+    metrics?: ModelCallMetrics;
   }>;
 }
 
@@ -173,6 +176,7 @@ export interface ExperimentRoundState {
   diagnosis_summary?: string;
   diagnose_input_summary?: string;
   diagnose_raw_reply?: string;
+  diagnose_metrics?: ModelCallMetrics;
   base_version_num?: number;
   base_version_tag?: string;
   base_hash?: string;
@@ -192,6 +196,7 @@ export interface ExperimentRoundState {
   propose_input_summary?: string;
   propose_raw_reply?: string;
   propose_repairs?: ProposalRepair[];
+  propose_metrics?: ModelCallMetrics;
   diagnostic_candidate?: SideEvalOutput;
   holdout_binding?: string;
   holdout_baseline?: SideEvalOutput;
@@ -441,6 +446,7 @@ function prepareStage(
     next.diagnosis_summary = prior.diagnosis_summary;
     next.diagnose_input_summary = prior.diagnose_input_summary;
     next.diagnose_raw_reply = prior.diagnose_raw_reply;
+    next.diagnose_metrics = prior.diagnose_metrics;
   }
   if (stage === "holdout_eval") {
     next.candidate_version_num = prior.candidate_version_num;
@@ -455,6 +461,7 @@ function prepareStage(
     next.propose_input_summary = prior.propose_input_summary;
     next.propose_raw_reply = prior.propose_raw_reply;
     next.propose_repairs = prior.propose_repairs;
+    next.propose_metrics = prior.propose_metrics;
     next.diagnostic_candidate = prior.diagnostic_candidate;
   }
   next.status = "running";
@@ -2386,6 +2393,7 @@ export class ExperimentEngine {
     roundState.diagnosis_summary = diagnosis.summary;
     roundState.diagnose_input_summary = textOrUndefined(diagnosis.input_summary);
     roundState.diagnose_raw_reply = textOrUndefined(diagnosis.raw_reply);
+    roundState.diagnose_metrics = diagnosis.metrics;
     roundState.comparability_warnings = coverageWarningsOf(
       source,
       roundState.diagnostic_baseline.data_coverage,
@@ -2553,6 +2561,7 @@ export class ExperimentEngine {
       roundState.propose_input_summary = textOrUndefined(proposed.input_summary);
       roundState.propose_raw_reply = textOrUndefined(proposed.raw_reply);
       roundState.propose_repairs = proposed.repairs;
+      roundState.propose_metrics = proposed.metrics;
 
       const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
       if (diagCases.length === 0) {
@@ -2718,6 +2727,7 @@ export class ExperimentEngine {
     roundState.propose_input_summary = textOrUndefined(proposed.input_summary);
     roundState.propose_raw_reply = textOrUndefined(proposed.raw_reply);
     roundState.propose_repairs = proposed.repairs;
+    roundState.propose_metrics = proposed.metrics;
 
     const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
     if (diagCases.length === 0) {
@@ -3131,6 +3141,8 @@ export class ExperimentEngine {
         diagnostic_candidate_metrics: r.diagnostic_candidate?.metrics ?? null,
         holdout_baseline_metrics: r.holdout_baseline?.metrics ?? null,
         holdout_candidate_metrics: r.holdout_candidate?.metrics ?? null,
+        diagnose_metrics: r.diagnose_metrics ?? null,
+        propose_metrics: r.propose_metrics ?? null,
         baseline_score:
           r.holdout_baseline?.metrics.score ?? r.diagnostic_baseline?.metrics.score ?? null,
         candidate_score:

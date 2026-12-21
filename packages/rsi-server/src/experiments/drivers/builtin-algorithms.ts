@@ -269,6 +269,7 @@ async function runProposal(
       rationale: String(chosen.rationale ?? reply.rationale ?? ""),
       input_summary: `${baseSummary}${suffix}`,
       raw_reply: recorded.raw,
+      ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
     };
   }
 
@@ -299,6 +300,7 @@ async function runProposal(
       rationale: String(reply.rationale ?? ""),
       input_summary: baseSummary,
       raw_reply: recorded.raw,
+      ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
     };
   }
 
@@ -334,6 +336,7 @@ async function runProposal(
     repairs,
     input_summary: `${baseSummary}${suffix}`,
     raw_reply: recorded.raw,
+    ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
   };
 }
 
@@ -389,6 +392,7 @@ export function createReflexionAlgorithmDrivers(
           ctx.seedSessions?.length ?? 0,
         )}`,
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
     proposeCandidate: (ctx) =>
@@ -458,6 +462,7 @@ export function createGepaAlgorithmDrivers(
           ctx.seedSessions?.length ?? 0,
         )} (pass=${passingAnchors.length}, fail=${failingCases.length})`,
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
     proposeCandidate: (ctx) =>
