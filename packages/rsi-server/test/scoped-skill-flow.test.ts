@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { CODEX_HOME_LAYOUT, runEvaluation } from "@prismshadow/rsi-eval-cell";
 import {
-  computeSkillBundleSha256, TARGETS_EXTENSION_LIMITS, verifyPublishGrant, verifyTargetProof,
+  computeSkillBundleSha256, signTargetProof, TARGETS_EXTENSION_LIMITS, verifyPublishGrant, verifyTargetProof,
   type BindingVersion, type SkillBundle, type TargetsPushRequest, type TargetsRollbackRequest,
 } from "@prismshadow/rsi-protocol";
 import { expect, it } from "vitest";
@@ -29,7 +29,7 @@ const bundle: SkillBundle = {
 
 // Run the production reference evaluator and gate. Only the adapter, grader and proposal model
 // are deterministic doubles. The child consumes the actual Skill mounted by the evaluation cell.
-it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecycle: %s", async (mode) => {
+it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole Skill lifecycle: %s", async (mode) => {
   const keys = ProofKeyStore.createEphemeral(() => NOW);
   const pushes: TargetsPushRequest[] = [];
   const restores: TargetsRollbackRequest[] = [];
@@ -50,7 +50,8 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
           binding: { project_id: "p1", agent_id },
           targets: {
             version: "1", kinds: ["skill"], scopes: ["default", scope], default_scope: "default",
-            limits: TARGETS_EXTENSION_LIMITS, scoped_subjects: true, proof_formats: ["target-proof/1"],
+            limits: TARGETS_EXTENSION_LIMITS, scoped_subjects: true, strict_writes: mode === "override",
+            proof_formats: ["target-proof/1"],
             eval_bindings: { baseline: true, candidate: true },
           },
         },
@@ -98,7 +99,7 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
             };
           },
           observeTarget({ runId, sessionId }) {
-            if (mode !== "observed" || sessionId !== id) return undefined;
+            if (mode === "unobserved" || sessionId !== id) return undefined;
             return {
               kind: "skill", selected: true, callId: id, runId, targetId: target_id, recordIndex: 0,
               binding: { ...live, digest: selectedDigest },
@@ -154,7 +155,12 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
     });
     expect(registered.ok).toBe(true);
     const token = await admin(stack.app, "/admin/v1/console-tokens", {
-      method: "POST", body: JSON.stringify({ project_id: "p1", name: "scoped" }),
+      method: "POST", body: JSON.stringify({
+        project_id: "p1", name: "scoped",
+        ...(mode === "override" ? {
+          scopes: ["experiment:read", "experiment:run", "skills:deploy_approved", "skills:rollback", "skills:override"],
+        } : {}),
+      }),
     });
     const { secret } = await token.json() as { secret: string };
     const call = (route: string, body?: unknown) => stack.app.request("/console/v1" + route, {
@@ -211,7 +217,9 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
       }
     }
 
-    const deploy = () => call(route + "/rounds/1/deploy", { candidate_hash });
+    const deploy = () => call(route + "/rounds/1/deploy", {
+      candidate_hash, ...(mode === "override" ? { override: { reason: "Reviewed scoped release" } } : {}),
+    });
     if (mode === "unobserved") {
       expect(round).toMatchObject({ gate_status: "inconclusive", gate_reasons: ["target_execution_unconfirmed"] });
       expect(round.target_proof_ref).toBeFalsy();
@@ -220,6 +228,15 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
       return;
     }
     expect(round).toMatchObject({ gate_status: "approved" });
+    expect(round).not.toHaveProperty("verification_proof");
+    expect(history).not.toContain('"verification_proof"');
+    const exported = await call(route + "/rounds/1/proof-bundle", {});
+    expect(exported.status).toBe(200);
+    const proofBundle = await exported.json();
+    expect(proofBundle).not.toHaveProperty("verification_proof");
+    expect(proofBundle).toMatchObject({
+      scope, target_proof_ref: { proof: { scope, target_id, candidate_digest: candidate_hash } },
+    });
     expect((await deploy()).status).toBe(200);
     expect(pushes).toHaveLength(1);
     const pushed = pushes[0]!;
@@ -228,6 +245,13 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
     expect(verifyTargetProof(pushed.verification, {
       ...identity, target_id, base, candidate_digest: candidate_hash, trusted_keys: keys.publicKeyMap(),
     }).ok).toBe(true);
+    if (mode === "override") {
+      const after = await call(route + "/rounds/1/proof-bundle", {});
+      expect(after.status).toBe(200);
+      const issued = await after.json();
+      expect(issued).not.toHaveProperty("verification_proof");
+      expect(issued).toMatchObject({ scope, target_proof_ref: pushed.verification });
+    }
     const publisher = { ...identity, trusted_keys: keys.publisherPublicKeyMap() };
     expect(verifyPublishGrant(pushed.grant_ref!, {
       ...publisher, action: "push", expected_current: base, target_digest: candidate_hash,
@@ -245,6 +269,31 @@ it.each(["observed", "unobserved", "drift"] as const)("scoped whole Skill lifecy
     }).ok).toBe(true);
     expect(live).toEqual({ ...base, generation: 9 });
     expect(installed).toEqual(bundle);
+
+    // Historical rounds can contain a legacy proof without a matching scoped proof.
+    if (mode === "observed") {
+      const row = stack.repo.getExperiment(experiment.exp_id)!;
+      const rounds = row.state.rounds as Record<string, Record<string, unknown>>;
+      const ref = pushed.verification;
+      const key = keys.activeKey();
+      expect(rounds["1"]!.verification_proof).toBeDefined();
+      for (const change of [
+        undefined, { scope: "default" }, { source_id: "another" }, { agent_id: "different-agent" },
+        { base: { ...base, generation: base.generation + 1 } }, { candidate_digest: base.digest },
+        { target_id: "skill:other" }, { binding_id: "other" }, { expires_at: NOW.toISOString() },
+      ]) {
+        rounds["1"]!.target_proof_ref = change && signTargetProof({ ...ref.proof, ...change }, {
+          key_id: key.keyId, privateKey: key.privateKeyPem,
+        });
+        stack.repo.upsertExperiment(row);
+        const denied = await call(route + "/rounds/1/proof-bundle", {});
+        expect(denied.status, JSON.stringify(change)).toBe(409);
+        expect(await denied.text()).toContain("proof_not_available");
+      }
+      rounds["1"]!.target_proof_ref = { ...ref, signature: { ...ref.signature, key_id: "untrusted" } };
+      stack.repo.upsertExperiment(row);
+      expect((await call(route + "/rounds/1/proof-bundle", {})).status).toBe(409);
+    }
   } finally {
     await stack.close();
   }

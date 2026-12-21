@@ -17,6 +17,7 @@ import {
   controlCredential, createAdapterApp, createSkillEngine, createTargetEngine,
   FULL_VISIBILITY, openAdapterDatabase, resolveConfig,
 } from "../src/index.js";
+import { assetSlot, claimCoordinator } from "../src/asset-locks.js";
 import { CodexDriver } from "../src/drivers/codex/driver.js";
 import { withSkillLocks } from "../src/skills/engine.js";
 
@@ -37,10 +38,10 @@ afterEach(() => {
   for (const dispose of cleanups.splice(0).reverse()) dispose();
 });
 
-function setup() {
+function setup(fallback = false) {
   const root = mkdtempSync(path.join(os.tmpdir(), "rsi-arbitration-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const codexHome = path.join(root, "home");
+  const codexHome = path.join(root, fallback ? ".codex" : "home");
   const stateDir = path.join(root, "state");
   const skills = path.join(codexHome, "skills");
   const skillFile = path.join(skills, "review", "SKILL.md");
@@ -110,6 +111,8 @@ function restore(receipt: WriteReceipt, id: string, current = receipt.applied_ve
 describe("strict target writes", () => {
   it("preserves discovery and reads, gates each write path and rejects legacy-only authority", async () => {
     const f = setup();
+    expect(f.targets.extensionInfo().strict_writes).toBe(true);
+    expect(createTargetEngine({ ...f.options, strictWrites: false }).extensionInfo()).not.toHaveProperty("strict_writes");
     expect(resolveConfig({}, { RSI_ADAPTER_STRICT_WRITES: "true" }).strictWrites).toBe(true);
     expect(() => resolveConfig({}, { RSI_ADAPTER_STRICT_WRITES: "x" })).toThrow();
     const targets = createTargetEngine({ ...f.options, trustedVerifierKeys: {}, trustedPublisherKeys: {} });
@@ -315,6 +318,43 @@ describe("physical asset arbitration", () => {
     expect((await f.pull()).target_value).toBe(6);
   });
 
+  it("fences overwritten Skill history behind a same-name legacy Prompt", async () => {
+    const f = setup();
+    const dir = path.join(f.root, "mixed");
+    f.open(dir).db.close();
+    const sql = new DatabaseSync(path.join(dir, "state.db"));
+    try {
+      const add = sql.prepare("INSERT OR REPLACE INTO target_bindings VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+      for (let n = 1; n <= 8; n++) {
+        const digest = (await f.pull(n % 2 ? skill : prompt)).binding_version.digest;
+        add.run(sourceId, agentId, scope, "review", n % 2 ? "skill" : "prompt", digest, n, expires);
+      }
+      expect(sql.prepare("SELECT kind, generation FROM target_bindings").all())
+        .toEqual([{ kind: "prompt", generation: 8 }]);
+    } finally {
+      sql.close();
+    }
+    const migrated = f.open(dir);
+    for (const target_id of [skill, prompt, skill]) {
+      expect((await migrated.targets.pull({ target_id })).binding_version.generation)
+        .toBe(target_id === skill ? 9 : 8);
+    }
+  });
+
+  it("rejects case aliases even while a Skill is parked", async () => {
+    const f = setup();
+    const insensitive = existsSync(path.join(f.skills, "Review"));
+    const exact = assetSlot("skill", f.skills, "review");
+    const alias = () => assetSlot("skill", f.skills, "Review");
+    if (insensitive) expect(alias).toThrow(/exact physical/);
+    else expect(alias().id).not.toBe(exact.id);
+    await claimCoordinator(f.stateDir, exact, "push");
+    renameSync(path.join(f.skills, "review"), path.join(f.root, "parked"));
+    expect(assetSlot("skill", f.skills, "review")).toEqual(exact);
+    if (insensitive) expect(alias).toThrow(/exact physical/);
+    else await claimCoordinator(f.stateDir, alias(), "push");
+  });
+
   it("migrates a unique legacy generation and fences ambiguous agent histories above their maximum", async () => {
     const f = setup();
     const digest = (await f.pull(skill)).binding_version.digest;
@@ -370,6 +410,34 @@ describe("target backup integrity and crash reconciliation", () => {
     f.db.close();
     return { body, pending: pending! };
   }
+
+  it.each(["alternate", "vault", "redirect"])("recovers the original %s Skill slot only", async (mode) => {
+    const f = setup(true);
+    const alternate = path.join(f.root, ".agents", "skills");
+    const root = mode === "alternate" ? alternate : path.join(f.root, "vault");
+    const live = path.join(root, "review");
+    const link = path.join(alternate, "review");
+    mkdirSync(alternate, { recursive: true });
+    mkdirSync(root, { recursive: true });
+    renameSync(path.join(f.skills, "review"), live);
+    if (root !== alternate) symlinkSync(live, link, "dir");
+    const { body, pending } = await interrupt(f, skill);
+    const { stageId } = JSON.parse(pending.intentJson!);
+    renameSync(live, path.join(root, ".rsi-staging", stageId, "next", "review"));
+    const restarted = f.open();
+    if (mode === "redirect") {
+      rmSync(link);
+      symlinkSync(path.join(f.root, "other", "review"), link, "dir");
+      expect((await restarted.targets.reconcile()).unresolved).toEqual([body.request_id]);
+      expect(existsSync(path.join(f.root, "other"))).toBe(false);
+      rmSync(link);
+      symlinkSync(live, link, "dir");
+    }
+    expect((await restarted.targets.reconcile()).aborted).toEqual([body.request_id]);
+    expect(readFileSync(path.join(live, "SKILL.md"), "utf8")).toBe(initial);
+    expect(existsSync(f.skillFile)).toBe(false);
+    expect((await restarted.targets.push(body)).applied_version.generation).toBe(2);
+  });
 
   it("arbitrates startup recovery and a competing write after a lost commit", async () => {
     const f = setup();

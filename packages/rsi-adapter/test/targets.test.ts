@@ -647,7 +647,10 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       target_id: "prompt:system#guard",
       scope: "default",
     });
-    expect(pulled.target.capabilities.experiment).toBe(false);
+    expect(driver.capabilities().eval.run).toBe(false);
+    expect(pulled.target.capabilities.experiment).toBe(true);
+    const listed = await targets.list({ agent_id: AGENT_ID, scope: "default" });
+    expect(listed.targets.find(t => t.target_id === "prompt:system#guard")?.capabilities.experiment).toBe(true);
     expect(pulled.target_value).toBe("Always verify {{branch_name}} before pushing.");
 
     const validNextText = "## Guard\nRun tests on {{branch_name}} before pushing.\n";

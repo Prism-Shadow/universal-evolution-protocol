@@ -451,7 +451,7 @@ describe("UI assets contract", () => {
       "drawer-title",
       "drawer-content",
       "target-drawer", "target-drawer-title", "target-drawer-content",
-      "exp-target-kind", "exp-skill-select", "exp-skill-custom", "exp-skill-custom-wrap",
+      "exp-env", "exp-target-kind", "exp-skill-select", "exp-skill-custom", "exp-skill-custom-wrap",
     ]) {
       elements.set(id, makeEl());
     }
@@ -654,6 +654,29 @@ describe("UI assets contract", () => {
     const examples = [...prompt.matchAll(/^node skills\/uep\/scripts\/uep\.mjs (.+)$/gm)];
     const names = examples.map(([, line]) => parseCommand(line!.trim().split(/\s+/)).positionals[0]);
     expect(names).toEqual(["import-session", "import-bench", "create"]);
+  });
+
+  it("offers platform evaluation without L2 eval.run and rejects manual replica selection", async () => {
+    const { elements, makeState, reply, targetUi } = openWorkbench("");
+    await reply({
+      ...makeState("demo"),
+      active_source_health: { ok: true, info: { capabilities: { eval: { run: false } } } },
+      active_source_targets: [
+        { target_id: "skill:live", kind: "skill", scope: "default", capabilities: { experiment: true } },
+        { target_id: "skill:cached", kind: "skill", from_replica: true, capabilities: { experiment: false } },
+      ],
+    });
+    targetUi.syncExpSkillFields("skill:live");
+    expect(elements.get("exp-skill-select")!.innerHTML).not.toContain("skill:cached");
+    elements.get("exp-env")!.value = "target_harness";
+    expect(() => targetUi.resolvedExpTargetPayload()).toThrow(/本机评测/);
+    elements.get("exp-env")!.value = "platform_mirror";
+    expect(targetUi.resolvedExpTargetPayload()).toEqual({ target_id: "skill:live", target_kind: "skill" });
+    elements.get("exp-skill-select")!.value = "__custom__";
+    for (const name of ["cached", "skill:cached"]) {
+      elements.get("exp-skill-custom")!.value = name;
+      expect(() => targetUi.resolvedExpTargetPayload()).toThrow(/不可用于实验/);
+    }
   });
 
   it("isolates same-ID targets and keeps scoped AGENTS.md inspect-only", async () => {

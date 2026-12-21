@@ -284,6 +284,8 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 
 Codex 的 `global` 对应 `$CODEX_HOME/AGENTS.md`。管理员可以配置 `RSI_ADAPTER_CODEX_REPOS='{"demo":{"root":"/srv/demo","skills":true}}'` 注册 `repo:demo`。默认仅查看仓库根 AGENTS.md，显式启用 Skills 才使用已存在且未链接的 `.agents/skills` 目录，非默认范围的发布和回滚要求 `targets:write`，并受宿主权限和凭证策略约束。实验固定来源、Agent、目标、绑定以及基线的代次和摘要。请求方不得指定文件系统路径。Penguin 保留原有的默认 Agent 目录。
 
+非默认范围的证明包仅公开匹配的 `target_proof_ref`。导出时校验签名、有效期、来源、Agent、范围、目标、绑定及其基线版本和候选摘要。证明缺失或无效时返回 HTTP 409 `proof_not_available`。历史轮次和人工覆盖审批的轮次也不得导出缺少范围的 `verification_proof`。默认范围的 Skill、提示词和循环参数即使在 L2 声明 `eval.run: false` 时，也可通过 `capabilities.experiment` 支持平台镜像实验。本机评测仍需 L2 提供评测能力。完整的空列表表示没有目标，发现失败时展示的副本只供查看。
+
 `context_memory:AGENTS.md` 在每个支持的 scope 下单独列出，仅供查看。`agents-md/1` 的 body 与目标值均为原始 UTF-8 文本。摘要为 ASCII 前缀 `rsi-agents-md-v1`、一个 NUL 字节和文件原始字节拼接后的 SHA-256。缺失、链接、非 UTF-8 或超限的文件不列出。不支持修改、实验、发布和回滚。Console 可像其他目标一样存储已拉取的副本。`tool_policy` 仅保留枚举。
 
 ### 真机评测扩展（`eval.run`）与统一错误信封（`RsiError`）

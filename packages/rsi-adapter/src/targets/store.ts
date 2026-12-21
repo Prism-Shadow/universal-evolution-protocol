@@ -220,11 +220,12 @@ export function createTargetStore(
           // An old logical row had no canonical path. Fence conflicting histories above
           // their high-water mark, even if the first alias we see has a lower generation.
           const history = db.prepare(
-            `SELECT source_id, agent_id, scope, generation, last_digest FROM target_bindings
-              WHERE binding_id = ? AND kind = ?`,
-          ).all(bindingId, kind);
+            `SELECT source_id, agent_id, scope, kind, generation, last_digest FROM target_bindings
+              WHERE binding_id = ?`,
+          ).all(bindingId);
           const high = history.reduce((max, row) => Math.max(max, Number(row.generation)), 0);
-          const unique = history.length === 1 && history[0]!.source_id === sourceId && history[0]!.agent_id === agentId &&
+          const unique = history.length === 1 && history[0]!.kind === kind &&
+            history[0]!.source_id === sourceId && history[0]!.agent_id === agentId &&
             history[0]!.scope === scope && history[0]!.last_digest === actualDigest;
           generation = unique && !input.advance ? high : high + 1;
           db.prepare("INSERT INTO target_asset_versions VALUES (?, ?, ?, ?, ?)")
@@ -233,8 +234,8 @@ export function createTargetStore(
           generation = Number(current.generation);
           const oldAlias = alias === undefined ? db.prepare(
             `SELECT generation FROM target_bindings WHERE source_id = ? AND agent_id = ?
-               AND scope = ? AND binding_id = ? AND kind = ?`,
-          ).get(sourceId, agentId, scope, bindingId, kind) : undefined;
+               AND scope = ? AND binding_id = ?`,
+          ).get(sourceId, agentId, scope, bindingId) : undefined;
           if (input.advance || current.last_digest !== actualDigest ||
             (oldAlias !== undefined && Number(oldAlias.generation) >= generation)) {
             generation = Math.max(generation, Number(oldAlias?.generation ?? 0)) + 1;

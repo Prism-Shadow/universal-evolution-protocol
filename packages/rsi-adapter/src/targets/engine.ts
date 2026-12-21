@@ -241,14 +241,15 @@ function targetPayloadHash(payload: Record<string, unknown>, version = 2): strin
     .digest("hex");
 }
 
-function capabilitiesFor(driver: HarnessDriver, options: TargetEngineOptions): TargetCapabilities {
+function capabilitiesFor(driver: HarnessDriver, options: TargetEngineOptions, scope?: string): TargetCapabilities {
   const { skills, eval: evaluation } = driver.capabilities();
   const publisher = !options.strictWrites || Object.keys(options.trustedPublisherKeys ?? {}).length > 0;
   const verifier = !options.strictWrites || Object.keys(options.trustedVerifierKeys ?? {}).length > 0;
   const writable = skills.push && skills.writable && publisher && verifier;
   return {
     observe: true,
-    experiment: evaluation.run,
+    // Default targets can also run in L3's platform mirror without an L2 runner.
+    experiment: scope === "default" || evaluation.run,
     publish: writable,
     rollback: skills.rollback && skills.writable && publisher,
   };
@@ -735,6 +736,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       return {
         version: "1",
         kinds: driver.supportsAgentsFile && driver.resolveTargetRoots ? ["skill", "prompt", "loop", "context_memory"] : ["skill", "prompt", "loop"],
+        ...(options.strictWrites ? { strict_writes: true } : {}),
         proof_formats: ["target-proof/1"],
         eval_bindings: {
           baseline: driver.capabilities().eval.run,
@@ -796,7 +798,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
 
       const allBindings = await discoverAll(agentId, scope, phase, kindFilter);
       const nowIso = now().toISOString();
-      const caps = capabilitiesFor(driver, options);
+      const caps = capabilitiesFor(driver, options, scope);
       const descriptors: TargetDescriptor[] = [];
 
       for (const binding of allBindings) {
@@ -857,7 +859,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         });
       }
 
-      const caps = capabilitiesFor(driver, options);
+      const caps = capabilitiesFor(driver, options, scope);
       const descriptor: TargetDescriptor = {
         target_id: found.target.targetId,
         kind: found.binding.kind,
@@ -1316,7 +1318,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         if (filter?.bindingId !== undefined && row.bindingId !== filter.bindingId) continue;
         try {
           const roots = await resolveRoots(driver, row.agentId, row.scope, row.action);
-          const slot = await resolveSlot(roots, receiptKind(row), row.bindingId, row.action);
+          const slot = await resolveSlot(roots, receiptKind(row), row.bindingId, row.action, row.assetId);
           const result = await withAssetLocks(stateDir, [slot], row.action, () => journal.recover(slot, row));
           if (result === "completed") completed.push(row.requestId);
           if (result === "aborted") aborted.push(row.requestId);

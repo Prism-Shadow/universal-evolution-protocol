@@ -1029,7 +1029,7 @@ describe("L3 bridge resilience and null-safety", () => {
         } } },
       });
       if (url.pathname.endsWith("/targets")) return Response.json({
-        targets: [skill("repo:b", "stored"), skill("repo:a", "stale"), skill("repo:unlisted")],
+        targets: [skill("repo:b", "stored"), skill("repo:a", "stale"), skill("repo:c", "removed"), skill("repo:unlisted")],
       });
       if (!url.pathname.endsWith("/targets/list")) return Response.json({});
       const { scope = "default", cursor = "" } = JSON.parse(String(init.body));
@@ -1038,6 +1038,7 @@ describe("L3 bridge resilience and null-safety", () => {
       await new Promise(resolve => setImmediate(resolve));
       active--;
       if (scope === "repo:b") return Response.json({}, { status: 502 });
+      if (scope === "repo:c") return Response.json({ targets: [], has_more: false });
       if (scope === "default" || scope === "repo:a") {
         const next = cursor === "" ? "z" : cursor === "z" ? "a" : scope === "default" ? "z" : "";
         return Response.json({
@@ -1057,7 +1058,9 @@ describe("L3 bridge resilience and null-safety", () => {
     expect((res.body as { active_source_targets: unknown[] }).active_source_targets).toEqual([
       skill("default"), skill("default", "z"), skill("default", "a"),
       skill("repo:a"), skill("repo:a", "z"), skill("repo:a", "a"),
-      skill("repo:b", "stored"), skill("repo:c"), skill("repo:d"),
+      { ...skill("repo:b", "stored"), from_replica: true,
+        capabilities: { observe: true, experiment: false, publish: false, rollback: false } },
+      skill("repo:d"),
     ]);
   });
 

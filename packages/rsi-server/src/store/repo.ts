@@ -391,12 +391,13 @@ export class RsiRepo {
     const { generation, digest } = receipt.applied_version;
     const target = this.getTarget(sourceId, scope, targetId);
     const live = this.getTargetVersion(sourceId, scope, targetId, "live");
-    return target?.bindingId === bindingId &&
+    return target?.bindingId === bindingId && (target.agentId ?? "default_agent") === agentId &&
       target.liveGeneration === generation && target.liveAssetDigest === digest &&
       live?.status === "deployed" && live.restoreRef === receipt.restore_ref &&
       !this.get(
         `SELECT 1 FROM rsi_targets WHERE source_id = ? AND scope = ? AND binding_id = ?
-          AND live_generation > ?`, sourceId, scope, bindingId, generation,
+          AND kind = ? AND COALESCE(agent_id, 'default_agent') = ? AND live_generation > ?`,
+        sourceId, scope, bindingId, target.kind, agentId, generation,
       ) && !this.get(
         `SELECT 1 FROM rsi_target_writes WHERE source_id = ? AND agent_id = ?
           AND scope = ? AND binding_id = ? AND status = 'pending'`,
@@ -412,13 +413,41 @@ export class RsiRepo {
     );
   }
 
-  finishTargetWrite(key: TargetWriteKey, receipt: WriteReceipt | null): void {
-    this.run(
+  finishTargetWrite(key: TargetWriteKey, receipt: WriteReceipt | null): boolean {
+    return this.run(
       `UPDATE rsi_target_writes SET status = ?, receipt_json = ?
         WHERE source_id = ? AND agent_id = ? AND scope = ? AND request_id = ? AND status = 'pending'`,
       receipt ? "completed" : "rejected", receipt ? JSON.stringify(receipt) : null,
       key.sourceId, key.agentId, key.scope, key.requestId,
-    );
+    ) === 1;
+  }
+
+  /** Only the first successful response may change the replicas. A retry can
+   * return after the next deployment, even if both callers saw a pending row. */
+  completeTargetRollback(key: TargetWriteKey, receipt: WriteReceipt, at: string): boolean {
+    return this.atomically(() => {
+      if (!this.finishTargetWrite(key, receipt)) return false;
+      const { sourceId, agentId, scope, bindingId } = key;
+      // The wire receipt has no kind. Resolve it from the recorded deployment,
+      // never from a bare binding name shared by independent physical assets.
+      const kinds = this.all(
+        `SELECT DISTINCT t.kind FROM rsi_targets t
+          JOIN rsi_target_versions v USING (source_id, scope, target_id)
+          WHERE t.source_id = ? AND COALESCE(t.agent_id, 'default_agent') = ?
+            AND t.scope = ? AND t.binding_id = ? AND v.binding_id = ? AND v.restore_ref = ?`,
+        sourceId, agentId, scope, bindingId, bindingId, receipt.restore_ref,
+      );
+      // A third-party restore point can be absent from this replica catalog.
+      // Keep the receipt and let discovery refresh it instead of guessing.
+      if (kinds.length === 1) {
+        this.markTargetRolledBack({
+          sourceId, agentId, scope, bindingId, kind: kinds[0]!.kind as RsiTargetRow["kind"],
+          restoreRef: receipt.restore_ref, appliedDigest: receipt.applied_version.digest,
+          harnessGeneration: receipt.applied_version.generation, at,
+        });
+      }
+      return true;
+    });
   }
 
   upsertSource(row: RsiSourceRow): RsiSourceRow {
@@ -1599,11 +1628,12 @@ export class RsiRepo {
     const { sourceId, scope, bindingId, restoreRef, appliedDigest, harnessGeneration, at } = input;
     return this.atomically(() => {
       const targets = this.all(
-        `SELECT * FROM rsi_targets WHERE source_id = ? AND scope = ? AND binding_id = ?`,
-        sourceId,
-        scope,
-        bindingId,
+        `SELECT * FROM rsi_targets WHERE source_id = ? AND scope = ? AND binding_id = ?
+          AND kind = ? AND COALESCE(agent_id, 'default_agent') = ?`,
+        sourceId, scope, bindingId, input.kind, input.agentId,
       ).map(targetOf);
+      // Every section shares the binding. One newer observation fences the entire rollback.
+      if (targets.some((target) => target.liveGeneration > harnessGeneration)) return [];
       const updatedTargets: RsiTargetRow[] = [];
 
       for (const target of targets) {
@@ -1622,8 +1652,9 @@ export class RsiRepo {
             }
           }
         }
-        const restored = versions.find((v) => v.assetDigest === appliedDigest) ?? versions[0];
-        const liveVersionNum = restored !== undefined ? restored.versionNum : 0;
+        // A section discovered after the backup may have no copy of the restored bytes.
+        const restored = versions.find((v) => v.assetDigest === appliedDigest);
+        const liveVersionNum = restored?.versionNum ?? null;
         if (restored !== undefined) {
           this.run(
             `UPDATE rsi_target_versions
@@ -1638,7 +1669,8 @@ export class RsiRepo {
           );
         }
         const nextSyncState: RsiTargetLiveSyncState =
-          target.latestRsiVersionNum > liveVersionNum ? "rsi_ahead" : "in_sync";
+          liveVersionNum === null ? "external_drift" :
+            target.latestRsiVersionNum > liveVersionNum ? "rsi_ahead" : "in_sync";
         this.run(
           `UPDATE rsi_targets
               SET live_version_num = ?, live_asset_digest = ?, live_generation = ?,

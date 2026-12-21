@@ -685,6 +685,8 @@ export interface TargetsExtensionLimits {
 }
 
 export interface TargetsExtensionInfo {
+  /** Whole-Skill publication also requires Target evidence, proof and grant. */
+  strict_writes?: boolean;
   version: "1";
   kinds: TargetKind[];
   proof_formats: ("target-proof/1")[];

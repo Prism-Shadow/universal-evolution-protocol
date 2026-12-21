@@ -373,6 +373,8 @@ function syncExpSkillFields(presetTarget) {
 
   if (currentKind === "skill") {
     for (const n of collectSkillNames(state?.recent_sessions ?? [])) {
+      if (discoveredTargets.some((t) => (t.scope || "default") === "default" &&
+          t.target_id === "skill:" + n && t.capabilities?.experiment === false)) continue;
       if (!seenValues.has(n) && !seenValues.has(`skill:${n}`)) {
         seenValues.add(n);
         optionsList.push({ value: n, label: `skill:${n}` });
@@ -430,6 +432,10 @@ function syncExpSkillFields(presetTarget) {
 }
 
 function resolvedExpTargetPayload() {
+  const health = state?.active_source_health;
+  if (field("exp-env")?.value === "target_harness" && health?.info?.capabilities?.eval?.run === false) {
+    throw new Error("此来源不支持本机评测，请选择服务端隔离容器。");
+  }
   const kind = field("exp-target-kind")?.value || "skill";
   const select = field("exp-skill-select");
   const raw =

@@ -389,6 +389,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             sourceId: source.sourceId,
             scope: "default",
             bindingId: skillName,
+            kind: "skill",
+            agentId: source.agentId ?? "default_agent",
             restoreRef: backupId,
             appliedDigest,
             harnessGeneration: (existing?.liveGeneration ?? 1) + 1,
@@ -740,6 +742,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           expCurObj.binding_id === undefined
             ? bindingId
             : requireString(expCurObj, "binding_id", fail, 128);
+        if (expBindingId !== bindingId) {
+          fail(400, "invalid_request", "expected_current.binding_id must match binding_id.");
+        }
         const expDigest = requireString(expCurObj, "digest", fail, 128);
         const expGen = expCurObj.generation;
         if (typeof expGen !== "number" || !Number.isSafeInteger(expGen) || expGen < 0) {
@@ -765,7 +770,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
                 (exp.bindingId ?? exp.skillName) !== bindingId) continue;
             const st = exp.state as Partial<ExperimentState>;
             for (const r of Object.values(st.rounds ?? {})) {
-              if (r.write_receipt?.restore_ref === restoreRef) {
+              if (r.write_receipt?.restore_ref === restoreRef && r.write_receipt.binding_id === bindingId) {
                 discovered = r.write_receipt.previous_version.digest;
                 break;
               }
@@ -826,9 +831,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           },
         }));
         grantId = write.request.grant_ref.grant_id;
-        replay = write.receipt !== undefined;
         receipt = write.receipt ?? await sendTargetWrite(repo, key, write.request,
           () => deps.adapterClient.rollbackTarget(source, write.request));
+        replay = !!write.receipt || !repo.completeTargetRollback(key, receipt, deps.now().toISOString());
       } catch (err) {
         recordAudit(repo, deps.now, {
           projectId: auth.projectId,
@@ -858,19 +863,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           scope,
           applied_version: receipt.applied_version,
           grant_id: grantId,
+          ...(replay ? { replay: true } : {}),
         },
       });
-      if (replay) return c.json(receipt);
-      repo.markTargetRolledBack({
-        sourceId: source.sourceId,
-        scope,
-        bindingId,
-        restoreRef,
-        appliedDigest: receipt.applied_version.digest,
-        harnessGeneration: receipt.applied_version.generation,
-        at: deps.now().toISOString(),
-      });
-      repo.finishTargetWrite(key, receipt);
       return c.json(receipt);
     },
   );

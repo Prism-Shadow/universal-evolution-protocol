@@ -643,10 +643,7 @@ async function discoverTargets(
       for (const target of response.payload.targets) {
         if (matchesTarget(target, scope)) rows.set(String(target.target_id), target);
       }
-      if (response.payload.has_more !== true) {
-        if (rows.size) return;
-        break;
-      }
+      if (response.payload.has_more !== true) return;
       const next = response.payload.next_cursor;
       if (typeof next !== "string" || !next || next.length > 256 || cursors.has(next)) break;
       cursors.add(next);
@@ -676,7 +673,13 @@ async function discoverTargets(
         }
         const rows = result.get(scope);
         const id = String(target.target_id);
-        if (incomplete.has(scope) && rows && !rows.has(id)) rows.set(id, target);
+        if (incomplete.has(scope) && rows && !rows.has(id)) {
+          rows.set(id, {
+            ...target,
+            from_replica: true,
+            capabilities: { observe: true, experiment: false, publish: false, rollback: false },
+          });
+        }
       }
     }
   }

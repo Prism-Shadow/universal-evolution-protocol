@@ -22,7 +22,7 @@ export async function sendTargetWrite(
   } catch (error) {
     if (
       !cached && error instanceof RsiError && [
-        "binding_conflict", "skill_conflict_detected", "verification_gate_failed",
+        "invalid_request", "binding_conflict", "skill_conflict_detected", "verification_gate_failed",
         "target_write_denied", "target_not_found", "backup_not_found", "skill_invalid_format",
       ].includes(error.code)
     ) {
