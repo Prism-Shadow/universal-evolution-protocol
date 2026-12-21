@@ -385,14 +385,11 @@ async function scenarioDiscovery(
       snapshot: null,
     };
   }
+  const traceUrl = `${flags.adapterUrl}/v1/traces/${encodeURIComponent(flags.sessionId)}`;
   const pull = async () => {
-    const response = await fetchFn(`${flags.adapterUrl}/v1/traces/pull`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${flags.controlToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ session_id: flags.sessionId }),
+    const response = await fetchFn(traceUrl, {
+      headers: { authorization: `Bearer ${flags.controlToken}` },
+      redirect: "error",
       signal: AbortSignal.timeout(60_000),
     });
     return {
@@ -434,7 +431,7 @@ async function scenarioHooks(
   flags: VerifyCodexLoopFlags,
   fetchFn: FetchFn,
 ): Promise<ScenarioResult> {
-  const hooks = await adapterFetch(flags, fetchFn, "/v1/hooks/status");
+  const hooks = await adapterFetch(flags, fetchFn, "/v1/hooks");
   if (hooks === null) {
     return {
       scenario: 2,
@@ -760,11 +757,8 @@ async function scenarioSkills(
     };
   }
   const agentId = flags.agentId ?? "agent-1";
-  const pullRes = await adapterFetch(flags, fetchFn, "/v1/skills/pull", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent_id: agentId }),
-  });
+  const skillsPath = `/v1/skills?agent_id=${encodeURIComponent(agentId)}`;
+  const pullRes = await adapterFetch(flags, fetchFn, skillsPath);
   if (pullRes === null || pullRes.status !== 200) {
     return {
       scenario: 5,
@@ -785,7 +779,7 @@ async function scenarioSkills(
     sourceId,
     agentId,
   });
-  const forgedPush = await adapterFetch(flags, fetchFn, "/v1/skills/push", {
+  const forgedPush = await adapterFetch(flags, fetchFn, "/v1/skill-deployments", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -857,7 +851,7 @@ async function scenarioSkills(
         }),
         { key_id: flags.proofKeyId, privateKey },
       );
-      const signedRes = await adapterFetch(flags, fetchFn, "/v1/skills/push", {
+      const signedRes = await adapterFetch(flags, fetchFn, "/v1/skill-deployments", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -889,11 +883,9 @@ async function scenarioSkills(
           detail: "signed push missing backup_id or bundle_hashes",
         };
       }
-      const afterPullRes = await adapterFetch(flags, fetchFn, "/v1/skills/pull", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agent_id: agentId, names: [flags.skillName] }),
-      });
+      const afterPullRes = await adapterFetch(
+        flags, fetchFn, `${skillsPath}&names=${encodeURIComponent(flags.skillName)}`,
+      );
       if (afterPullRes === null || afterPullRes.status !== 200) {
         return {
           scenario: 5,
@@ -912,7 +904,7 @@ async function scenarioSkills(
           detail: "skills.pull hash does not match pushed bundle",
         };
       }
-      const rollbackRes = await adapterFetch(flags, fetchFn, "/v1/skills/rollback", {
+      const rollbackRes = await adapterFetch(flags, fetchFn, "/v1/skill-rollbacks", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -930,11 +922,7 @@ async function scenarioSkills(
           detail: `rollback status ${rollbackRes?.status ?? "unreachable"}`,
         };
       }
-      const restoredPullRes = await adapterFetch(flags, fetchFn, "/v1/skills/pull", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agent_id: agentId }),
-      });
+      const restoredPullRes = await adapterFetch(flags, fetchFn, skillsPath);
       if (restoredPullRes === null || restoredPullRes.status !== 200) {
         return {
           scenario: 5,
@@ -1014,7 +1002,7 @@ async function scenarioEval(
       detail: `no ${path.join(codexHome, "auth.json")}: evaluation needs a provider credential`,
     };
   }
-  const runRes = await adapterFetch(flags, fetchFn, "/v1/eval/run", {
+  const runRes = await adapterFetch(flags, fetchFn, "/v1/evaluations", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -1056,7 +1044,7 @@ async function scenarioEval(
     const jobRes = await adapterFetch(
       flags,
       fetchFn,
-      `/v1/eval/jobs/${encodeURIComponent(accepted.job_id)}`,
+      `/v1/evaluations/${encodeURIComponent(accepted.job_id)}`,
     );
     if (jobRes === null || jobRes.status !== 200) {
       return {

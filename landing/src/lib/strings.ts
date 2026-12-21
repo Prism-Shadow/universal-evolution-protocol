@@ -61,7 +61,7 @@ export const zh = {
     copyPrompt: "复制 Adapter 提示词",
     copied: "已复制",
     agentPrompt: (specUrl: string) =>
-      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 先实现只读接入，使用 @prismshadow/rsi-adapter/sdk 提供 GET /v1/info、POST /v1/traces/list 和 POST /v1/traces/pull。仅声明实际支持的能力。按需扩展 traces.push、hooks、skills、targets/1 和异步评测。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。L3 接收端绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. 如需写回，skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
+      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 先实现只读接入，使用 @prismshadow/rsi-adapter/sdk 提供 GET /v1/info、GET /v1/traces 和 GET /v1/traces/{session_id}。仅声明实际支持的能力。按需扩展 traces.push、hooks、skills、targets/1 和异步评测。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。L3 接收端绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. 如需写回，skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
 
     player: {
       label: "协议闭环回放",

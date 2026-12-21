@@ -3,14 +3,14 @@
  * - Given /healthz and /v1/info, responds with capabilities after enforcing bearer scopes.
  * - Given unsupported hook/eval routes or unknown /v1 paths, enforces auth first then responds
  *   with 501 unsupported_capability or 404 JSON error envelopes.
- * - Given non-JSON or oversized (> 20 MiB) /v1/skills/push payloads, responds with 415 or 413.
+ * - Given non-JSON or oversized (> 20 MiB) /v1/skill-deployments payloads, responds with 415 or 413.
  * - Given a non-eval body over the 2 MiB default cap, responds with 413 payload_too_large.
- * - Given trustedProofKeys on the HTTP surface, /v1/skills/push refuses unsigned or forged
+ * - Given trustedProofKeys on the HTTP surface, /v1/skill-deployments refuses unsigned or forged
  *   proofs with 422 verification_gate_failed and accepts validly Ed25519-signed proofs.
  * - Given RSI_ADAPTER_TRUSTED_PROOF_KEYS (map or { keys: [...] }), file paths, and
  *   RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE, resolveConfig parses them and fails fast on bad inputs.
  * - Given a pending rollback intent on disk, startRsiAdapter reconciles it before serving so
- *   a subsequent /v1/skills/rollback replays already_restored: true.
+ *   a subsequent /v1/skill-rollbacks replays already_restored: true.
  * - Given an ingest endpoint, the outbound push client sends session snapshots with bearer auth.
  */
 import { createServer } from "node:http";
@@ -61,9 +61,9 @@ const CAPABILITIES: HarnessCapabilities = {
 
 const UNSUPPORTED = [
   { method: "POST", path: "/v1/hooks" },
-  { method: "GET", path: "/v1/hooks/status" },
+  { method: "GET", path: "/v1/hooks" },
   { method: "DELETE", path: "/v1/hooks/hook-1" },
-  { method: "POST", path: "/v1/eval/run" },
+  { method: "POST", path: "/v1/evaluations" },
 ] as const;
 
 const COVERAGE = {
@@ -314,6 +314,30 @@ describe("adapter HTTP routes", () => {
     }
   });
 
+  it("parses GET filters strictly and does not mount legacy action aliases", async () => {
+    const application = await app();
+    const page = await call(application, "GET", "/v1/traces?page=2", READ);
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(await page.json()).toEqual({ sessions: [], page: 2, page_size: 200, has_more: false });
+    for (const path of [
+      "/v1/traces?page=0", "/v1/traces?page_size=201", "/v1/traces?page=1&page=2",
+      "/v1/traces/s1?include_raw_path=0", "/v1/traces/s1?session_id=other",
+      "/v1/skills?names=&names=a", "/v1/skills?name=a",
+    ]) {
+      const res = await call(application, "GET", path, READ);
+      expect(res.status, path).toBe(400);
+      expect((await errorOf(res)).code).toBe("invalid_request");
+    }
+    for (const path of [
+      "traces/list", "traces/pull", "targets/list", "targets/pull", "targets/push",
+      "targets/rollback", "skills/pull", "skills/push", "skills/rollback", "eval/run",
+    ]) {
+      expect((await call(application, "POST", "/v1/" + path, FULL, "{}")).status).toBe(404);
+    }
+    expect((await call(application, "GET", "/v1/hooks/status", FULL)).status).toBe(404);
+    expect((await call(application, "GET", "/v1/eval/jobs/job-1", FULL)).status).toBe(404);
+  });
+
   it("answers healthz without a token and describes real capabilities on /v1/info", async () => {
     const application = await app();
     const health = await application.request("/healthz");
@@ -387,7 +411,7 @@ describe("adapter HTTP routes", () => {
 
   it("rejects a non-JSON skills.push and a body over 20 MiB", async () => {
     const application = await app();
-    const wrongType = await application.request("/v1/skills/push", {
+    const wrongType = await application.request("/v1/skill-deployments", {
       method: "POST",
       headers: { authorization: `Bearer ${FULL}`, "content-type": "text/plain" },
       body: "hello",
@@ -395,7 +419,7 @@ describe("adapter HTTP routes", () => {
     expect(wrongType.status).toBe(415);
     expect((await errorOf(wrongType)).code).toBe("invalid_request");
 
-    const huge = await application.request("/v1/skills/push", {
+    const huge = await application.request("/v1/skill-deployments", {
       method: "POST",
       headers: { authorization: `Bearer ${FULL}`, "content-type": "application/json" },
       body: Buffer.alloc(20 * 1024 * 1024 + 1, 0x78),
@@ -406,7 +430,7 @@ describe("adapter HTTP routes", () => {
 
   it("rejects a non-eval body over the 2 MiB default with 413", async () => {
     const application = await app();
-    const huge = await application.request("/v1/traces/list", {
+    const huge = await application.request("/v1/skill-rollbacks", {
       method: "POST",
       headers: { authorization: `Bearer ${FULL}`, "content-type": "application/json" },
       body: Buffer.alloc(2 * 1024 * 1024 + 1, 0x78),
@@ -414,10 +438,10 @@ describe("adapter HTTP routes", () => {
     expect(huge.status).toBe(413);
     const body = await errorOf(huge);
     expect(body.code).toBe("payload_too_large");
-    expect(body.phase).toBe("pull_traces");
+    expect(body.phase).toBe("rollback");
   });
 
-  it("enforces Ed25519 VerificationProof signatures over HTTP /v1/skills/push", async () => {
+  it("enforces Ed25519 VerificationProof signatures over HTTP /v1/skill-deployments", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "rsi-http-sig-"));
     cleanupDirs.push(root);
     const stateDir = path.join(root, "state");
@@ -458,7 +482,7 @@ describe("adapter HTTP routes", () => {
     const unsignedRes = await call(
       application,
       "POST",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
       FULL,
       JSON.stringify(built.payload),
     );
@@ -476,7 +500,7 @@ describe("adapter HTTP routes", () => {
     const forgedRes = await call(
       application,
       "POST",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
       FULL,
       JSON.stringify(forgedPayload),
     );
@@ -493,7 +517,7 @@ describe("adapter HTTP routes", () => {
     const okRes = await call(
       application,
       "POST",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
       FULL,
       JSON.stringify(signedPayload),
     );
@@ -636,7 +660,7 @@ describe("adapter HTTP routes", () => {
       statusOverlay: false,
     });
     try {
-      const res = await fetch(`${started.url}/v1/skills/rollback`, {
+      const res = await fetch(`${started.url}/v1/skill-rollbacks`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${FULL}`,

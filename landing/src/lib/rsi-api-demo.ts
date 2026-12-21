@@ -263,8 +263,8 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
       id: "vp-3",
       methodId: "skills.pull",
       family: "skills",
-      httpMethod: "POST",
-      route: "/v1/skills/pull",
+      httpMethod: "GET",
+      route: "/v1/skills",
       status: 200,
       payload: {
         type: "skills_pull",
@@ -309,7 +309,7 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
       methodId: "skills.push",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       status: 200,
       payload: {
         type: "skills_push_ok",
@@ -403,7 +403,7 @@ const PARTIAL_GAPS_STEPS = timed("2026-11-27T10:18:00.000Z", [
       methodId: "hooks.status",
       family: "hooks",
       httpMethod: "GET",
-      route: "/v1/hooks/status",
+      route: "/v1/hooks",
       status: 200,
       payload: {
         type: "hooks_status",
@@ -432,7 +432,7 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       methodId: "skills.push",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       status: 409,
       errorCode: "skill_conflict_detected",
       payload: {
@@ -453,8 +453,8 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       id: "cr-2",
       methodId: "skills.pull",
       family: "skills",
-      httpMethod: "POST",
-      route: "/v1/skills/pull",
+      httpMethod: "GET",
+      route: "/v1/skills",
       status: 200,
       payload: {
         type: "skills_pull",
@@ -472,7 +472,7 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       methodId: "skills.push",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       status: 200,
       payload: {
         type: "skills_push_ok",
@@ -493,7 +493,7 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       methodId: "skills.rollback",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/rollback",
+      route: "/v1/skill-rollbacks",
       status: 200,
       payload: {
         type: "skills_rollback",

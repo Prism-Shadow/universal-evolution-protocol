@@ -358,7 +358,7 @@ const RSI_ERROR_EXAMPLE: RsiErrorEnvelope = {
     message: "Target skill review-helper changed outside RSI since base_hashes snapshot.",
     phase: "push",
     retryable: true,
-    repair_hint: "Run POST /skills/pull to refresh v0 hashes, verify diff, then retry push.",
+    repair_hint: "Run GET /skills to refresh v0 hashes, verify diff, then retry push.",
     details: {
       skill: "review-helper",
       expected_base_hash: "dc13b8f4...",

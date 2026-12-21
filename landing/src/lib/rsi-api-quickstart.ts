@@ -15,7 +15,7 @@ curl -fsS ${RSI_ADAPTER_URL}/info \\
 #   -H "Content-Type: application/json" --data-binary @snapshot-request.json
 
 # 3. Only after explicit approval, with a verified bundle and skills:write.
-# curl -fsS ${RSI_ADAPTER_URL}/skills/push \\
+# curl -fsS ${RSI_ADAPTER_URL}/skill-deployments \\
 #   -H "Authorization: Bearer $RSI_CONTROL_TOKEN" \\
 #   -H "Content-Type: application/json" --data-binary @approved-request.json`;
 

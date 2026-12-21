@@ -13,6 +13,8 @@
 
 RSI API（Recursive Self-Improvement API，路由前缀 `/v1`）连接外部 Agent Harness 与独立的 RSI 服务。协议不让 Agent 直接盲改自身 Skill，而是固化「四阶段、六步闭环」：通过基于 AMSP 记录（[PRFC-0018](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0018-amsp.zh.md)）的双路径版本化 `SessionSnapshot` 采集（`traces.pull` + `traces.push`）将真实交互沉淀至物理隔离的 `rsi_*` 存储；将快照冻结并 pin 为可复现 Benchmark；在隔离环境中基于基线 `v0` 离线迭代候选 Skill 包 `v1`；仅当密码学签名的 `VerificationProof` 通过 8 步确定性校验闸门后，才允许通过 `skills.push` 备份并原子写回（异常时由 `skills.rollback` 原子恢复）。面对不同外部系统的信息边界，协议通过五域四态可见性、显式 `gaps`、拆分 `SyncState` 与 `DeliveryStatus`，以及三层 `SkillEvidence` 把「看到了什么、缺了什么」作为一等公民纳入契约。
 
+L2 资源路由在同一 `/v1` 前缀下直接替换旧动作路由。适配器和调用方需同步升级，仅靠发现接口无法识别旧实现。L3 接收、管理和控制台接口保持不变。参阅[第三方 HTTP 接入与机器可读契约](rsi/protocol-stack.zh.md#第三方-http-接入)。
+
 ## Motivation
 [motivation]: #motivation
 
@@ -102,24 +104,35 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/p
 
 当前 `/v1` 有 16 个 HTTP 操作。L3 接收 `traces.push`，L2 提供其余 15 项。表中路径相对 `/v1`，多个权限满足其一即可。字段使用 `snake_case`，时间采用 UTC ISO 8601。
 
+#### L2 客户端迁移
+
+旧动作路径直接下线。按下表的方法名切换路由，方法名仍可用于 SDK 和日志。`protocol_version` 保持 `v1`。升级时先用只读请求验证新路径，再启用写回。L3 的接收端、Console 和 Admin 路由保持原样。
+
+- `GET` 和 `DELETE` 不传 JSON 正文。把 `session_id`、`target_id`、`job_id` 或要删除的 `hook_id` 放在对应路径段中，单独做一次 URL 编码。例如 `prompt:system#body` 的路径段为 `prompt%3Asystem%23body`。
+- 会话列表使用 `agent_id`、`workspace`、`page` 和 `page_size`，详情使用 `agent_id` 和 `include_raw_path`。目标列表使用 `agent_id`、`scope`、`kind`、`cursor` 和 `limit`，详情只接收 `agent_id` 和 `scope`。传递下一页时原样保留 `next_cursor` 并编码一次。
+- `GET /skills?agent_id=demo&names=a&names=b` 选择两个 Skill。省略 `names` 拉取全部，`names=` 拉取空集。查询 Hook 可带 `hook_id`。删除时仅 `?purge_buffer=true` 清除缓冲。布尔参数使用 `true` 或 `false`。未知过滤器和重复的单值参数返回 `400`。
+- 发布、回滚和评测通过 `POST` 创建资源，沿用现有 JSON 消息。异步评测返回 `202` 与 `Location`，同步评测返回 `200`。读取使用 `Cache-Control: no-store`。鉴权信息仅放在请求头中。
+
+[第三方 HTTP 接入](rsi/protocol-stack.zh.md)提供 OpenAPI、JSON Schema 和只读 Adapter 示例。验收时使用同一凭据依次读取能力、列表和一个资源，核对分页、范围过滤、保留字符与无权限响应。
+
 | 类别 | 标准方法 | 提供方 | HTTP 路由（`/v1`） | 幂等性 | 凭据要求 | 核心职责 |
 |---|---|---|---|---|---|---|
 | 能力发现 | `harness.info` | Adapter | `GET /info` | 幂等 | `control:read` | 返回 `source_id`、`harness_type`、方向、`access_level`、能力位与默认可见性 |
 | Hook 管理 | `hooks.install` | Adapter | `POST /hooks` | 按 `hook_id` | `hooks:manage` | 备份原配置后增量安装非阻塞观察型 Hook |
-| Hook 管理 | `hooks.status` | Adapter | `GET /hooks/status` | 幂等 | `hooks:read` | 返回四态 `status`、原生 `trust_status`、`DeliveryStatus` 与 `action_required` |
+| Hook 管理 | `hooks.status` | Adapter | `GET /hooks` | 幂等 | `hooks:read` | 返回四态 `status`、原生 `trust_status`、`DeliveryStatus` 与 `action_required` |
 | Hook 管理 | `hooks.uninstall` | Adapter | `DELETE /hooks/{hook_id}` | 幂等 | `hooks:manage` | 按 `hook_id` 摘除并恢复配置；默认保留本地缓冲，显式 `purge_buffer: true` 才清空 |
-| 轨迹发现 | `traces.list` | Adapter | `POST /traces/list` | 幂等 | `control:read` | 按 `(source_updated_at DESC, source_id ASC, session_id ASC)` 页码分页（无公开 cursor） |
-| 轨迹读取 | `traces.pull` | Adapter | `POST /traces/pull` | 幂等 | `control:read` | 按 `{session_id}` 纯读返回完整 `SessionSnapshot` |
+| 轨迹发现 | `traces.list` | Adapter | `GET /traces` | 幂等 | `control:read` | 按 `(source_updated_at DESC, source_id ASC, session_id ASC)` 页码分页（无公开 cursor） |
+| 轨迹读取 | `traces.pull` | Adapter | `GET /traces/{session_id}` | 幂等 | `control:read` | 按 `{session_id}` 纯读返回完整 `SessionSnapshot` |
 | 轨迹写入 | `traces.push` | **RSI 接收端** | `POST /traces/push` | `revision` + 双摘要 | `traces:push` | 接收 `delta` 或 `snapshot`，事务提交后返回 ack |
-| Skill 拉取 | `skills.pull` | Adapter | `POST /skills/pull` | 幂等 | `control:read` | 拉取完整目录包 `SkillBundle[]` 锁定基线 `v0` |
-| Skill 推送 | `skills.push` | Adapter | `POST /skills/push` | 按 `request_id` | `skills:write` | 校验 `VerificationProof` 与 `base_hashes` 后备份并原子替换目录 |
-| 可选扩展 | `skills.rollback` | Adapter | `POST /skills/rollback` | 按 `backup_id` | `skills:write` | 校验 `expected_current_hashes` 后按备份原子恢复 |
-| 可选扩展 | `eval.run` | Adapter | `POST /eval/run` | `run_id` 可选 | `eval:run` | 同步执行单题或提交异步任务 |
-| 可选扩展 | `eval.jobs.get` | Adapter | `GET /eval/jobs/{job_id}` | 幂等 | `eval:run` | 查询任务状态、结果或错误 |
-| 可选扩展 | `targets.list` | Adapter | `POST /targets/list` | 幂等 | `targets:read` / `control:read` | 分页发现目标和操作能力 |
-| 可选扩展 | `targets.pull` | Adapter | `POST /targets/pull` | 幂等 | `targets:read` / `control:read` | 读取目标、资产和绑定版本 |
-| 可选扩展 | `targets.push` | Adapter | `POST /targets/push` | `request_id` | `targets:write` / `skills:write` | 验证候选和凭证，返回写入回执 |
-| 可选扩展 | `targets.rollback` | Adapter | `POST /targets/rollback` | `request_id` | `targets:write` / `skills:write` | 核对当前绑定并恢复备份 |
+| Skill 拉取 | `skills.pull` | Adapter | `GET /skills` | 幂等 | `control:read` | 拉取完整目录包 `SkillBundle[]` 锁定基线 `v0` |
+| Skill 推送 | `skills.push` | Adapter | `POST /skill-deployments` | 按 `request_id` | `skills:write` | 校验 `VerificationProof` 与 `base_hashes` 后备份并原子替换目录 |
+| 可选扩展 | `skills.rollback` | Adapter | `POST /skill-rollbacks` | 按 `backup_id` | `skills:write` | 校验 `expected_current_hashes` 后按备份原子恢复 |
+| 可选扩展 | `eval.run` | Adapter | `POST /evaluations` | `run_id` 可选 | `eval:run` | 同步执行单题或提交异步任务 |
+| 可选扩展 | `eval.jobs.get` | Adapter | `GET /evaluations/{job_id}` | 幂等 | `eval:run` | 查询任务状态、结果或错误 |
+| 可选扩展 | `targets.list` | Adapter | `GET /targets` | 幂等 | `targets:read` / `control:read` | 分页发现目标和操作能力 |
+| 可选扩展 | `targets.pull` | Adapter | `GET /targets/{target_id}` | 幂等 | `targets:read` / `control:read` | 读取目标、资产和绑定版本 |
+| 可选扩展 | `targets.push` | Adapter | `POST /target-deployments` | `request_id` | `targets:write` / `skills:write` | 验证候选和凭证，返回写入回执 |
+| 可选扩展 | `targets.rollback` | Adapter | `POST /target-rollbacks` | `request_id` | `targets:write` / `skills:write` | 核对当前绑定并恢复备份 |
 
 **鉴权与拦截规则。** 服务端通信仅使用 `Bearer` Token + JSON（不接受 Cookie，不开通配 CORS）。缺少 scope 返回 `403 permission_denied`，调用未声明能力返回 `501 unsupported_capability`，`protocol_version` 非 `"v1"` 返回 `400 protocol_version_unsupported`。工作台列出「已入库会话」直接查询 RSI 内部存储，不走 Adapter 的 `traces.list`。L3 使用绑定来源的 `ingest` 令牌接收推送，L2 使用 `control` 令牌鉴权。工作台使用独立的 `console` 令牌。
 
@@ -276,9 +289,9 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 
 ### 真机评测扩展（`eval.run`）与统一错误信封（`RsiError`）
 
-当 `capabilities.eval.run === true` 时，`POST /eval/run` 接收`{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`。
+当 `capabilities.eval.run === true` 时，`POST /evaluations` 接收`{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`。
 
-同步结果包含 `status`、`session_id`、`duration_ms`、`artifacts` 和 `candidate_hashes`。支持去重的驱动按 `run_id` 复用相同请求。异步受理（`async: true`）返回 HTTP 202、`job_id` 和 `state`。使用 `GET /eval/jobs/{job_id}` 查询，直到状态为 `completed`、`failed` 或 `timeout`，检查 `result` 或 `error`。
+同步结果包含 `status`、`session_id`、`duration_ms`、`artifacts` 和 `candidate_hashes`。支持去重的驱动按 `run_id` 复用相同请求。异步受理（`async: true`）返回 HTTP 202、`job_id` 和 `state`。使用 `GET /evaluations/{job_id}` 查询，直到状态为 `completed`、`failed` 或 `timeout`，检查 `result` 或 `error`。
 
 所有错误统一返回 `{error: {code, message, phase, retryable, repair_hint, details}}`，其中 `phase` 取值闭合为 `discovery`、`pull_traces`、`push_traces`、`hook`、`skills`、`push`、`rollback`、`eval`、`internal`。`details` 与 `repair_hint` 严禁包含 Benchmark 私有评分细则：
 

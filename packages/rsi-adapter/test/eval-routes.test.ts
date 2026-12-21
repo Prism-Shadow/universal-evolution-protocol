@@ -1,9 +1,9 @@
 /**
  * The eval HTTP surface.
  *
- * - A synchronous `POST /v1/eval/run` answers 200 with the result.
+ * - A synchronous `POST /v1/evaluations` answers 200 with the result.
  * - An asynchronous one answers 202 with `{ job_id, state: "queued" }`.
- * - `GET /v1/eval/jobs/:job_id` returns the stored job; an unknown id is 404 `job_not_found`.
+ * - `GET /v1/evaluations/:job_id` returns the stored job; an unknown id is 404 `job_not_found`.
  * - A body over the 32 MiB eval cap is refused 413 `payload_too_large`.
  * - Without the eval capability both answer 501 after the token check.
  */
@@ -103,7 +103,7 @@ function makeApp(evalRun: boolean) {
 }
 
 async function post(app: ReturnType<typeof makeApp>, body: string | Uint8Array): Promise<Response> {
-  return await app.request("/v1/eval/run", {
+  return await app.request("/v1/evaluations", {
     method: "POST",
     headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
     body,
@@ -127,16 +127,17 @@ describe("eval HTTP surface", () => {
   it("accepts an asynchronous run with 202 and the job id", async () => {
     const response = await post(makeApp(true), '{"case_id":"c","prompt":"p","async":true}');
     expect(response.status).toBe(202);
+    expect(response.headers.get("location")).toBe("/v1/evaluations/job-1");
     expect(await response.json()).toEqual({ job_id: "job-1", state: "queued" });
   });
 
   it("serves a job and 404s an unknown one", async () => {
     const app = makeApp(true);
-    const found = await get(app, "/v1/eval/jobs/job-1");
+    const found = await get(app, "/v1/evaluations/job-1");
     expect(found.status).toBe(200);
     expect(await found.json()).toMatchObject({ job_id: "job-1", state: "completed" });
 
-    const missing = await get(app, "/v1/eval/jobs/job-x");
+    const missing = await get(app, "/v1/evaluations/job-x");
     expect(missing.status).toBe(404);
     expect(((await missing.json()) as { error: { code: string } }).error.code).toBe(
       "job_not_found",
@@ -155,7 +156,7 @@ describe("eval HTTP surface", () => {
     const app = makeApp(false);
     const submitted = await post(app, '{"case_id":"c","prompt":"p"}');
     expect(submitted.status).toBe(501);
-    const queried = await get(app, "/v1/eval/jobs/job-1");
+    const queried = await get(app, "/v1/evaluations/job-1");
     expect(queried.status).toBe(501);
   });
 });
