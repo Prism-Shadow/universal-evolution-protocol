@@ -2,9 +2,9 @@
  * A slot survives replacement of its contents. Resolve the parent (including
  * symlink aliases) even when the last few directories do not exist yet.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -56,6 +56,36 @@ export function assetSlot(kind: TargetKind, dir: string, name: string): AssetSlo
   return { kind, root, name, id };
 }
 
+// Publish complete files only. Different slots can initialize the same state
+// directory concurrently, so the first link wins without replacing its peers.
+async function publishIdentity(file: string, value: string, replace = false): Promise<void> {
+  const temp = file + "." + randomBytes(16).toString("hex");
+  await writeFile(temp, value, { flag: "wx", mode: 0o600, flush: true });
+  try {
+    if (replace) await rename(temp, file);
+    else await link(temp, file);
+  } catch (error) {
+    if (replace || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+async function readOrCreateIdentity(file: string, initial: () => string, phase: RsiErrorPhase): Promise<string> {
+  let stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (stat === null) {
+    await publishIdentity(file, initial());
+    stat = await lstat(file);
+  }
+  if (!stat.isFile() || stat.size > 64) {
+    throw new RsiError("target_write_denied", "Unsafe coordinator identity.", { phase });
+  }
+  return readFile(file, "utf8");
+}
+
 /**
  * Only one local coordinator may write a directory slot. The marker contains
  * no paths or secrets. Keep it on the asset volume so another state directory
@@ -81,15 +111,22 @@ export async function claimCoordinator(
     requireExactEntry(staging, spelling);
   }
   const marker = path.join(staging, `.owner-${digest(`${slot.kind}\0${slot.name}`)}`);
-  const owner = digest(`${hostname()}\0${canonicalParent(stateDir)}\0${slot.id}`);
-  try {
-    await writeFile(marker, owner, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    if (!(await lstat(marker)).isFile() || (await readFile(marker, "utf8")) !== owner) {
-      throw new RsiError("target_write_denied", "Another coordinator owns this asset.", { phase });
-    }
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const state = canonicalParent(stateDir);
+  const coordinatorId = await readOrCreateIdentity(
+    path.join(state, ".coordinator-id"), () => randomBytes(16).toString("hex"), phase,
+  );
+  if (!/^[0-9a-f]{32}$/.test(coordinatorId)) {
+    throw new RsiError("target_write_denied", "Invalid coordinator identity.", { phase });
   }
+  const owner = digest(`${coordinatorId}\0${state}\0${slot.id}`);
+  const current = await readOrCreateIdentity(marker, () => owner, phase);
+  if (current === owner) return;
+  const legacyOwner = digest(`${hostname()}\0${state}\0${slot.id}`);
+  if (current !== legacyOwner) {
+    throw new RsiError("target_write_denied", "Another coordinator owns this asset.", { phase });
+  }
+  await publishIdentity(marker, owner, true);
 }
 
 // SQLite releases the OS lock on process exit. Never unlink a lock file or
