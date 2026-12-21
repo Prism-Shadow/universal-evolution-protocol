@@ -217,12 +217,12 @@ export function createTargetStore(
         ).get(assetId);
         let generation: number;
         if (current === undefined) {
-          // An old logical row had no canonical path. Fence conflicting histories above
-          // their high-water mark, even if the first alias we see has a lower generation.
+          // Legacy rows had no canonical path. Fence conflicting histories within this
+          // scope above their high-water mark, even if the first alias has a lower generation.
           const history = db.prepare(
             `SELECT source_id, agent_id, scope, kind, generation, last_digest FROM target_bindings
-              WHERE binding_id = ?`,
-          ).all(bindingId);
+              WHERE binding_id = ? AND scope = ?`,
+          ).all(bindingId, scope);
           const high = history.reduce((max, row) => Math.max(max, Number(row.generation)), 0);
           const unique = history.length === 1 && history[0]!.kind === kind &&
             history[0]!.source_id === sourceId && history[0]!.agent_id === agentId &&

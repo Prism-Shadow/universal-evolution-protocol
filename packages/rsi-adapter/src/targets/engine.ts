@@ -323,6 +323,12 @@ async function discoverSkillBindings(
   return bindings;
 }
 
+async function readTargetText(file: string): Promise<string> {
+  const stat = await lstat(file);
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid target file");
+  return readFile(file, "utf8");
+}
+
 async function discoverPromptBindings(
   promptsDir: string | undefined,
   scope: string,
@@ -345,7 +351,7 @@ async function discoverPromptBindings(
     if (!PROMPT_NAME.test(promptName)) continue;
     seenNames.add(promptName);
     const fullPath = path.join(promptsDir, fileName);
-    const raw = await readFile(fullPath, "utf8").catch(() => null);
+    const raw = await readTargetText(fullPath).catch(() => null);
     if (raw === null) continue;
     const normalized = normalizeTextLf(raw);
     const sections = extractMarkdownSections(normalized);
@@ -476,8 +482,7 @@ async function discoverLoopBinding(
 async function readLoopConfig(file: string): Promise<Record<string, unknown>> {
   const defaults = Object.fromEntries(DEFAULT_LOOP_PARAMETERS.map(({ key, defaultValue }) => [key, defaultValue]));
   try {
-    if (!(await lstat(file)).isFile()) throw new Error("Invalid loop location");
-    const raw = JSON.parse(await readFile(file, "utf8")) as unknown;
+    const raw = JSON.parse(await readTargetText(file)) as unknown;
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid loop object");
     return { ...defaults, ...raw };
   } catch (error) {
@@ -495,8 +500,7 @@ async function readDigest(slot: AssetSlot): Promise<string> {
   if (slot.kind === "loop") return computeLoopAssetSha256(await readLoopConfig(file));
   if (slot.kind === "prompt") {
     try {
-      if (!(await lstat(file)).isFile()) throw new Error("Invalid prompt location");
-      return computePromptAssetSha256(normalizeTextLf(await readFile(file, "utf8")));
+      return computePromptAssetSha256(normalizeTextLf(await readTargetText(file)));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return slot.name === "system.md" ? computePromptAssetSha256(DEFAULT_SYSTEM_PROMPT_TEMPLATE) : "absent";

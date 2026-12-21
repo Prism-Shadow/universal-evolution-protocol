@@ -248,6 +248,7 @@ export async function readInstalledSkillBundle(
         continue;
       }
       if (!stat.isFile()) throw bad("skill_invalid_format", "not_a_regular_file", relPath);
+      if (stat.nlink !== 1) throw bad("skill_invalid_format", "hardlink_disallowed", relPath);
       const problem = relPathProblem(relPath);
       if (problem !== null) throw bad("skill_invalid_format", problem, relPath);
       if (!folded.add(relPath.toLowerCase())) {
