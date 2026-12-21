@@ -252,6 +252,36 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_eval_jobs_source_run
   ON eval_jobs (source_id, run_id) WHERE run_id IS NOT NULL;
 `;
 
+// Preserve the original target_bindings rows for lazy migration when roots are available.
+const PHYSICAL_TARGETS_SCHEMA = `
+CREATE TABLE target_asset_versions (
+  asset_id    TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  last_digest TEXT NOT NULL,
+  generation  INTEGER NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE TABLE target_asset_aliases (
+  source_id  TEXT NOT NULL,
+  agent_id   TEXT NOT NULL,
+  scope      TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  binding_id TEXT NOT NULL,
+  asset_id   TEXT NOT NULL REFERENCES target_asset_versions(asset_id),
+  PRIMARY KEY (source_id, agent_id, scope, kind, binding_id)
+);
+ALTER TABLE target_write_receipts ADD COLUMN asset_id TEXT;
+ALTER TABLE target_write_receipts ADD COLUMN completed_at TEXT;
+ALTER TABLE target_write_receipts ADD COLUMN dry_run INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE target_write_receipts ADD COLUMN grant_id TEXT;
+ALTER TABLE target_write_receipts ADD COLUMN payload_version INTEGER NOT NULL DEFAULT 1;
+CREATE UNIQUE INDEX target_grant_claim ON target_write_receipts(source_id, grant_id)
+  WHERE grant_id IS NOT NULL AND dry_run = 0 AND status <> 'aborted';
+CREATE UNIQUE INDEX target_asset_claim ON target_write_receipts(asset_id)
+  WHERE asset_id IS NOT NULL AND status = 'pending';
+CREATE INDEX target_backup_lookup ON target_write_receipts(source_id, restore_ref);
+`;
+
 const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }> = [
   { name: "2026-12-01-adapter-state", sql: SCHEMA },
   { name: "2026-12-02-rollback-intents", sql: ROLLBACK_INTENTS_SCHEMA },
@@ -260,6 +290,7 @@ const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }>
   { name: "2026-12-02-m2-eval-jobs", sql: M2_EVAL_JOBS_SCHEMA },
   { name: "2026-12-03-push-intents", sql: PUSH_INTENTS_SCHEMA },
   { name: "2026-12-08-m4-targets", sql: M4_TARGETS_SCHEMA },
+  { name: "2026-12-21-physical-targets", sql: PHYSICAL_TARGETS_SCHEMA },
 ];
 
 export class AdapterDatabase {

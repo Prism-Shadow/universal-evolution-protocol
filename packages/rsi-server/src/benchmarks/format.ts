@@ -34,6 +34,7 @@ export interface BenchmarkManifest {
   references?: string[];
   status: BenchmarkStatus;
   runs?: number;
+  targetTriggerCases?: string[];
   origin?: BenchmarkOrigin;
 }
 
@@ -217,6 +218,12 @@ export function parseBenchmarkManifestToml(text: string, dirId: string): Benchma
   const rawStatus = root.status;
   const status: BenchmarkStatus =
     rawStatus === "draft" || rawStatus === "failed" ? rawStatus : "published";
+  const triggers = root.target_trigger_cases;
+  if (triggers !== undefined && (!Array.isArray(triggers) || triggers.length === 0 ||
+      triggers.some((id) => typeof id !== "string" || !id.trim()) ||
+      new Set(triggers).size !== triggers.length)) {
+    throw new BenchmarkError(400, "benchmark_manifest_invalid", "Invalid target_trigger_cases.");
+  }
   const runs = typeof root.runs === "number" ? root.runs : undefined;
 
   let origin: BenchmarkOrigin | undefined;
@@ -267,6 +274,7 @@ export function parseBenchmarkManifestToml(text: string, dirId: string): Benchma
       : {}),
     status,
     ...(runs !== undefined ? { runs } : {}),
+    ...(Array.isArray(triggers) ? { targetTriggerCases: triggers as string[] } : {}),
     ...(origin !== undefined ? { origin } : {}),
   };
   checkBenchmarkManifest(manifest);
@@ -291,6 +299,9 @@ export function serializeBenchmarkManifestToml(manifest: BenchmarkManifest): str
   }
   lines.push(`status = ${tomlStr(manifest.status)}`);
   if (manifest.runs !== undefined) lines.push(`runs = ${manifest.runs}`);
+  if (manifest.targetTriggerCases) {
+    lines.push(`target_trigger_cases = [${manifest.targetTriggerCases.map(tomlStr).join(", ")}]`);
+  }
   if (manifest.author !== undefined) {
     lines.push("", "[author]", `name = ${tomlStr(manifest.author.name)}`);
     if (manifest.author.email !== undefined)

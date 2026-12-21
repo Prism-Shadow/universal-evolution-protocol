@@ -41,6 +41,7 @@ export function requireControl(
         phase: opts.phase,
       });
     }
+    c.set("targetWriteAllowed", matched.scopes.includes("targets:write"));
     await next();
   };
 }

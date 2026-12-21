@@ -483,7 +483,7 @@ describe("collectWorkspaceDiff", () => {
 });
 
 describe("targets/1 subject evaluation and 4-stage evidence", () => {
-  it("synthesizes a prompt replace_text candidate in isolation and collects 4-stage target_evidence", async () => {
+  it("synthesizes a prompt replace_text candidate in isolation and does not infer usage from a thread or output", async () => {
     const promptMd = "## Rules\nVerify {{repo}} before finishing.\n";
     const baseAsset: TargetAsset = {
       kind: "prompt",
@@ -528,14 +528,70 @@ describe("targets/1 subject evaluation and 4-stage evidence", () => {
       generation: 3,
     });
     expect(result.target_evidence?.map((e) => e.coverage)).toEqual([
-      "acted",
-      "bound",
       "configured",
-      "triggered",
     ]);
     expect(result.target_evidence_sha256).toBe(
       computeTargetEvidenceSha256(result.target_evidence ?? []),
     );
+  });
+
+  it("requires the rendered prompt fragment to reach the actual model request", async () => {
+    const text = "Use the active instructions.";
+    const digest = computePromptAssetSha256(text);
+    const base = { binding_id: "system", digest, generation: 8 };
+    const targetId = "prompt:system";
+    const baseAsset: TargetAsset = {
+      kind: "prompt", format: "prompt-template/1", digest, body: text,
+    };
+    const fragment = "a".repeat(64);
+    for (const [sent, generation, coverage] of [
+      [fragment, 7, ["configured"]],
+      [undefined, 8, ["configured", "bound", "triggered"]],
+      ["b".repeat(64), 8, ["configured", "bound", "triggered"]],
+      [fragment, 8, ["configured", "bound", "triggered", "acted"]],
+    ] as const) {
+      const result = await runEvaluation({
+        stateDir: scratch(),
+        request: request({ subject: { type: "baseline", target_id: targetId, base } }),
+        subjectContext: { baseAsset },
+        backend: {
+          ...fixtureBackend("ok"),
+          observeTarget: ({ runId }) => ({
+            runId, kind: "prompt", targetId, binding: { ...base, generation }, recordIndex: 1,
+            renderedSha256: fragment, requestFragmentSha256: sent, modelRequestId: "request",
+          }),
+        },
+      });
+      expect(result.target_evidence?.map((entry) => entry.coverage)).toEqual([...coverage].sort());
+    }
+  });
+
+  it("requires an observed retry or stop decision tied to a Loop request", async () => {
+    const body = { "retry.max_attempts": 3 };
+    const digest = computeLoopAssetSha256(body);
+    const base = { binding_id: "loop_config", digest, generation: 9 };
+    const targetId = "loop:retry.max_attempts";
+    const baseAsset: TargetAsset = { kind: "loop", format: "loop-config/1", digest, body };
+    for (const [reason, attempt, decision, coverage] of [
+      ["", 1, undefined, ["configured", "bound"]],
+      ["busy", 0, "retry", ["configured", "bound"]],
+      ["busy", 1, undefined, ["configured", "bound", "triggered"]],
+      ["busy", 2, "retry", ["configured", "bound", "triggered", "acted"]],
+    ] as const) {
+      const result = await runEvaluation({
+        stateDir: scratch(),
+        request: request({ subject: { type: "baseline", target_id: targetId, base } }),
+        subjectContext: { baseAsset },
+        backend: {
+          ...fixtureBackend("ok"),
+          observeTarget: ({ runId }) => ({
+            runId, kind: "loop", targetId, binding: base, recordIndex: 2,
+            reason, attempt, decision, requestId: "request",
+          }),
+        },
+      });
+      expect(result.target_evidence?.map((entry) => entry.coverage)).toEqual([...coverage].sort());
+    }
   });
 
   it("synthesizes a loop set_parameter candidate and rejects binding_conflict or digest_mismatch", async () => {
@@ -578,6 +634,7 @@ describe("targets/1 subject evaluation and 4-stage evidence", () => {
       backend: fixtureBackend("ok"),
     });
     expect(okResult.actual_binding?.digest).toBe(nextDigest);
+    expect(okResult.target_evidence?.map((e) => e.coverage)).toEqual(["configured"]);
 
     // Stale base digest -> 409 binding_conflict
     await expect(

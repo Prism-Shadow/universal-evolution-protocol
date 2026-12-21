@@ -3,14 +3,13 @@
  *
  * Supports three target kinds (`skill`, `prompt`, `loop`) and three operations
  * (`bind_artifact`, `replace_text`, `set_parameter`) with:
- * - Lazy monotonic `BindingVersion.generation` reconciliation in SQLite (`target_bindings`).
+ * - Lazy monotonic `BindingVersion.generation` reconciliation in SQLite (`target_asset_versions`).
  * - Dual Ed25519 verification (`ProofRef` signed by `verifier` + `PublishGrant` signed by `publisher`).
  * - Single-use `PublishGrant` replay protection (`target_consumed_grants`).
- * - Atomic staging/backup/rename with durable `target_write_receipts` (`pending` -> `completed` | `aborted`).
+ * - Verified staging/backup/rename with durable `target_write_receipts` (`pending` -> `completed` | `aborted`).
  */
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { EvalSubjectContext } from "@prismshadow/rsi-eval-cell";
 import {
@@ -23,7 +22,6 @@ import {
   normalizeTextLf,
   RsiError,
   TARGETS_EXTENSION_LIMITS,
-  validateAndDecodeSkillBundle,
   verifyPublishGrant,
   verifyTargetProof,
   type BindingVersion,
@@ -33,7 +31,6 @@ import {
   type ProofRef,
   type PublishGrant,
   type RsiErrorPhase,
-  type SkillBundle,
   type TargetAsset,
   type TargetCapabilities,
   type TargetChange,
@@ -50,14 +47,12 @@ import type { HarnessDriver, TargetRoots } from "../drivers/types.js";
 import {
   listInstalledSkillNames,
   readInstalledSkillBundle,
-  resolveSkillRoot,
-  withSkillLocks,
 } from "../skills/engine.js";
+import { withAssetLocks, type AssetSlot } from "../asset-locks.js";
+import { createTargetJournal, receiptKind, resolveSlot } from "./journal.js";
 import { toWireWriteReceipt } from "./store.js";
 
 const DEFAULT_SCOPE = "default";
-const STAGING_DIR = ".rsi-staging";
-const TARGET_BACKUPS_DIR = "target-backups";
 const SKILL_NAME = /^[A-Za-z0-9_-]+$/;
 const PROMPT_NAME = /^[A-Za-z0-9_-]+$/;
 
@@ -121,10 +116,12 @@ export interface TargetEngineOptions {
   trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
+  strictWrites?: boolean;
   now?: () => Date;
 }
 
 export interface TargetEngine {
+  readonly strictWrites?: boolean;
   extensionInfo(): TargetsExtensionInfo;
   list(body: unknown, defaultAgentId?: string): Promise<TargetsListResponse>;
   pull(body: unknown, defaultAgentId?: string): Promise<TargetsPullResponse>;
@@ -139,7 +136,7 @@ export interface TargetEngine {
     agentId?: string;
     scope?: string;
     bindingId?: string;
-  }): Promise<{ completed: string[]; aborted: string[] }>;
+  }): Promise<{ completed: string[]; aborted: string[]; unresolved?: string[] }>;
 }
 
 type Obj = Record<string, unknown>;
@@ -155,18 +152,6 @@ interface DiscoveredBinding {
     locator: string;
     operations: TargetOperationSpec[];
   }>;
-}
-
-interface TargetBackupManifest {
-  restoreRef: string;
-  kind: TargetKind;
-  bindingId: string;
-  scope: string;
-  agentId: string;
-  previousVersion: BindingVersion;
-  appliedVersion: BindingVersion;
-  existedBefore: boolean;
-  asset: TargetAsset | null;
 }
 
 const notFoundErr = (err: unknown): boolean => {
@@ -241,21 +226,23 @@ async function resolveRoots(
   };
 }
 
-function targetPayloadHash(payload: Record<string, unknown>): string {
+function targetPayloadHash(payload: Record<string, unknown>, version = 2): string {
   return createHash("sha256")
-    .update("rsi-target-intent-v1\0")
+    .update(`rsi-target-intent-v${version}\0`)
     .update(canonicalize(payload))
     .digest("hex");
 }
 
-function capabilitiesFor(driver: HarnessDriver): TargetCapabilities {
+function capabilitiesFor(driver: HarnessDriver, options: TargetEngineOptions): TargetCapabilities {
   const skills = driver.capabilities().skills;
-  const writable = skills.push && skills.writable;
+  const publisher = !options.strictWrites || Object.keys(options.trustedPublisherKeys ?? {}).length > 0;
+  const verifier = !options.strictWrites || Object.keys(options.trustedVerifierKeys ?? {}).length > 0;
+  const writable = skills.push && skills.writable && publisher && verifier;
   return {
     observe: true,
     experiment: true,
     publish: writable,
-    rollback: skills.rollback && skills.writable,
+    rollback: skills.rollback && skills.writable && publisher,
   };
 }
 
@@ -425,21 +412,7 @@ async function discoverLoopBinding(
   scope: string,
 ): Promise<DiscoveredBinding[]> {
   if (loopFile === undefined) return [];
-  const defaults: Record<string, unknown> = {};
-  for (const param of DEFAULT_LOOP_PARAMETERS) {
-    defaults[param.key] = param.defaultValue;
-  }
-  let merged: Record<string, unknown> = { ...defaults };
-  if (existsSync(loopFile)) {
-    try {
-      const raw = JSON.parse(await readFile(loopFile, "utf8")) as unknown;
-      if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-        merged = { ...defaults, ...(raw as Record<string, unknown>) };
-      }
-    } catch {
-      // Keep defaults when loopFile is unreadable.
-    }
-  }
+  const merged = await readLoopConfig(loopFile);
   const digest = computeLoopAssetSha256(merged);
   const asset: TargetAsset = {
     kind: "loop",
@@ -491,122 +464,129 @@ async function discoverLoopBinding(
   ];
 }
 
-async function writeSkillBundleToDir(dir: string, bundle: SkillBundle): Promise<void> {
-  const decoded = validateAndDecodeSkillBundle(bundle);
-  if (!decoded.ok) {
-    throw new RsiError(
-      "verification_gate_failed",
-      `Synthesized Skill bundle is invalid: ${decoded.reason}.`,
-      { phase: "push", details: { reason: "schema_invalid" } },
-    );
-  }
-  await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  await mkdir(dir, { recursive: true });
-  for (const file of decoded.files) {
-    const dest = path.join(dir, ...file.rel_path.split("/"));
-    await mkdir(path.dirname(dest), { recursive: true });
-    await writeFile(dest, file.bytes, { mode: 0o644 });
+async function readLoopConfig(file: string): Promise<Record<string, unknown>> {
+  const defaults = Object.fromEntries(DEFAULT_LOOP_PARAMETERS.map(({ key, defaultValue }) => [key, defaultValue]));
+  try {
+    if (!(await lstat(file)).isFile()) throw new Error("Invalid loop location");
+    const raw = JSON.parse(await readFile(file, "utf8")) as unknown;
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid loop object");
+    return { ...defaults, ...raw };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults;
+    throw new RsiError("source_unavailable", "The Loop configuration cannot be verified.", { phase: "skills" });
   }
 }
 
-async function applyAssetToDisk(
-  roots: TargetRoots,
-  bindingId: string,
-  asset: TargetAsset | null,
-): Promise<void> {
-  if (asset === null || asset.digest === "absent") {
-    const effectiveSkillsDir = await resolveSkillRoot(roots.skillsDir, bindingId);
-    const skillDir = path.join(effectiveSkillsDir, bindingId);
-    await rm(skillDir, { recursive: true, force: true }).catch(() => undefined);
-    return;
+async function readDigest(slot: AssetSlot): Promise<string> {
+  if (slot.kind === "skill") {
+    const installed = await readInstalledSkillBundle(slot.root, slot.name, "skills");
+    return installed?.bundle.content_sha256 ?? "absent";
   }
-  if (asset.format === "skill-bundle/1") {
-    const bundle = asset.body as SkillBundle;
-    const effectiveSkillsDir = await resolveSkillRoot(roots.skillsDir, bindingId);
-    const targetDir = path.join(effectiveSkillsDir, bindingId);
-    const stagingDir = path.join(
-      effectiveSkillsDir,
-      STAGING_DIR,
-      `tgt-${randomBytes(8).toString("hex")}`,
-      bindingId,
-    );
-    await writeSkillBundleToDir(stagingDir, bundle);
-    await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
-    await mkdir(effectiveSkillsDir, { recursive: true });
-    await rename(stagingDir, targetDir);
-    await rm(path.dirname(stagingDir), { recursive: true, force: true }).catch(() => undefined);
-    return;
-  }
-  if (asset.format === "prompt-template/1") {
-    if (roots.promptsDir === undefined) {
-      throw new RsiError("unsupported_capability", "Prompt targets are not configured.", {
-        phase: "push",
-      });
+  const file = path.join(slot.root, slot.name);
+  if (slot.kind === "loop") return computeLoopAssetSha256(await readLoopConfig(file));
+  if (slot.kind === "prompt") {
+    try {
+      if (!(await lstat(file)).isFile()) throw new Error("Invalid prompt location");
+      return computePromptAssetSha256(normalizeTextLf(await readFile(file, "utf8")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return slot.name === "system.md" ? computePromptAssetSha256(DEFAULT_SYSTEM_PROMPT_TEMPLATE) : "absent";
+      }
     }
-    const rawBody =
-      typeof asset.body === "string"
-        ? asset.body
-        : typeof asset.body === "object" &&
-            asset.body !== null &&
-            typeof (asset.body as { content?: unknown }).content === "string"
-          ? (asset.body as { content: string }).content
-          : String(asset.body ?? "");
-    const text = normalizeTextLf(rawBody);
-    await mkdir(roots.promptsDir, { recursive: true });
-    const targetFile = path.join(roots.promptsDir, `${bindingId}.md`);
-    const tmpFile = path.join(
-      roots.promptsDir,
-      `.tmp-${bindingId}-${randomBytes(6).toString("hex")}.md`,
-    );
-    await writeFile(tmpFile, Buffer.from(text, "utf8"), { mode: 0o644 });
-    await rename(tmpFile, targetFile);
-    return;
   }
-  if (asset.format === "loop-config/1") {
-    if (roots.loopFile === undefined) {
-      throw new RsiError("unsupported_capability", "Loop targets are not configured.", {
-        phase: "push",
-      });
-    }
-    await mkdir(path.dirname(roots.loopFile), { recursive: true });
-    const tmpFile = `${roots.loopFile}.tmp-${randomBytes(6).toString("hex")}`;
-    await writeFile(tmpFile, `${JSON.stringify(asset.body, null, 2)}\n`, { mode: 0o644 });
-    await rename(tmpFile, roots.loopFile);
-  }
+  throw new RsiError("source_unavailable", "The target cannot be verified.", { phase: "skills" });
 }
 
 export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   const now = options.now ?? (() => new Date());
   const { db, driver, sourceId, stateDir } = options;
+  const requireSignature = options.strictWrites ? true : options.requireProofSignature;
+  const requireGrant = options.strictWrites || (options.requirePublishGrant ??
+    Object.keys(options.trustedPublisherKeys ?? {}).length > 0);
+  function checkAgent(agentId: string, phase: RsiErrorPhase): void {
+    if (options.strictWrites && options.defaultAgentId !== undefined && agentId !== options.defaultAgentId) {
+      throw new RsiError("target_write_denied", "This agent is outside the source binding.", { phase });
+    }
+  }
+
+  const journal = createTargetJournal(db, stateDir, sourceId, now, readDigest);
+
+  function replay(
+    agentId: string,
+    scope: string,
+    requestId: string,
+    slot: AssetSlot,
+    action: "push" | "rollback",
+    hash: string,
+    legacyHash: string,
+    grant: PublishGrant | undefined,
+    dryRun: boolean,
+  ): WriteReceipt | null {
+    const row = db.targets.getReceipt(sourceId, agentId, scope, requestId);
+    if (row === null) return null;
+    // v1 never persisted previews. Its grant identity survives in the intent,
+    // but its hash only covered the proof digest and operation parameters.
+    const matches = row.payloadVersion === 1
+      ? !dryRun && row.payloadSha256 === legacyHash && row.intentJson !== null &&
+        (JSON.parse(row.intentJson) as { grantId?: string }).grantId === grant?.grant_id
+      : row.payloadSha256 === hash && row.assetId === slot.id;
+    if (!matches || row.action !== action) {
+      throw new RsiError("request_id_conflict", "This request_id carried another payload.", {
+        phase: action, details: { request_id: requestId },
+      });
+    }
+    return row.status === "completed" ? toWireWriteReceipt(row) : null;
+  }
 
   async function discoverAll(
     agentId: string,
     scope: string,
     phase: RsiErrorPhase,
+    kind?: string,
   ): Promise<DiscoveredBinding[]> {
     const roots = await resolveRoots(driver, agentId, scope, phase);
     const [skills, prompts, loops] = await Promise.all([
-      discoverSkillBindings(roots.skillsDir, scope, phase),
-      discoverPromptBindings(roots.promptsDir, scope),
-      discoverLoopBinding(roots.loopFile, scope),
+      kind && kind !== "skill" ? [] : discoverSkillBindings(roots.skillsDir, scope, phase),
+      kind && kind !== "prompt" ? [] : discoverPromptBindings(roots.promptsDir, scope),
+      kind && kind !== "loop" ? [] : discoverLoopBinding(roots.loopFile, scope),
     ]);
     return [...skills, ...prompts, ...loops];
+  }
+
+  async function observe(
+    agentId: string,
+    scope: string,
+    kind: TargetKind,
+    bindingId: string,
+    actualDigest: string,
+    nowIso: string,
+    held?: AssetSlot,
+  ): Promise<BindingVersion> {
+    const roots = await resolveRoots(driver, agentId, scope, "skills");
+    const slot = await resolveSlot(roots, kind, bindingId, "skills");
+    const read = async () => {
+      journal.assertNoPendingSkill(slot);
+      if (await readDigest(slot) !== actualDigest) {
+        throw new RsiError("binding_conflict", "The target changed during discovery.", { phase: "skills" });
+      }
+      return db.targets.reconcileBinding({
+        sourceId, agentId, scope, kind, bindingId, assetId: slot.id, actualDigest, nowIso,
+      });
+    };
+    if (held === undefined) return withAssetLocks(stateDir, [slot], "skills", read);
+    if (held.id !== slot.id) {
+      throw new RsiError("binding_conflict", "Physical binding changed during the operation.", { phase: "push" });
+    }
+    return read();
   }
 
   function reconcileDiscovered(
     agentId: string,
     binding: DiscoveredBinding,
     nowIso: string,
-  ): BindingVersion {
-    return db.targets.reconcileBinding({
-      sourceId,
-      agentId,
-      scope: binding.scope,
-      bindingId: binding.bindingId,
-      kind: binding.kind,
-      actualDigest: binding.asset.digest,
-      nowIso,
-    });
+    held?: AssetSlot,
+  ): Promise<BindingVersion> {
+    return observe(agentId, binding.scope, binding.kind, binding.bindingId, binding.asset.digest, nowIso, held);
   }
 
   async function findTargetOrNull(
@@ -614,17 +594,18 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     scope: string,
     targetId: string,
     phase: RsiErrorPhase,
+    held?: AssetSlot,
   ): Promise<{
     binding: DiscoveredBinding;
     target: DiscoveredBinding["targets"][number];
     version: BindingVersion;
   } | null> {
-    const all = await discoverAll(agentId, scope, phase);
+    const all = await discoverAll(agentId, scope, phase, targetId.split(":", 1)[0]);
     const nowIso = now().toISOString();
     for (const binding of all) {
       const target = binding.targets.find((t) => t.targetId === targetId);
       if (target !== undefined) {
-        const version = reconcileDiscovered(agentId, binding, nowIso);
+        const version = await reconcileDiscovered(agentId, binding, nowIso, held);
         return { binding, target, version };
       }
     }
@@ -632,15 +613,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     if (targetId.startsWith("skill:") && !targetId.includes("#")) {
       const skillName = targetId.slice("skill:".length);
       if (SKILL_NAME.test(skillName)) {
-        const version = db.targets.reconcileBinding({
-          sourceId,
-          agentId,
-          scope,
-          bindingId: skillName,
-          kind: "skill",
-          actualDigest: "absent",
-          nowIso,
-        });
+        const version = await observe(agentId, scope, "skill", skillName, "absent", nowIso, held);
         const absentAsset: TargetAsset = {
           kind: "skill",
           format: "skill-bundle/1",
@@ -731,6 +704,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   }
 
   return {
+    strictWrites: options.strictWrites === true,
     extensionInfo(): TargetsExtensionInfo {
       return {
         version: "1",
@@ -754,6 +728,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         defaultAgentId ?? options.defaultAgentId,
         phase,
       );
+      checkAgent(agentId, phase);
       const scope = resolveScope(record.scope, phase);
       const kindFilter = record.kind;
       if (
@@ -792,14 +767,14 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
                 throw new RsiError("invalid_request", "cursor must be a string.", { phase });
               })();
 
-      const allBindings = await discoverAll(agentId, scope, phase);
+      const allBindings = await discoverAll(agentId, scope, phase, kindFilter);
       const nowIso = now().toISOString();
-      const caps = capabilitiesFor(driver);
+      const caps = capabilitiesFor(driver, options);
       const descriptors: TargetDescriptor[] = [];
 
       for (const binding of allBindings) {
         if (kindFilter !== undefined && binding.kind !== kindFilter) continue;
-        const currentVersion = reconcileDiscovered(agentId, binding, nowIso);
+        const currentVersion = await reconcileDiscovered(agentId, binding, nowIso);
         for (const t of binding.targets) {
           descriptors.push({
             target_id: t.targetId,
@@ -844,6 +819,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         phase,
       );
       const targetId = requireNonEmptyString(record, "target_id", phase);
+      checkAgent(agentId, phase);
       const scope = resolveScope(record.scope, phase);
 
       const found = await findTargetOrNull(agentId, scope, targetId, phase);
@@ -854,7 +830,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         });
       }
 
-      const caps = capabilitiesFor(driver);
+      const caps = capabilitiesFor(driver, options);
       const descriptor: TargetDescriptor = {
         target_id: found.target.targetId,
         kind: found.binding.kind,
@@ -880,7 +856,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     async push(body, defaultAgentId) {
       const phase = "push" as const;
       const skillsCap = driver.capabilities().skills;
-      if (!skillsCap.push || !skillsCap.writable) {
+      if (!skillsCap.push || !skillsCap.writable || !capabilitiesFor(driver, options).publish) {
         throw new RsiError("target_write_denied", "This source's targets are read-only.", {
           phase,
         });
@@ -893,6 +869,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         defaultAgentId ?? options.defaultAgentId,
         phase,
       );
+      checkAgent(agentId, phase);
       const scope = resolveScope(record.scope, phase);
       const dryRun = record.dry_run === true;
       if (record.dry_run !== undefined && typeof record.dry_run !== "boolean") {
@@ -905,37 +882,22 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       const verification = record.verification as ProofRef;
       const grantRef = record.grant_ref as PublishGrant | undefined;
 
+      const payload = { action: "push", agent_id: agentId, scope, candidate };
       const intentSha = targetPayloadHash({
-        action: "push",
-        agent_id: agentId,
-        scope,
-        candidate,
-        verification_digest:
-          typeof (verification as unknown as Obj).digest === "string"
-            ? (verification as unknown as Obj).digest
-            : "",
+        ...payload, verification, grant_ref: grantRef ?? null, dry_run: dryRun,
       });
-
+      const legacySha = targetPayloadHash({
+        ...payload, verification_digest: verification?.digest ?? "",
+      }, 1);
       const roots = await resolveRoots(driver, agentId, scope, phase);
-      return withSkillLocks(
-        stateDir,
-        roots.skillsDir,
-        [`target:${scope}:${candidate.binding_id}`],
-        phase,
-        async () => {
-          await this.reconcile({ agentId, scope, bindingId: candidate.binding_id });
-          const existingReceipt = db.targets.getReceipt(sourceId, agentId, scope, requestId);
-          if (existingReceipt !== null && existingReceipt.status === "completed") {
-            if (existingReceipt.payloadSha256 !== intentSha) {
-              throw new RsiError(
-                "request_id_conflict",
-                "This request_id was already used with a different payload.",
-                { phase, details: { request_id: requestId } },
-              );
-            }
-            return toWireWriteReceipt(existingReceipt);
-          }
+      const kind = candidate.target_id.split(":", 1)[0] as TargetKind;
+      const slot = await resolveSlot(roots, kind, candidate.binding_id, phase);
+      return withAssetLocks(stateDir, [slot], phase, async () => {
+        await journal.recoverSlot(slot, candidate.binding_id);
+        const cached = replay(agentId, scope, requestId, slot, phase, intentSha, legacySha, grantRef, dryRun);
+        if (cached !== null) return cached;
 
+        const checkAuthorization = () => {
           // Verify TargetProof (ProofRef)
           const proofVerdict = verifyTargetProof(verification, {
             source_id: sourceId,
@@ -948,8 +910,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             ...(options.trustedVerifierKeys !== undefined
               ? { trusted_keys: options.trustedVerifierKeys }
               : {}),
-            ...(options.requireProofSignature !== undefined
-              ? { require_signature: options.requireProofSignature }
+            ...(requireSignature !== undefined
+              ? { require_signature: requireSignature }
               : {}),
             now: now(),
           });
@@ -965,10 +927,6 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           }
 
           // Verify PublishGrant when provided or required
-          const requireGrant =
-            options.requirePublishGrant ??
-            (options.trustedPublisherKeys !== undefined &&
-              Object.keys(options.trustedPublisherKeys).length > 0);
           if (requireGrant || grantRef !== undefined) {
             if (grantRef === undefined) {
               throw new RsiError(
@@ -988,8 +946,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
                 : {}),
-              ...(options.requireProofSignature !== undefined
-                ? { require_signature: options.requireProofSignature }
+              ...(requireSignature !== undefined
+                ? { require_signature: requireSignature }
                 : {}),
               now: now(),
             });
@@ -1003,7 +961,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               });
             }
             const consumed = db.targets.getConsumedGrant(sourceId, grantRef.grant_id);
-            if (consumed !== null && consumed.requestId !== requestId) {
+            if (consumed !== null) {
               throw new RsiError(
                 "verification_gate_failed",
                 "PublishGrant has already been consumed.",
@@ -1019,183 +977,94 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             }
           }
 
-          // Reconcile current binding version under lock
-          const found = await findTargetOrNull(agentId, scope, candidate.target_id, phase);
-          if (found === null) {
-            throw new RsiError(
-              "target_not_found",
-              `Target ${JSON.stringify(candidate.target_id)} was not found.`,
-              { phase, details: { target_id: candidate.target_id } },
-            );
-          }
-          if (found.binding.bindingId !== candidate.binding_id) {
-            throw new RsiError(
-              "invalid_request",
-              `Target ${candidate.target_id} belongs to binding ${found.binding.bindingId}, not ${candidate.binding_id}.`,
-              { phase },
-            );
-          }
-          const currentVersion = found.version;
-          if (
-            currentVersion.digest !== candidate.base.digest ||
-            currentVersion.generation !== candidate.base.generation
-          ) {
-            throw new RsiError(
-              "binding_conflict",
-              "The target binding changed since it was pulled.",
-              {
-                phase,
-                details: {
-                  binding_id: candidate.binding_id,
-                  expected: candidate.base,
-                  actual: currentVersion,
-                },
+        };
+        checkAuthorization();
+
+        // Reconcile current binding version under lock
+        const found = await findTargetOrNull(agentId, scope, candidate.target_id, phase, slot);
+        if (found === null) {
+          throw new RsiError(
+            "target_not_found",
+            `Target ${JSON.stringify(candidate.target_id)} was not found.`,
+            { phase, details: { target_id: candidate.target_id } },
+          );
+        }
+        if (found.binding.bindingId !== candidate.binding_id) {
+          throw new RsiError(
+            "invalid_request",
+            `Target ${candidate.target_id} belongs to binding ${found.binding.bindingId}, not ${candidate.binding_id}.`,
+            { phase },
+          );
+        }
+        const currentVersion = found.version;
+        if (
+          currentVersion.digest !== candidate.base.digest ||
+          currentVersion.generation !== candidate.base.generation
+        ) {
+          throw new RsiError(
+            "binding_conflict",
+            "The target binding changed since it was pulled.",
+            {
+              phase,
+              details: {
+                binding_id: candidate.binding_id,
+                expected: candidate.base,
+                actual: currentVersion,
               },
-            );
-          }
-
-          const opSpec = found.target.operations.find(
-            (o) => o.type === candidate.change.operation,
+            },
           );
-          if (opSpec === undefined) {
-            throw new RsiError(
-              "verification_gate_failed",
-              `Operation ${candidate.change.operation} is not supported on ${candidate.target_id}.`,
-              { phase, details: { reason: "schema_invalid" } },
-            );
-          }
+        }
 
-          const synthesized = applyTargetChange(
-            found.binding.asset,
-            candidate.target_id,
-            candidate.change,
-            opSpec,
+        const opSpec = found.target.operations.find(
+          (o) => o.type === candidate.change.operation,
+        );
+        if (opSpec === undefined) {
+          throw new RsiError(
+            "verification_gate_failed",
+            `Operation ${candidate.change.operation} is not supported on ${candidate.target_id}.`,
+            { phase, details: { reason: "schema_invalid" } },
           );
-          if (synthesized.digest !== candidate.candidate_digest) {
-            throw new RsiError(
-              "verification_gate_failed",
-              "Synthesized candidate digest does not match candidate_digest.",
-              {
-                phase,
-                details: {
-                  reason: "digest_mismatch",
-                  expected_digest: candidate.candidate_digest,
-                  actual_digest: synthesized.digest,
-                },
+        }
+
+        const synthesized = applyTargetChange(
+          found.binding.asset,
+          candidate.target_id,
+          candidate.change,
+          opSpec,
+        );
+        if (synthesized.digest !== candidate.candidate_digest) {
+          throw new RsiError(
+            "verification_gate_failed",
+            "Synthesized candidate digest does not match candidate_digest.",
+            {
+              phase,
+              details: {
+                reason: "digest_mismatch",
+                expected_digest: candidate.candidate_digest,
+                actual_digest: synthesized.digest,
               },
-            );
-          }
-
-          const appliedVersion: BindingVersion = {
-            binding_id: candidate.binding_id,
-            digest: synthesized.digest,
-            generation:
-              synthesized.digest === currentVersion.digest
-                ? currentVersion.generation
-                : currentVersion.generation + 1,
-          };
-          const initialEvidence = db.targets.collectEvalUsageEvidence(
-            sourceId,
-            candidate.binding_id,
-            synthesized.digest,
+            },
           );
+        }
 
-          if (dryRun) {
-            return {
-              request_id: requestId,
-              binding_id: candidate.binding_id,
-              previous_version: currentVersion,
-              applied_version: appliedVersion,
-              restore_ref: "dry_run",
-              usage_evidence: initialEvidence,
-            };
-          }
-
-          const restoreRef = `trst_${randomBytes(12).toString("hex")}`;
-          const backupPath = path.join(stateDir, TARGET_BACKUPS_DIR, `${restoreRef}.json`);
-          const existedBefore = currentVersion.digest !== "absent";
-          const backupManifest: TargetBackupManifest = {
-            restoreRef,
-            kind: found.binding.kind,
-            bindingId: candidate.binding_id,
-            scope,
-            agentId,
-            previousVersion: currentVersion,
-            appliedVersion,
-            existedBefore,
-            asset: existedBefore ? found.binding.asset : null,
-          };
-
-          const createdAt = now().toISOString();
-          await mkdir(path.dirname(backupPath), { recursive: true });
-          await writeFile(backupPath, JSON.stringify(backupManifest, null, 2), { mode: 0o600 });
-
-          db.targets.beginWriteReceipt({
-            sourceId,
-            agentId,
-            scope,
-            requestId,
-            action: "push",
-            payloadSha256: intentSha,
-            bindingId: candidate.binding_id,
-            previousVersion: currentVersion,
-            appliedVersion,
-            restoreRef,
-            intentJson: JSON.stringify({
-              backupPath,
-              synthesizedAsset: synthesized,
-              ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
-            }),
-            usageEvidence: initialEvidence,
-            createdAt,
-            updatedAt: createdAt,
-          });
-
-          try {
-            await applyAssetToDisk(roots, candidate.binding_id, synthesized);
-            const committedAt = now().toISOString();
-            db.targets.commitWriteReceipt({
-              sourceId,
-              agentId,
-              scope,
-              requestId,
-              bindingKind: found.binding.kind,
-              appliedVersion,
-              ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
-              updatedAt: committedAt,
-            });
-          } catch (err) {
-            await applyAssetToDisk(
-              roots,
-              candidate.binding_id,
-              existedBefore ? found.binding.asset : null,
-            ).catch(() => undefined);
-            db.targets.abortWriteReceipt(
-              sourceId,
-              agentId,
-              scope,
-              requestId,
-              now().toISOString(),
-            );
-            throw err;
-          }
-
-          return {
-            request_id: requestId,
-            binding_id: candidate.binding_id,
-            previous_version: currentVersion,
-            applied_version: appliedVersion,
-            restore_ref: restoreRef,
-            usage_evidence: initialEvidence,
-          };
-        },
-      );
+        const appliedVersion: BindingVersion = {
+          binding_id: candidate.binding_id,
+          digest: synthesized.digest,
+          generation: currentVersion.generation + 1,
+        };
+        return journal.write(slot, {
+          action: phase, agentId, scope, requestId, targetId: candidate.target_id,
+          previousVersion: currentVersion, appliedVersion, payloadSha256: intentSha,
+          grantId: grantRef?.grant_id ?? null, dryRun, checkAuthorization, asset: synthesized,
+          previousAsset: currentVersion.digest === "absent" ? null : found.binding.asset,
+        });
+      });
     },
 
     async rollback(body, defaultAgentId) {
       const phase = "rollback" as const;
       const skillsCap = driver.capabilities().skills;
-      if (!skillsCap.rollback || !skillsCap.writable) {
+      if (!skillsCap.rollback || !skillsCap.writable || !capabilitiesFor(driver, options).rollback) {
         throw new RsiError("target_write_denied", "Target rollback is not permitted.", { phase });
       }
 
@@ -1206,15 +1075,19 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         defaultAgentId ?? options.defaultAgentId,
         phase,
       );
+      checkAgent(agentId, phase);
       const scope = resolveScope(record.scope, phase);
       const bindingId = requireNonEmptyString(record, "binding_id", phase);
       const restoreRef = requireNonEmptyString(record, "restore_ref", phase);
       const reason = requireNonEmptyString(record, "reason", phase, 1024);
+      if (record.dry_run !== undefined) {
+        throw new RsiError("invalid_request", "Rollback does not support dry_run.", { phase });
+      }
       const expectedObj = objectBody(record.expected_current, phase);
       const expectedCurrent: BindingVersion = {
         binding_id: requireNonEmptyString(expectedObj, "binding_id", phase),
         digest: requireNonEmptyString(expectedObj, "digest", phase),
-        generation: Number(expectedObj.generation),
+        generation: expectedObj.generation as number,
       };
       if (
         expectedCurrent.binding_id !== bindingId ||
@@ -1225,71 +1098,28 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       }
       const grantRef = record.grant_ref as PublishGrant | undefined;
 
-      const intentSha = targetPayloadHash({
-        action: "rollback",
-        agent_id: agentId,
-        scope,
-        binding_id: bindingId,
-        expected_current: expectedCurrent,
-        restore_ref: restoreRef,
-        reason,
-      });
-
+      const payload = {
+        action: "rollback", agent_id: agentId, scope, binding_id: bindingId,
+        expected_current: expectedCurrent, restore_ref: restoreRef, reason,
+      };
+      const intentSha = targetPayloadHash({ ...payload, grant_ref: grantRef ?? null, dry_run: false });
+      const legacySha = targetPayloadHash(payload, 1);
+      const original = db.targets.receiptForRestore(sourceId, restoreRef);
+      if (original === null || original.agentId !== agentId || original.scope !== scope ||
+        original.bindingId !== bindingId) {
+        const used = db.targets.getReceipt(sourceId, agentId, scope, requestId);
+        if (used !== null) throw new RsiError("request_id_conflict", "This request_id was already used.", { phase });
+        throw new RsiError("backup_not_found", "No restore point for this binding.", { phase });
+      }
       const roots = await resolveRoots(driver, agentId, scope, phase);
-      return withSkillLocks(
-        stateDir,
-        roots.skillsDir,
-        [`target:${scope}:${bindingId}`],
-        phase,
-        async () => {
-          await this.reconcile({ agentId, scope, bindingId });
-          const existingReceipt = db.targets.getReceipt(sourceId, agentId, scope, requestId);
-          if (existingReceipt !== null && existingReceipt.status === "completed") {
-            if (existingReceipt.payloadSha256 !== intentSha) {
-              throw new RsiError(
-                "request_id_conflict",
-                "This request_id was already used with a different payload.",
-                { phase, details: { request_id: requestId } },
-              );
-            }
-            return toWireWriteReceipt(existingReceipt);
-          }
-
-          if (!/^trst_[0-9a-f]{24}$/.test(restoreRef)) {
-            throw new RsiError("backup_not_found", `No target backup ${JSON.stringify(restoreRef)}.`, {
-              phase,
-            });
-          }
-          const backupPath = path.join(stateDir, TARGET_BACKUPS_DIR, `${restoreRef}.json`);
-          const backupStat = await lstat(backupPath).catch(() => null);
-          if (backupStat === null || !backupStat.isFile()) {
-            throw new RsiError("backup_not_found", `No target backup ${JSON.stringify(restoreRef)}.`, {
-              phase,
-            });
-          }
-          const manifest = JSON.parse(
-            await readFile(backupPath, "utf8"),
-          ) as TargetBackupManifest;
-          if (
-            manifest.bindingId !== bindingId ||
-            manifest.scope !== scope ||
-            manifest.agentId !== agentId
-          ) {
-            throw new RsiError(
-              "backup_not_found",
-              "The restore_ref does not belong to this binding.",
-              { phase },
-            );
-          }
-
-          const targetDigest = manifest.existedBefore
-            ? manifest.previousVersion.digest
-            : "absent";
-
-          const requireGrant =
-            options.requirePublishGrant ??
-            (options.trustedPublisherKeys !== undefined &&
-              Object.keys(options.trustedPublisherKeys).length > 0);
+      const slot = await resolveSlot(roots, receiptKind(original), bindingId, phase);
+      return withAssetLocks(stateDir, [slot], phase, async () => {
+        await journal.recoverSlot(slot, bindingId);
+        const cached = replay(agentId, scope, requestId, slot, phase, intentSha, legacySha, grantRef, false);
+        if (cached !== null) return cached;
+        const manifest = await journal.readBackup(slot, original);
+        const targetDigest = original.previousVersion.digest;
+        const checkAuthorization = () => {
           if (requireGrant || grantRef !== undefined) {
             if (grantRef === undefined) {
               throw new RsiError(
@@ -1309,8 +1139,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
                 : {}),
-              ...(options.requireProofSignature !== undefined
-                ? { require_signature: options.requireProofSignature }
+              ...(requireSignature !== undefined
+                ? { require_signature: requireSignature }
                 : {}),
               now: now(),
             });
@@ -1324,7 +1154,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               });
             }
             const consumed = db.targets.getConsumedGrant(sourceId, grantRef.grant_id);
-            if (consumed !== null && consumed.requestId !== requestId) {
+            if (consumed !== null) {
               throw new RsiError(
                 "verification_gate_failed",
                 "PublishGrant has already been consumed.",
@@ -1340,104 +1170,40 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             }
           }
 
-          const allBindings = await discoverAll(agentId, scope, phase);
-          const nowIso = now().toISOString();
-          const matchedBinding = allBindings.find((b) => b.bindingId === bindingId);
-          const currentVersion =
-            matchedBinding !== undefined
-              ? reconcileDiscovered(agentId, matchedBinding, nowIso)
-              : db.targets.reconcileBinding({
-                  sourceId,
-                  agentId,
-                  scope,
-                  bindingId,
-                  kind: manifest.kind,
-                  actualDigest: "absent",
-                  nowIso,
-                });
-
-          if (
-            currentVersion.digest !== expectedCurrent.digest ||
-            currentVersion.generation !== expectedCurrent.generation
-          ) {
-            throw new RsiError(
-              "binding_conflict",
-              "The target binding changed since push; rollback refused.",
-              {
-                phase,
-                details: {
-                  binding_id: bindingId,
-                  expected: expectedCurrent,
-                  actual: currentVersion,
-                },
+        };
+        checkAuthorization();
+        const currentVersion = await observe(
+          agentId, scope, manifest.kind, bindingId, await readDigest(slot), now().toISOString(), slot,
+        );
+        if (
+          currentVersion.digest !== expectedCurrent.digest ||
+          currentVersion.generation !== expectedCurrent.generation
+        ) {
+          throw new RsiError(
+            "binding_conflict",
+            "The target binding changed since push; rollback refused.",
+            {
+              phase,
+              details: {
+                binding_id: bindingId,
+                expected: expectedCurrent,
+                actual: currentVersion,
               },
-            );
-          }
+            },
+          );
+        }
 
-          const appliedVersion: BindingVersion = {
-            binding_id: bindingId,
-            digest: targetDigest,
-            generation:
-              targetDigest === currentVersion.digest
-                ? currentVersion.generation
-                : currentVersion.generation + 1,
-          };
-
-          const createdAt = now().toISOString();
-          db.targets.beginWriteReceipt({
-            sourceId,
-            agentId,
-            scope,
-            requestId,
-            action: "rollback",
-            payloadSha256: intentSha,
-            bindingId,
-            previousVersion: currentVersion,
-            appliedVersion,
-            restoreRef,
-            intentJson: JSON.stringify({
-              backupPath,
-              synthesizedAsset: manifest.asset,
-              ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
-            }),
-            usageEvidence: [],
-            createdAt,
-            updatedAt: createdAt,
-          });
-
-          try {
-            await applyAssetToDisk(roots, bindingId, manifest.asset);
-            db.targets.commitWriteReceipt({
-              sourceId,
-              agentId,
-              scope,
-              requestId,
-              bindingKind: manifest.kind,
-              appliedVersion,
-              ...(grantRef !== undefined ? { grantId: grantRef.grant_id } : {}),
-              updatedAt: now().toISOString(),
-            });
-          } catch (err) {
-            db.targets.abortWriteReceipt(
-              sourceId,
-              agentId,
-              scope,
-              requestId,
-              now().toISOString(),
-            );
-            throw err;
-          }
-
-          return {
-            request_id: requestId,
-            binding_id: bindingId,
-            previous_version: currentVersion,
-            applied_version: appliedVersion,
-            restore_ref: restoreRef,
-            usage_evidence: [],
-          };
-        },
-      );
+        const appliedVersion: BindingVersion = {
+          binding_id: bindingId,
+          digest: targetDigest,
+          generation: currentVersion.generation + 1,
+        };
+        return journal.write(slot, {
+          action: phase, agentId, scope, requestId, previousVersion: currentVersion, appliedVersion,
+          payloadSha256: intentSha, grantId: grantRef?.grant_id ?? null, dryRun: false,
+          restoreRef, asset: manifest.asset, checkAuthorization,
+        });
+      });
     },
 
     async resolveEvalSubjectContext(subject, agentId, scope = DEFAULT_SCOPE) {
@@ -1457,6 +1223,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         );
       }
       if (
+        found.version.binding_id !== expectedBase.binding_id ||
         found.version.digest !== expectedBase.digest ||
         found.version.generation !== expectedBase.generation
       ) {
@@ -1496,6 +1263,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     async reconcile(filter) {
       const completed: string[] = [];
       const aborted: string[] = [];
+      const unresolved: string[] = [];
       const pending = db.targets.listPendingReceipts({
         sourceId,
         ...(filter?.agentId !== undefined ? { agentId: filter.agentId } : {}),
@@ -1503,43 +1271,18 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       for (const row of pending) {
         if (filter?.scope !== undefined && row.scope !== filter.scope) continue;
         if (filter?.bindingId !== undefined && row.bindingId !== filter.bindingId) continue;
-        const allBindings = await discoverAll(row.agentId, row.scope, "push");
-        const matched = allBindings.find((b) => b.bindingId === row.bindingId);
-        const diskDigest = matched?.asset.digest ?? "absent";
-        const kind = matched?.kind ?? "skill";
-        if (diskDigest === row.appliedVersion.digest) {
-          let grantId: string | undefined;
-          if (row.intentJson !== null) {
-            try {
-              const parsed = JSON.parse(row.intentJson) as { grantId?: string };
-              grantId = parsed.grantId;
-            } catch {
-              grantId = undefined;
-            }
-          }
-          db.targets.commitWriteReceipt({
-            sourceId: row.sourceId,
-            agentId: row.agentId,
-            scope: row.scope,
-            requestId: row.requestId,
-            bindingKind: kind,
-            appliedVersion: row.appliedVersion,
-            ...(grantId !== undefined ? { grantId } : {}),
-            updatedAt: now().toISOString(),
-          });
-          completed.push(row.requestId);
-        } else {
-          db.targets.abortWriteReceipt(
-            row.sourceId,
-            row.agentId,
-            row.scope,
-            row.requestId,
-            now().toISOString(),
-          );
-          aborted.push(row.requestId);
+        try {
+          const roots = await resolveRoots(driver, row.agentId, row.scope, row.action);
+          const slot = await resolveSlot(roots, receiptKind(row), row.bindingId, row.action);
+          const result = await withAssetLocks(stateDir, [slot], row.action, () => journal.recover(slot, row));
+          if (result === "completed") completed.push(row.requestId);
+          if (result === "aborted") aborted.push(row.requestId);
+        } catch {
+          // Keep ambiguous writes pending. Other assets and trace collection remain available.
+          unresolved.push(row.requestId);
         }
       }
-      return { completed, aborted };
+      return { completed, aborted, ...(unresolved.length ? { unresolved } : {}) };
     },
   };
 }

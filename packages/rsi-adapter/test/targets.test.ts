@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -347,19 +348,19 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     });
     expect(replayConsumedGrant.status).toBe(422);
 
-    // Append usage evidence and re-query via idempotent push
+    // Committing a write is not an observation of a production task.
+    expect(loopReceipt.usage_evidence).toEqual([]);
+    expect(((await replaySameReq.json()) as WriteReceipt).usage_evidence).toEqual([]);
+
+    const committed = db.targets.getReceipt(SOURCE_ID, AGENT_ID, "default", pushLoopBody.request_id)!;
+    now.setTime(now.getTime() + 1);
     db.targets.appendUsageEvidence(
-      SOURCE_ID,
-      [
-        {
-          run_id: "session-live-1",
-          target_id: "loop:retry.max_attempts",
-          binding_id: "loop_config",
-          actual_digest: nextLoopAsset.digest,
-          coverage: "acted",
-          call_id: "call_retry_1",
-        },
-      ],
+      {
+        origin: "production", sourceId: SOURCE_ID, agentId: AGENT_ID, scope: "default",
+        assetId: committed.assetId!, taskId: "session-live-1", taskStartedAt: now.toISOString(),
+        targetId: pushLoopBody.candidate.target_id, binding: loopReceipt.applied_version,
+        callId: "call_retry_1", recordIndex: 1,
+      },
       now.toISOString(),
     );
     const receiptWithEvidenceRes = await postJson("/v1/targets/push", pushLoopBody);
@@ -479,13 +480,20 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       actual_binding: { digest: string; generation: number };
       target_evidence: Array<{ coverage: string }>;
     };
+    const evalPath = createRequire(import.meta.url)("@prismshadow/rsi-protocol/http-v1.json")
+      .operations["eval.run"].path as string;
+    for (const [i, change] of [{ binding_id: "other" }, { generation: 1 }].entries()) {
+      const stale = await postJson(evalPath, {
+        ...evalReqBody, run_id: `stale-${i}`,
+        subject: { type: "baseline", target_id: "loop:retry.max_attempts",
+          base: { ...rbReceipt.applied_version, ...change } },
+      });
+      expect(stale.status).toBe(409);
+    }
     expect(evalJson1.run_id).toBe("run-idempotent-1");
     expect(evalJson1.actual_binding.digest).toBe(evalCandDigest);
     expect(evalJson1.target_evidence.map((e) => e.coverage)).toEqual([
-      "acted",
-      "bound",
       "configured",
-      "triggered",
     ]);
 
     // Calling again with the same run_id and same parameters returns 200 idempotently

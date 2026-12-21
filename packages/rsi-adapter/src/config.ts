@@ -70,6 +70,7 @@ export interface AdapterOptions {
   trustedPublisherKeysFile?: string;
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
+  strictWrites?: boolean;
   evalImage?: string;
   penguinEvalImage?: string;
   codexEvalModel?: string;
@@ -99,6 +100,7 @@ export interface AdapterConfig {
   trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
+  strictWrites?: boolean;
   evalImage?: string;
   penguinEvalImage?: string;
   codexEvalModel?: string;
@@ -144,6 +146,8 @@ export function resolveConfig(
       env.RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE,
       "RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE",
     );
+  const strictWrites = options.strictWrites ??
+    readStrictBoolean(env.RSI_ADAPTER_STRICT_WRITES, "RSI_ADAPTER_STRICT_WRITES") ?? false;
   const requirePublishGrant =
     options.requirePublishGrant ??
     readStrictBoolean(
@@ -179,6 +183,7 @@ export function resolveConfig(
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
     ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
+    strictWrites,
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
     penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),

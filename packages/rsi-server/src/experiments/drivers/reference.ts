@@ -412,15 +412,10 @@ async function evaluateCases(
           { phase: "eval" },
         );
       }
-      if (ctx.splitName === "holdout") {
+      if (subject === undefined && ctx.splitName === "holdout") {
         const hashes = result.candidate_hashes;
         const name = ctx.experiment.skillName;
-        const base = subject?.type === "candidate" ? subject.candidate.base : subject?.base;
-        const actual = result.actual_binding;
-        const matched = base
-          ? actual?.digest === agentStateVersion &&
-            actual.binding_id === base.binding_id && actual.generation === base.generation
-          : hashes && Object.keys(hashes).every((key) => key === name) &&
+        const matched = hashes && Object.keys(hashes).every((key) => key === name) &&
             (hashes[name] ?? "absent") === agentStateVersion;
         if (!matched) {
           throw new RsiError("unsupported_data", "Evaluation asset differs from the frozen input.", {
@@ -449,6 +444,13 @@ async function evaluateCases(
         duration_ms: result.duration_ms,
         session_id: result.session_id,
         run_id: runId,
+        ...(subject && result.run_id === runId ? {
+          target_run: {
+            actual_binding: result.actual_binding,
+            target_evidence: result.target_evidence,
+            target_evidence_sha256: result.target_evidence_sha256,
+          },
+        } : {}),
         ...(ctx.splitName === "diagnostic" ? {
           diagnostic: {
             final_output: result.final_output?.slice(0, 4096) ?? null,

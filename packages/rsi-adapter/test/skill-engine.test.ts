@@ -7,7 +7,7 @@
  * - Given stale base_hashes, push refuses with 409 skill_conflict_detected; given a new Skill
  *   addressed as absent, push writes atomically and replays/conflicts on request_id across
  *   database reopens.
- * - Given dry_run=true, push previews diffs without mutating disk or consuming request_id.
+ * - Given dry_run=true, push saves an idempotent preview without mutating the Skill.
  * - Given backups and locks isolated to <stateDir>, neither .rsi-backups nor .rsi-locks is
  *   created inside skillsDir, and two agents sharing a skill name remain isolated.
  * - Given a tampered or symlinked backup directory, rollback refuses with rollback_failed before
@@ -26,10 +26,13 @@ import {
   computeProofSha256,
   computeSkillBundleSha256,
   generateProofKeyPair,
+  signTargetProof,
   signVerificationProof,
   type SkillBundle,
   type VerificationProof,
 } from "@prismshadow/rsi-protocol";
+import { createTargetEngine, resolveConfig } from "../src/index.js";
+import { CodexDriver } from "../src/drivers/codex/driver.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { createSkillEngine, payloadSha256, type SkillEngine } from "../src/skills/engine.js";
 
@@ -250,6 +253,66 @@ describe("skill write-back", () => {
       createdAt: "2026-12-03T00:00:00.000Z",
     });
   }
+
+  it("arbitrates a real legacy push and Target push through separate database connections", async () => {
+    const name = "review-helper";
+    await install(name, filesOf(name));
+    const other = openAdapterDatabase(stateDir);
+    try {
+      const config = resolveConfig({
+        driver: "codex", codexHome: root, stateDir, sourceId: SOURCE, agentId: AGENT,
+      });
+      const keys = generateProofKeyPair();
+      const targets = createTargetEngine({
+        db: other, driver: new CodexDriver({ config, db: other, evalAvailable: false }),
+        stateDir, sourceId: SOURCE, defaultAgentId: AGENT,
+        now: () => new Date("2026-12-09T00:00:00Z"),
+        trustedVerifierKeys: { verifier: keys.publicKeyPem },
+      });
+      const target_id = `skill:${name}`;
+      const { binding_version: base } = await targets.pull({ target_id });
+      const legacyFiles = filesOf(name, "Legacy writer");
+      const targetFiles = filesOf(name, "Target writer");
+      const value = bundleOf(name, targetFiles);
+      const candidate = {
+        target_id, binding_id: name, base, candidate_digest: value.content_sha256,
+        change: { operation: "bind_artifact", value },
+      };
+      const verification = signTargetProof({
+        issuer: "rsi-verifier", source_id: SOURCE, agent_id: AGENT, scope: "default",
+        target_id, binding_id: name, contract_version: "1", base, candidate_digest: value.content_sha256,
+        benchmark_digest: "b".repeat(64), environment_digest: "c".repeat(64), gate_digest: "d".repeat(64),
+        baseline_run_ids: ["b"], candidate_run_ids: ["c"], verdict: "pass",
+        expires_at: "2026-12-10T00:00:00.000Z",
+      }, { key_id: "verifier", privateKey: keys.privateKeyPem });
+      const legacyRequest = request(name, legacyFiles, base.digest);
+      const targetRequest = { request_id: "target-race", candidate, verification };
+      const [legacy, target] = await Promise.allSettled([
+        engine.push(skillsDir, AGENT, legacyRequest),
+        targets.push(targetRequest),
+      ]);
+      expect([legacy, target].filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const winner = legacy.status === "fulfilled" ? legacyFiles : targetFiles;
+      if (legacy.status === "fulfilled") {
+        expect(legacy.value.applied).toEqual([name]);
+        expect(target).toMatchObject({ status: "rejected", reason: { code: "binding_conflict" } });
+        expect(other.targets.getReceipt(SOURCE, AGENT, "default", targetRequest.request_id)).toBeNull();
+      } else {
+        expect(legacy.reason).toMatchObject({ code: "skill_conflict_detected" });
+        expect(target).toMatchObject({
+          status: "fulfilled", value: { applied_version: { digest: value.content_sha256 } },
+        });
+      }
+      expect(await readFile(path.join(skillsDir, name, "SKILL.md"), "utf8")).toBe(winner["SKILL.md"]);
+      expect((await targets.pull({ target_id })).binding_version).toEqual({
+        binding_id: name, digest: hashOf(winner), generation: base.generation + 1,
+      });
+      expect(db.targets.listPendingReceipts({ sourceId: SOURCE })).toEqual([]);
+      expect(db.skills.pendingPushIntents()).toEqual([]);
+    } finally {
+      other.close();
+    }
+  });
 
   it("refuses a proof that does not verify and leaves the disk untouched", async () => {
     const name = "review-helper";
@@ -479,7 +542,7 @@ describe("skill write-back", () => {
     expect(replay.backup_id).toBe(written.backup_id);
   });
 
-  it("previews a dry run without writing the Skill or consuming the request_id", async () => {
+  it("replays the preview and requires a fresh request_id for the actual Skill write", async () => {
     const name = "review-helper";
     const files = filesOf(name);
     const body = request(name, files, "absent", { request_id: "req-dry", dry_run: true });
@@ -489,7 +552,12 @@ describe("skill write-back", () => {
     expect(preview.diffs[0]?.added).toContain("SKILL.md");
     await expect(readFile(path.join(skillsDir, name, "SKILL.md"))).rejects.toThrow();
 
-    const written = await engine.push(skillsDir, AGENT, { ...body, dry_run: false });
+    expect(await engine.push(skillsDir, AGENT, body)).toEqual(preview);
+    await expect(engine.push(skillsDir, AGENT, { ...body, dry_run: false }))
+      .rejects.toMatchObject({ code: "request_id_conflict" });
+    const written = await engine.push(skillsDir, AGENT, {
+      ...body, request_id: "req-formal", dry_run: false,
+    });
     expect(written.applied).toEqual([name]);
     expect(written.backup_id).toMatch(/^bak_/);
     expect(await readFile(path.join(skillsDir, name, "SKILL.md"), "utf8")).toBe(files["SKILL.md"]);

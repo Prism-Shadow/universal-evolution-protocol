@@ -1,9 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
   RsiError,
+  canonicalize,
   TARGET_KINDS,
   TARGET_OPERATION_TYPES,
   computeSessionContentSha256,
@@ -30,6 +31,7 @@ import { issuePublishGrant } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import { parseShortStrings } from "../service/validate.js";
+import { sendTargetWrite } from "../service/target-write.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { RsiRevisionRow, RsiSourceRow } from "../store/types.js";
 import {
@@ -702,7 +704,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       let targetDigest: string;
       let scope: string;
       let reason: string;
-      let requestId: string;
+      let requestId: string | undefined;
       try {
         const body = await readJsonObject(c, fail);
         bindingId = requireString(body, "binding_id", fail, 128);
@@ -714,7 +716,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             : requireString(body, "reason", fail, 1024);
         requestId =
           body.request_id === undefined
-            ? `rbk-${randomBytes(8).toString("hex")}`
+            ? undefined
             : requireString(body, "request_id", fail, 256);
         const expCurRaw = body.expected_current;
         if (typeof expCurRaw !== "object" || expCurRaw === null || Array.isArray(expCurRaw)) {
@@ -772,32 +774,46 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         throw err;
       }
 
-      const grant = issuePublishGrant(
-        {
-          action: "rollback",
-          source_id: source.sourceId,
-          agent_id: source.agentId ?? "default_agent",
-          scope,
-          binding_id: bindingId,
-          expected_current: expectedCurrent,
-          target_digest: targetDigest,
-          now: deps.now(),
-        },
-        deps.proofKeys,
-      );
-
+      const intent = {
+        ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+        scope,
+        binding_id: bindingId,
+        expected_current: expectedCurrent,
+        restore_ref: restoreRef,
+        reason,
+      };
+      const key = {
+        action: "rollback" as const,
+        sourceId: source.sourceId,
+        agentId: source.agentId ?? "default_agent",
+        scope,
+        bindingId,
+        requestId: requestId ?? "rbk-" + createHash("sha256").update(canonicalize(intent)).digest("hex"),
+      };
       let receipt: Awaited<ReturnType<AdapterClient["rollbackTarget"]>>;
+      let grantId: string;
+      let replay: boolean;
       try {
-        receipt = await deps.adapterClient.rollbackTarget(source, {
-          ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-          request_id: requestId,
-          scope,
-          binding_id: bindingId,
-          expected_current: expectedCurrent,
-          restore_ref: restoreRef,
-          reason,
-          grant_ref: grant,
-        });
+        const write = repo.reserveTargetWrite(key, { ...intent, targetDigest }, () => ({
+          request: {
+            ...intent,
+            request_id: key.requestId,
+            grant_ref: issuePublishGrant({
+              action: "rollback",
+              source_id: source.sourceId,
+              agent_id: key.agentId,
+              scope,
+              binding_id: bindingId,
+              expected_current: expectedCurrent,
+              target_digest: targetDigest,
+              now: deps.now(),
+            }, deps.proofKeys),
+          },
+        }));
+        grantId = write.request.grant_ref.grant_id;
+        replay = write.receipt !== undefined;
+        receipt = write.receipt ?? await sendTargetWrite(repo, key, write.request,
+          () => deps.adapterClient.rollbackTarget(source, write.request));
       } catch (err) {
         recordAudit(repo, deps.now, {
           projectId: auth.projectId,
@@ -826,9 +842,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           binding_id: bindingId,
           scope,
           applied_version: receipt.applied_version,
-          grant_id: grant.grant_id,
+          grant_id: grantId,
         },
       });
+      if (replay) return c.json(receipt);
       repo.markTargetRolledBack({
         sourceId: source.sourceId,
         scope,
@@ -838,6 +855,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         harnessGeneration: receipt.applied_version.generation,
         at: deps.now().toISOString(),
       });
+      repo.finishTargetWrite(key, receipt);
       return c.json(receipt);
     },
   );

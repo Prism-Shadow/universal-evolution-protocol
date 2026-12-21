@@ -1,0 +1,468 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  applyTargetChange, generateProofKeyPair, signPublishGrant, signTargetProof,
+  type BindingVersion, type TargetChange, type WriteReceipt,
+} from "@prismshadow/rsi-protocol";
+import {
+  controlCredential, createAdapterApp, createSkillEngine, createTargetEngine,
+  FULL_VISIBILITY, openAdapterDatabase, resolveConfig,
+} from "../src/index.js";
+import { CodexDriver } from "../src/drivers/codex/driver.js";
+import { withSkillLocks } from "../src/skills/engine.js";
+
+const { operations } = createRequire(import.meta.url)("@prismshadow/rsi-protocol/http-v1.json");
+const sourceId = "source-demo";
+const agentId = "agent-demo";
+const scope = "default";
+const loop = "loop:retry.max_attempts";
+const skill = "skill:review#verify";
+const prompt = "prompt:review#verify";
+const initial = "---\nname: review\n---\n\n## Verify\nOld rule.\n\n## Style\nWrite clearly.\n";
+const expires = "2026-12-10T00:00:00.000Z";
+const verifier = generateProofKeyPair();
+const publisher = generateProofKeyPair();
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dispose of cleanups.splice(0).reverse()) dispose();
+});
+
+function setup() {
+  const root = mkdtempSync(path.join(os.tmpdir(), "rsi-arbitration-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const codexHome = path.join(root, "home");
+  const stateDir = path.join(root, "state");
+  const skills = path.join(codexHome, "skills");
+  const skillFile = path.join(skills, "review", "SKILL.md");
+  const loopFile = path.join(codexHome, "loop.json");
+  mkdirSync(path.dirname(skillFile), { recursive: true });
+  mkdirSync(path.join(codexHome, "prompts"), { recursive: true });
+  writeFileSync(skillFile, initial);
+  writeFileSync(path.join(codexHome, "prompts", "review.md"), "## Verify\nOld prompt.\n");
+  let clock = "2026-12-09T00:00:00.000Z";
+  function open(dir = stateDir) {
+    const db = openAdapterDatabase(dir);
+    cleanups.push(() => db.close());
+    const config = resolveConfig({ driver: "codex", codexHome, stateDir: dir, sourceId, agentId });
+    const driver = new CodexDriver({ db, config, evalAvailable: false });
+    const options = {
+      db, driver, stateDir: dir, sourceId, defaultAgentId: agentId, strictWrites: true,
+      now: () => new Date(clock),
+      trustedVerifierKeys: { verifier: verifier.publicKeyPem },
+      trustedPublisherKeys: { publisher: publisher.publicKeyPem },
+    };
+    const targets = createTargetEngine(options);
+    return { db, driver, config, targets, options };
+  }
+  const current = open();
+  const pull = (target_id = loop) => current.targets.pull({ target_id, agent_id: agentId, scope });
+  return {
+    ...current, root, stateDir, open, pull, skills, skillFile, loopFile,
+    setClock(value: string) { clock = value; },
+  };
+}
+
+function grant(action: "push" | "rollback", id: string, base: BindingVersion, digest: string) {
+  return signPublishGrant({
+    grant_id: id, action, source_id: sourceId, agent_id: agentId, scope,
+    binding_id: base.binding_id, expected_current: base, target_digest: digest, expires_at: expires,
+  }, { key_id: "publisher", privateKey: publisher.privateKeyPem });
+}
+
+async function request(f: ReturnType<typeof setup>, id: string, target = loop, value?: unknown) {
+  const pulled = await f.pull(target);
+  const base = pulled.binding_version;
+  const change: TargetChange = target === loop
+    ? { operation: "set_parameter", value: value ?? 6 }
+    : { operation: "replace_text", value: value ?? "Check the output." };
+  const digest = applyTargetChange(pulled.asset, target, change, pulled.target.operations[0]).digest;
+  const candidate = { binding_id: base.binding_id, target_id: target, base, change, candidate_digest: digest };
+  const verification = signTargetProof({
+    issuer: "rsi-verifier", source_id: sourceId, agent_id: agentId, scope,
+    target_id: target, binding_id: base.binding_id, contract_version: "1", base, candidate_digest: digest,
+    benchmark_digest: "b".repeat(64), environment_digest: "c".repeat(64), gate_digest: "d".repeat(64),
+    baseline_run_ids: ["baseline"], candidate_run_ids: ["candidate"], verdict: "pass", expires_at: expires,
+  }, { key_id: "verifier", privateKey: verifier.privateKeyPem });
+  return {
+    agent_id: agentId, scope, request_id: id, candidate, verification,
+    grant_ref: grant("push", `grant-${id}`, base, digest),
+  };
+}
+
+function restore(receipt: WriteReceipt, id: string, current = receipt.applied_version) {
+  return {
+    request_id: id, agent_id: agentId, scope, binding_id: receipt.binding_id, expected_current: current,
+    reason: "Restore the verified prior state.", restore_ref: receipt.restore_ref,
+    grant_ref: grant("rollback", `grant-${id}`, current, receipt.previous_version.digest),
+  };
+}
+
+describe("strict target writes", () => {
+  it("preserves discovery and reads, gates each write path and rejects legacy-only authority", async () => {
+    const f = setup();
+    expect(resolveConfig({}, { RSI_ADAPTER_STRICT_WRITES: "true" }).strictWrites).toBe(true);
+    expect(() => resolveConfig({}, { RSI_ADAPTER_STRICT_WRITES: "x" })).toThrow();
+    const targets = createTargetEngine({ ...f.options, trustedVerifierKeys: {}, trustedPublisherKeys: {} });
+    expect((await targets.pull({ target_id: loop })).target.capabilities)
+      .toMatchObject({ publish: false, rollback: false, observe: true });
+    await expect(targets.push({})).rejects.toMatchObject({ code: "target_write_denied" });
+    await expect(targets.rollback({})).rejects.toMatchObject({ code: "target_write_denied" });
+    const legacy = createSkillEngine({
+      db: f.db, sourceId, harnessType: "codex", stateDir: f.stateDir, strictWrites: true,
+    });
+    await expect(legacy.push(f.skills, agentId, {})).rejects.toMatchObject({ code: "target_write_denied" });
+    await expect(legacy.rollback({}, async () => f.skills, agentId)).rejects.toMatchObject({
+      code: "target_write_denied",
+    });
+    const app = createAdapterApp({
+      db: f.db, driver: f.driver, engine: legacy, targets: f.targets, sourceId, agentId,
+      connectionModes: ["pull"], accessLevel: "white_box", defaultVisibility: FULL_VISIBILITY,
+      tokens: [controlCredential("legacy", ["control:read", "skills:write"])],
+    });
+    const headers = { authorization: "Bearer legacy", "content-type": "application/json" };
+    const info = await app.request("/v1/info", { headers });
+    expect((await info.json() as { capabilities: { skills: unknown } }).capabilities.skills)
+      .toMatchObject({ push: false, rollback: false, writable: false, pull: true });
+    for (const op of ["targets.push", "targets.rollback", "skills.push", "skills.rollback"]) {
+      const response = await app.request(operations[op].path, { headers, method: "POST", body: "{}" });
+      expect(response.status, op).toBe(403);
+    }
+    await expect(f.targets.pull({ target_id: loop, agent_id: "other" }))
+      .rejects.toMatchObject({ code: "target_write_denied" });
+  });
+
+  it("rejects missing or mismatched authority, tampered candidates and expired credentials", async () => {
+    const f = setup();
+    const body = await request(f, "auth");
+    const denied = { code: "verification_gate_failed" };
+    for (const invalid of [
+      { ...body, grant_ref: undefined },
+      { ...body, grant_ref: { ...body.grant_ref, action: "rollback" } },
+      { ...body, candidate: { ...body.candidate, change: { operation: "set_parameter", value: 7 } } },
+    ]) await expect(f.targets.push(invalid)).rejects.toMatchObject(denied);
+    for (const override of [
+      { trustedPublisherKeys: { publisher: verifier.publicKeyPem } },
+      { trustedVerifierKeys: { verifier: publisher.publicKeyPem } },
+    ]) {
+      await expect(createTargetEngine({ ...f.options, ...override }).push(body)).rejects.toMatchObject(denied);
+    }
+    f.setClock("2026-12-11T00:00:00.000Z");
+    await expect(f.targets.push(body)).rejects.toMatchObject({ code: "ref_expired" });
+    expect(existsSync(f.loopFile)).toBe(false);
+    expect((await f.pull()).binding_version).toEqual(body.candidate.base);
+    expect(f.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+  });
+
+  it("stores previews separately and consumes one grant exactly once across idempotent replays", async () => {
+    const f = setup();
+    const body = await request(f, "deploy");
+    const preview = { ...body, dry_run: true };
+    const result = await f.targets.push(preview);
+    expect(result.restore_ref).toBe("dry_run");
+    expect(await f.targets.push(preview)).toEqual(result);
+    expect(f.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+    expect(existsSync(path.join(f.stateDir, "target-backups"))).toBe(false);
+    expect(existsSync(f.loopFile)).toBe(false);
+    await expect(f.targets.push(body)).rejects.toMatchObject({ code: "request_id_conflict" });
+    const actual = { ...body, request_id: "real" };
+    const [first, second] = await Promise.all([f.targets.push(actual), f.targets.push(actual)]);
+    expect(first).toEqual(second);
+    expect(first.applied_version.generation).toBe(2);
+    expect(f.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)?.requestId).toBe("real");
+    for (const modified of [
+      { ...actual, dry_run: true },
+      { ...actual, grant_ref: { ...actual.grant_ref, grant_id: "other" } },
+      { ...actual, verification: { ...actual.verification, digest: "0".repeat(64) } },
+    ]) await expect(f.targets.push(modified)).rejects.toMatchObject({ code: "request_id_conflict" });
+    const rb = restore(first, "rb");
+    await expect(f.targets.rollback({ ...rb, grant_ref: body.grant_ref }))
+      .rejects.toMatchObject({ code: "verification_gate_failed" });
+    const rolled = await f.targets.rollback(rb);
+    expect(await f.targets.rollback(rb)).toEqual(rolled);
+    await expect(f.targets.rollback({ ...rb, reason: "another reason" }))
+      .rejects.toMatchObject({ code: "request_id_conflict" });
+    const same = await f.targets.rollback(restore(first, "same", rolled.applied_version));
+    expect(same.applied_version).toEqual({ ...body.candidate.base, generation: 4 });
+    f.setClock("2026-12-11T00:00:00.000Z");
+    expect(await f.targets.push(actual)).toEqual(first);
+  });
+});
+
+describe("physical asset arbitration", () => {
+  it("separates same-name kinds and shares a version across agents, aliases and sections", async () => {
+    const f = setup();
+    const body = await request(f, "update", skill);
+    expect((await f.pull(prompt)).binding_version.generation).toBe(1);
+    expect((await f.pull(skill)).binding_version.generation).toBe(1);
+    const alias = path.join(f.root, "alias");
+    symlinkSync(f.skills, alias, process.platform === "win32" ? "junction" : "dir");
+    const other = createTargetEngine({ ...f.options, defaultAgentId: "other" });
+    const aliasClosure = vi.spyOn(f.driver, "resolveTargetRoots");
+    aliasClosure.mockResolvedValueOnce({ skillsDir: alias }).mockResolvedValueOnce({ skillsDir: alias });
+    expect((await other.pull({ target_id: skill })).binding_version).toEqual(body.candidate.base);
+    aliasClosure.mockRestore();
+    const result = await f.targets.push(body);
+    expect((await other.pull({ target_id: "skill:review#style" })).binding_version)
+      .toEqual(result.applied_version);
+    expect((await f.pull(prompt)).binding_version.generation).toBe(1);
+    writeFileSync(f.skillFile, initial);
+    expect((await f.pull(skill)).binding_version.generation).toBe(3);
+    expect((await f.pull(skill)).binding_version.generation).toBe(3);
+  });
+
+  it("serializes legacy and Target writes, then refuses a stale baseline", async () => {
+    const f = setup();
+    const body = await request(f, "locked", skill);
+    let write!: Promise<WriteReceipt>;
+    await withSkillLocks(f.stateDir, f.skills, ["review"], "push", async () => {
+      write = f.targets.push(body);
+      await delay(40);
+      expect(f.db.targets.getReceipt(sourceId, agentId, scope, body.request_id)).toBeNull();
+      writeFileSync(f.skillFile, initial.replace("Old rule.", "Another writer."));
+    });
+    await expect(write).rejects.toMatchObject({ code: "binding_conflict" });
+    expect(readFileSync(f.skillFile, "utf8")).toContain("Another writer.");
+    expect((await f.pull(skill)).binding_version.generation).toBe(2);
+  });
+
+  it("commits exactly one competing publication or rollback from a shared base", async () => {
+    const f = setup();
+    const peer = f.open();
+    const first = await f.targets.push(await request(f, "first", skill));
+    const next = await request(f, "second", skill, "Check a different rule.");
+    const rollback = restore(first, "undo");
+    expect(next.candidate.base).toEqual(rollback.expected_current);
+
+    const [push, undo] = await Promise.allSettled([
+      f.targets.push(next),
+      peer.targets.rollback(rollback),
+    ]);
+    const published = push.status === "fulfilled";
+    const winner = published ? push : undo;
+    const loser = published ? undo : push;
+    const accepted = published ? next : rollback;
+    const rejected = published ? rollback : next;
+    expect(loser).toMatchObject({ status: "rejected", reason: { code: "binding_conflict" } });
+    const version = {
+      binding_id: first.binding_id,
+      digest: published ? next.candidate.candidate_digest : first.previous_version.digest,
+      generation: first.applied_version.generation + 1,
+    };
+    expect(winner).toMatchObject({
+      status: "fulfilled", value: { request_id: accepted.request_id, applied_version: version },
+    });
+    expect((await f.pull(skill)).binding_version).toEqual(version);
+    expect(f.db.targets.getConsumedGrant(sourceId, accepted.grant_ref.grant_id)?.requestId)
+      .toBe(accepted.request_id);
+    expect(peer.db.targets.getConsumedGrant(sourceId, rejected.grant_ref.grant_id)).toBeNull();
+    expect(f.db.targets.getReceipt(sourceId, agentId, scope, rejected.request_id)).toBeNull();
+    expect(peer.db.targets.listPendingReceipts({ sourceId })).toEqual([]);
+    const content = readFileSync(f.skillFile, "utf8");
+    if (published) expect(content).toContain("Check a different rule.");
+    else expect(content).toBe(initial);
+  });
+
+  it("blocks another process until the Skill lock is released", async () => {
+    const f = setup();
+    const body = await request(f, "cross-process", skill);
+    const entry = new URL("../src/skills/engine.ts", import.meta.url).href;
+    const script = `
+      import { withSkillLocks } from ${JSON.stringify(entry)};
+      await withSkillLocks(process.argv[1], process.argv[2], ["review"], "push", async () => {
+        process.stdout.write("locked");
+        await new Promise(resolve => process.stdin.once("data", resolve));
+      });
+    `;
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script,
+      f.stateDir, f.skills], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      const closed = once(child, "exit");
+      const ready = await Promise.race([once(child.stdout, "data"), closed]);
+      expect(String(ready[0])).toBe("locked");
+      const write = f.targets.push(body);
+      expect(await Promise.race([write.then(() => "early"), delay(80, "waiting")])).toBe("waiting");
+      child.stdin.end("release");
+      expect((await closed)[0]).toBe(0);
+      expect((await write).applied_version.generation).toBe(2);
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  }, 20_000);
+
+  it("denies a second state directory claiming the same asset", async () => {
+    const f = setup();
+    await f.targets.push(await request(f, "one"));
+    const next = await request(f, "two", loop, 8);
+    const second = f.open(path.join(f.root, "other-state"));
+    const base = (await second.targets.pull({ target_id: loop })).binding_version;
+    const rebased = { ...next.candidate, base };
+    const verification = signTargetProof({ ...next.verification.proof, base }, {
+      key_id: "verifier", privateKey: verifier.privateKeyPem,
+    });
+    await expect(second.targets.push({
+      ...next, candidate: rebased, verification, grant_ref: grant("push", "second", base, rebased.candidate_digest),
+    })).rejects.toMatchObject({ code: "target_write_denied" });
+    expect((await f.pull()).target_value).toBe(6);
+  });
+
+  it("migrates a unique legacy generation and fences ambiguous agent histories above their maximum", async () => {
+    const f = setup();
+    const digest = (await f.pull(skill)).binding_version.digest;
+    for (const ambiguous of [false, true]) {
+      const dir = path.join(f.root, ambiguous ? "shared" : "single");
+      f.open(dir).db.close();
+      const sql = new DatabaseSync(path.join(dir, "state.db"));
+      try {
+        const add = sql.prepare("INSERT INTO target_bindings VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        add.run(sourceId, agentId, scope, "review", "skill", digest, 7, expires);
+        if (ambiguous) add.run(sourceId, "other", scope, "review", "skill", digest, 13, expires);
+      } finally {
+        sql.close();
+      }
+      const migrated = f.open(dir);
+      const version = (await migrated.targets.pull({ target_id: skill })).binding_version;
+      expect(version.generation).toBe(ambiguous ? 14 : 7);
+      expect((await migrated.targets.pull({ target_id: skill })).binding_version).toEqual(version);
+    }
+  });
+});
+
+describe("target backup integrity and crash reconciliation", () => {
+  it.each([skill, prompt, loop])("verifies the complete backup before restoring %s", async (target) => {
+    const f = setup();
+    const body = await request(f, "deploy", target);
+    const receipt = await f.targets.push(body);
+    const rb = restore(receipt, "restore");
+    const backup = path.join(f.stateDir, "target-backups", receipt.restore_ref + ".json");
+    const original = readFileSync(backup, "utf8");
+    const altered = JSON.parse(original);
+    altered.asset.body = "damaged";
+    writeFileSync(backup, JSON.stringify(altered));
+    await expect(f.targets.rollback(rb)).rejects.toMatchObject({ code: "rollback_failed" });
+    expect((await f.pull(target)).binding_version).toEqual(receipt.applied_version);
+    expect(f.db.targets.getConsumedGrant(sourceId, rb.grant_ref.grant_id)).toBeNull();
+    writeFileSync(backup, original);
+    await expect(f.targets.rollback({ ...rb, restore_ref: "trst_" + "0".repeat(24) }))
+      .rejects.toMatchObject({ code: "backup_not_found" });
+    const reverted = await f.targets.rollback(rb);
+    expect(reverted.applied_version).toEqual({ ...body.candidate.base, generation: 3 });
+  });
+
+  async function interrupt(f: ReturnType<typeof setup>, target: string) {
+    const body = await request(f, "interrupted", target);
+    vi.spyOn(f.db.targets, "commitWriteReceipt").mockImplementationOnce(() => {
+      throw new Error("simulated database outage");
+    });
+    await expect(f.targets.push(body)).rejects.toThrow("simulated database outage");
+    const [pending] = f.db.targets.listPendingReceipts({ sourceId });
+    expect(pending?.status).toBe("pending");
+    expect(f.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+    f.db.close();
+    return { body, pending: pending! };
+  }
+
+  it("arbitrates startup recovery and a competing write after a lost commit", async () => {
+    const f = setup();
+    const stale = await request(f, "competing", skill, "Do not overwrite the recovered skill.");
+    const { body, pending } = await interrupt(f, skill);
+    const recovery = f.open();
+    const writer = f.open();
+    // Either startup or the writer's own reconciliation may finalize the pending intent.
+    const [restart, write] = await Promise.allSettled([
+      recovery.targets.reconcile(),
+      writer.targets.push(stale),
+    ]);
+    expect(restart).toMatchObject({ status: "fulfilled", value: { aborted: [] } });
+    if (restart.status === "fulfilled") expect(restart.value.unresolved).toBeUndefined();
+    expect(write).toMatchObject({ status: "rejected", reason: { code: "binding_conflict" } });
+    expect(writer.db.targets.listPendingReceipts({ sourceId })).toEqual([]);
+    expect(recovery.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)?.requestId)
+      .toBe(body.request_id);
+    expect(writer.db.targets.getConsumedGrant(sourceId, stale.grant_ref.grant_id)).toBeNull();
+    expect(writer.db.targets.getReceipt(sourceId, agentId, scope, stale.request_id)).toBeNull();
+    const replay = await writer.targets.push(body);
+    expect(replay.restore_ref).toBe(pending.restoreRef);
+    expect(replay.applied_version).toEqual({
+      binding_id: body.candidate.binding_id, digest: body.candidate.candidate_digest,
+      generation: stale.candidate.base.generation + 1,
+    });
+    expect((await recovery.targets.pull({ target_id: skill })).binding_version).toEqual(replay.applied_version);
+    expect(readFileSync(f.skillFile, "utf8")).toContain("Check the output.");
+  });
+
+  it("finishes the database transaction exactly once after the rename", async () => {
+    const f = setup();
+    const { body, pending } = await interrupt(f, skill);
+    const restarted = f.open();
+    expect((await restarted.targets.reconcile()).completed).toEqual([body.request_id]);
+    expect((await restarted.targets.reconcile()).completed).toEqual([]);
+    const replay = await restarted.targets.push(body);
+    expect(replay.applied_version).toEqual(pending.appliedVersion);
+    expect(replay.restore_ref).toBe(pending.restoreRef);
+    expect(restarted.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)?.requestId)
+      .toBe(body.request_id);
+    const rb = restore(replay, "crash-rollback");
+    vi.spyOn(restarted.db.targets, "commitWriteReceipt").mockImplementationOnce(() => {
+      throw new Error("lost rollback response");
+    });
+    await expect(restarted.targets.rollback(rb)).rejects.toThrow("lost rollback response");
+    restarted.db.close();
+    const recovered = f.open();
+    expect((await recovered.targets.rollback(rb)).applied_version.generation).toBe(3);
+    expect(readFileSync(f.skillFile, "utf8")).toBe(initial);
+  });
+
+  it.each(["staged", "between-renames"])("undoes an incomplete Skill switch at %s", async (when) => {
+    const f = setup();
+    const { body, pending } = await interrupt(f, skill);
+    const { stageId } = JSON.parse(pending.intentJson!);
+    const stage = path.join(f.skills, ".rsi-staging", stageId);
+    const live = path.join(f.skills, "review");
+    // Reconstruct the exact directory layout at each crash boundary.
+    renameSync(live, path.join(stage, "next", "review"));
+    if (when === "staged") renameSync(path.join(stage, "previous", "review"), live);
+    const restarted = f.open();
+    expect((await restarted.targets.reconcile()).aborted).toEqual([body.request_id]);
+    expect(readFileSync(f.skillFile, "utf8")).toBe(initial);
+    expect(restarted.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+    expect((await restarted.targets.push(body)).applied_version.generation).toBe(2);
+  });
+
+  it.each(["disk drift", "missing backup", "damaged backup"])("retains ambiguous evidence on %s", async (failure) => {
+    const f = setup();
+    const { body, pending } = await interrupt(f, skill);
+    const backup = path.join(f.stateDir, "target-backups", pending.restoreRef + ".json");
+    if (failure === "disk drift") writeFileSync(f.skillFile, initial.replace("Old rule.", "A third state."));
+    if (failure === "missing backup") rmSync(backup);
+    if (failure === "damaged backup") writeFileSync(backup, "{}");
+    const before = readFileSync(f.skillFile, "utf8");
+    const restarted = f.open();
+    expect((await restarted.targets.reconcile()).unresolved).toEqual([body.request_id]);
+    expect(restarted.db.targets.listPendingReceipts({ sourceId })).toHaveLength(1);
+    expect(restarted.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+    await expect(restarted.targets.push(body)).rejects.toThrow();
+    const { stageId } = JSON.parse(pending.intentJson!);
+    expect(existsSync(path.join(f.skills, ".rsi-staging", stageId, "previous", "review"))).toBe(true);
+    expect(readFileSync(f.skillFile, "utf8")).toBe(before);
+  });
+
+  it("isolates a malformed Loop file from unrelated kinds", async () => {
+    const f = setup();
+    writeFileSync(f.loopFile, "invalid json");
+    await expect(f.pull()).rejects.toMatchObject({ code: "source_unavailable" });
+    const body = await request(f, "skill", skill);
+    expect((await f.targets.push(body)).applied_version.generation).toBe(2);
+    expect((await f.targets.list({ kind: "prompt" })).targets.some((t) => t.target_id === prompt)).toBe(true);
+    expect(readFileSync(f.loopFile, "utf8")).toBe("invalid json");
+  });
+});

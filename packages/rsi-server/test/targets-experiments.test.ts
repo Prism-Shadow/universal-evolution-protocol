@@ -12,7 +12,11 @@
  *   automatically discover previous_version.digest from the experiment's WriteReceipt on rollback,
  *   and mint a publisher-signed PublishGrant (action: "rollback").
  */
+import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { CODEX_HOME_LAYOUT, runEvaluation } from "@prismshadow/rsi-eval-cell";
 import {
+  RsiError,
   computeLoopAssetSha256,
   computePromptAssetSha256,
   extractMarkdownSections,
@@ -26,10 +30,11 @@ import {
   type TargetsRollbackRequest,
   type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProofKeyStore } from "../src/proof/key-store.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
 import { inferTargetIdentity } from "../src/experiments/engine.js";
-import { admin, NOW, openStack } from "./helpers.js";
+import { admin, NOW, openStack, fakeExperimentDrivers } from "./helpers.js";
 
 function bearer(token: string, json = false): Record<string, string> {
   return {
@@ -118,13 +123,17 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     expect(sessBody.publisher_keys.some((k) => k.key_id === "pub-20261208-abcd1234")).toBe(true);
   });
 
-  it("runs full prompt replace_text and loop set_parameter experiments, deploys with ProofRef + PublishGrant, and rolls back", async () => {
+  it("deploys and rolls back observed prompt actions but refuses an unobserved loop", async () => {
     const initialPrompt =
       "# System Prompt\n\n## Rules\nFollow instructions for {{task_name}}.\n";
     const initialPromptDigest = computePromptAssetSha256(initialPrompt);
     const initialLoop = { max_steps: 12, retry_budget: 2, tool_timeout_ms: 30_000 };
     const initialLoopDigest = computeLoopAssetSha256(initialLoop);
 
+    let lostPush: TargetsPushRequest | undefined;
+    const refreshed: TargetsPushRequest[] = [];
+    let reportUsageLocation = false;
+    let lostRollback: TargetsRollbackRequest | undefined;
     const pushedTargets: TargetsPushRequest[] = [];
     const rolledBackTargets: TargetsRollbackRequest[] = [];
 
@@ -230,7 +239,15 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       },
 
       async pushTarget(_source, req): Promise<WriteReceipt> {
-        pushedTargets.push(req);
+        if (req.request_id === "override-retry") {
+          throw new RsiError("binding_conflict", "Stale target", { phase: "push" });
+        }
+        if (!lostPush) {
+          lostPush = structuredClone(req);
+          throw new RsiError("source_unavailable", "Lost push response", { phase: "push" });
+        }
+        const replay = pushedTargets.some(write => write.request_id === req.request_id);
+        (replay ? refreshed : pushedTargets).push(req);
         return {
           request_id: req.request_id,
           binding_id: req.candidate.binding_id,
@@ -241,11 +258,20 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
             generation: req.candidate.base.generation + 1,
           },
           restore_ref: "trst_0123456789abcdef01234567",
-          usage_evidence: [],
+          usage_evidence: replay ? [{
+            run_id: "production", target_id: req.candidate.target_id,
+            binding_id: req.candidate.binding_id, actual_digest: req.candidate.candidate_digest,
+            coverage: "acted",
+            ...(reportUsageLocation ? { call_id: "request-1", record_index: 0 } : {}),
+          }] : [],
         };
       },
 
       async rollbackTarget(_source, req): Promise<WriteReceipt> {
+        if (!lostRollback) {
+          lostRollback = structuredClone(req);
+          throw new RsiError("source_unavailable", "Lost rollback response", { phase: "rollback" });
+        }
         rolledBackTargets.push(req);
         return {
           request_id: req.request_id,
@@ -262,8 +288,80 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       },
     };
 
+    const proofKeys = ProofKeyStore.createEphemeral(() => NOW);
     const stack = await openStack(() => NOW, {
+      proofKeys,
       adapterClient: mockAdapterClient as AdapterClient,
+      experimentDrivers: {
+        async evaluateSide(ctx) {
+          const scores = await fakeExperimentDrivers().evaluateSide(ctx);
+          if (ctx.experiment.targetKind !== "prompt") return scores;
+          const base = ctx.baseBinding!;
+          const targetId = ctx.experiment.targetId!;
+          for (const item of scores.case_scores) {
+            for (const run of item.runs) {
+              // Exercise the actual isolated layout and dispatch the rendered template to
+              // a deterministic local test process. Do not inject evidence into the result.
+              const prompt = ctx.cases.find((c) => c.case_id === item.case_id)!.statement;
+              const runId = randomUUID();
+              const requestId = randomUUID();
+              let template = "";
+              let rendered = "";
+              let requestFragment = "";
+              const result = await runEvaluation({
+                stateDir: stack.dir,
+                request: {
+                  run_id: runId, case_id: item.case_id, prompt, candidate_skills: [], timeout_s: 10,
+                  subject: ctx.candidateBinding
+                    ? { type: "candidate", candidate: ctx.candidateBinding }
+                    : { type: "baseline", target_id: targetId, base },
+                },
+                subjectContext: { baseAsset: ctx.baseAsset! },
+                backend: {
+                  kind: "bubblewrap",
+                  command({ home }) {
+                    template = readFileSync(CODEX_HOME_LAYOUT.promptFile(home, base.binding_id), "utf8");
+                    rendered = template.replace("{{task_name}}", prompt);
+                    requestFragment = rendered;
+                    return {
+                      command: process.execPath,
+                      args: [
+                        "-e",
+                        `const [id, body, statement] = process.argv.slice(1);
+                         if (!body.includes(statement) || body.includes("{{task_name}}")) process.exit(1);
+                         console.log(JSON.stringify({type:"thread.started",thread_id:id}));
+                         console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:body}}));`,
+                        requestId, requestFragment, prompt,
+                      ],
+                    };
+                  },
+                  observeTarget({ sessionId }) {
+                    if (sessionId !== requestId || rendered === template) return undefined;
+                    return {
+                      kind: "prompt", runId, targetId, recordIndex: 0, modelRequestId: sessionId,
+                      binding: { ...base, digest: computePromptAssetSha256(template) },
+                      renderedSha256: createHash("sha256").update(rendered).digest("hex"),
+                      requestFragmentSha256: createHash("sha256").update(requestFragment).digest("hex"),
+                    };
+                  },
+                },
+              });
+              expect(result.status).toBe("completed");
+              expect(result.final_output).toBe(rendered);
+              expect(result.target_evidence).toEqual(expect.arrayContaining([
+                expect.objectContaining({ coverage: "acted", call_id: requestId, record_index: 0 }),
+              ]));
+              scores.agent_state_version = result.actual_binding!.digest;
+              run.run_id = result.run_id;
+              run.target_run = {
+                actual_binding: result.actual_binding, target_evidence: result.target_evidence,
+                target_evidence_sha256: result.target_evidence_sha256,
+              };
+            }
+          }
+          return scores;
+        },
+      },
     });
     stacks.push(stack);
 
@@ -457,14 +555,39 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     });
 
     // 3. Deploy prompt candidate -> verifies ProofRef + PublishGrant sent to L2 pushTarget
-    const deployRes = await stack.app.request(
+    const deploy = (extra = {}, token = con) => stack.app.request(
       `/console/v1/experiments/${expId}/rounds/1/deploy`,
       {
         method: "POST",
-        headers: bearer(con, true),
-        body: JSON.stringify({ candidate_hash: candidateHash }),
+        headers: bearer(token, true),
+        body: JSON.stringify({ candidate_hash: candidateHash, ...extra }),
       },
     );
+    const overrideToken = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: "p1", name: "override",
+        scopes: ["experiment:read", "experiment:run", "skills:deploy_approved", "skills:override"],
+      }),
+    });
+    const privileged = ((await overrideToken.json()) as { secret: string }).secret;
+    const override = { request_id: "override-retry", override: { reason: "reviewed" } };
+    expect((await deploy(override, privileged)).status).toBe(409);
+    const signer = vi.spyOn(proofKeys, "activeKey");
+    const publisher = vi.spyOn(proofKeys, "activePublisherKey");
+    expect((await deploy(override)).status).toBe(403);
+    const retry = await deploy(override, privileged);
+    expect(await retry.json()).toMatchObject({ error: { code: "binding_conflict" } });
+    expect(signer).not.toHaveBeenCalled();
+    expect(publisher).not.toHaveBeenCalled();
+    signer.mockRestore();
+    publisher.mockRestore();
+
+    expect((await deploy()).status).toBe(503);
+    expect((await deploy({ request_id: "another-key" })).status).toBe(409);
+    expect((await deploy({ rollout_stage: "full" })).status).toBe(409);
+    const deployRes = await deploy();
+    expect(pushedTargets[0]).toEqual(lostPush);
     expect(deployRes.status).toBe(200);
     const deployBody = (await deployRes.json()) as {
       write_receipt: WriteReceipt;
@@ -539,8 +662,40 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     });
     expect(grantVerdict.ok).toBe(true);
 
+    // An exact retry while live fetches production evidence without signing or projecting again.
+    const grantIssuer = vi.spyOn(proofKeys, "activePublisherKey");
+    const project = vi.spyOn(stack.repo, "markTargetVersionDeployed");
+    // An unlocated action is insufficient even when the digest is correct.
+    const incomplete = await deploy();
+    expect(await incomplete.json()).toMatchObject({ error: { code: "source_unavailable" } });
+    expect(refreshed).toEqual([lostPush]);
+    reportUsageLocation = true;
+    const live = await deploy();
+    expect(live.status).toBe(200);
+    expect(await live.json()).toMatchObject({
+      write_receipt: { usage_evidence: [{ run_id: "production", coverage: "acted" }] },
+    });
+    expect(refreshed).toEqual([lostPush, lostPush]);
+    expect(grantIssuer).not.toHaveBeenCalled();
+    expect(project).not.toHaveBeenCalled();
+    grantIssuer.mockRestore();
+    project.mockRestore();
+
+    // A newer generation on a sibling section sharing the binding precludes replay.
+    const descriptor = listBody.targets[0]!;
+    stack.repo.syncTargetFromHarness({
+      sourceId: "src-targets", projectId: "p1", agentId: null, at: NOW.toISOString(),
+      descriptor: {
+        ...descriptor, target_id: "prompt:system#other", locator: "prompts/system.md#other",
+        current_version: { binding_id: "system", digest: initialPromptDigest, generation: 3 },
+      },
+    });
+    expect((await deploy()).status).toBe(200);
+    expect(refreshed).toHaveLength(2);
+    stack.db.exec("DELETE FROM rsi_targets WHERE target_id = 'prompt:system#other'");
+
     // 4. Rollback target via console route (auto-discovers previous_version.digest from WriteReceipt)
-    const rbkRes = await stack.app.request(
+    const rollback = (extra = {}) => stack.app.request(
       "/console/v1/sources/src-targets/targets/rollback",
       {
         method: "POST",
@@ -554,10 +709,26 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
             generation: 2,
           },
           reason: "revert prompt experiment",
+          ...extra,
         }),
       },
     );
+    expect((await rollback()).status).toBe(503);
+    expect((await deploy()).status).toBe(200);
+    expect(refreshed).toHaveLength(2);
+    expect((await rollback({ request_id: "different" })).status).toBe(409);
+    expect((await rollback({ request_id: lostRollback!.request_id, reason: "changed" })).status).toBe(409);
+    const rbkRes = await rollback();
     expect(rbkRes.status).toBe(200);
+    expect(rolledBackTargets[0]).toEqual(lostRollback);
+    expect((await rollback()).status).toBe(200);
+    const historical = await deploy();
+    expect(historical.status).toBe(200);
+    expect(await historical.json()).toMatchObject({
+      write_receipt: { usage_evidence: [{ run_id: "production" }] },
+    });
+    expect(refreshed).toHaveLength(2);
+    expect(pushedTargets).toHaveLength(1);
     expect(rolledBackTargets).toHaveLength(1);
     const rbkGrantVerdict = verifyPublishGrant(rolledBackTargets[0]!.grant_ref as PublishGrant, {
       action: "rollback",
@@ -633,7 +804,20 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       ((await loopOverviewRes.json()) as { experiment: { rounds: Array<Record<string, unknown>> } })
         .experiment.rounds
     )[0]!;
-    expect(loopRound1.gate_status).toBe("approved");
+    expect(loopRound1.gate_status).toBe("inconclusive");
+    expect(loopRound1.gate_reasons).toEqual(["target_execution_unconfirmed"]);
+    expect(loopRound1.target_proof_ref).toBeFalsy();
+    for (const override of [undefined, { reason: "manual review" }]) {
+      const blocked = await stack.app.request(
+        `/console/v1/experiments/${loopExpId}/rounds/1/deploy`,
+        {
+          method: "POST", headers: bearer(con, true),
+          body: JSON.stringify({ candidate_hash: loopRound1.candidate_hash, override }),
+        },
+      );
+      expect(blocked.status).toBe(422);
+    }
+    expect(pushedTargets).toHaveLength(1);
     expect(loopRound1.base_value).toBe(12);
     expect(loopRound1.candidate_value).toBe(14);
   });

@@ -227,13 +227,17 @@ export function validateEvalRunRequest(body: unknown): EvalRunRequest & {
     throw invalid("async must be a boolean.");
   }
   const subject = validateEvalSubject(body.subject);
+  const skills = validateCandidateSkills(body.candidate_skills);
+  if (subject !== undefined && skills.length > 0) {
+    throw invalid("subject cannot be combined with non-empty candidate_skills.");
+  }
   return {
     case_id,
     prompt,
     timeout_s: timeout_s ?? EVAL_LIMITS.defaultTimeoutS,
     async: async ?? false,
     workspace_files: validateWorkspaceFiles(body.workspace_files),
-    candidate_skills: validateCandidateSkills(body.candidate_skills),
+    candidate_skills: skills,
     ...(run_id !== undefined ? { run_id } : {}),
     ...(subject !== undefined ? { subject } : {}),
   };

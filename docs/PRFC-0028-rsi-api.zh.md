@@ -274,6 +274,12 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 
 当 `extensions.targets.version === "1"` 时，先查 `kinds`、`scopes` 和 `eval_bindings`，再按目标能力操作。`targets.pull` 返回的 `binding_version` 包含 `binding_id`、`digest` 和 `generation`。发布时提交 `request_id`、`candidate` 和签名证明 `verification`（`ProofRef`）。按策略附上独立签发的 `grant_ref`（`PublishGrant`）。回滚时提交 `request_id`、`binding_id`、`expected_current`、`restore_ref` 和 `reason`。详见[请求与回执类型](../packages/rsi-protocol/src/types.ts)。
 
+操作表列出兼容模式接受的令牌权限。严格模式要求 `targets:write`，拒绝旧 Skill 写入，并校验来源绑定的 Agent。令牌权限与请求中的资产 `scope` 分开核对。严格发布要求可信验收方签发的 `pass` 证明和可信发布方签发的 `action=push` 授权，两者均须有效。严格回滚使用独立的 `action=rollback` 授权，绑定当前版本和恢复内容摘要。L2 另行核对 `restore_ref` 的归属及备份完整性。
+
+同一来源、Agent 和 `scope` 内，`request_id` 标识一次操作。发布预检（`dry_run: true`）记录结果，不消费授权。正式发布换新键。同键改参返回 HTTP 409 `request_id_conflict`。每次成功的正式 Target 发布或回滚将整项资产的 `generation` 增加一次，即使内容相同。原请求重放只返回已完成的回执。
+
+使用 `subject` 时，`candidate_skills` 必须省略或为空数组。缺少必要的运行证据时，L3 将统一 Target 验收标为 `inconclusive`，不签发上线证明。新回执的 `usage_evidence` 为空，仅由发布后的可信生产事件补充。详见 [Target 写入与恢复](rsi/target-operations.zh.md)和[运行证据](rsi-target-evidence.zh.md)。
+
 ### 真机评测扩展（`eval.run`）与统一错误信封（`RsiError`）
 
 当 `capabilities.eval.run === true` 时，`POST /eval/run` 接收`{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`。

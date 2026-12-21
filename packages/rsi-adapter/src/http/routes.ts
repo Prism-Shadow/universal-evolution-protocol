@@ -98,6 +98,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     }),
     requireControl(tokens, { scope: "skills:write", phase: "push" }),
     async (c) => {
+      requireLegacyWrite(options, "push");
       const skills = driver.capabilities().skills;
       requireCapability(skills.push, "push", "skills.push");
       if (!skills.writable) {
@@ -116,6 +117,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     "/v1/skills/rollback",
     requireControl(tokens, { scope: "skills:write", phase: "rollback" }),
     async (c) => {
+      requireLegacyWrite(options, "rollback");
       requireCapability(driver.capabilities().skills.rollback, "rollback", "skills.rollback");
       const body = await readObjectBody(c, "rollback");
       const requested = requestedAgent(body.agent_id, options.agentId);
@@ -172,6 +174,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
       if (options.targets === undefined) {
         throw unsupported("push", "targets.push is not supported.");
       }
+      requireTargetWrite(c, options.targets, "push");
       const body = await readObjectBody(c, "push");
       return c.json(await options.targets.push(body, options.agentId));
     },
@@ -184,6 +187,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
       if (options.targets === undefined) {
         throw unsupported("rollback", "targets.rollback is not supported.");
       }
+      requireTargetWrite(c, options.targets, "rollback");
       const body = await readObjectBody(c, "rollback");
       return c.json(await options.targets.rollback(body, options.agentId));
     },
@@ -257,6 +261,15 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   );
 }
 
+export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEngine) {
+  const capabilities = driver.capabilities();
+  if (!targets?.strictWrites) return capabilities;
+  return {
+    ...capabilities,
+    skills: { ...capabilities.skills, writable: false, push: false, rollback: false },
+  };
+}
+
 function infoOf(options: AdapterRoutesOptions): HarnessInfo {
   const { driver } = options;
   return {
@@ -266,7 +279,7 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     ...(driver.harnessVersion !== undefined ? { harness_version: driver.harnessVersion } : {}),
     connection_modes: [...options.connectionModes],
     access_level: options.accessLevel,
-    capabilities: driver.capabilities(),
+    capabilities: capabilitiesForSource(driver, options.targets),
     default_visibility: options.defaultVisibility,
     extensions: {
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
@@ -277,6 +290,18 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
       ...(options.targets !== undefined ? { targets: options.targets.extensionInfo() } : {}),
     },
   };
+}
+
+function requireLegacyWrite(options: AdapterRoutesOptions, phase: "push" | "rollback"): void {
+  if (options.targets?.strictWrites) {
+    throw new RsiError("target_write_denied", "Strict writes require a Target authorization.", { phase });
+  }
+}
+
+function requireTargetWrite(c: Context, targets: TargetEngine, phase: "push" | "rollback"): void {
+  if (targets.strictWrites && !c.get("targetWriteAllowed")) {
+    throw new RsiError("permission_denied", "Strict writes require targets:write.", { phase });
+  }
 }
 
 function requireCapability(offered: boolean, phase: RsiErrorPhase, method: string): void {

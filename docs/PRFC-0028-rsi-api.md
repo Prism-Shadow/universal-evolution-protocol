@@ -274,6 +274,12 @@ With trusted public keys configured, the adapter requires an Ed25519 signature b
 
 When `extensions.targets.version === "1"`, check `kinds`, `scopes`, `eval_bindings` and per-target capabilities. The `binding_version` from `targets.pull` contains `binding_id`, `digest` and `generation`. Publish with `request_id`, `candidate` and signed `verification` (`ProofRef`). Include a separately signed `grant_ref` (`PublishGrant`) when required by policy. Rollback takes `request_id`, `binding_id`, `expected_current`, `restore_ref` and `reason`. See the [request and receipt types](../packages/rsi-protocol/src/types.ts).
 
+The operation table lists token scopes accepted in compatibility mode. Strict mode requires `targets:write`, rejects legacy Skill writes and checks the agent bound to the source. Check token permissions separately from the asset `scope`. Strict publication requires both a valid `pass` proof from a trusted verifier and a valid `action=push` grant from a trusted publisher. Strict rollback requires its own `action=rollback` grant covering the current version and restored digest. L2 separately verifies ownership of the `restore_ref` and backup integrity.
+
+A `request_id` identifies one operation within a source, agent and `scope`. A publish preview (`dry_run: true`) records its result without consuming the grant. Use a new key for publication. Reusing a key with different parameters returns HTTP 409 `request_id_conflict`. Each successful Target publication or rollback increments the whole asset’s `generation` once, even when the content is unchanged. Replaying a completed request only returns its receipt.
+
+When `subject` is present, omit `candidate_skills` or send an empty array. Missing required execution evidence makes the unified Target gate `inconclusive` and prevents L3 from issuing a proof. A new receipt starts with empty `usage_evidence`. Only trusted production events after publication can populate it. See [Target operations and recovery](rsi/target-operations.md).
+
 ### Optional evaluation extension (`eval.run`) and error envelope (`RsiError`)
 
 When `capabilities.eval.run === true`, `POST /eval/run` accepts `{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`.

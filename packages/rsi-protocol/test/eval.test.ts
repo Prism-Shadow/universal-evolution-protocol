@@ -30,6 +30,16 @@ function refusal(run: () => unknown): RsiError {
 const base = { case_id: "case-1", prompt: "Fix the failing test." };
 
 describe("a valid eval request", () => {
+  it("isolates a subject from legacy candidate Skills but accepts an empty list", () => {
+    const bundle = skillBundle("review-helper", { "SKILL.md": SKILL_MD("review-helper") });
+    const subject = {
+      type: "baseline", target_id: "skill:review-helper",
+      base: { binding_id: "review-helper", digest: bundle.content_sha256, generation: 1 },
+    };
+    expect(validateEvalRunRequest({ ...base, subject, candidate_skills: [] }).subject).toEqual(subject);
+    refusal(() => validateEvalRunRequest({ ...base, subject, candidate_skills: [bundle] }));
+  });
+
   it("accepts the minimal request and applies the default timeout", () => {
     expect(validateEvalRunRequest(base)).toMatchObject({
       case_id: "case-1",

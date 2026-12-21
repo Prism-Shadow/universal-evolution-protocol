@@ -260,12 +260,31 @@ CREATE INDEX IF NOT EXISTS idx_rsi_target_versions_digest
   ON rsi_target_versions(source_id, scope, target_id, asset_digest);
 `;
 
+const TARGET_WRITES_DDL = `
+CREATE TABLE IF NOT EXISTS rsi_target_writes (
+  source_id TEXT NOT NULL REFERENCES rsi_sources(source_id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  binding_id TEXT NOT NULL,
+  intent_sha256 TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  proof_json TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'rejected')),
+  receipt_json TEXT,
+  PRIMARY KEY (source_id, agent_id, scope, request_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rsi_target_pending
+  ON rsi_target_writes(source_id, agent_id, scope, binding_id) WHERE status = 'pending';
+`;
+
 const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }> = [
   { name: "2026-11-30-rsi-l3-tables", sql: L3_DDL },
   { name: "2026-12-02-m3-enterprise-base", sql: M3_ENTERPRISE_BASE_DDL },
   { name: "2026-12-02-m3-experiments", sql: M3_EXPERIMENTS_DDL },
   { name: "2026-12-08-m4-targets", sql: M4_TARGETS_DDL },
   { name: "2026-12-11-m5-target-replicas", sql: M5_TARGET_REPLICAS_DDL },
+  { name: "2026-12-21-target-writes", sql: TARGET_WRITES_DDL },
 ];
 
 function migrate(db: DatabaseSync): void {

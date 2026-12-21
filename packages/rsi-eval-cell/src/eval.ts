@@ -30,6 +30,8 @@ import path from "node:path";
 import {
   applyTargetChange,
   computeTargetEvidenceSha256,
+  computePromptAssetSha256,
+  computeLoopAssetSha256,
   RsiError,
   sortTargetEvidence,
   validateAndDecodeSkillBundle,
@@ -156,7 +158,27 @@ export interface EvalBackendCommand {
   env?: NodeJS.ProcessEnv;
 }
 
+/** A trusted loader/runner observation. Never parse this from model or tool output. */
+export type TargetObservation = {
+  runId: string;
+  targetId: string;
+  binding: BindingVersion;
+  recordIndex: number;
+} & (
+  | { kind: "skill"; selected?: boolean; callId?: string }
+  | {
+      kind: "prompt";
+      /** Compare the renderer's bytes with the corresponding fragment in the outgoing request. */
+      renderedSha256?: string;
+      requestFragmentSha256?: string;
+      modelRequestId?: string;
+    }
+  | { kind: "loop"; reason?: string; attempt?: number; decision?: "retry" | "stop"; requestId?: string }
+);
+
 export interface EvalBackend {
+  /** Return only direct observations of this execution, including the effective package digest. */
+  observeTarget?(run: { runId: string; sessionId: string; home: string }): TargetObservation | undefined;
   readonly kind: "docker" | "bubblewrap";
   command(input: {
     work: string;
@@ -842,21 +864,23 @@ function resolveEvalSubject(
   subjectContext?: EvalSubjectContext,
 ): ResolvedEvalSubject | undefined {
   if (request.subject === undefined) return undefined;
+  if (request.candidate_skills?.length) {
+    throw new RsiError("invalid_request", "Subject requires an isolated candidate.", { phase: "eval" });
+  }
+  const subject = request.subject;
+  const base = subject.type === "baseline" ? subject.base : subject.candidate.base;
+  const digest = subject.type === "baseline" ? base.digest : subject.candidate.candidate_digest;
+  const actual = subjectContext?.actualBinding;
+  if ((actual && (actual.binding_id !== base.binding_id || actual.digest !== digest ||
+                  actual.generation !== base.generation)) ||
+      (subject.type === "candidate" && subject.candidate.binding_id !== base.binding_id) ||
+      (subjectContext?.baseAsset?.digest ?? "absent") !== base.digest) {
+    throw new RsiError("binding_conflict", "Evaluation subject differs from the resolved version.", {
+      phase: "eval",
+    });
+  }
   if (request.subject.type === "baseline") {
     const { target_id, base } = request.subject;
-    if (
-      subjectContext?.baseAsset !== undefined &&
-      subjectContext.baseAsset.digest !== base.digest
-    ) {
-      throw new RsiError("binding_conflict", "Target baseline digest changed since pull.", {
-        phase: "eval",
-        details: {
-          binding_id: base.binding_id,
-          expected_digest: base.digest,
-          current_digest: subjectContext.baseAsset.digest,
-        },
-      });
-    }
     const actualBinding = subjectContext?.actualBinding ?? base;
     return {
       targetId: target_id,
@@ -870,20 +894,6 @@ function resolveEvalSubject(
 
   const cand = request.subject.candidate;
   let baseAsset = subjectContext?.baseAsset;
-  if (baseAsset !== undefined && baseAsset.digest !== cand.base.digest) {
-    throw new RsiError(
-      "binding_conflict",
-      "Candidate base digest does not match current target asset.",
-      {
-        phase: "eval",
-        details: {
-          binding_id: cand.binding_id,
-          expected_digest: cand.base.digest,
-          current_digest: baseAsset.digest,
-        },
-      },
-    );
-  }
   if (baseAsset === undefined) {
     if (cand.change.operation === "bind_artifact") {
       baseAsset = {
@@ -952,6 +962,9 @@ function mountSubjectAsset(
         phase: "eval",
       });
     }
+    if (decoded.name !== actualBinding.binding_id || decoded.content_sha256 !== actualBinding.digest) {
+      throw new RsiError("binding_conflict", "Skill content differs from the binding.", { phase: "eval" });
+    }
     for (const file of decoded.files) {
       writeUnderRoot(layout.skillDir(homeDir, decoded.name), file.rel_path, Buffer.from(file.bytes));
     }
@@ -965,6 +978,9 @@ function mountSubjectAsset(
         : isRecord(asset.body) && typeof asset.body.content === "string"
           ? asset.body.content
           : "";
+    if (computePromptAssetSha256(text) !== actualBinding.digest) {
+      throw new RsiError("binding_conflict", "Template differs from the binding.", { phase: "eval" });
+    }
     const bytes = Buffer.from(text, "utf8");
     writeLayoutFile(layout.promptFile(homeDir, actualBinding.binding_id), bytes);
     const agents = layout.agentsFile(homeDir, actualBinding.binding_id);
@@ -972,6 +988,9 @@ function mountSubjectAsset(
     return;
   }
   if (asset.format === "loop-config/1") {
+    if (!isRecord(asset.body) || computeLoopAssetSha256(asset.body) !== actualBinding.digest) {
+      throw new RsiError("binding_conflict", "Loop config differs from the binding.", { phase: "eval" });
+    }
     const bytes = Buffer.from(`${JSON.stringify(asset.body, null, 2)}\n`, "utf8");
     writeLayoutFile(layout.loopFile(homeDir), bytes);
   }
@@ -982,11 +1001,8 @@ function collectSubjectEvidence(input: {
   targetId: string;
   expectedDigest?: string;
   actualBinding: BindingVersion;
-  threadId: string | null;
-  stdout: string;
-  finalOutput: string | null;
-  workspaceDiff: EvalWorkspaceDiff;
-  status: EvalRunResult["status"];
+  asset?: TargetAsset;
+  observation?: TargetObservation | undefined;
 }): TargetEvidenceEntry[] {
   if (input.actualBinding.digest === "absent") return [];
   const baseFields = {
@@ -997,86 +1013,34 @@ function collectSubjectEvidence(input: {
     actual_digest: input.actualBinding.digest,
   };
   const entries: TargetEvidenceEntry[] = [{ ...baseFields, coverage: "configured" }];
-  if (input.threadId === null) return sortTargetEvidence(entries);
-
+  const observed = input.observation;
+  if (!observed || observed.runId !== input.runId || observed.targetId !== input.targetId ||
+      !Number.isSafeInteger(observed.recordIndex) || observed.recordIndex < 0 ||
+      observed.kind !== input.asset?.kind ||
+      observed.binding.binding_id !== input.actualBinding.binding_id ||
+      observed.binding.digest !== input.actualBinding.digest ||
+      observed.binding.generation !== input.actualBinding.generation) {
+    return entries;
+  }
   entries.push({ ...baseFields, coverage: "bound" });
-
-  let sawTurnActivity = false;
-  const toolCallIds: string[] = [];
-  const seenCallIds = new Set<string>();
-  const addCallId = (id: unknown): void => {
-    if (typeof id === "string" && id !== "" && !seenCallIds.has(id) && toolCallIds.length < 16) {
-      seenCallIds.add(id);
-      toolCallIds.push(id);
-    }
-  };
-
-  for (const line of input.stdout.split(/\r?\n/)) {
-    if (line.trim() === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isRecord(parsed)) continue;
-    const type = parsed.type;
-    if (
-      type === "turn.started" ||
-      type === "turn.completed" ||
-      type === "item.completed" ||
-      type === "event_msg" ||
-      type === "response_item" ||
-      type === "tool_call"
-    ) {
-      sawTurnActivity = true;
-    }
-    if (type === "tool_call") {
-      addCallId(parsed.call_id ?? parsed.tool_call_id ?? parsed.id);
-    }
-    if (isRecord(parsed.item)) {
-      const item = parsed.item;
-      if (
-        item.type === "command_execution" ||
-        item.type === "mcp_tool_call" ||
-        item.type === "function_call" ||
-        item.type === "tool_call"
-      ) {
-        addCallId(item.call_id ?? item.tool_call_id ?? item.id);
-      }
-    }
-    if (isRecord(parsed.payload)) {
-      const payload = parsed.payload;
-      if (
-        payload.type === "function_call" ||
-        payload.type === "custom_tool_call" ||
-        payload.type === "tool_call"
-      ) {
-        addCallId(payload.call_id ?? payload.tool_call_id ?? payload.id);
-      }
-    }
+  let callId: string | undefined;
+  switch (observed.kind) {
+    case "skill":
+      if (!observed.selected) return sortTargetEvidence(entries);
+      callId = observed.callId;
+      break;
+    case "prompt":
+      if (!/^[0-9a-f]{64}$/.test(observed.renderedSha256 ?? "")) return sortTargetEvidence(entries);
+      if (observed.requestFragmentSha256 === observed.renderedSha256) callId = observed.modelRequestId;
+      break;
+    case "loop":
+      if (!observed.reason?.trim() || !Number.isSafeInteger(observed.attempt) ||
+          (observed.attempt ?? 0) < 1) return sortTargetEvidence(entries);
+      if (observed.decision === "retry" || observed.decision === "stop") callId = observed.requestId;
+      break;
   }
-
-  const triggered =
-    sawTurnActivity ||
-    toolCallIds.length > 0 ||
-    input.finalOutput !== null ||
-    input.workspaceDiff.changed_paths.length > 0;
-  if (triggered) {
-    entries.push({ ...baseFields, coverage: "triggered" });
-  }
-  if (toolCallIds.length > 0) {
-    for (const callId of toolCallIds) {
-      entries.push({ ...baseFields, coverage: "acted", call_id: callId });
-    }
-  } else if (
-    triggered &&
-    (input.status === "completed" ||
-      input.finalOutput !== null ||
-      input.workspaceDiff.changed_paths.length > 0)
-  ) {
-    entries.push({ ...baseFields, coverage: "acted" });
-  }
+  entries.push({ ...baseFields, coverage: "triggered" });
+  if (callId?.trim()) entries.push({ ...baseFields, coverage: "acted", call_id: callId, record_index: observed.recordIndex });
   return sortTargetEvidence(entries);
 }
 
@@ -1252,11 +1216,10 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
               ? { expectedDigest: resolvedSubject.expectedDigest }
               : {}),
             actualBinding: resolvedSubject.actualBinding,
-            threadId,
-            stdout,
-            finalOutput,
-            workspaceDiff: workspace_diff,
-            status,
+            ...(resolvedSubject.asset ? { asset: resolvedSubject.asset } : {}),
+            ...(threadId && input.backend.observeTarget ? {
+              observation: input.backend.observeTarget({ runId, sessionId: threadId, home: paths.home }),
+            } : {}),
           });
     const result: EvalRunResult = {
       status,
