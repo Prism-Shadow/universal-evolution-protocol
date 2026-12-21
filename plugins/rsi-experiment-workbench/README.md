@@ -35,6 +35,14 @@ HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `
 
 The workbench renews its lease via `POST /api/rsi-workbench/stack/heartbeat` and releases it via `POST /api/rsi-workbench/stack/release`. With auto-start off, the plugin checks for idle shutdown five seconds after the last lease is released or detected as expired. It defers shutdown while an experiment is running.
 
+## Choose a target scope
+
+Check the scope in the source's Targets list. Different scopes may contain Skills with the same name. Experiments, deployments and rollbacks retain the selected scope. A repository Skill experiment needs a live source that supports evaluation in that scope. Use cached replicas for inspection only. Never substitute the default Skill when the scoped source is unavailable.
+
+A Codex adapter can expose `$CODEX_HOME/AGENTS.md` in `global`. To register `repo:demo`, an operator can set `RSI_ADAPTER_CODEX_REPOS='{"demo":{"root":"/srv/demo"}}'` on the adapter. This exposes the repository root's `AGENTS.md` to authorized readers and lets L3 store a copy. Check it for sensitive content before registration. To manage repository Skills as well, add `"skills":true` to the entry and provide an existing, non-symlinked `.agents/skills` directory.
+
+`context_memory:AGENTS.md` is read-only. The workbench offers no experiment, deployment or rollback controls for it. When Penguin supplies caller metadata, only a human project owner can operate the workbench. Older hosts that omit this metadata must enforce access at the host boundary.
+
 ## Run an experiment from the system diagram
 
 1. Select a connected source in **Harness**. Import or select a **Benchmark** with at least two cases for the diagnostic and holdout splits.

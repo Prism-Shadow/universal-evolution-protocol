@@ -280,6 +280,12 @@ A `request_id` identifies one operation within a source, agent and `scope`. A pu
 
 When `subject` is present, omit `candidate_skills` or send an empty array. Missing required execution evidence makes the unified Target gate `inconclusive` and prevents L3 from issuing a proof. A new receipt starts with empty `usage_evidence`. Only trusted production events after publication can populate it. See [Target operations and recovery](rsi/target-operations.md).
 
+A target is identified within a source and agent by `(scope, target_id)`. Omitting scope preserves `default`. Send the same scope on list, pull, push, rollback and in the proof and grant. For non-default evaluation, require `scoped_subjects: true` in `extensions.targets` and pass `subject.scope` for both baseline and candidate. Do not retry an unknown scope as default.
+
+Codex exposes `global` for `$CODEX_HOME/AGENTS.md` and accepts operator-registered repositories, for example `RSI_ADAPTER_CODEX_REPOS='{"demo":{"root":"/srv/demo","skills":true}}'`. Scope `repo:demo` exposes only the root AGENTS.md unless the operator also enables Skills in the existing, non-symlinked `.agents/skills` directory. Scoped publication and rollback require `targets:write` in addition to the host's write permissions and configured credentials. Scoped experiments pin the source, agent, target, binding and baseline generation and digest. Never accept filesystem paths from callers. Penguin retains its default agent roots.
+
+`context_memory:AGENTS.md` is one observe-only target per eligible scope. Its `agents-md/1` body and value contain original UTF-8 text. Its digest is SHA-256 of the ASCII prefix `rsi-agents-md-v1`, one NUL byte and the original bytes. Missing, linked, invalid UTF-8 or oversized files are omitted. No change, experiment, publish or rollback operation is available. The Console may store pulled copies like other target assets. `tool_policy` remains reserved.
+
 ### Optional evaluation extension (`eval.run`) and error envelope (`RsiError`)
 
 When `capabilities.eval.run === true`, `POST /eval/run` accepts `{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`.

@@ -329,6 +329,11 @@ function collectTargetsByKind(kindFilter = "") {
   });
 }
 
+function targetChoice(target) {
+  return target.scope && target.scope !== "default"
+    ? JSON.stringify([target.scope, target.target_id]) : target.target_id;
+}
+
 function syncExpSkillFields(presetTarget) {
   const kindSelect = field("exp-target-kind");
   const select = field("exp-skill-select");
@@ -336,7 +341,10 @@ function syncExpSkillFields(presetTarget) {
   const customWrap = field("exp-skill-custom-wrap");
   const trimmedPreset = typeof presetTarget === "string" ? presetTarget.trim() : "";
 
-  if (trimmedPreset.startsWith("prompt:") && kindSelect) {
+  const preset = collectTargetsByKind().find((t) => targetChoice(t) === trimmedPreset);
+  if (preset && kindSelect && ["skill", "prompt", "loop"].includes(preset.kind)) {
+    kindSelect.value = preset.kind;
+  } else if (trimmedPreset.startsWith("prompt:") && kindSelect) {
     kindSelect.value = "prompt";
   } else if (trimmedPreset.startsWith("loop:") && kindSelect) {
     kindSelect.value = "loop";
@@ -351,13 +359,15 @@ function syncExpSkillFields(presetTarget) {
 
   for (const t of discoveredTargets) {
     const tid = t.target_id;
-    if (!seenValues.has(tid)) {
-      seenValues.add(tid);
+    if (t.capabilities?.experiment === false || t.kind === "context_memory") continue;
+    const value = targetChoice(t);
+    if (!seenValues.has(value)) {
+      seenValues.add(value);
       const gen = t.current_version?.generation ?? 0;
       const [skill, section] = tid.split("#");
       const group = currentKind === "skill" && skill.startsWith("skill:") ? skill : "";
       const label = group ? (section ? "章节 · " + section : "整个 Skill") : tid;
-      optionsList.push({ value: tid, group, label: `${label} (gen ${gen})` });
+      optionsList.push({ value, group, label: `${label} · ${t.scope || "default"} (gen ${gen})` });
     }
   }
 
@@ -426,6 +436,18 @@ function resolvedExpTargetPayload() {
     select && select.value === "__custom__"
       ? field("exp-skill-custom").value.trim()
       : (select?.value || field("exp-skill-custom").value || "").trim();
+  if (select?.value !== "__custom__" && raw.startsWith("[")) {
+    const target = collectTargetsByKind(kind).find((t) => targetChoice(t) === raw);
+    if (!target || target.capabilities?.experiment === false || target.kind === "context_memory") {
+      throw new Error("目标已变化或只读，请重新选择。");
+    }
+    return { scope: target.scope, target_id: target.target_id, target_kind: target.kind };
+  }
+  if (raw.startsWith("context_memory:") || raw.startsWith("[") ||
+      collectTargetsByKind().some((t) => (t.scope || "default") === "default" &&
+        t.target_id === (raw.includes(":") ? raw : kind + ":" + raw) && t.capabilities?.experiment === false)) {
+    throw new Error("目标不可用于实验，请重新选择。");
+  }
   if (
     raw.startsWith("skill:") ||
     raw.startsWith("prompt:") ||
@@ -646,7 +668,7 @@ function deriveReadiness(st) {
       done: hasSource,
       statusLabel: hasSource ? (sourceHealthy ? "已就绪" : "已注册") : "待注册",
       detail: hasSource
-        ? `发现 ${skillCount} 个 Skills，${targetCount} 个可进化 Targets`
+        ? `发现 ${skillCount} 个 Skills，${targetCount} 个 Targets`
         : "注册要优化的本地 Agent 来源以扫描 Skills 与 Targets。",
       actions: !connected
         ? []
@@ -1498,7 +1520,7 @@ async function openTargetDrawer(targetId, scope) {
     const markdown = Array.isArray(files) && !targetId.includes("#")
       ? files.find((file) => file.rel_path === "SKILL.md" && file.encoding === "utf8")?.content
       : undefined;
-    const val = markdown ?? pulled.target_value;
+    const val = t.kind === "context_memory" ? pulled.asset?.body ?? pulled.target_value : markdown ?? pulled.target_value;
     const valText =
       typeof val === "string" ? val : val === undefined || val === null ? "—" : pretty(val);
     const ops = (t.operations || []).map((o) => code(o.type)).join(", ");
@@ -1509,9 +1531,12 @@ async function openTargetDrawer(targetId, scope) {
           ${badge(t.kind || "target", "info")}
           <code>${esc(t.locator || targetId)}</code>
         </div>
-        <button type="button" class="primary" data-action="pick-target-from-drawer" data-target="${esc(t.target_id || targetId)}">以此 Target 创建实验</button>
+        ${t.kind === "context_memory" || t.capabilities?.experiment === false
+          ? badge("只读", "info")
+          : `<button type="button" class="primary" data-action="pick-target-from-drawer" data-target="${esc(targetChoice(t) || targetId)}">以此 Target 创建实验</button>`}
       </div>
       <dl class="specs">
+        ${spec("Scope", code(t.scope || scope || "default"))}
         ${spec("Binding ID", code(ver.binding_id || t.binding_id || "—"))}
         ${spec("Current Generation", code(`gen ${ver.generation ?? 0}`))}
         ${spec("Current Digest", code(ver.digest || "absent"))}
@@ -1519,7 +1544,7 @@ async function openTargetDrawer(targetId, scope) {
         ${spec("支持操作 (operations)", ops || "—")}
       </dl>
       <details class="file-card" open>
-        <summary>${markdown == null ? "当前 Target 值" : "SKILL.md · 原文"}</summary>
+        <summary>${t.kind === "context_memory" ? "AGENTS.md · 原文" : markdown == null ? "当前 Target 值" : "SKILL.md · 原文"}</summary>
         <pre>${esc(valText)}</pre>
       </details>`;
   } catch (err) {
@@ -1530,6 +1555,7 @@ async function openTargetDrawer(targetId, scope) {
 
 async function rollbackExperiment(exp, round, restoreRef) {
   if (
+    (exp.scope && exp.scope !== "default") ||
     round?.write_receipt?.applied_version ||
     (exp.target_kind && exp.target_kind !== "skill") ||
     (exp.operation && exp.operation !== "bind_artifact")
@@ -1542,6 +1568,7 @@ async function rollbackExperiment(exp, round, restoreRef) {
     await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
       method: "POST",
       body: {
+        ...(exp.scope ? { scope: exp.scope } : {}),
         binding_id: applied.binding_id,
         restore_ref: restoreRef,
         expected_current: applied,

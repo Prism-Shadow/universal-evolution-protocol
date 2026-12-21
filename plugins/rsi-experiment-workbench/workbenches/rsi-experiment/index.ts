@@ -2,11 +2,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type {
-  WorkbenchPackage,
-  WorkbenchRequest,
-  WorkbenchResponse,
-} from "@prismshadow/penguin-server/plugin";
+import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/api";
+
+// Penguin injects the host described by this workbench's manifest. Keep the
+// required surface small so the bridge and the test host use the same contract.
+interface ExperimentHost {
+  dataPaths(scope: "agent"): { stateDir: string };
+  createSession(options: {
+    approvalMode: "deny-all";
+    model?: { provider: string; modelId: string };
+  }): Promise<{ sessionId: string }>;
+  run(id: string, input: Array<{ text: string }>): Promise<unknown>;
+  sessionStatus(id: string): string;
+  sessionResult(id: string): Promise<{ status: string; text?: string }>;
+}
 
 interface L3Config {
   l3_url: string;
@@ -508,6 +517,10 @@ async function pullTargetFromReplica(
   targetSeg: string,
   scopeQuery?: Record<string, string>,
 ): Promise<Record<string, unknown> | null> {
+  const scope = scopeQuery?.scope ?? "default";
+  const validVersion = (version: unknown): version is Record<string, unknown> =>
+    isPlainObject(version) && (version.scope === undefined || version.scope === scope) &&
+    (version.target_id === undefined || version.target_id === targetId);
   const queryOpts = scopeQuery ? { query: scopeQuery, timeoutMs: STATE_TIMEOUT_MS } : { timeoutMs: STATE_TIMEOUT_MS };
   const versionsRes = await callL3Json(
     cfg,
@@ -516,9 +529,10 @@ async function pullTargetFromReplica(
     queryOpts,
   ).catch(() => null);
   if (versionsRes && versionsRes.status === 200 && isPlainObject(versionsRes.payload)) {
-    let targetObj = isPlainObject(versionsRes.payload.target) ? versionsRes.payload.target : null;
+    if (!matchesTarget(versionsRes.payload.target, scope, targetId)) return null;
+    let targetObj = versionsRes.payload.target;
     const versions = Array.isArray(versionsRes.payload.versions)
-      ? versionsRes.payload.versions.filter(isPlainObject)
+      ? versionsRes.payload.versions.filter(validVersion)
       : [];
     let selected = pickStoredTargetVersion(versions);
     if (selected && selected.asset === undefined && typeof selected.version_tag === "string") {
@@ -531,14 +545,15 @@ async function pullTargetFromReplica(
           queryOpts,
         ).catch(() => null);
         if (detailRes && detailRes.status === 200 && isPlainObject(detailRes.payload)) {
-          if (isPlainObject(detailRes.payload.target)) targetObj = detailRes.payload.target;
-          if (isPlainObject(detailRes.payload.version)) selected = detailRes.payload.version;
+          if (detailRes.payload.target !== undefined) {
+            if (!matchesTarget(detailRes.payload.target, scope, targetId)) return null;
+            targetObj = detailRes.payload.target;
+          }
+          if (validVersion(detailRes.payload.version)) selected = detailRes.payload.version;
         }
       }
     }
-    if (targetObj || selected) {
-      return synthesizePulledTarget(targetId, targetObj, selected);
-    }
+    return synthesizePulledTarget(targetId, targetObj, selected);
   }
 
   for (const tag of ["live", "baseline"] as const) {
@@ -550,8 +565,8 @@ async function pullTargetFromReplica(
     ).catch(() => null);
     if (tagRes && tagRes.status === 200 && isPlainObject(tagRes.payload)) {
       const targetObj = isPlainObject(tagRes.payload.target) ? tagRes.payload.target : null;
-      const versionObj = isPlainObject(tagRes.payload.version) ? tagRes.payload.version : null;
-      if (targetObj || versionObj) {
+      const versionObj = validVersion(tagRes.payload.version) ? tagRes.payload.version : null;
+      if (matchesTarget(targetObj, scope, targetId) && versionObj) {
         return synthesizePulledTarget(targetId, targetObj, versionObj);
       }
     }
@@ -568,17 +583,104 @@ async function pullTargetFromReplica(
   ) {
     const matched = listRes.payload.targets.find(
       (item): item is Record<string, unknown> =>
-        isPlainObject(item) && item.target_id === targetId,
+        matchesTarget(item, scope, targetId),
     );
     if (matched) {
       const versions = Array.isArray(matched.versions)
-        ? matched.versions.filter(isPlainObject)
+        ? matched.versions.filter(validVersion)
         : [];
       const selected = pickStoredTargetVersion(versions);
       return synthesizePulledTarget(targetId, matched, selected);
     }
   }
   return null;
+}
+
+type TargetRow = Record<string, unknown>;
+type TargetPage = Awaited<ReturnType<typeof callL3Json>> | null;
+
+function validScope(scope: unknown): scope is string {
+  return typeof scope === "string" && scope.length <= 128 &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(scope);
+}
+
+function matchesTarget(target: unknown, scope: string, id?: string): target is TargetRow {
+  return isPlainObject(target) && typeof target.target_id === "string" && target.target_id !== "" &&
+    (id === undefined || target.target_id === id) &&
+    (target.scope === undefined ? "default" : target.scope) === scope;
+}
+
+async function discoverTargets(
+  cfg: L3Config,
+  source: string,
+  health: unknown,
+  firstPage: TargetPage,
+): Promise<TargetRow[]> {
+  const info = isPlainObject(health) ? health.info : null;
+  const ext = isPlainObject(info) && isPlainObject(info.extensions) ? info.extensions.targets : null;
+  const advertised = isPlainObject(ext) && ext.version === "1" && Array.isArray(ext.scopes)
+    ? ext.scopes.filter(validScope) : [];
+  const scopes = [...new Set(["default", ...advertised])];
+  const path = `/sources/${encodeURIComponent(source)}/targets`;
+  const deadline = Date.now() + STATE_TIMEOUT_MS;
+  const result = new Map<string, Map<string, TargetRow>>();
+  const incomplete = new Set<string>();
+
+  async function load(scope: string) {
+    const rows = new Map<string, TargetRow>();
+    result.set(scope, rows);
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    // Cursors are opaque. Bound even a faulty server returning endless distinct tokens.
+    for (let page = 0; page < 64 && Date.now() < deadline; page++) {
+      const response: TargetPage = scope === "default" && !cursor ? firstPage :
+        await callL3Json(cfg, "POST", path + "/list", {
+          body: { ...(scope === "default" ? {} : { scope }), ...(cursor ? { cursor } : {}) },
+          timeoutMs: Math.max(1, deadline - Date.now()),
+        }).catch(() => null);
+      if (!response || response.status !== 200 || !isPlainObject(response.payload) ||
+          !Array.isArray(response.payload.targets)) break;
+      for (const target of response.payload.targets) {
+        if (matchesTarget(target, scope)) rows.set(String(target.target_id), target);
+      }
+      if (response.payload.has_more !== true) {
+        if (rows.size) return;
+        break;
+      }
+      const next = response.payload.next_cursor;
+      if (typeof next !== "string" || !next || next.length > 256 || cursors.has(next)) break;
+      cursors.add(next);
+      cursor = next;
+    }
+    incomplete.add(scope);
+  }
+
+  // Keep discovery order stable and share a fixed number of requests across all scopes.
+  let index = 0;
+  async function worker() {
+    while (index < scopes.length) await load(scopes[index++]!);
+  }
+  await Promise.all(Array.from({ length: Math.min(3, scopes.length) }, worker));
+  if (incomplete.size) {
+    const stored = await callL3Json(cfg, "GET", path, { timeoutMs: STATE_TIMEOUT_MS }).catch(() => null);
+    if (stored?.status === 200 && isPlainObject(stored.payload) && Array.isArray(stored.payload.targets)) {
+      for (const target of stored.payload.targets) {
+        if (!isPlainObject(target)) continue;
+        const scope = target.scope === undefined ? "default" : target.scope;
+        if (!validScope(scope) || !matchesTarget(target, scope)) continue;
+        // When discovery itself is offline the replica is the only scope catalog.
+        if (!result.has(scope) && !isPlainObject(ext)) {
+          scopes.push(scope);
+          result.set(scope, new Map());
+          incomplete.add(scope);
+        }
+        const rows = result.get(scope);
+        const id = String(target.target_id);
+        if (incomplete.has(scope) && rows && !rows.has(id)) rows.set(id, target);
+      }
+    }
+  }
+  return scopes.flatMap(scope => [...result.get(scope)!.values()]);
 }
 
 async function callL3Json(
@@ -756,7 +858,7 @@ const AGENT_GUIDE = [
 export default {
   modules: {
     Workbench: {
-      create({ use: { host } }) {
+      create({ use: { host } }: { use: { host: ExperimentHost } }) {
         // Only address sessions created by this workbench instance. A client must never
         // be able to pass an arbitrary project session ID to run() or sessionResult().
         const chats = new Map<string, { sessionId: string; touched: number; starting: boolean }>();
@@ -838,7 +940,7 @@ export default {
             main: {
               async handle(request: WorkbenchRequest): Promise<WorkbenchResponse> {
                 const caller = (request as { caller?: { role?: string; via?: string } }).caller;
-                if (caller !== undefined && caller.role !== "owner" && caller.via !== "human") {
+                if (caller !== undefined && (caller?.role !== "owner" || caller?.via !== "human")) {
                   return errorResponse(
                     403,
                     "permission_denied",
@@ -1189,35 +1291,9 @@ export default {
 
                     const activeSourceHealth =
                       healthRes && healthRes.status === 200 ? healthRes.payload : null;
-                    let activeSourceTargets =
-                      targetsRes &&
-                      targetsRes.status === 200 &&
-                      isPlainObject(targetsRes.payload) &&
-                      Array.isArray(targetsRes.payload.targets)
-                        ? (targetsRes.payload.targets as Array<Record<string, unknown>>)
-                        : [];
-                    if (
-                      activeSourceTargets.length === 0 &&
-                      requestedSourceId &&
-                      encodeSeg(requestedSourceId)
-                    ) {
-                      const storedTargetsRes = await callL3Json(
-                        cfg,
-                        "GET",
-                        `/sources/${encodeURIComponent(requestedSourceId)}/targets`,
-                        { timeoutMs: STATE_TIMEOUT_MS },
-                      ).catch(() => null);
-                      if (
-                        storedTargetsRes &&
-                        storedTargetsRes.status === 200 &&
-                        isPlainObject(storedTargetsRes.payload) &&
-                        Array.isArray(storedTargetsRes.payload.targets)
-                      ) {
-                        activeSourceTargets = storedTargetsRes.payload.targets as Array<
-                          Record<string, unknown>
-                        >;
-                      }
-                    }
+                    const activeSourceTargets = requestedSourceId && encodeSeg(requestedSourceId)
+                      ? await discoverTargets(cfg, requestedSourceId, activeSourceHealth, targetsRes)
+                      : [];
                     const activeBenchmark =
                       benchRes &&
                       benchRes.status === 200 &&
@@ -1341,6 +1417,9 @@ export default {
                   const id = decodeAndEncodeSeg(match[1]!);
                   const action = match[2]!;
                   if (!id) return errorResponse(400, "invalid_request", "Invalid source_id.");
+                  const requestedScope = isPlainObject(request.body) && request.body.scope !== undefined
+                    ? request.body.scope : "default";
+                  if (!validScope(requestedScope)) return errorResponse(400, "invalid_request", "Invalid target scope.");
                   if (action !== "pull") {
                     return forwardL3(cfg, "POST", `/sources/${id}/targets/${action}`, {
                       body: request.body,
@@ -1356,6 +1435,11 @@ export default {
                     return errorResponse(502, "l3_unreachable", `L3 RSI Server request failed: ${msg}`);
                   }
                   if (pullRes.status >= 200 && pullRes.status < 300) {
+                    if (!isPlainObject(request.body) || typeof request.body.target_id !== "string" ||
+                        !isPlainObject(pullRes.payload) ||
+                        !matchesTarget(pullRes.payload.target, requestedScope, request.body.target_id)) {
+                      return errorResponse(409, "binding_conflict", "Target or scope mismatch.");
+                    }
                     return { status: pullRes.status, body: pullRes.payload };
                   }
                   if (
@@ -1366,16 +1450,12 @@ export default {
                     const targetId = request.body.target_id;
                     const targetSeg = encodeTargetSeg(targetId);
                     if (targetSeg) {
-                      const scope =
-                        typeof request.body.scope === "string" && request.body.scope !== ""
-                          ? request.body.scope
-                          : undefined;
                       const fallback = await pullTargetFromReplica(
                         cfg,
                         id,
                         targetId,
                         targetSeg,
-                        scope ? { scope } : undefined,
+                        requestedScope === "default" ? undefined : { scope: requestedScope },
                       );
                       if (fallback !== null) {
                         return { status: 200, body: fallback };
@@ -2022,4 +2102,4 @@ export default {
       },
     },
   },
-} satisfies WorkbenchPackage;
+};

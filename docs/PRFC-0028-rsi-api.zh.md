@@ -280,6 +280,12 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 
 使用 `subject` 时，`candidate_skills` 必须省略或为空数组。缺少必要的运行证据时，L3 将统一 Target 验收标为 `inconclusive`，不签发上线证明。新回执的 `usage_evidence` 为空，仅由发布后的可信生产事件补充。详见 [Target 写入与恢复](rsi/target-operations.zh.md)和[运行证据](rsi-target-evidence.zh.md)。
 
+同一来源和 Agent 内，目标由 `(scope, target_id)` 标识。省略 scope 沿用 `default`。列举、拉取、发布、回滚及证明和授权须使用同一 scope。非默认评测要求 `extensions.targets.scoped_subjects: true`，基线和候选均传 `subject.scope`。不支持的 scope 不得回退到默认值。
+
+Codex 的 `global` 对应 `$CODEX_HOME/AGENTS.md`。管理员可以配置 `RSI_ADAPTER_CODEX_REPOS='{"demo":{"root":"/srv/demo","skills":true}}'` 注册 `repo:demo`。默认仅查看仓库根 AGENTS.md，显式启用 Skills 才使用已存在且未链接的 `.agents/skills` 目录，非默认范围的发布和回滚要求 `targets:write`，并受宿主权限和凭证策略约束。实验固定来源、Agent、目标、绑定以及基线的代次和摘要。请求方不得指定文件系统路径。Penguin 保留原有的默认 Agent 目录。
+
+`context_memory:AGENTS.md` 在每个支持的 scope 下单独列出，仅供查看。`agents-md/1` 的 body 与目标值均为原始 UTF-8 文本。摘要为 ASCII 前缀 `rsi-agents-md-v1`、一个 NUL 字节和文件原始字节拼接后的 SHA-256。缺失、链接、非 UTF-8 或超限的文件不列出。不支持修改、实验、发布和回滚。Console 可像其他目标一样存储已拉取的副本。`tool_policy` 仅保留枚举。
+
 ### 真机评测扩展（`eval.run`）与统一错误信封（`RsiError`）
 
 当 `capabilities.eval.run === true` 时，`POST /eval/run` 接收`{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`。

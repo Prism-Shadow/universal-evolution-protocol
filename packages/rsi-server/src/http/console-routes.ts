@@ -557,6 +557,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const enrichedTargets = [];
       for (const descriptor of res.targets) {
         const effScope = descriptor.scope || "default";
+        if (effScope !== (scope ?? "default")) {
+          fail(409, "binding_conflict", "Adapter returned a target in another scope.");
+        }
         const existingLive = repo.getTargetVersion(
           source.sourceId,
           effScope,
@@ -577,6 +580,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               scope: effScope,
             })
             .catch(() => null);
+        }
+        if (pulledAsset && (pulledAsset.target.scope !== effScope ||
+            pulledAsset.target.target_id !== descriptor.target_id)) {
+          fail(409, "binding_conflict", "Adapter returned a different target.");
         }
         const synced = repo.syncTargetFromHarness({
           sourceId: source.sourceId,
@@ -628,6 +635,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         target_id: targetId,
         ...(scope !== undefined ? { scope } : {}),
       });
+      if (res.target.scope !== (scope ?? "default") || res.target.target_id !== targetId) {
+        fail(409, "binding_conflict", "Adapter returned a different target.");
+      }
       const synced = repo.syncTargetFromHarness({
         sourceId: source.sourceId,
         projectId: auth.projectId,
@@ -710,6 +720,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         bindingId = requireString(body, "binding_id", fail, 128);
         restoreRef = requireString(body, "restore_ref", fail, 256);
         scope = body.scope === undefined ? "default" : requireString(body, "scope", fail, 128);
+        if (bindingId === "context_memory:AGENTS.md") {
+          fail(409, "unsupported_capability", "AGENTS.md is read-only.");
+        }
         reason =
           body.reason === undefined
             ? "console_rollback"
@@ -748,6 +761,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             sourceId: source.sourceId,
           });
           for (const exp of exps) {
+            if ((exp.scope ?? "default") !== scope || exp.agentId !== source.agentId ||
+                (exp.bindingId ?? exp.skillName) !== bindingId) continue;
             const st = exp.state as Partial<ExperimentState>;
             for (const r of Object.values(st.rounds ?? {})) {
               if (r.write_receipt?.restore_ref === restoreRef) {

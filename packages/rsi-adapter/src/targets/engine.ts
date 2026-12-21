@@ -48,8 +48,9 @@ import {
   listInstalledSkillNames,
   readInstalledSkillBundle,
 } from "../skills/engine.js";
-import { withAssetLocks, type AssetSlot } from "../asset-locks.js";
+import { assetSlot, withAssetLocks, type AssetSlot } from "../asset-locks.js";
 import { createTargetJournal, receiptKind, resolveSlot } from "./journal.js";
+import { AGENTS_ID, OBSERVE_ONLY, readAgentsFile } from "./context-memory.js";
 import { toWireWriteReceipt } from "./store.js";
 
 const DEFAULT_SCOPE = "default";
@@ -183,12 +184,16 @@ function requireNonEmptyString(
   return value;
 }
 
-function resolveScope(raw: unknown, phase: RsiErrorPhase): string {
+function additionalScopes(driver: HarnessDriver): readonly string[] {
+  return driver.resolveTargetRoots ? driver.targetScopes ?? [] : [];
+}
+
+function resolveScope(driver: HarnessDriver, raw: unknown, phase: RsiErrorPhase): string {
   if (raw === undefined) return DEFAULT_SCOPE;
   if (typeof raw !== "string" || raw.trim() === "") {
     throw new RsiError("invalid_request", "scope must be a non-empty string.", { phase });
   }
-  if (raw !== DEFAULT_SCOPE) {
+  if (raw !== DEFAULT_SCOPE && !additionalScopes(driver).includes(raw)) {
     throw new RsiError("invalid_request", `Unsupported target scope ${JSON.stringify(raw)}.`, {
       phase,
     });
@@ -217,6 +222,9 @@ async function resolveRoots(
   if (driver.resolveTargetRoots !== undefined) {
     return driver.resolveTargetRoots(agentId, scope, phase);
   }
+  if (scope !== DEFAULT_SCOPE) {
+    throw new RsiError("unsupported_capability", "No resolver for this target scope.", { phase });
+  }
   const skillsDir = await driver.resolveSkillsDir(agentId, phase);
   const parent = path.dirname(skillsDir);
   return {
@@ -234,13 +242,13 @@ function targetPayloadHash(payload: Record<string, unknown>, version = 2): strin
 }
 
 function capabilitiesFor(driver: HarnessDriver, options: TargetEngineOptions): TargetCapabilities {
-  const skills = driver.capabilities().skills;
+  const { skills, eval: evaluation } = driver.capabilities();
   const publisher = !options.strictWrites || Object.keys(options.trustedPublisherKeys ?? {}).length > 0;
   const verifier = !options.strictWrites || Object.keys(options.trustedVerifierKeys ?? {}).length > 0;
   const writable = skills.push && skills.writable && publisher && verifier;
   return {
     observe: true,
-    experiment: true,
+    experiment: evaluation.run,
     publish: writable,
     rollback: skills.rollback && skills.writable && publisher,
   };
@@ -538,19 +546,29 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     return row.status === "completed" ? toWireWriteReceipt(row) : null;
   }
 
+  function checkScopedAgent(scope: string, agentId: string, phase: RsiErrorPhase) {
+    if (scope !== DEFAULT_SCOPE && agentId !== (options.defaultAgentId ?? "default_agent")) {
+      throw new RsiError("permission_denied", "Scope belongs to another agent.", { phase });
+    }
+  }
+
   async function discoverAll(
     agentId: string,
     scope: string,
     phase: RsiErrorPhase,
     kind?: string,
   ): Promise<DiscoveredBinding[]> {
+    checkScopedAgent(scope, agentId, phase);
     const roots = await resolveRoots(driver, agentId, scope, phase);
+    const agents = driver.supportsAgentsFile && roots.agentsRoot && (!kind || kind === "context_memory")
+      ? await readAgentsFile(roots.agentsRoot, scope) : [];
+    if (roots.agentsOnly) return agents;
     const [skills, prompts, loops] = await Promise.all([
       kind && kind !== "skill" ? [] : discoverSkillBindings(roots.skillsDir, scope, phase),
       kind && kind !== "prompt" ? [] : discoverPromptBindings(roots.promptsDir, scope),
       kind && kind !== "loop" ? [] : discoverLoopBinding(roots.loopFile, scope),
     ]);
-    return [...skills, ...prompts, ...loops];
+    return [...skills, ...prompts, ...loops, ...agents];
   }
 
   async function observe(
@@ -563,10 +581,17 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     held?: AssetSlot,
   ): Promise<BindingVersion> {
     const roots = await resolveRoots(driver, agentId, scope, "skills");
-    const slot = await resolveSlot(roots, kind, bindingId, "skills");
+    // Instruction files participate in observation and versioning only.
+    // Never admit them to the write journal's resolver.
+    const slot = kind === "context_memory" && bindingId === AGENTS_ID && roots.agentsRoot
+      ? assetSlot(kind, roots.agentsRoot, "AGENTS.md")
+      : await resolveSlot(roots, kind, bindingId, "skills");
     const read = async () => {
       journal.assertNoPendingSkill(slot);
-      if (await readDigest(slot) !== actualDigest) {
+      const observed = kind === "context_memory"
+        ? (await readAgentsFile(slot.root, scope))[0]?.asset.digest
+        : await readDigest(slot);
+      if (observed !== actualDigest) {
         throw new RsiError("binding_conflict", "The target changed during discovery.", { phase: "skills" });
       }
       return db.targets.reconcileBinding({
@@ -610,7 +635,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       }
     }
     // Check if it is a new/absent skill target `skill:<name>`
-    if (targetId.startsWith("skill:") && !targetId.includes("#")) {
+    if (scope === DEFAULT_SCOPE && targetId.startsWith("skill:") && !targetId.includes("#")) {
       const skillName = targetId.slice("skill:".length);
       if (SKILL_NAME.test(skillName)) {
         const version = await observe(agentId, scope, "skill", skillName, "absent", nowIso, held);
@@ -706,17 +731,19 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   return {
     strictWrites: options.strictWrites === true,
     extensionInfo(): TargetsExtensionInfo {
+      const scopes = additionalScopes(driver);
       return {
         version: "1",
-        kinds: ["skill", "prompt", "loop"],
+        kinds: driver.supportsAgentsFile && driver.resolveTargetRoots ? ["skill", "prompt", "loop", "context_memory"] : ["skill", "prompt", "loop"],
         proof_formats: ["target-proof/1"],
         eval_bindings: {
           baseline: driver.capabilities().eval.run,
           candidate: driver.capabilities().eval.run,
         },
         limits: { ...TARGETS_EXTENSION_LIMITS },
-        scopes: [DEFAULT_SCOPE],
+        scopes: [DEFAULT_SCOPE, ...scopes],
         default_scope: DEFAULT_SCOPE,
+        ...(scopes.length ? { scoped_subjects: true } : {}),
       };
     },
 
@@ -729,7 +756,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         phase,
       );
       checkAgent(agentId, phase);
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(driver, record.scope, phase);
       const kindFilter = record.kind;
       if (
         kindFilter !== undefined &&
@@ -784,7 +811,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
             locator: t.locator,
             contract_version: "1",
             operations: t.operations,
-            capabilities: caps,
+            capabilities: binding.kind === "context_memory" ? OBSERVE_ONLY : caps,
             current_version: currentVersion,
           });
         }
@@ -820,7 +847,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       );
       const targetId = requireNonEmptyString(record, "target_id", phase);
       checkAgent(agentId, phase);
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(driver, record.scope, phase);
 
       const found = await findTargetOrNull(agentId, scope, targetId, phase);
       if (found === null || found.binding.asset.digest === "absent") {
@@ -839,7 +866,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         locator: found.target.locator,
         contract_version: "1",
         operations: found.target.operations,
-        capabilities: caps,
+        capabilities: found.binding.kind === "context_memory" ? OBSERVE_ONLY : caps,
         current_version: found.version,
       };
       const targetValue = extractTargetValue(found.binding.asset, targetId);
@@ -870,7 +897,12 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         phase,
       );
       checkAgent(agentId, phase);
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(driver, record.scope, phase);
+      checkScopedAgent(scope, agentId, phase);
+      const requested = record.candidate as Partial<CandidateBinding> | null;
+      if (requested?.target_id === AGENTS_ID || requested?.binding_id === AGENTS_ID) {
+        throw new RsiError("target_write_denied", "AGENTS.md is read-only.", { phase });
+      }
       const dryRun = record.dry_run === true;
       if (record.dry_run !== undefined && typeof record.dry_run !== "boolean") {
         throw new RsiError("invalid_request", "dry_run must be a boolean.", { phase });
@@ -1076,8 +1108,12 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         phase,
       );
       checkAgent(agentId, phase);
-      const scope = resolveScope(record.scope, phase);
+      const scope = resolveScope(driver, record.scope, phase);
+      checkScopedAgent(scope, agentId, phase);
       const bindingId = requireNonEmptyString(record, "binding_id", phase);
+      if (bindingId === AGENTS_ID) {
+        throw new RsiError("target_write_denied", "AGENTS.md is read-only.", { phase });
+      }
       const restoreRef = requireNonEmptyString(record, "restore_ref", phase);
       const reason = requireNonEmptyString(record, "reason", phase, 1024);
       if (record.dry_run !== undefined) {
@@ -1206,7 +1242,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       });
     },
 
-    async resolveEvalSubjectContext(subject, agentId, scope = DEFAULT_SCOPE) {
+    async resolveEvalSubjectContext(subject, agentId, scope = subject?.scope ?? DEFAULT_SCOPE) {
+      resolveScope(driver, scope, "eval");
       if (subject === undefined) return undefined;
       const effectiveAgent = agentId ?? options.defaultAgentId ?? "default_agent";
       const targetId =
@@ -1214,6 +1251,11 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       const expectedBase =
         subject.type === "baseline" ? subject.base : subject.candidate.base;
 
+      if (targetId === AGENTS_ID || expectedBase.binding_id === AGENTS_ID ||
+          (subject.scope !== undefined && subject.scope !== scope) ||
+          (scope !== DEFAULT_SCOPE && !driver.capabilities().eval.run)) {
+        throw new RsiError("unsupported_capability", "Invalid evaluation target or scope.", { phase: "eval" });
+      }
       const found = await findTargetOrNull(effectiveAgent, scope, targetId, "eval");
       if (found === null) {
         throw new RsiError(
@@ -1224,6 +1266,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       }
       if (
         found.version.binding_id !== expectedBase.binding_id ||
+        (subject.type === "candidate" && subject.candidate.binding_id !== expectedBase.binding_id) ||
         found.version.digest !== expectedBase.digest ||
         found.version.generation !== expectedBase.generation
       ) {

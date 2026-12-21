@@ -35,6 +35,14 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 
 工作台通过 `POST /api/rsi-workbench/stack/heartbeat` 续租，退出时通过 `POST /api/rsi-workbench/stack/release` 释放租约。关闭自动启动后，最后一个客户端释放租约或租约到期时，插件会等待 5 秒再检查。若仍有实验运行，会推迟停栈。
 
+## 选择目标范围
+
+在来源的 Targets 列表中先查看 scope。不同范围可以有同名 Skill。实验、发布和回滚都沿用选中的范围。只有支持该范围且允许实验的在线来源才能为仓库 Skill 创建实验。副本仅供查看，来源不可用时不要切换到同名的默认目标。
+
+Codex 适配器可以公开 `global` 范围的 `$CODEX_HOME/AGENTS.md`。管理员可在适配器上用 `RSI_ADAPTER_CODEX_REPOS='{"demo":{"root":"/srv/demo"}}'` 登记 `repo:demo`。这会让有读取权限的用户看到仓库根目录的 `AGENTS.md`，L3 也会保存拉取的内容。登记前检查文件中的敏感信息。需要管理仓库 Skill 时，在该条配置中添加 `"skills":true`，并准备好未链接的 `.agents/skills` 目录。
+
+`context_memory:AGENTS.md` 仅供查看。工作台不会向它提供实验、发布或回滚操作。宿主提供调用者信息时，工作台仅接受项目所有者本人的界面请求。旧宿主未附带此信息时，须由宿主控制工作台访问。
+
 ## 从系统图运行实验
 
 1. 在 **Harness** 选中已连接的来源。在 **Benchmark** 导入题库或选择已有题库。题库至少需要两题，分别用于诊断和盲测。

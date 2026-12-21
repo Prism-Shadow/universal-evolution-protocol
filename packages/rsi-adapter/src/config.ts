@@ -48,6 +48,7 @@ export interface AdapterOptions {
   driver?: AdapterDriverKind;
   profile?: string;
   codexHome?: string;
+  codexRepos?: Record<string, { root: string; skills?: boolean }>;
   host?: string;
   port?: number;
   stateDir?: string;
@@ -80,6 +81,7 @@ export interface AdapterConfig {
   driver: AdapterDriverKind;
   profile?: string;
   codexHome: string;
+  codexRepos?: Record<string, { root: string; skills?: boolean }>;
   host: string;
   port: number;
   stateDir: string;
@@ -164,6 +166,7 @@ export function resolveConfig(
     driver,
     ...(profile !== undefined ? { profile } : {}),
     codexHome,
+    ...(driver === "codex" ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) } : {}),
     host,
     port,
     stateDir,
@@ -200,6 +203,17 @@ function normalizePathForHash(dirPath: string): string {
 
 function defaultCodexHome(): string {
   return path.join(os.homedir(), ".codex");
+}
+
+function parseCodexRepos(raw?: string): NonNullable<AdapterConfig["codexRepos"]> {
+  if (!raw?.trim()) return {};
+  try {
+    const repos = JSON.parse(raw);
+    if (repos && typeof repos === "object" && !Array.isArray(repos)) return repos;
+  } catch {
+    // Do not include the configured filesystem paths in errors.
+  }
+  throw new Error("RSI_ADAPTER_CODEX_REPOS must be a JSON object keyed by repository ID.");
 }
 
 function defaultCodexSourceId(codexHome: string, profile?: string): string {

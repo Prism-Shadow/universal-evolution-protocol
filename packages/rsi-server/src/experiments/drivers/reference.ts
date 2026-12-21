@@ -20,7 +20,7 @@ import {
   type EvalBackend,
   type RunEvaluationInput,
 } from "@prismshadow/rsi-eval-cell";
-import type { AdapterClient } from "../../client/adapter-client.js";
+import { getBoundAdapterInfo, type AdapterClient } from "../../client/adapter-client.js";
 import type { BenchmarkStore } from "../../benchmarks/store.js";
 import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
 import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
@@ -291,7 +291,7 @@ type CaseDetail = Awaited<ReturnType<BenchmarkStore["getCaseDetail"]>>;
 function isUnifiedTargetContext(ctx: EvaluateSideContext): boolean {
   const kind = ctx.experiment.targetKind ?? "skill";
   const op = ctx.experiment.operation ?? "bind_artifact";
-  return kind !== "skill" || op !== "bind_artifact";
+  return (ctx.experiment.scope ?? "default") !== "default" || kind !== "skill" || op !== "bind_artifact";
 }
 
 async function resolveSideBundle(
@@ -331,6 +331,7 @@ async function resolveUnifiedSubject(
   if (ctx.side === "candidate" && ctx.candidateBinding !== undefined) {
     return {
       subject: {
+        ...(scope !== "default" ? { scope } : {}),
         type: "candidate",
         candidate: ctx.candidateBinding,
       },
@@ -351,11 +352,14 @@ async function resolveUnifiedSubject(
         target_id: targetId,
         scope,
       });
+      if (pulled.target.scope !== scope || pulled.target.target_id !== targetId) {
+        throw new RsiError("binding_conflict", "Evaluation target mismatch.", { phase: "eval" });
+      }
       baseBinding = pulled.binding_version;
       baseAsset = pulled.asset;
     } catch (err) {
       if (
-        !(err instanceof RsiError) ||
+        scope !== "default" || !(err instanceof RsiError) ||
         (String(err.code) !== "target_not_found" && String(err.code) !== "skill_not_found")
       ) {
         throw err;
@@ -369,6 +373,7 @@ async function resolveUnifiedSubject(
   };
   return {
     subject: {
+      ...(scope !== "default" ? { scope } : {}),
       type: "baseline",
       target_id: targetId,
       base: effectiveBase,
@@ -539,6 +544,22 @@ export function createReferenceExperimentDrivers(
     },
     async evaluateSide(ctx) {
       let allowPull = ctx.source.connectionModes.includes("pull");
+      const scope = ctx.experiment.scope ?? "default";
+      if (scope !== "default") {
+        const client = deps.adapterClient;
+        const targets = client.getInfo
+          ? (await getBoundAdapterInfo({ getInfo: client.getInfo.bind(client) }, ctx.source)).extensions?.targets
+          : undefined;
+        if (!allowPull || !targets?.scoped_subjects || !targets.scopes.includes(scope) ||
+            !ctx.baseBinding || ctx.baseAsset?.digest !== ctx.baseBinding.digest ||
+            (ctx.side === "candidate" && (!ctx.candidateBinding ||
+              ctx.candidateBinding.base.digest !== ctx.baseBinding.digest ||
+              ctx.candidateBinding.base.generation !== ctx.baseBinding.generation ||
+              ctx.candidateBinding.binding_id !== ctx.baseBinding.binding_id ||
+              ctx.candidateBinding.target_id !== ctx.experiment.targetId))) {
+          throw new RsiError("unsupported_capability", "Scoped evaluation is unavailable.", { phase: "eval" });
+        }
+      }
       let execute: (request: EvalRunRequest, baseAsset?: TargetAsset) => Promise<EvalRunResult>;
       if (ctx.experiment.evalEnvironment === "platform_mirror") {
         const mirror = requireMirror();

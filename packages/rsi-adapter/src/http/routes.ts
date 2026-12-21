@@ -176,6 +176,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
       }
       requireTargetWrite(c, options.targets, "push");
       const body = await readObjectBody(c, "push");
+      requireScopedWrite(c, body, "push");
       return c.json(await options.targets.push(body, options.agentId));
     },
   );
@@ -189,6 +190,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
       }
       requireTargetWrite(c, options.targets, "rollback");
       const body = await readObjectBody(c, "rollback");
+      requireScopedWrite(c, body, "rollback");
       return c.json(await options.targets.rollback(body, options.agentId));
     },
   );
@@ -301,6 +303,12 @@ function requireLegacyWrite(options: AdapterRoutesOptions, phase: "push" | "roll
 function requireTargetWrite(c: Context, targets: TargetEngine, phase: "push" | "rollback"): void {
   if (targets.strictWrites && !c.get("targetWriteAllowed")) {
     throw new RsiError("permission_denied", "Strict writes require targets:write.", { phase });
+  }
+}
+
+function requireScopedWrite(c: Context, body: Obj, phase: "push" | "rollback"): void {
+  if (body.scope !== undefined && body.scope !== "default" && !c.get("targetWriteAllowed")) {
+    throw new RsiError("permission_denied", "Scoped writes require targets:write.", { phase });
   }
 }
 

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkbenchHost, WorkbenchRequest } from "@prismshadow/penguin-server/plugin";
+import type { WorkbenchRequest } from "@prismshadow/penguin-server/api";
 import type { RsiStackEffects } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchConfigReader } from "../src/config.js";
 import { RsiStackService } from "../src/stack-service.js";
@@ -18,14 +18,14 @@ function makeHandler() {
   tempDirs.push(dir);
   const host = {
     dataPaths: () => ({ dataDir: dir, cacheDir: dir, stateDir: dir }),
-  } as unknown as WorkbenchHost;
+    createSession: vi.fn(),
+    run: vi.fn(),
+    sessionStatus: vi.fn(),
+    sessionResult: vi.fn(),
+  };
   return {
     dir,
-    main: plugin.modules.Workbench.create({
-      use: { host },
-      pageId: "page-test",
-      effect: () => {},
-    }).api.main,
+    main: plugin.modules.Workbench.create({ use: { host } }).api.main,
   };
 }
 
@@ -82,13 +82,18 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(createExp.status).toBe(503);
   });
 
-  it("rejects non-owner callers when caller metadata is provided", async () => {
+  it.each([
+    ["member", "api", 403],
+    ["member", "human", 403],
+    ["owner", "api", 403],
+    ["owner", "human", 200],
+  ] as const)("checks %s via %s before reading workbench targets", async (role, via, status) => {
     const { main } = makeHandler();
     const res = await main.handle({
       ...req({ method: "GET", path: "/workbench/state" }),
-      caller: { userId: "u1", role: "member", via: "api" },
+      caller: { userId: "u1", role, via },
     } as WorkbenchRequest);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(status);
   });
 
   it("verifies and persists L3 config without ever exposing console_token", async () => {
@@ -620,9 +625,17 @@ describe("RSI Experiment Workbench L3 bridge", () => {
         return Response.json({ sessions: [], total: 0 });
       }
       if (target.endsWith("/console/v1/sources/src-targets/health")) {
-        return Response.json({ ok: true, active_skills: [] });
+        return Response.json({ ok: true, active_skills: [],
+          info: { extensions: { targets: { version: "1", scopes: ["default", "global"] } } },
+        });
       }
       if (target.endsWith("/console/v1/sources/src-targets/targets/list")) {
+        if (JSON.parse(String(init?.body ?? "{}")).scope === "global") {
+          return Response.json({ targets: [
+            { scope: "global", target_id: "context_memory:AGENTS.md", kind: "context_memory" },
+            { scope: "default", target_id: "skill:wrong" },
+          ], has_more: false });
+        }
         return Response.json({
           targets: [
             {
@@ -701,7 +714,10 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(stateRes.status).toBe(200);
     expect(stateRes.body).toMatchObject({
       configured: true,
-      active_source_targets: [{ target_id: "prompt:system#rules", kind: "prompt" }],
+      active_source_targets: [
+        { target_id: "prompt:system#rules", kind: "prompt" },
+        { scope: "global", target_id: "context_memory:AGENTS.md", kind: "context_memory" },
+      ],
     });
 
     const pullRes = await main.handle(
@@ -863,11 +879,7 @@ describe("Penguin text assistant", () => {
       status: "completed", text: "Final answer", error: null as string | null,
     }));
     const host = { dataPaths: () => ({ stateDir: "/unused" }), createSession, run, sessionStatus, sessionResult };
-    const main = plugin.modules.Workbench.create({
-      use: { host: host as unknown as WorkbenchHost },
-      pageId: "page-test",
-      effect: () => {},
-    }).api.main;
+    const main = plugin.modules.Workbench.create({ use: { host } }).api.main;
     const post = (route: string, body: unknown) =>
       main.handle(req({ method: "POST", path: "/workbench/assistant/" + route, body }));
     return { post, ...host };
@@ -999,6 +1011,86 @@ describe("L3 bridge resilience and null-safety", () => {
       chunks.push(typeof c === "string" ? c : new TextDecoder().decode(c));
     }
     expect(chunks.join("")).toContain("event: ping");
+  });
+
+  it("paginates default and advertised scopes independently with bounded, cycle-safe reads", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "read_only");
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const skill = (scope: string, name = "same") => ({ target_id: "skill:" + name, scope, kind: "skill" });
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      if (url.pathname.endsWith("/session")) return Response.json({ scopes: ["experiment:read"] });
+      if (url.pathname.endsWith("/health")) return Response.json({
+        info: { extensions: { targets: { version: "1",
+          scopes: ["default", "repo:a", "repo:a", "repo:b", "repo:c", "repo:d", "../bad", "", 2],
+        } } },
+      });
+      if (url.pathname.endsWith("/targets")) return Response.json({
+        targets: [skill("repo:b", "stored"), skill("repo:a", "stale"), skill("repo:unlisted")],
+      });
+      if (!url.pathname.endsWith("/targets/list")) return Response.json({});
+      const { scope = "default", cursor = "" } = JSON.parse(String(init.body));
+      calls.push(scope + "/" + cursor);
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      if (scope === "repo:b") return Response.json({}, { status: 502 });
+      if (scope === "default" || scope === "repo:a") {
+        const next = cursor === "" ? "z" : cursor === "z" ? "a" : scope === "default" ? "z" : "";
+        return Response.json({
+          targets: [skill(scope, cursor || "same"), skill(scope), skill("repo:wrong")],
+          has_more: Boolean(next), next_cursor: next,
+        });
+      }
+      return Response.json({ targets: [skill(scope)] });
+    });
+    const res = await main.handle(req({ query: { source_id: "src-1" } }));
+    expect(res.status).toBe(200);
+    expect(calls.sort()).toEqual([
+      "default/", "default/a", "default/z", "repo:a/", "repo:a/a", "repo:a/z",
+      "repo:b/", "repo:c/", "repo:d/",
+    ]);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect((res.body as { active_source_targets: unknown[] }).active_source_targets).toEqual([
+      skill("default"), skill("default", "z"), skill("default", "a"),
+      skill("repo:a"), skill("repo:a", "z"), skill("repo:a", "a"),
+      skill("repo:b", "stored"), skill("repo:c"), skill("repo:d"),
+    ]);
+  });
+
+  it("rejects malformed scopes and does not substitute a different scope during pull or recovery", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "read_only");
+    const pull = (scope: string) => main.handle(req({
+      method: "POST", path: "/sources/src-1/targets/pull",
+      body: { target_id: "context_memory:AGENTS.md", scope },
+    }));
+    let online = true;
+    let storedScope = "global";
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      const target = { target_id: "context_memory:AGENTS.md", kind: "context_memory", scope: storedScope };
+      if (url.pathname.endsWith("/pull")) {
+        seen.push(JSON.parse(String(init.body)).scope);
+        return online ? Response.json({ target }) : Response.json({}, { status: 502 });
+      }
+      seen.push(String(url.searchParams.get("scope")));
+      return Response.json({ target, versions: [{ is_live: true, target_value: "stored" }] });
+    });
+    expect((await pull("../bad")).status).toBe(400);
+    expect(seen).toEqual([]);
+    expect((await pull("repo:a")).status).toBe(409);
+    online = false;
+    expect((await pull("repo:a")).status).toBe(502);
+    storedScope = "repo:a";
+    expect((await pull("repo:a")).body).toMatchObject({
+      target: { scope: "repo:a" }, from_replica: true, target_value: "stored",
+    });
+    expect(seen).toEqual(Array(5).fill("repo:a"));
   });
 
   it("falls back to stored target replica when POST /sources/:id/targets/pull fails with 502 or 409", async () => {

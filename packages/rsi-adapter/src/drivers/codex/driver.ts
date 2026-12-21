@@ -4,7 +4,7 @@
  * reports is one it actually performs — `eval.run` is false unless an isolation backend was
  * probed successfully.
  */
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type {
   HarnessCapabilities,
@@ -53,7 +53,43 @@ export class CodexDriver implements HarnessDriver {
   readonly harnessType: HarnessType = "codex";
   private readonly capture: CaptureQueue;
 
+  readonly supportsAgentsFile = true;
+  private readonly scopedRoots = new Map<string, TargetRoots>();
+
+  get targetScopes() {
+    return [...this.scopedRoots.keys()];
+  }
+
   constructor(private readonly options: CodexDriverOptions) {
+    const { codexHome, codexRepos } = options.config;
+    const global = existsSync(codexHome) ? realpathSync(codexHome) : codexHome;
+    this.scopedRoots.set("global", {
+      agentsRoot: global, agentsOnly: true, skillsDir: path.join(global, "skills"),
+    });
+    const reserved = [path.join(global, "skills"), path.resolve(global, "../.agents/skills")];
+    const roots = new Set([global]);
+    for (const [id, repo] of Object.entries(codexRepos ?? {})) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(id) ||
+          !repo || typeof repo.root !== "string" || !path.isAbsolute(repo.root) ||
+          (repo.skills !== undefined && typeof repo.skills !== "boolean")) {
+        throw new Error("Each Codex repository needs a simple ID, absolute root and optional skills flag.");
+      }
+      const root = realpathSync(repo.root);
+      const skillsDir = path.join(root, ".agents", "skills");
+      if (roots.has(root) || !statSync(root).isDirectory() ||
+          (repo.skills && reserved.some((dir) => {
+            const other = existsSync(dir) ? realpathSync(dir) : dir;
+            return other === skillsDir || other.startsWith(skillsDir + path.sep) ||
+              skillsDir.startsWith(other + path.sep);
+          }))) {
+        throw new Error("Duplicate or overlapping Codex target root.");
+      }
+      roots.add(root);
+      if (repo.skills) reserved.push(skillsDir);
+      this.scopedRoots.set(`repo:${id}`, {
+        agentsRoot: root, skillsDir, agentsOnly: !repo.skills,
+      });
+    }
     this.capture = options.capture ?? new CaptureQueue(options.db.queue);
   }
 
@@ -186,9 +222,26 @@ export class CodexDriver implements HarnessDriver {
 
   async resolveTargetRoots(
     _agentId: string,
-    _scope: string,
-    _phase: RsiErrorPhase,
+    scope: string,
+    phase: RsiErrorPhase,
   ): Promise<TargetRoots> {
+    if (scope !== "default") {
+      const roots = this.scopedRoots.get(scope);
+      if (!roots) throw new RsiError("invalid_request", "Unknown target scope.", { phase });
+      if (!roots.agentsOnly) {
+        try {
+          if (realpathSync(roots.skillsDir) !== roots.skillsDir || !statSync(roots.skillsDir).isDirectory()) {
+            throw new Error();
+          }
+        } catch {
+          throw new RsiError("target_not_found", "Repository Skills root unavailable.", { phase });
+        }
+      }
+      if (roots.agentsOnly && phase !== "skills") {
+        throw new RsiError("unsupported_capability", "AGENTS.md is read-only.", { phase });
+      }
+      return roots;
+    }
     return {
       skillsDir: path.join(this.options.config.codexHome, "skills"),
       promptsDir: path.join(this.options.config.codexHome, "prompts"),

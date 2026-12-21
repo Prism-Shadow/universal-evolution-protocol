@@ -450,6 +450,8 @@ describe("UI assets contract", () => {
       "case-drawer",
       "drawer-title",
       "drawer-content",
+      "target-drawer", "target-drawer-title", "target-drawer-content",
+      "exp-target-kind", "exp-skill-select", "exp-skill-custom", "exp-skill-custom-wrap",
     ]) {
       elements.set(id, makeEl());
     }
@@ -550,7 +552,17 @@ describe("UI assets contract", () => {
     };
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
     const onboarding = () => vm.runInNewContext("buildAgentOnboardingPrompt({ sourceId: 'src-1' })", sandbox) as string;
-    return { elements, makeEl, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection, onboarding };
+    const targetUi = vm.runInNewContext(
+      "({ syncExpSkillFields, resolvedExpTargetPayload, openTargetDrawer, agentTargets, rollbackExperiment })",
+      sandbox,
+    ) as {
+      syncExpSkillFields(value: string): void;
+      resolvedExpTargetPayload(): unknown;
+      openTargetDrawer(id: string, scope: string): Promise<void>;
+      agentTargets(): Map<string, unknown>;
+      rollbackExperiment(exp: object, round: object, ref: string): Promise<void>;
+    };
+    return { elements, makeEl, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection, onboarding, targetUi };
   }
 
   it.each([
@@ -642,6 +654,52 @@ describe("UI assets contract", () => {
     const examples = [...prompt.matchAll(/^node skills\/uep\/scripts\/uep\.mjs (.+)$/gm)];
     const names = examples.map(([, line]) => parseCommand(line!.trim().split(/\s+/)).positionals[0]);
     expect(names).toEqual(["import-session", "import-bench", "create"]);
+  });
+
+  it("isolates same-ID targets and keeps scoped AGENTS.md inspect-only", async () => {
+    const { elements, makeState, reply, requests, click, targetUi } = openWorkbench("");
+    const base = makeState("demo");
+    const agents = { target_id: "context_memory:AGENTS.md", kind: "context_memory", scope: "repo:a" };
+    const id = "skill:research";
+    await reply({
+      ...base,
+      session: { ...base.session, scopes: ["experiment:read", "experiment:run"] },
+      active_source_health: { ok: true, active_skills: ["research"] },
+      active_source_targets: [agents, ...["default", "repo:a"].map(scope => ({
+        target_id: id, kind: "skill", scope,
+      }))],
+    });
+    click("target");
+    const page = elements.get("page")!.innerHTML;
+    expect(page).toContain("AGENTS.md");
+    expect(page).toContain("只读");
+    expect(page).not.toContain('data-workbench-action="pick/0"');
+    expect(page.match(/class="skillGroup"/g)).toHaveLength(2);
+    expect(targetUi.agentTargets().get("repo:a/" + id)).toMatchObject({ scope: "repo:a", target_id: id });
+    expect(targetUi.agentTargets().has("repo:a/" + agents.target_id)).toBe(false);
+    targetUi.syncExpSkillFields(JSON.stringify(["repo:a", id]));
+    expect(targetUi.resolvedExpTargetPayload()).toEqual({ scope: "repo:a", target_id: id, target_kind: "skill" });
+    targetUi.syncExpSkillFields(id);
+    expect(targetUi.resolvedExpTargetPayload()).toEqual({ target_id: id, target_kind: "skill" });
+    elements.get("exp-skill-select")!.value = "__custom__";
+    elements.get("exp-skill-custom")!.value = agents.target_id;
+    expect(() => targetUi.resolvedExpTargetPayload()).toThrow(/不可用于实验/);
+    Object.assign(elements.get("target-drawer")!, { showModal() {}, open: true });
+    const show = targetUi.openTargetDrawer(agents.target_id, agents.scope);
+    expect(JSON.parse(String(requests.at(-1)!.init.body))).toEqual({ target_id: agents.target_id, scope: agents.scope });
+    await reply({ target: agents, asset: { format: "agents-md/1", body: "Rule <literal>" } });
+    await show;
+    const drawer = elements.get("target-drawer-content")!.innerHTML;
+    expect(drawer).toContain("Rule &lt;literal&gt;");
+    expect(drawer).not.toContain("pick-target-from-drawer");
+    const rollback = targetUi.rollbackExperiment(
+      { source_id: "src-1", scope: agents.scope, skill_name: "research", target_kind: "skill" },
+      { candidate_hash: "v2" }, "saved",
+    );
+    expect(requests.at(-1)!.url).toContain("/targets/rollback");
+    expect(JSON.parse(String(requests.at(-1)!.init.body))).toMatchObject({ scope: agents.scope });
+    await reply({});
+    await rollback;
   });
 
   it("counts a Skill once on the map and loads its hierarchy only on demand", async () => {

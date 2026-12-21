@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -148,6 +148,17 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     const codexHome = path.join(root, "codex-home");
     const stateDir = path.join(root, "state");
     mkdirSync(path.join(codexHome, "skills", "review-helper"), { recursive: true });
+    const repo = path.join(root, "repo");
+    const local = path.join(repo, ".agents", "skills", "review-helper");
+    mkdirSync(local, { recursive: true });
+    const linked = path.join(root, "linked");
+    mkdirSync(linked);
+    symlinkSync(path.join(repo, ".agents"), path.join(linked, ".agents"), process.platform === "win32" ? "junction" : "dir");
+    const repoSkill = path.join(local, "SKILL.md");
+    const original = "---\nname: review-helper\n---\n\n## Verify\nLocal guidance.\n";
+    writeFileSync(repoSkill, original);
+    writeFileSync(path.join(repo, "AGENTS.md"), "Local rules.\r\n");
+    symlinkSync(path.join(repo, "AGENTS.md"), path.join(codexHome, "AGENTS.md"));
     const initialSkillMd =
       "---\nname: review-helper\n---\n\n## Verify\nCheck unit tests.\n\n## Style\nKeep diffs small.\n";
     writeFileSync(
@@ -166,6 +177,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       stateDir,
       sourceId: SOURCE_ID,
       agentId: AGENT_ID,
+      codexRepos: { demo: { root: repo, skills: true }, linked: { root: linked, skills: true } },
       trustedProofKeys: { "verifier-1": verifierKeys.publicKeyPem },
       trustedPublisherKeys: { "publisher-1": publisherKeys.publicKeyPem },
       requireProofSignature: true,
@@ -222,14 +234,14 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       connectionModes: ["push", "pull"],
       accessLevel: "white_box",
       defaultVisibility: FULL_VISIBILITY,
-      tokens: [controlCredential(TOKEN, CONTROL_SCOPES)],
+      tokens: [controlCredential(TOKEN, CONTROL_SCOPES), controlCredential("legacy", ["skills:write"])],
     });
 
-    const postJson = async (urlPath: string, body: unknown) =>
+    const postJson = async (urlPath: string, body: unknown, token = TOKEN) =>
       app.request(urlPath, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${TOKEN}`,
+          authorization: `Bearer ${token}`,
           "content-type": "application/json",
         },
         body: JSON.stringify(body),
@@ -243,10 +255,11 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     const info = (await infoRes.json()) as HarnessInfo;
     expect(info.extensions?.targets).toMatchObject({
       version: "1",
-      kinds: ["skill", "prompt", "loop"],
+      kinds: ["skill", "prompt", "loop", "context_memory"],
       proof_formats: ["target-proof/1"],
       eval_bindings: { baseline: true, candidate: true },
-      scopes: ["default"],
+      scopes: ["default", "global", "repo:demo", "repo:linked"],
+      scoped_subjects: true,
       default_scope: "default",
     });
 
@@ -452,6 +465,94 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(pullSkillAfter.binding_version.generation).toBe(2);
     expect(pullSkillAfter.target_value).toBe("Run pnpm test.");
 
+    const routes = createRequire(import.meta.url)("@prismshadow/rsi-protocol/http-v1.json").operations;
+    const scope = "repo:demo";
+    const agents = { scope, target_id: "context_memory:AGENTS.md" };
+    expect((await targets.list({ scope: "global" })).targets).toEqual([]);
+    await expect(targets.pull({ ...agents, scope: "../repo" })).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(targets.list({ scope: "repo:linked" })).rejects.toMatchObject({ code: "target_not_found" });
+    const memory = await targets.pull(agents);
+    expect(memory).toMatchObject({
+      asset: { format: "agents-md/1", body: "Local rules.\r\n" },
+      target: {
+        ...agents, operations: [], locator: "AGENTS.md",
+        capabilities: { observe: true, experiment: false, publish: false, rollback: false },
+      },
+    });
+    expect(JSON.stringify(memory)).not.toContain(root);
+    await expect(targets.push({ scope, request_id: "write", candidate: agents }))
+      .rejects.toMatchObject({ code: "target_write_denied" });
+    await expect(targets.rollback({ scope, request_id: "undo", binding_id: agents.target_id }))
+      .rejects.toMatchObject({ code: "target_write_denied" });
+    await expect(targets.resolveEvalSubjectContext({
+      type: "baseline", ...agents, base: memory.binding_version,
+    })).rejects.toMatchObject({ code: "unsupported_capability" });
+
+    const target_id = "skill:review-helper";
+    const binding_id = "review-helper";
+    const discovered = await targets.list({ scope });
+    expect(discovered.targets.map((t) => t.target_id)).toEqual([
+      agents.target_id, target_id, target_id + "#body", target_id + "#verify",
+    ]);
+    const { binding_version: base } = await targets.pull({ scope, target_id });
+    expect(base.digest).not.toBe(pullSkillAfter.binding_version.digest);
+    const candidate = {
+      target_id, binding_id, base,
+      change: { operation: "bind_artifact", value: updatedSkillBundle },
+      candidate_digest: updatedSkillHash,
+    };
+    const baseline = await postJson(routes["eval.run"].path, {
+      case_id: "local", prompt: "Check local baseline", run_id: "local-base",
+      subject: { type: "baseline", scope, target_id, base },
+    });
+    expect(baseline.status).toBe(200);
+    expect(await baseline.json()).toMatchObject({ actual_binding: { digest: base.digest } });
+    const conflict = await postJson(routes["eval.run"].path, {
+      case_id: "local", prompt: "Conflicting scopes", run_id: "local-conflict",
+      subject: { type: "candidate", scope, candidate: { ...candidate, scope: "default" } },
+    });
+    expect(conflict.status).toBe(400);
+    const run = await postJson(routes["eval.run"].path, {
+      case_id: "local", prompt: "Use local skill", run_id: "local-run",
+      subject: { type: "candidate", scope, candidate },
+    });
+    expect(run.status).toBe(200);
+    expect(await run.json()).toMatchObject({ actual_binding: { digest: updatedSkillHash } });
+    expect(db.targets.getReceipt(SOURCE_ID, AGENT_ID, scope, "local-write")).toBeNull();
+    const scopedProof = signTargetProof({
+      ...loopProofPayload, scope, target_id, binding_id, base, candidate_digest: updatedSkillHash,
+    }, { key_id: "verifier-1", privateKey: verifierKeys.privateKeyPem });
+    const grant = (action: "push" | "rollback", expected_current: typeof base, target_digest: string) =>
+      signPublishGrant({
+        grant_id: "repo-" + action, action, source_id: SOURCE_ID, agent_id: AGENT_ID,
+        scope, binding_id, expected_current, target_digest, expires_at: "2026-12-09T00:15:00.000Z",
+      }, { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem });
+    const scopedPush = {
+      scope, request_id: "local-write", candidate, verification: scopedProof,
+      grant_ref: grant("push", base, updatedSkillHash),
+    };
+    expect((await postJson(routes["targets.push"].path, scopedPush, "legacy")).status).toBe(403);
+    await expect(targets.pull({ scope, target_id, agent_id: "other" })).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+    const pushed = await postJson(routes["targets.push"].path, scopedPush);
+    expect(pushed.status).toBe(200);
+    const scopedReceipt = await pushed.json() as WriteReceipt;
+    expect(scopedReceipt.usage_evidence).toEqual([]);
+    expect(db.targets.getReceipt(SOURCE_ID, AGENT_ID, "default", "local-write")).toBeNull();
+    expect(db.targets.getReceipt(SOURCE_ID, AGENT_ID, scope, "local-write")?.usageEvidence).toEqual([]);
+    expect(readFileSync(repoSkill, "utf8")).toBe(updatedSkillMd);
+    const rollback = {
+      scope, request_id: "local-undo", binding_id, reason: "restore repo",
+      expected_current: scopedReceipt.applied_version, restore_ref: scopedReceipt.restore_ref,
+      grant_ref: grant("rollback", scopedReceipt.applied_version, base.digest),
+    };
+    await expect(targets.rollback({ ...rollback, scope: "default" })).rejects.toThrow();
+    expect((await postJson(routes["targets.rollback"].path, rollback, "legacy")).status).toBe(403);
+    expect((await postJson(routes["targets.rollback"].path, rollback)).status).toBe(200);
+    expect(readFileSync(repoSkill, "utf8")).toBe(original);
+    expect((await targets.pull({ target_id })).binding_version).toEqual(pullSkillAfter.binding_version);
+
     // 6. eval.run with run_id idempotency and subject candidate synthesis
     const evalCandDigest = computeLoopAssetSha256({
       "retry.max_attempts": 4,
@@ -543,6 +644,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       target_id: "prompt:system#guard",
       scope: "default",
     });
+    expect(pulled.target.capabilities.experiment).toBe(false);
     expect(pulled.target_value).toBe("Always verify {{branch_name}} before pushing.");
 
     const validNextText = "## Guard\nRun tests on {{branch_name}} before pushing.\n";

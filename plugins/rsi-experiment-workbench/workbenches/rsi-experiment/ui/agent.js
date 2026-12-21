@@ -24,8 +24,10 @@ function parseAgentCall(text) {
 function agentTargets() {
   const targets = new Map();
   for (const t of collectTargetsByKind()) {
-    if (["skill", "prompt", "loop"].includes(t.kind)) {
-      targets.set(t.target_id, { target_id: t.target_id, target_kind: t.kind });
+    if (["skill", "prompt", "loop"].includes(t.kind) && t.capabilities?.experiment !== false) {
+      const scope = t.scope && t.scope !== "default" ? t.scope : "";
+      targets.set(scope ? scope + "/" + t.target_id : t.target_id,
+        { target_id: t.target_id, target_kind: t.kind, ...(scope ? { scope } : {}) });
     }
   }
   for (const name of collectSkillNames()) {
@@ -94,7 +96,7 @@ function agentWriteReview(action, exp, round) {
       scopes.includes("skills:deploy_approved") && scopes.includes("skills:override")) ||
     (action === "rollback" && restore && scopes.includes("skills:rollback"))
   )) throw new Error("当前轮次的权限或门禁不允许这项操作，请检查验证与交付。");
-  return JSON.stringify([exp.exp_id, exp.source_id, exp.target_id, exp.skill_name, exp.binding_id,
+  return JSON.stringify([exp.exp_id, exp.source_id, exp.target_id, exp.scope, exp.skill_name, exp.binding_id,
     exp.operation, round.round, round.gate_status, round.candidate_hash, round.proof_sha256, round.regressions,
     round.base_binding?.generation, round.gate_reasons,
     round.write_receipt?.applied_version, restore]);

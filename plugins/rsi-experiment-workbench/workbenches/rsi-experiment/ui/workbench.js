@@ -315,7 +315,7 @@ function createWorkbench() {
 
   function targets() {
     const list = collectTargetsByKind();
-    const ids = new Set(list.map((t) => t.target_id));
+    const ids = new Set(list.filter((t) => !t.scope || t.scope === "default").map((t) => t.target_id));
     for (const name of collectSkillNames()) {
       if (!ids.has("skill:" + name))
         list.push({ kind: "skill", target_id: "skill:" + name, skillName: name });
@@ -544,10 +544,10 @@ function createWorkbench() {
         rows: resources.slice(0, 3).map((t) => [
           t.target_id,
           `${t.kind || "skill"} · gen ${t.current_version?.generation ?? 0}`,
-          exp && t.target_id === exp.target_id ? "live" : "",
+          exp && t.target_id === exp.target_id && (t.scope || "default") === (exp.scope || "default") ? "live" : "",
         ]),
         action: exp?.target_id
-          ? { label: "检查目标资产", attr: `data-action="inspect-target" data-target="${esc(exp.target_id)}"` }
+          ? { label: "检查目标资产", attr: `data-action="inspect-target" data-target="${esc(exp.target_id)}" data-scope="${esc(exp.scope || "default")}"` }
           : { label: "手动创建实验", attr: 'data-workbench-action="configure"' },
       };
     }
@@ -854,7 +854,7 @@ function createWorkbench() {
     const usableBenches = readyBenches();
     const allTargets = targets();
     const resources = groupTargets(allTargets).map(({ target, root }) => target ?? { kind: "skill", target_id: root });
-    const activeTargetObj = exp?.target_id ? allTargets.find((t) => t.target_id === exp.target_id) : resources[0];
+    const activeTargetObj = exp?.target_id ? allTargets.find((t) => t.target_id === exp.target_id && (t.scope || "default") === (exp.scope || "default")) : resources[0];
     const skills = collectSkillNames(sessions || []);
     const [label] = next();
     lastHoverContext = { exp, round, progress, s, healthy, sessions, benches, usableBenches, resources, activeTargetObj };
@@ -1136,6 +1136,7 @@ function createWorkbench() {
     const details = target.skillName
       ? `<button class="btn" data-action="copy-skill-prompt" data-skill="${esc(target.skillName)}">复制测试词</button>`
       : `<button class="btn" data-action="inspect-target" data-target="${esc(target.target_id)}" data-scope="${esc(target.scope ?? "")}">详情</button>`;
+    if (target.kind === "context_memory" || target.capabilities?.experiment === false) return details;
     return details + btn(label, "pick/" + index, "arrow", "btn", !canRun());
   }
 
@@ -1174,6 +1175,10 @@ function createWorkbench() {
       const gen = target?.current_version?.generation;
       const version = gen == null ? "" : " · gen " + gen;
       if (!root) {
+        if (target.kind === "context_memory") {
+          return item(`<span class="kind">${icon("Prompt")}</span>`, "AGENTS.md",
+            display(s) + " · " + target.scope + " · 只读" + version, targetActions(target, index));
+        }
         const type = target.kind === "prompt" ? "Prompt" : target.kind === "loop" ? "Loop" : "Skill";
         return item(`<span class="kind">${icon(type)}</span>`, target.target_id,
           display(s) + " · " + type + version, targetActions(target, index));
@@ -1182,7 +1187,7 @@ function createWorkbench() {
       return `<div class="skillRow">
         <details class="skillGroup" data-detail-id="${esc(key)}" data-skill="${esc(root)}" data-version="${esc(target?.current_version?.digest ?? "")}" data-scope="${esc(scope ?? "")}">
           <summary>${icon("next")}<span class="kind">${icon("Skill")}</span>
-            <span class="grow"><b>${esc(root.slice(6))}</b><small>Skill${esc(version)}${sections.size ? " · " + sections.size + " 个分块" : ""}</small></span>
+            <span class="grow"><b>${esc(root.slice(6))}</b><small>Skill · ${esc(scope || "default")}${esc(version)}${sections.size ? " · " + sections.size + " 个分块" : ""}</small></span>
           </summary>
           <div class="skillTree"></div>
         </details>
@@ -2016,7 +2021,7 @@ function createWorkbench() {
       : "";
     const benchCases = benchmarkCasesList(exp, r);
     const inspectTargetBtn = exp.target_id
-      ? `<button class="link" data-action="inspect-target" data-target="${esc(exp.target_id)}">查看当前目标资产 ${icon("out")}</button>`
+      ? `<button class="link" data-action="inspect-target" data-target="${esc(exp.target_id)}" data-scope="${esc(exp.scope || "default")}">查看当前目标资产 ${icon("out")}</button>`
       : "";
     const seedInfo = exp.seed_session_ids?.length
       ? `<p>种子诊断会话 · ${exp.seed_session_ids.length} 条 (${esc(exp.seed_session_ids.map(shortSessionId).join(", "))})</p>`
@@ -2263,7 +2268,8 @@ function createWorkbench() {
     if (to === "pick") {
       const t = targets()[id];
       if (!t) return;
-      presetTarget = t.skillName || t.target_id;
+      if (t.kind === "context_memory" || t.capabilities?.experiment === false) return;
+      presetTarget = t.skillName || targetChoice(t);
       return configure();
     }
     if (to === "configure") {

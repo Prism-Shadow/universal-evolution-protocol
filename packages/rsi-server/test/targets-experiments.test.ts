@@ -18,6 +18,7 @@ import { CODEX_HOME_LAYOUT, runEvaluation } from "@prismshadow/rsi-eval-cell";
 import {
   RsiError,
   computeLoopAssetSha256,
+  computeSkillBundleSha256,
   computePromptAssetSha256,
   extractMarkdownSections,
   verifyPublishGrant,
@@ -33,6 +34,8 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProofKeyStore } from "../src/proof/key-store.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
+import { pullScopedSkill } from "../src/experiments/scoped-skill.js";
+import type { RsiSourceRow } from "../src/store/types.js";
 import { inferTargetIdentity } from "../src/experiments/engine.js";
 import { admin, NOW, openStack, fakeExperimentDrivers } from "./helpers.js";
 
@@ -123,6 +126,61 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     expect(sessBody.publisher_keys.some((k) => k.key_id === "pub-20261208-abcd1234")).toBe(true);
   });
 
+  it("pins scoped Skill discovery, agent, physical binding and generation across stages", async () => {
+    const source = {
+      sourceId: "src", agentId: "agent", projectId: "project", harnessType: "codex",
+      connectionModes: ["pull"], endpointUrl: "http://127.0.0.1:7374",
+    } as RsiSourceRow;
+    const identity = inferTargetIdentity({ scope: "repo:demo", target_id: "skill:verify" });
+    const content = "---\nname: verify\n---\nRun tests.\n";
+    const digest = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(content) }]);
+    const base = { binding_id: "verify", digest, generation: 1 };
+    const info = {
+      source_id: "src", harness_type: "codex", protocol_version: "v1",
+      extensions: {
+        binding: { project_id: "project", agent_id: "agent" },
+        targets: {
+          version: "1", scoped_subjects: true, scopes: ["default", "repo:demo"], kinds: ["skill"],
+          eval_bindings: { baseline: true, candidate: true },
+        },
+      },
+    };
+    const client = {
+      async getInfo() { return info; },
+      async pullTarget(_source: RsiSourceRow, request: unknown) {
+        expect(request).toEqual({ agent_id: "agent", scope: "repo:demo", target_id: "skill:verify" });
+        return {
+          target: {
+            ...request as object, binding_id: "verify", kind: "skill", current_version: base,
+            capabilities: { observe: true, experiment: true, publish: false },
+            operations: [{ type: "bind_artifact" }],
+          },
+          binding_version: base,
+          asset: {
+            format: "skill-bundle/1", kind: "skill", digest,
+            body: { name: "verify", kind: "skill", content_sha256: digest,
+              files: [{ rel_path: "SKILL.md", encoding: "utf8", content }] },
+          },
+        };
+      },
+    } as unknown as AdapterClient;
+    const frozen = { ...base };
+    await expect(pullScopedSkill(client, source, identity, frozen)).resolves.toMatchObject({
+      binding_version: frozen,
+    });
+    await expect(pullScopedSkill(client, source, identity, frozen, "publish")).rejects.toMatchObject({
+      code: "unsupported_capability",
+    });
+    base.generation++;
+    await expect(pullScopedSkill(client, source, identity, frozen)).rejects.toMatchObject({
+      code: "binding_conflict",
+    });
+    info.extensions.binding.agent_id = "other";
+    await expect(pullScopedSkill(client, source, identity)).rejects.toMatchObject({
+      code: "source_unavailable",
+    });
+  });
+
   it("deploys and rolls back observed prompt actions but refuses an unobserved loop", async () => {
     const initialPrompt =
       "# System Prompt\n\n## Rules\nFollow instructions for {{task_name}}.\n";
@@ -179,6 +237,20 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       },
 
       async pullTarget(_source, req): Promise<TargetsPullResponse> {
+        if (req.target_id === "context_memory:AGENTS.md") {
+          const version = { binding_id: req.target_id, digest: "a".repeat(64), generation: 1 };
+          return {
+            pulled_at: NOW.toISOString(),
+            target: {
+              target_id: req.target_id, kind: "context_memory", binding_id: req.target_id,
+              locator: "AGENTS.md", contract_version: "1", scope: req.scope ?? "default",
+              current_version: version, operations: [],
+              capabilities: { observe: true, experiment: false, publish: false, rollback: false },
+            },
+            binding_version: version, target_value: req.scope,
+            asset: { kind: "context_memory", format: "agents-md/1", digest: version.digest, body: req.scope },
+          };
+        }
         if (req.target_id.startsWith("prompt:")) {
           return {
             pulled_at: NOW.toISOString(),
@@ -440,6 +512,29 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       latest_rsi_version: "v0",
       live_sync_state: "in_sync",
     });
+
+    const target_id = "context_memory:AGENTS.md";
+    for (const scope of ["global", "repo:demo"]) {
+      const pulled = await stack.app.request("/console/v1/sources/src-targets/targets/pull", {
+        method: "POST", headers: bearer(con, true), body: JSON.stringify({ scope, target_id }),
+      });
+      expect(pulled.status).toBe(200);
+      expect(await pulled.json()).toMatchObject({ target: { scope, target_id }, target_value: scope });
+      const denied = await stack.app.request("/console/v1/experiments", {
+        method: "POST", headers: bearer(con, true),
+        body: JSON.stringify({ source_id: "src-targets", benchmark_id: "bench-targets", scope, target_id }),
+      });
+      expect(denied.status).toBe(409);
+    }
+    const stored = await stack.app.request("/console/v1/sources/src-targets/targets?scope=global", {
+      headers: bearer(con),
+    });
+    expect(await stored.json()).toMatchObject({ targets: [{ scope: "global", target_id }] });
+    const mismatched = await stack.app.request("/console/v1/sources/src-targets/targets/pull", {
+      method: "POST", headers: bearer(con, true),
+      body: JSON.stringify({ scope: "repo:demo", target_id: "prompt:system#rules" }),
+    });
+    expect(mismatched.status).toBe(409);
 
     // 2. Create & run prompt replace_text experiment
     const expCreateRes = await stack.app.request("/console/v1/experiments", {

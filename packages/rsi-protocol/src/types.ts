@@ -275,8 +275,8 @@ export interface EvalWorkspaceDiff {
 }
 
 export type EvalSubject =
-  | { type: "baseline"; target_id: string; base: BindingVersion }
-  | { type: "candidate"; candidate: CandidateBinding };
+  | { type: "baseline"; scope?: string; target_id: string; base: BindingVersion }
+  | { type: "candidate"; scope?: string; candidate: CandidateBinding };
 
 export interface EvalRunRequest {
   case_id: string;
@@ -676,7 +676,7 @@ export type TargetOperationType = "replace_text" | "set_parameter" | "bind_artif
 
 export type TargetEvidenceCoverage = "configured" | "bound" | "triggered" | "acted";
 
-export type TargetAssetFormat = "skill-bundle/1" | "prompt-template/1" | "loop-config/1";
+export type TargetAssetFormat = "skill-bundle/1" | "prompt-template/1" | "loop-config/1" | "agents-md/1";
 
 export interface TargetsExtensionLimits {
   max_inline_asset_bytes: number;
@@ -695,6 +695,8 @@ export interface TargetsExtensionInfo {
   limits: TargetsExtensionLimits;
   scopes: string[];
   default_scope: string;
+  /** Non-default eval subjects are understood and never evaluated as default. */
+  scoped_subjects?: boolean;
 }
 
 export interface BindingVersion {

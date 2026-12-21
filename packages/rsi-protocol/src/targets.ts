@@ -346,6 +346,9 @@ export function applyTargetChange(
   change: TargetChange,
   operationSpec?: TargetOperationSpec,
 ): TargetAsset {
+  if (baseAsset.kind === "context_memory" || baseAsset.kind === "tool_policy") {
+    throw gateFailed("schema_invalid", "Target has no supported changes.", { target_id: targetId });
+  }
   if (operationSpec !== undefined && operationSpec.type !== change.operation) {
     throw gateFailed(
       "schema_invalid",
