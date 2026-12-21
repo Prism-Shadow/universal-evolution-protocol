@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, unlinkSync, writeFileSync,
 } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -64,6 +65,15 @@ function setup() {
   return { codexHome, repo, targets, read, db, config, driver };
 }
 
+it("registers the same physical paths used by the asynchronous reader and lock manager", async () => {
+  const { driver, repo, codexHome } = setup();
+  for (const [scope, root] of [["global", codexHome], ["repo:demo", repo]] as const) {
+    const roots = await driver.resolveTargetRoots("agent", scope, "skills");
+    expect(roots.agentsRoot).toBe(await realpath(root));
+    expect(roots.agentsRoot).toBe(realpathSync.native(root));
+  }
+});
+
 it("lists and reads independent instruction files through the adapter's HTTP catalog", async () => {
   const { codexHome, repo, targets, read } = setup();
   const raw = "\uFEFF规则\r\n下一行\r\n";
@@ -103,7 +113,7 @@ it("lists and reads independent instruction files through the adapter's HTTP cat
 });
 
 it("never walks parent or nested directories, reads invalid UTF-8, hard links, or oversized files", async () => {
-  const root = scratch();
+  const root = await realpath(scratch());
   const dir = path.join(root, "repo");
   const inner = path.join(dir, "inner");
   mkdirSync(inner, { recursive: true });
@@ -116,6 +126,8 @@ it("never walks parent or nested directories, reads invalid UTF-8, hard links, o
   linkSync(parent, filename);
   expect(await read()).toEqual([]);
   unlinkSync(filename);
+  writeFileSync(filename, "local");
+  expect((await read())[0]?.asset.body).toBe("local");
   writeFileSync(filename, Buffer.from([0xff, 0xfe]));
   expect(await read()).toEqual([]);
   truncateSync(filename, TARGETS_EXTENSION_LIMITS.max_inline_asset_bytes + 1);

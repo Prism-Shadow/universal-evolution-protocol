@@ -62,7 +62,9 @@ export class CodexDriver implements HarnessDriver {
 
   constructor(private readonly options: CodexDriverOptions) {
     const { codexHome, codexRepos } = options.config;
-    const global = existsSync(codexHome) ? realpathSync(codexHome) : codexHome;
+    // Match fs.promises.realpath and the physical asset lock identity. On
+    // Windows the JS resolver can retain a short (8.3) temporary directory.
+    const global = existsSync(codexHome) ? realpathSync.native(codexHome) : codexHome;
     this.scopedRoots.set("global", {
       agentsRoot: global, agentsOnly: true, skillsDir: path.join(global, "skills"),
     });
@@ -74,11 +76,11 @@ export class CodexDriver implements HarnessDriver {
           (repo.skills !== undefined && typeof repo.skills !== "boolean")) {
         throw new Error("Each Codex repository needs a simple ID, absolute root and optional skills flag.");
       }
-      const root = realpathSync(repo.root);
+      const root = realpathSync.native(repo.root);
       const skillsDir = path.join(root, ".agents", "skills");
       if (roots.has(root) || !statSync(root).isDirectory() ||
           (repo.skills && reserved.some((dir) => {
-            const other = existsSync(dir) ? realpathSync(dir) : dir;
+            const other = existsSync(dir) ? realpathSync.native(dir) : dir;
             return other === skillsDir || other.startsWith(skillsDir + path.sep) ||
               skillsDir.startsWith(other + path.sep);
           }))) {
@@ -230,7 +232,7 @@ export class CodexDriver implements HarnessDriver {
       if (!roots) throw new RsiError("invalid_request", "Unknown target scope.", { phase });
       if (!roots.agentsOnly) {
         try {
-          if (realpathSync(roots.skillsDir) !== roots.skillsDir || !statSync(roots.skillsDir).isDirectory()) {
+          if (realpathSync.native(roots.skillsDir) !== roots.skillsDir || !statSync(roots.skillsDir).isDirectory()) {
             throw new Error();
           }
         } catch {

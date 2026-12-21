@@ -40,6 +40,7 @@ const TOKEN = "test-control-token";
 const SOURCE_ID = "codex-targets-test";
 const AGENT_ID = "default_agent";
 const dirs: string[] = [];
+const databases: ReturnType<typeof openAdapterDatabase>[] = [];
 
 function scratch(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "rsi-adapter-targets-"));
@@ -48,6 +49,7 @@ function scratch(): string {
 }
 
 afterEach(() => {
+  for (const db of databases.splice(0)) db.close();
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -184,6 +186,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       requirePublishGrant: true,
     });
     const db = openAdapterDatabase(stateDir);
+    databases.push(db);
     let targetsRef: ReturnType<typeof createTargetEngine> | undefined;
     const evalRunner = createEvalRunner({
       db,
@@ -609,7 +612,6 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     });
     expect(evalConflict.status).toBe(409);
 
-    db.close();
   });
 
   it("preserved prompt {{var}} conservation and section replace_text", async () => {
@@ -628,6 +630,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       agentId: AGENT_ID,
     });
     const db = openAdapterDatabase(stateDir);
+    databases.push(db);
     const driver = new CodexDriver({ config, db, evalAvailable: false });
     const targets = createTargetEngine({
       db,
@@ -698,6 +701,5 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     });
     expect(pulledAfter.target_value).toBe("Run tests on {{branch_name}} before pushing.");
     expect(extractMarkdownSections(String(pulledAfter.asset.body)).guard).toBeDefined();
-    db.close();
   });
 });
