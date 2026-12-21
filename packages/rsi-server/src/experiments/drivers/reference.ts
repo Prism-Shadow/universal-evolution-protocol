@@ -291,7 +291,7 @@ type CaseDetail = Awaited<ReturnType<BenchmarkStore["getCaseDetail"]>>;
 function isUnifiedTargetContext(ctx: EvaluateSideContext): boolean {
   const kind = ctx.experiment.targetKind ?? "skill";
   const op = ctx.experiment.operation ?? "bind_artifact";
-  return kind !== "skill" || op !== "bind_artifact";
+  return kind !== "skill" || op !== "bind_artifact" || ctx.experiment.state?.strict_skill === true;
 }
 
 async function resolveSideBundle(

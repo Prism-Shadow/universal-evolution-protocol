@@ -3,7 +3,7 @@
  * symlink aliases) even when the last few directories do not exist yet.
  */
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
@@ -32,11 +32,26 @@ function canonicalParent(dir: string): string {
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
+// Ask the directory itself instead of inferring case sensitivity from the OS.
+// Preserve existing ids/owners for the exact spelling. A spelling reservation
+// survives the gap between renames and arbitrates simultaneous first creates.
+function requireExactEntry(dir: string, name: string): void {
+  if (lstatSync(path.join(dir, name), { throwIfNoEntry: false }) && !readdirSync(dir).includes(name)) {
+    throw new RsiError("invalid_request", "Use the exact physical binding spelling.", { phase: "skills" });
+  }
+}
+
+function reservation(kind: TargetKind, name: string): string {
+  return `.slot-${kind}-${name}`;
+}
+
 export function assetSlot(kind: TargetKind, dir: string, name: string): AssetSlot {
   if (name === "" || name === "." || name === ".." || /[/\\\0]/.test(name)) {
     throw new RsiError("invalid_request", "Invalid physical binding name.", { phase: "skills" });
   }
   const root = canonicalParent(dir);
+  requireExactEntry(root, name);
+  requireExactEntry(path.join(root, ".rsi-staging"), reservation(kind, name));
   const id = digest(`${kind}\0${root}\0${name}`);
   return { kind, root, name, id };
 }
@@ -56,6 +71,14 @@ export async function claimCoordinator(
   await mkdir(staging, { recursive: true });
   if (!(await lstat(staging)).isDirectory() || (await realpath(staging)) !== staging) {
     throw new RsiError("target_write_denied", "Unsafe staging directory.", { phase });
+  }
+  const spelling = reservation(slot.kind, slot.name);
+  requireExactEntry(slot.root, slot.name);
+  try {
+    await writeFile(path.join(staging, spelling), "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    requireExactEntry(staging, spelling);
   }
   const marker = path.join(staging, `.owner-${digest(`${slot.kind}\0${slot.name}`)}`);
   const owner = digest(`${hostname()}\0${canonicalParent(stateDir)}\0${slot.id}`);

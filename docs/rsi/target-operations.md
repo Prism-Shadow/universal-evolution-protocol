@@ -20,6 +20,8 @@ The `strictWrites` option takes precedence over the environment variable and def
 
 Compatibility mode accepts either `skills:write` or `targets:write` for Target writes. Signature verification depends on trusted keys and `requireProofSignature`. A nonempty publisher key set requires a grant by default unless overridden by `requirePublishGrant`. Requiring a grant alone does not ensure trusted signature verification. Target reads accept `targets:read` or `control:read`. Select an advertised asset `scope`. The default is `default`.
 
+Strict adapters advertise `extensions.targets.strict_writes: true`. For a whole Skill in `default`, L3 selects the Target flow before diagnosis and keeps that choice for the experiment. It checks the live binding at proposal, holdout and first publication. A policy change requires a new experiment. Platform mirror evaluation can run on L3 without an L2 evaluator. The same evidence requirements apply.
+
 ## Writes and retries
 
 | Situation | Action |
@@ -32,9 +34,13 @@ Compatibility mode accepts either `skills:write` or `targets:write` for Target w
 
 A rollback grant covers the action, source, agent, scope, binding, expected current version and restored digest. The signature does not specify an individual operator or a particular `restore_ref`. L2 checks the restore point against the original publication and validates backup contents. Each successful Target publication or rollback advances the generation once even if the digest stays the same. Legacy Skill clients only supply hashes and cannot detect a change followed by a return to the original content.
 
+L3 validates both binding IDs before reserving a rollback. A definitive `invalid_request` from L2 releases the reservation. A missing or invalid receipt keeps it pending. Only the first completed response can update replicas, in the same transaction as the receipt. The recorded deployment identifies which kind of asset to refresh. When the kind is unknown or ambiguous, fetch the live target again. A newer observation on any section prevents a late response from changing that binding.
+
 ## Single-host coordination and recovery
 
 All writers must use the same host and `stateDir` on a local filesystem with SQLite locking. Asset type, resolved parent and name identify a shared lock and generation. Whole packages, sections and agents referring to the same asset share that lock. Authorization remains per caller. The persistent `.rsi-staging/.owner-*` marker under the asset root identifies the coordinator. Stop writes and investigate ownership before moving hosts or directories. Preserve markers, locks and staging data during recovery.
+
+Use the exact spelling of each asset. On case-insensitive volumes a persistent spelling marker in `.rsi-staging` also protects an asset during replacement. On restart the adapter checks configured alternate Skill roots and vault links against the recorded physical slot. If the link has moved, reconcile the original location manually.
 
 Multi-host writes are unsupported. Direct file edits bypass locks. A digest comparison cannot detect content changed and restored between observations. Skill directory replacement uses two renames, so readers outside the lock may briefly see a missing path. Disable automatic publication if writers cannot coordinate.
 

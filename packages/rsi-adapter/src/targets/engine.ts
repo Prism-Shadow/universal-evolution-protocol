@@ -709,6 +709,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       return {
         version: "1",
         kinds: ["skill", "prompt", "loop"],
+        ...(options.strictWrites ? { strict_writes: true } : {}),
         proof_formats: ["target-proof/1"],
         eval_bindings: {
           baseline: driver.capabilities().eval.run,
@@ -1273,7 +1274,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         if (filter?.bindingId !== undefined && row.bindingId !== filter.bindingId) continue;
         try {
           const roots = await resolveRoots(driver, row.agentId, row.scope, row.action);
-          const slot = await resolveSlot(roots, receiptKind(row), row.bindingId, row.action);
+          const slot = await resolveSlot(roots, receiptKind(row), row.bindingId, row.action, row.assetId);
           const result = await withAssetLocks(stateDir, [slot], row.action, () => journal.recover(slot, row));
           if (result === "completed") completed.push(row.requestId);
           if (result === "aborted") aborted.push(row.requestId);

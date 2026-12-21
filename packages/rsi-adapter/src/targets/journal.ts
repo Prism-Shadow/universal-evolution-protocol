@@ -4,7 +4,7 @@
  * requested deployment or trusts an arbitrary path in a backup.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   canonicalize,
@@ -23,7 +23,7 @@ import {
 import { assetSlot, claimCoordinator, type AssetSlot } from "../asset-locks.js";
 import type { AdapterDatabase } from "../db.js";
 import type { TargetRoots } from "../drivers/types.js";
-import { readInstalledSkillBundle, resolveSkillRoot } from "../skills/engine.js";
+import { candidateSkillsRoots, readInstalledSkillBundle, resolveSkillRoot } from "../skills/engine.js";
 import { toWireWriteReceipt, type TargetWriteReceiptRow } from "./store.js";
 
 export interface TargetBackupManifest {
@@ -68,10 +68,27 @@ export async function resolveSlot(
   kind: TargetKind,
   bindingId: string,
   phase: RsiErrorPhase,
+  recoveringId?: string | null,
 ): Promise<AssetSlot> {
   if (/^[A-Za-z0-9_-]+$/.test(bindingId)) {
     if (kind === "skill") {
-      return assetSlot(kind, await resolveSkillRoot(roots.skillsDir, bindingId), bindingId);
+      const live = assetSlot(kind, await resolveSkillRoot(roots.skillsDir, bindingId), bindingId);
+      if (!recoveringId || live.id === recoveringId) return live;
+      // Between renames the alternate entry is missing or its vault link
+      // dangles. Only follow the configured fallback, never a journal path.
+      const [primary, alternate] = candidateSkillsRoots(roots.skillsDir);
+      if (alternate && !(await statIfPresent(path.join(primary!, bindingId)))) {
+        const entry = path.join(alternate, bindingId);
+        const stat = await statIfPresent(entry);
+        if (!stat) return assetSlot(kind, alternate, bindingId);
+        if (stat.isSymbolicLink()) {
+          const target = path.resolve(alternate, await readlink(entry));
+          if (path.basename(target) === bindingId) {
+            return assetSlot(kind, path.dirname(target), bindingId);
+          }
+        }
+      }
+      return live;
     }
     if (kind === "prompt" && roots.promptsDir !== undefined) {
       return assetSlot(kind, roots.promptsDir, `${bindingId}.md`);

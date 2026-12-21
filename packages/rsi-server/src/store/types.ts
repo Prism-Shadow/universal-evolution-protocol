@@ -379,6 +379,8 @@ export interface MarkTargetVersionDeployedInput {
 
 export interface MarkTargetRolledBackInput {
   sourceId: string;
+  agentId: string;
+  kind: TargetKind;
   scope: string;
   bindingId: string;
   restoreRef: string;
