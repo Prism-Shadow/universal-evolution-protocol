@@ -111,13 +111,15 @@ for (const [operationId, op] of Object.entries(operations)) {
     operation.description += " Supply agent_id unless the adapter is bound to an agent.";
   }
   if (operationId === "eval.run") {
+    operation.responses[200].description = "Synchronous result or completed replay of the same run_id, without Location.";
     operation.responses[202] = {
-      description: "Asynchronous evaluation accepted. Poll Location for the result.",
+      description: "Queued or running evaluation. Resolve Location against the POST URL and poll for the result.",
       headers: { Location: { required: true, schema: { type: "string", format: "uri-reference" } } },
       content: content("EvalJobAccepted"),
     };
   }
   if (op.method === "POST") {
+    operation.description += " Query parameters are not accepted.";
     operation.requestBody = { required: true, content: content(request) };
   } else {
     const params = [];

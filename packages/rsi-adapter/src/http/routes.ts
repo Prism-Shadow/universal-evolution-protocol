@@ -2,7 +2,7 @@
  * The adapter resources. Capabilities come from the driver. A route the driver does not
  * implement still checks the token first, then answers 501.
  */
-import type { Context, Hono } from "hono";
+import type { Context, Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
   RsiError,
@@ -104,6 +104,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
         ),
     }),
     requireControl(tokens, { scope: "skills:write", phase: "push" }),
+    rejectQuery("push"),
     async (c) => {
       const skills = driver.capabilities().skills;
       requireCapability(skills.push, "push", "skills.push");
@@ -122,6 +123,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.post(
     "/v1/skill-rollbacks",
     requireControl(tokens, { scope: "skills:write", phase: "rollback" }),
+    rejectQuery("rollback"),
     async (c) => {
       requireCapability(driver.capabilities().skills.rollback, "rollback", "skills.rollback");
       const body = await readObjectBody(c, "rollback");
@@ -177,6 +179,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
         ),
     }),
     requireControl(tokens, { scope: ["targets:write", "skills:write"], phase: "push" }),
+    rejectQuery("push"),
     async (c) => {
       if (options.targets === undefined) {
         throw unsupported("push", "targets.push is not supported.");
@@ -189,6 +192,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.post(
     "/v1/target-rollbacks",
     requireControl(tokens, { scope: ["targets:write", "skills:write"], phase: "rollback" }),
+    rejectQuery("rollback"),
     async (c) => {
       if (options.targets === undefined) {
         throw unsupported("rollback", "targets.rollback is not supported.");
@@ -201,6 +205,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.post(
     "/v1/hooks",
     requireControl(tokens, { scope: "hooks:manage", phase: "hook" }),
+    rejectQuery("hook"),
     async (c) => {
       if (!driver.capabilities().hooks.install || driver.hooks === undefined) {
         throw unsupported("hook", "Hook installation is not supported.");
@@ -237,13 +242,15 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
   app.post(
     "/v1/evaluations",
     requireControl(tokens, { scope: "eval:run", phase: "eval" }),
+    rejectQuery("eval"),
     async (c) => {
       if (!driver.capabilities().eval.run || driver.evalRun === undefined) {
         throw unsupported("eval", "Remote evaluation is not supported.");
       }
       const result = await driver.evalRun(await readObjectBody(c, "eval"));
       if ("job_id" in result) {
-        c.header("Location", `/v1/evaluations/${encodeURIComponent(result.job_id)}`);
+        // Resolve against the POST URL to preserve any reverse-proxy prefix.
+        c.header("Location", `evaluations/${encodeURIComponent(result.job_id)}`);
         return c.json(result, 202);
       }
       return c.json(result);
@@ -431,6 +438,13 @@ interface ResourceQuery {
 }
 
 /** Decode query values once. A misspelled filter must never turn into an unfiltered read. */
+function rejectQuery(phase: RsiErrorPhase): MiddlewareHandler {
+  return async (c, next) => {
+    readQuery(c, phase, []);
+    await next();
+  };
+}
+
 function readQuery(
   c: Context,
   phase: RsiErrorPhase,

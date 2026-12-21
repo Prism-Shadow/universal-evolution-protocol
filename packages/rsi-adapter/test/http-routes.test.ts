@@ -314,6 +314,19 @@ describe("adapter HTTP routes", () => {
     }
   });
 
+  it("rejects query parameters on every authorized POST before dispatch", async () => {
+    const application = await app();
+    for (const op of Object.values(operations)) {
+      if (op.service !== "rsi-adapter" || op.method !== "POST") continue;
+      for (const query of ["dry_run=true", "x=1&x=2"]) {
+        const route = op.path + "?" + query;
+        const res = await call(application, "POST", route, FULL, "{}");
+        expect(res.status, route).toBe(400);
+        expect((await errorOf(res)).code, route).toBe("invalid_request");
+      }
+    }
+  });
+
   it("parses GET filters strictly and does not mount legacy action aliases", async () => {
     const application = await app();
     const page = await call(application, "GET", "/v1/traces?page=2", READ);
@@ -514,10 +527,27 @@ describe("adapter HTTP routes", () => {
         privateKey: kp.privateKeyPem,
       }),
     };
+    const route = "/v1/skill-deployments";
+    const skillFile = path.join(skillsDir, "http-skill", "SKILL.md");
+    const rejected = await call(application, "POST", route + "?dry_run=true", FULL, JSON.stringify(signedPayload));
+    expect(rejected.status).toBe(400);
+    await expect(readFile(skillFile)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const preview = await call(
+      application,
+      "POST",
+      route,
+      FULL,
+      JSON.stringify({ ...signedPayload, request_id: "req-http-preview", dry_run: true }),
+    );
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ applied: ["http-skill"] });
+    await expect(readFile(skillFile)).rejects.toMatchObject({ code: "ENOENT" });
+
     const okRes = await call(
       application,
       "POST",
-      "/v1/skill-deployments",
+      route,
       FULL,
       JSON.stringify(signedPayload),
     );

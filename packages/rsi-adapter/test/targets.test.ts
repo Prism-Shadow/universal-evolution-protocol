@@ -172,7 +172,12 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     });
     const db = openAdapterDatabase(stateDir);
     let targetsRef: ReturnType<typeof createTargetEngine> | undefined;
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
     const evalRunner = createEvalRunner({
+      onJobSettled: () => resolveSettled(),
       db,
       sourceId: SOURCE_ID,
       stateDir,
@@ -503,6 +508,16 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     const evalRes2 = await postJson("/v1/evaluations", evalReqBody);
     expect(evalRes2.status).toBe(200);
     expect(await evalRes2.json()).toEqual(evalJson1);
+
+    const asyncBody = { ...evalReqBody, async: true, run_id: "run-async-retry" };
+    const accepted = await postJson("/v1/evaluations", asyncBody);
+    expect(accepted.status).toBe(202);
+    expect(accepted.headers.has("location")).toBe(true);
+    await settled;
+    const retry = await postJson("/v1/evaluations", asyncBody);
+    expect(retry.status).toBe(200);
+    expect(retry.headers.has("location")).toBe(false);
+    expect(await retry.json()).toMatchObject({ run_id: asyncBody.run_id, status: "completed" });
 
     // Calling with the same run_id but different prompt -> 409 request_id_conflict
     const evalConflict = await postJson("/v1/evaluations", {

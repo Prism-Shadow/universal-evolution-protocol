@@ -2,7 +2,7 @@
  * The eval HTTP surface.
  *
  * - A synchronous `POST /v1/evaluations` answers 200 with the result.
- * - An asynchronous one answers 202 with `{ job_id, state: "queued" }`.
+ * - A newly queued asynchronous run answers 202 with `{ job_id, state: "queued" }`.
  * - `GET /v1/evaluations/:job_id` returns the stored job; an unknown id is 404 `job_not_found`.
  * - A body over the 32 MiB eval cap is refused 413 `payload_too_large`.
  * - Without the eval capability both answer 501 after the token check.
@@ -53,7 +53,7 @@ function capabilities(evalRun: boolean): HarnessCapabilities {
   };
 }
 
-function makeApp(evalRun: boolean) {
+function makeApp(evalRun: boolean, id = JOB.job_id) {
   const driver: HarnessDriver = {
     harnessType: "codex",
     capabilities: () => capabilities(evalRun),
@@ -68,13 +68,13 @@ function makeApp(evalRun: boolean) {
     },
     async evalRun(body): Promise<EvalRunResult | EvalJobAccepted> {
       const request = body as { async?: boolean };
-      return request.async === true ? { job_id: "job-1", state: "queued" } : RESULT;
+      return request.async === true ? { job_id: id, state: "queued" } : RESULT;
     },
     async evalJob(jobId): Promise<EvalJob> {
-      if (jobId !== "job-1") {
+      if (jobId !== id) {
         throw new RsiError("job_not_found", "No such job.", { phase: "eval" });
       }
-      return JOB;
+      return { ...JOB, job_id: id };
     },
   };
   return createAdapterApp({
@@ -127,8 +127,22 @@ describe("eval HTTP surface", () => {
   it("accepts an asynchronous run with 202 and the job id", async () => {
     const response = await post(makeApp(true), '{"case_id":"c","prompt":"p","async":true}');
     expect(response.status).toBe(202);
-    expect(response.headers.get("location")).toBe("/v1/evaluations/job-1");
+    expect(response.headers.get("location")).toBe("evaluations/job-1");
     expect(await response.json()).toEqual({ job_id: "job-1", state: "queued" });
+  });
+
+  it.each(["", "/adapter"])("resolves Location under the external prefix '%s'", async (prefix) => {
+    const id = "job/a%2Fb?#";
+    const app = makeApp(true, id);
+    const response = await post(app, '{"async":true}');
+    expect(response.status).toBe(202);
+    const location = response.headers.get("location");
+    expect(location).toBe("evaluations/job%2Fa%252Fb%3F%23");
+    const url = new URL(location!, `https://example.org${prefix}/v1/evaluations`);
+    expect(url.pathname).toBe(`${prefix}/v1/evaluations/${encodeURIComponent(id)}`);
+    const job = await get(app, url.pathname.slice(prefix.length));
+    expect(job.status).toBe(200);
+    expect(await job.json()).toMatchObject({ job_id: id });
   });
 
   it("serves a job and 404s an unknown one", async () => {

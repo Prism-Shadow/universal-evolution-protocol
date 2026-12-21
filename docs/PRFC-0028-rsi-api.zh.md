@@ -111,7 +111,7 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/p
 - `GET` 和 `DELETE` 不传 JSON 正文。把 `session_id`、`target_id`、`job_id` 或要删除的 `hook_id` 放在对应路径段中，单独做一次 URL 编码。例如 `prompt:system#body` 的路径段为 `prompt%3Asystem%23body`。
 - 会话列表使用 `agent_id`、`workspace`、`page` 和 `page_size`，详情使用 `agent_id` 和 `include_raw_path`。目标列表使用 `agent_id`、`scope`、`kind`、`cursor` 和 `limit`，详情只接收 `agent_id` 和 `scope`。传递下一页时原样保留 `next_cursor` 并编码一次。
 - `GET /skills?agent_id=demo&names=a&names=b` 选择两个 Skill。省略 `names` 拉取全部，`names=` 拉取空集。查询 Hook 可带 `hook_id`。删除时仅 `?purge_buffer=true` 清除缓冲。布尔参数使用 `true` 或 `false`。未知过滤器和重复的单值参数返回 `400`。
-- 发布、回滚和评测通过 `POST` 创建资源，沿用现有 JSON 消息。异步评测返回 `202` 与 `Location`，同步评测返回 `200`。读取使用 `Cache-Control: no-store`。鉴权信息仅放在请求头中。
+- 发布、回滚和评测通过 `POST` 创建资源，沿用现有 JSON 消息。L2 的 `POST` 请求携带查询参数时返回 `400`。支持 `dry_run` 等选项的接口通过 JSON 请求体接收这些选项。评测任务受理后返回 `202` 与 `Location`，直接返回结果时使用 `200`。读取使用 `Cache-Control: no-store`。鉴权信息仅放在请求头中。
 
 [第三方 HTTP 接入](rsi/protocol-stack.zh.md)提供 OpenAPI、JSON Schema 和只读 Adapter 示例。验收时使用同一凭据依次读取能力、列表和一个资源，核对分页、范围过滤、保留字符与无权限响应。
 
@@ -291,7 +291,7 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 
 当 `capabilities.eval.run === true` 时，`POST /evaluations` 接收`{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`。
 
-同步结果包含 `status`、`session_id`、`duration_ms`、`artifacts` 和 `candidate_hashes`。支持去重的驱动按 `run_id` 复用相同请求。异步受理（`async: true`）返回 HTTP 202、`job_id` 和 `state`。使用 `GET /evaluations/{job_id}` 查询，直到状态为 `completed`、`failed` 或 `timeout`，检查 `result` 或 `error`。
+同步结果包含 `status`、`session_id`、`duration_ms`、`artifacts` 和 `candidate_hashes`。支持去重的驱动按 `run_id` 复用相同请求。异步请求（`async: true`）对应的任务排队或运行中时，返回 HTTP 202、`job_id` 和 `state`。以原 POST 请求的 URL 为基准解析相对地址 `Location`，保留代理路径前缀。任务完成后，使用相同 `run_id` 重试相同请求时，可能直接返回 HTTP 200 和已保存的结果，不含 `Location`。使用 `GET /evaluations/{job_id}` 查询，直到状态为 `completed`、`failed` 或 `timeout`，检查 `result` 或 `error`。
 
 所有错误统一返回 `{error: {code, message, phase, retryable, repair_hint, details}}`，其中 `phase` 取值闭合为 `discovery`、`pull_traces`、`push_traces`、`hook`、`skills`、`push`、`rollback`、`eval`、`internal`。`details` 与 `repair_hint` 严禁包含 Benchmark 私有评分细则：
 

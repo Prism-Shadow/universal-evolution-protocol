@@ -111,7 +111,7 @@ The action paths are removed. Use the method names below to map SDK calls to res
 - Send `GET` and `DELETE` without a JSON body. Encode each `session_id`, `target_id`, `job_id` or deleted `hook_id` once as an individual path segment. For example, `prompt:system#body` becomes `prompt%3Asystem%23body`.
 - Trace lists take `agent_id`, `workspace`, `page` and `page_size`. Trace details take `agent_id` and `include_raw_path`. Target lists take `agent_id`, `scope`, `kind`, `cursor` and `limit`. Target details take `agent_id` and `scope`. Pass `next_cursor` unchanged to the query encoder.
 - `GET /skills?agent_id=demo&names=a&names=b` selects two Skills. Omit `names` to select all or send `names=` to select none. Hook status takes an optional `hook_id`. Only `?purge_buffer=true` clears the buffer on deletion. Boolean values are `true` or `false`. Unknown filters and repeated scalar parameters return `400`.
-- Use the existing JSON payloads to create deployments, rollbacks and evaluations with `POST`. An asynchronous evaluation returns `202` and `Location`. Synchronous results return `200`. Reads use `Cache-Control: no-store`. Send credentials only in headers.
+- Use the existing JSON payloads to create deployments, rollbacks and evaluations with `POST`. L2 POST routes reject query parameters with `400`. Send options such as `dry_run` in the JSON body where supported. Evaluation jobs return `202` with `Location`. Direct results return `200`. Reads use `Cache-Control: no-store`. Send credentials only in headers.
 
 The [read-only adapter example](../examples/trace-adapter/README.md) explains how to obtain OpenAPI and JSON Schema. Verify discovery, listing and a single-resource read, then test pagination, filters, reserved characters and insufficient permissions.
 
@@ -291,7 +291,7 @@ When `extensions.targets.version === "1"`, check `kinds`, `scopes`, `eval_bindin
 
 When `capabilities.eval.run === true`, `POST /evaluations` accepts `{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`.
 
-Synchronous results include `status`, `session_id`, `duration_ms`, `artifacts` and `candidate_hashes`. Drivers supporting deduplication reuse identical requests by `run_id`. Asynchronous acceptance (`async: true`) returns HTTP 202 with `job_id` and `state`. Poll `GET /evaluations/{job_id}` until `completed`, `failed` or `timeout` and inspect `result` or `error`.
+Synchronous results include `status`, `session_id`, `duration_ms`, `artifacts` and `candidate_hashes`. Drivers supporting deduplication reuse identical requests by `run_id`. For `async: true`, queued or running jobs return HTTP 202 with `job_id` and `state`. Resolve the relative `Location` against the POST URL to preserve any proxy prefix. A retry of the same completed request with the same `run_id` may return the stored result directly with HTTP 200 and no `Location`. Poll `GET /evaluations/{job_id}` until `completed`, `failed` or `timeout` and inspect `result` or `error`.
 
 All error responses use `{error: {code, message, phase, retryable, repair_hint, details}}` with closed `phase` values (`discovery`, `pull_traces`, `push_traces`, `hook`, `skills`, `push`, `rollback`, `eval`, `internal`). `details` and `repair_hint` must never expose private Benchmark rubrics:
 
