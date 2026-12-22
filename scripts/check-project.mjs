@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const bin = process.argv[2] ?? path("../packages/rsi-stack/dist/bin.js");
-const home = realpathSync(mkdtempSync(join(tmpdir(), "uep-project-")));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "uep-project-")));
 const root = join(home, "example");
 const cwd = join(root, "client");
 const codex = join(home, "codex");
@@ -294,6 +294,16 @@ try {
   const dispatches = text(log).trim().split("\n");
   assert.equal(dispatches.length, 33);
   assert.equal(new Set(dispatches).size, dispatches.length);
+  // Better scores without a trusted action record cannot authorize a project write.
+  writeFileSync(join(l3, "missing-action"), "");
+  const incomplete = call("plan", input);
+  const unverified = call("start", { ...input, plan_id: incomplete.plan_id, max_trials: incomplete.max_trials });
+  const blocked = await finished(unverified.exp_id);
+  assert.equal(blocked.gate, "inconclusive");
+  assert.deepEqual(blocked.reasons, ["target_execution_unconfirmed"]);
+  assert(!blocked.can_apply && !blocked.proof_issued && !blocked.confirm);
+  assert.throws(() => call("apply", { exp_id: blocked.exp_id, confirm: ready.confirm }));
+  assert.equal(text(skill), ready.before);
   assert.equal(call("stop").stopped, true);
   console.log("UEP project check passed. Two processes, scoped discovery, review, resume, regression guard, apply and rollback.");
 } finally {

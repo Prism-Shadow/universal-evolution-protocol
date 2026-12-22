@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { createHash } from "node:crypto";
 import {
   dockerBackend,
+  hostCodexBackend,
   inspectIsolation,
   matchedCodexBackend,
   sweepEvalCells,
@@ -170,6 +171,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const codexModel = config.experimentModelDriver === "codex-cli" ? config.experimentModel : undefined;
     experiments = new ExperimentEngine({
       repo,
+      ingest,
       benchmarks,
       proofKeys,
       adapterClient,
@@ -304,17 +306,30 @@ function createDefaultExperimentDrivers(
   sweepEvalCells(config.dataDir);
   const image = config.experimentEvalImage;
   // The cell's only credential input is this auth copy; without it platform runs cannot succeed.
+  const allowHostEval = process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true";
   const codexHomeSource =
     config.experimentEvalCodexHome !== undefined &&
-    fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json"))
+    (fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json")) ||
+      (allowHostEval && fs.existsSync(path.join(config.experimentEvalCodexHome, "config.toml"))))
       ? config.experimentEvalCodexHome
       : undefined;
   let backend, model, codexCell, cell;
   if (config.experimentModelDriver === "codex-cli") {
     if (!codexHomeSource) throw new Error("codex-cli requires a Codex home with auth.json.");
-    backend = matchedCodexBackend(config.experimentModel, image);
+    try {
+      backend = matchedCodexBackend(config.experimentModel, image);
+      cell = { image: backend.imageId, version: backend.runtime.version };
+    } catch (err) {
+      if (allowHostEval) {
+        backend = hostCodexBackend({
+          model: config.experimentModel,
+          codexHomeSource,
+        });
+      } else {
+        throw err;
+      }
+    }
     codexCell = backend.runtime;
-    cell = { image: backend.imageId, version: codexCell.version };
     model = createCodexModelClient({
       stateDir: config.dataDir,
       backend,
@@ -323,7 +338,20 @@ function createDefaultExperimentDrivers(
     });
   } else {
     const isolation = isolationOverride ?? inspectIsolation({}, image);
-    backend = isolation.backend === "docker" ? dockerBackend(image) : null;
+    let fallbackHost = null;
+    if (
+      isolation.backend !== "docker" &&
+      isolationOverride === undefined &&
+      allowHostEval &&
+      codexHomeSource !== undefined
+    ) {
+      try {
+        fallbackHost = hostCodexBackend({ codexHomeSource });
+      } catch {
+        fallbackHost = null;
+      }
+    }
+    backend = isolation.backend === "docker" ? dockerBackend(image) : fallbackHost;
     model = createExperimentModelClient({
       url: config.experimentModelUrl!,
       model: config.experimentModel,

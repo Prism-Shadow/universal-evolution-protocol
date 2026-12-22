@@ -1,7 +1,7 @@
 /**
  * Scripted runs for the `/rsi-api` hero player and access-level profiles for the architecture
  * diagram. Every field name, route, status code, visibility rule, and verification step matches
- * `rfcs/PRFC-0028-rsi-api.md`.
+ * `docs/PRFC-0028-rsi-api.md`.
  */
 import type {
   AccessLevel,
@@ -238,8 +238,8 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
         session_id: "ses_20261127_codex_01",
         accepted: "stored",
         stored_revision: 12,
-        content_sha256: "a3f19c8e",
-        metadata_sha256: "7b204d1f",
+        content_sha256: "6061a95b",
+        metadata_sha256: "878f7ad3",
         sync_state: "synced",
         visibility: WHITE_BOX_VISIBILITY,
         omitted_fields: [],
@@ -263,8 +263,8 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
       id: "vp-3",
       methodId: "skills.pull",
       family: "skills",
-      httpMethod: "POST",
-      route: "/v1/skills/pull",
+      httpMethod: "GET",
+      route: "/v1/skills",
       status: 200,
       payload: {
         type: "skills_pull",
@@ -295,7 +295,7 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
       gate_policy: "score_strict",
       gate_decision: "approved",
       candidate_hash: "47699a76",
-      proof_sha256: "85a28ed4",
+      proof_sha256: "d1efe408",
       baseline_tokens: { input: 18000, output: 4200 },
       candidate_tokens: { input: 17200, output: 3900 },
       coverage_sessions: 8,
@@ -309,7 +309,7 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
       methodId: "skills.push",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       status: 200,
       payload: {
         type: "skills_push_ok",
@@ -403,7 +403,7 @@ const PARTIAL_GAPS_STEPS = timed("2026-11-27T10:18:00.000Z", [
       methodId: "hooks.status",
       family: "hooks",
       httpMethod: "GET",
-      route: "/v1/hooks/status",
+      route: "/v1/hooks",
       status: 200,
       payload: {
         type: "hooks_status",
@@ -432,7 +432,7 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       methodId: "skills.push",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       status: 409,
       errorCode: "skill_conflict_detected",
       payload: {
@@ -453,8 +453,8 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       id: "cr-2",
       methodId: "skills.pull",
       family: "skills",
-      httpMethod: "POST",
-      route: "/v1/skills/pull",
+      httpMethod: "GET",
+      route: "/v1/skills",
       status: 200,
       payload: {
         type: "skills_pull",
@@ -472,7 +472,7 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       methodId: "skills.push",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       status: 200,
       payload: {
         type: "skills_push_ok",
@@ -493,7 +493,7 @@ const CONFLICT_ROLLBACK_STEPS = timed("2026-11-27T10:22:00.000Z", [
       methodId: "skills.rollback",
       family: "skills",
       httpMethod: "POST",
-      route: "/v1/skills/rollback",
+      route: "/v1/skill-rollbacks",
       status: 200,
       payload: {
         type: "skills_rollback",

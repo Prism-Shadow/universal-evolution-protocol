@@ -34,11 +34,10 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run"
   },
   "dependencies": {
     "@prismshadow/rsi-adapter": "workspace:^",
-    "@prismshadow/rsi-protocol": "workspace:^",
     "@prismshadow/rsi-server": "workspace:^",
     "commander": "^13.0.0"
   },

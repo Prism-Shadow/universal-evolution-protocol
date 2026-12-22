@@ -4,6 +4,7 @@ import { open, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { computeSkillBundleSha256, type TargetAsset, validateAndDecodeSkillBundle, RsiError, type ProjectCatalog, type ProjectExcerpt, type ProjectQuery } from "@prismshadow/rsi-protocol";
+import { assetSlot, withAssetLocks } from "../../asset-locks.js";
 import type { AdapterConfig } from "../../config.js";
 import type { AdapterDatabase } from "../../db.js";
 import { listInstalledSkillNames, readInstalledSkillBundle } from "../../skills/engine.js";
@@ -19,7 +20,7 @@ function invalid(): never {
 
 /** Resolve the nearest worktree, including linked worktrees whose .git is a file. */
 export function locateProject(cwd: string) {
-  const current = realpathSync(cwd);
+  const current = realpathSync.native(cwd);
   if (!statSync(current).isDirectory()) invalid();
   let root = current;
   while (!existsSync(path.join(root, ".git"))) {
@@ -40,14 +41,14 @@ function inside(root: string, dir: string): boolean {
   if (path.isAbsolute(rel) || rel === ".." || rel.startsWith(".." + path.sep)) return false;
   let current = root;
   try {
-    if (key(realpathSync(root)) !== key(root)) return false;
+    if (key(realpathSync.native(root)) !== key(root)) return false;
     for (const part of rel ? rel.split(path.sep) : []) {
       if (part.toLowerCase() === ".git") return false;
       current = path.join(current, part);
       const stat = lstatSync(current);
       if (!stat.isDirectory() || stat.isSymbolicLink() || existsSync(path.join(current, ".git"))) return false;
     }
-    return key(realpathSync(dir)) === key(current);
+    return key(realpathSync.native(dir)) === key(current);
   } catch {
     return false;
   }
@@ -149,7 +150,7 @@ export class CodexProject {
   private safeRollout(file: string) {
     try {
       const stat = lstatSync(file);
-      return stat.isFile() && stat.nlink === 1 && key(realpathSync(file)) === key(file);
+      return stat.isFile() && stat.nlink === 1 && key(realpathSync.native(file)) === key(file);
     } catch { return false; }
   }
 
@@ -177,13 +178,17 @@ export class CodexProject {
         const scope = this.scope(dir);
         this.db.registerProjectScope(scope, relative(this.root, dir));
         for (const name of await listInstalledSkillNames(dir)) {
-          const installed = await readInstalledSkillBundle(dir, name, "skills", true).catch(() => null);
-          if (!installed) continue;
-          const version = this.db.targets.reconcileBinding({
-            sourceId: this.config.sourceId, agentId: this.config.agentId ?? "default_agent",
-            scope, bindingId: name, kind: "skill", actualDigest: installed.bundle.content_sha256,
-            nowIso: new Date().toISOString(),
+          const slot = assetSlot("skill", dir, name);
+          const version = await withAssetLocks(this.config.stateDir, [slot], "skills", async () => {
+            const installed = await readInstalledSkillBundle(this.skillsDir(scope), name, "skills", true).catch(() => null);
+            if (!installed) return null;
+            return this.db.targets.reconcileBinding({
+              assetId: slot.id, sourceId: this.config.sourceId, agentId: this.config.agentId ?? "default_agent",
+              scope, bindingId: name, kind: "skill", actualDigest: installed.bundle.content_sha256,
+              nowIso: new Date().toISOString(),
+            });
           });
+          if (!version) continue;
           targets.push({ scope, target_id: "skill:" + name, path: relative(this.root, path.join(dir, name, "SKILL.md")), version });
         }
       }
@@ -197,6 +202,7 @@ export class CodexProject {
 
   async excerpts(body: Record<string, unknown>): Promise<ProjectExcerpt[]> {
     const { cwd, range } = queryOf(this.root, body);
+    if (typeof body.session_id !== "string" || !body.session_id) invalid();
     const item = (await this.rollouts()).find(r => r.sessionId === body.session_id);
     if (!item?.workspace) throw missing();
     const directory = relative(this.root, item.workspace);

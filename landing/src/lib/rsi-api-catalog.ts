@@ -1,6 +1,6 @@
 /**
- * Structured contract catalog for `/rsi-api`: all 11 standard methods + 4 core models, grouped
- * into 6 families (`RSI_CATALOG_GROUPS`), with HTTP metadata, complete valid JSON examples,
+ * Structured contract catalog for `/rsi-api`: 18 operations + 4 core models, grouped
+ * into 6 families (`RSI_CATALOG_GROUPS`), with HTTP metadata, illustrative JSON excerpts,
  * field specs (`path`, `type`, `required`, `example?`), and structured reference tables for the
  * 8-step `VerificationProof` checklist, 3-branch `SessionSnapshot` revision merge, and 6 `RsiError`
  * recovery actions.
@@ -8,6 +8,7 @@
  * Language-neutral: human descriptions and localized labels live in `strings.ts` / `strings-en.ts`
  * keyed by the exact IDs and field paths exported here.
  */
+import http from "../../../packages/rsi-protocol/http-v1.json";
 import type {
   CatalogItemId,
   HarnessInfo,
@@ -32,7 +33,7 @@ export const RSI_CATALOG_GROUPS: readonly CatalogGroup[] = [
   { id: "hooks", items: ["hooks.install", "hooks.status", "hooks.uninstall"] },
   { id: "traces", items: ["traces.list", "traces.pull", "traces.push"] },
   { id: "skills", items: ["skills.pull", "skills.push", "skills.rollback"] },
-  { id: "extension", items: ["eval.run"] },
+  { id: "extension", items: ["eval.run", "eval.jobs.get", "project.catalog", "project.excerpts", "targets.list", "targets.pull", "targets.push", "targets.rollback"] },
   {
     id: "model",
     items: ["SessionSnapshot", "SkillBundle", "VerificationProof", "RsiError"],
@@ -206,13 +207,13 @@ const SESSION_SNAPSHOT_EXAMPLE: SessionSnapshot = {
     },
   ],
   started_at: "2026-11-27T10:12:00Z",
-  started_at_source: "2026-11-27T10:12:00Z",
+  started_at_source: "rollout",
   updated_at: "2026-11-27T10:14:42Z",
   ended_at: "2026-11-27T10:14:42Z",
   status: "completed",
   revision: 12,
-  content_sha256: "a3f19c8e4d21b0f82c10e9a45f61d3b2c8a71904e5210c84b3d2e1f09a8b7c6d",
-  metadata_sha256: "7b204d1f9e3a8c5012f4a7b8c9d0e1f23456789abcdef0123456789abcdef012",
+  content_sha256: "6061a95b9b9c33387f72c2d8f46763b8a1bad4477c1cdd6febe78d99da9f2a54",
+  metadata_sha256: "878f7ad3516ca7e56280b9ce37407005262cbf1e671cf219bdad82a7cc7a57e5",
   records: [
     {
       timestamp: "2026-11-27T10:12:00Z",
@@ -284,7 +285,7 @@ const COMPLETE_COVERAGE = {
 
 const VERIFICATION_PROOF_EXAMPLE: VerificationProof = {
   proof_version: "1",
-  proof_sha256: "85a28ed419c7b30f2e61d4a8c09f5e7b31a2c4d6e8f09123456789abcdef1234",
+  proof_sha256: "d1efe408cfafd4aac0c08f3ca19b94f7d811ddca0abd5f40f0d1364914fd00db",
   target: {
     agent_id: "default_agent",
     source_id: "codex-dev-laptop",
@@ -306,7 +307,7 @@ const VERIFICATION_PROOF_EXAMPLE: VerificationProof = {
     isolation: "ephemeral_codex_home",
   },
   baseline: {
-    evaluation_id: "eval_v0_5f8a21c0",
+    evaluation_id: "113bcec65efa0b5aee4eea871f57275d2a1c3449c6d78b8b20bf0873bcf5082b",
     time: "2026-11-27T10:05:10Z",
     agent_state_version: "codex-0.172.0",
     benchmark_content_sha256: "69b2080fc14a9e3b2d71058c4f6a2e9d0b1c3e5f7a9b2d4c6e8f0a1b3c5d7e9f",
@@ -321,7 +322,7 @@ const VERIFICATION_PROOF_EXAMPLE: VerificationProof = {
     data_coverage: COMPLETE_COVERAGE,
   },
   candidate: {
-    evaluation_id: "eval_v1_92d41e7b",
+    evaluation_id: "cef4439b86ec3bb434046293467b5a68dcde1c005a9e87a267082cff7f6c5f8a",
     time: "2026-11-27T10:14:02Z",
     agent_state_version: "codex-0.172.0",
     benchmark_content_sha256: "69b2080fc14a9e3b2d71058c4f6a2e9d0b1c3e5f7a9b2d4c6e8f0a1b3c5d7e9f",
@@ -346,8 +347,8 @@ const VERIFICATION_PROOF_EXAMPLE: VerificationProof = {
   },
   signature: {
     alg: "ed25519",
-    key_id: "l3-rsi-signing-2026.11",
-    value: "aEv0ZoGP0uRJPdF5IhhIy0e4oqKvaKqt9lNTk9NQ0-U6azlCRW_uFWdPi_H2u9gTdwckFcoaCv9k3EISYacG6A",
+    key_id: "example-only",
+    value: "TS_mvFHpv7gyx-DAHChwLj0PYgaO-35yJ6hesqwEWb1ZSkwfUxvJvw8EOr7ui2lQxX_KcE4mQjxaT3VAk-RhBA",
   },
 };
 
@@ -357,7 +358,7 @@ const RSI_ERROR_EXAMPLE: RsiErrorEnvelope = {
     message: "Target skill review-helper changed outside RSI since base_hashes snapshot.",
     phase: "push",
     retryable: true,
-    repair_hint: "Run POST /skills/pull to refresh v0 hashes, verify diff, then retry push.",
+    repair_hint: "Run GET /skills to refresh v0 hashes, verify diff, then retry push.",
     details: {
       skill: "review-helper",
       expected_base_hash: "dc13b8f4...",
@@ -366,16 +367,23 @@ const RSI_ERROR_EXAMPLE: RsiErrorEnvelope = {
   },
 };
 
+function operation(id: keyof typeof http.operations) {
+  const op = http.operations[id];
+  return {
+    kind: "method",
+    httpMethod: op.method as "GET" | "POST" | "DELETE",
+    route: op.path,
+    provider: op.service === "rsi-server" ? "rsi_receiver" : "adapter",
+    scope: op.any_scope.join(" / "),
+  } as const;
+}
+
 export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
   "harness.info": {
     id: "harness.info",
-    kind: "method",
+    ...operation("harness.info"),
     family: "discovery",
-    httpMethod: "GET",
-    route: "/v1/info",
-    provider: "adapter",
     idempotency: "idempotent",
-    scope: "control:read",
     example: HARNESS_INFO_EXAMPLE as unknown as Record<string, unknown>,
     fields: [
       { path: "protocol_version", type: '"v1"', required: true },
@@ -395,13 +403,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "hooks.install": {
     id: "hooks.install",
-    kind: "method",
+    ...operation("hooks.install"),
     family: "hooks",
-    httpMethod: "POST",
-    route: "/v1/hooks",
-    provider: "adapter",
     idempotency: "hook_id",
-    scope: "control + hooks:manage",
     example: {
       request: {
         hook_id: "hk_codex_trace",
@@ -451,13 +455,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "hooks.status": {
     id: "hooks.status",
-    kind: "method",
+    ...operation("hooks.status"),
     family: "hooks",
-    httpMethod: "GET",
-    route: "/v1/hooks/status",
-    provider: "adapter",
     idempotency: "idempotent",
-    scope: "control + hooks:read",
     example: {
       hooks: [
         {
@@ -501,13 +501,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "hooks.uninstall": {
     id: "hooks.uninstall",
-    kind: "method",
+    ...operation("hooks.uninstall"),
     family: "hooks",
-    httpMethod: "DELETE",
-    route: "/v1/hooks/:hook_id",
-    provider: "adapter",
     idempotency: "idempotent",
-    scope: "control + hooks:manage",
     example: {
       request: {
         purge_buffer: false,
@@ -528,13 +524,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "traces.list": {
     id: "traces.list",
-    kind: "method",
+    ...operation("traces.list"),
     family: "traces",
-    httpMethod: "POST",
-    route: "/v1/traces/list",
-    provider: "adapter",
     idempotency: "idempotent",
-    scope: "control:read",
     example: {
       request: {
         page: 1,
@@ -588,13 +580,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "traces.pull": {
     id: "traces.pull",
-    kind: "method",
+    ...operation("traces.pull"),
     family: "traces",
-    httpMethod: "POST",
-    route: "/v1/traces/pull",
-    provider: "adapter",
     idempotency: "idempotent",
-    scope: "control:read",
     example: {
       request: {
         session_id: "ses_20261127_codex_01",
@@ -613,13 +601,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "traces.push": {
     id: "traces.push",
-    kind: "method",
+    ...operation("traces.push"),
     family: "traces",
-    httpMethod: "POST",
-    route: "/v1/traces/push",
-    provider: "rsi_receiver",
     idempotency: "revision + content_sha256 + metadata_sha256",
-    scope: "ingest:write (source_id bound)",
     example: {
       request: {
         mode: "snapshot",
@@ -678,13 +662,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "skills.pull": {
     id: "skills.pull",
-    kind: "method",
+    ...operation("skills.pull"),
     family: "skills",
-    httpMethod: "POST",
-    route: "/v1/skills/pull",
-    provider: "adapter",
     idempotency: "idempotent",
-    scope: "control:read",
     example: {
       request: {
         agent_id: "default_agent",
@@ -705,13 +685,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "skills.push": {
     id: "skills.push",
-    kind: "method",
+    ...operation("skills.push"),
     family: "skills",
-    httpMethod: "POST",
-    route: "/v1/skills/push",
-    provider: "adapter",
     idempotency: "request_id",
-    scope: "control + skills:write",
     example: {
       request: {
         agent_id: "default_agent",
@@ -766,13 +742,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "skills.rollback": {
     id: "skills.rollback",
-    kind: "method",
+    ...operation("skills.rollback"),
     family: "skills",
-    httpMethod: "POST",
-    route: "/v1/skills/rollback",
-    provider: "adapter",
     idempotency: "backup_id",
-    scope: "control + skills:write",
     example: {
       request: {
         backup_id: "bk_20261127_02",
@@ -809,13 +781,9 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
 
   "eval.run": {
     id: "eval.run",
-    kind: "method",
+    ...operation("eval.run"),
     family: "extension",
-    httpMethod: "POST",
-    route: "/v1/eval/run",
-    provider: "adapter",
-    idempotency: "non-idempotent",
-    scope: "control + eval:run",
+    idempotency: "run_id (optional)",
     example: {
       request: {
         case_id: "case_parser_fix_01",
@@ -823,6 +791,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
         candidate_skills: [SKILL_BUNDLE_EXAMPLE],
         timeout_s: 120,
         async: false,
+        run_id: "run_parser_01",
       },
       response: {
         status: "completed",
@@ -846,6 +815,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       { path: "request.prompt", type: "string", required: true },
       { path: "request.candidate_skills", type: "SkillBundle[]", required: false },
       { path: "request.timeout_s", type: "number", required: false },
+      { path: "request.run_id", type: "string", required: false },
       { path: "request.async", type: "boolean", required: false },
       { path: "response.status", type: '"completed" | "failed" | "timeout"', required: true },
       { path: "response.session_id", type: "string", required: true },
@@ -862,7 +832,165 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
         required: false,
         example: '"job_eval_20261127_04"',
       },
-      { path: "response.state", type: '"queued"', required: false, example: '"queued"' },
+      { path: "response.state", type: '"queued" | "running"', required: false, example: '"queued"' },
+    ],
+  },
+
+  "project.catalog": {
+    id: "project.catalog",
+    ...operation("project.catalog"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      request: { cwd: ".", range: "directory", page: 1 },
+      response: { cwd: ".", targets: [], sessions: [], has_more: false },
+    },
+    fields: [
+      { path: "request.cwd", type: "string", required: true },
+      { path: "request.range", type: "string", required: true },
+      { path: "request.page", type: "number", required: false },
+      { path: "response.targets", type: "ProjectCatalog[\"targets\"]", required: true },
+      { path: "response.sessions", type: "ProjectCatalog[\"sessions\"]", required: true },
+      { path: "response.has_more", type: "boolean", required: true },
+    ],
+  },
+
+  "project.excerpts": {
+    id: "project.excerpts",
+    ...operation("project.excerpts"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      request: { cwd: ".", range: "directory", session_id: "ses_demo" },
+      response: { excerpts: [] },
+    },
+    fields: [
+      { path: "request.cwd", type: "string", required: true },
+      { path: "request.range", type: "string", required: true },
+      { path: "request.session_id", type: "string", required: true },
+      { path: "response.excerpts", type: "ProjectExcerpt[]", required: true },
+    ],
+  },
+
+  "targets.list": {
+    id: "targets.list",
+    ...operation("targets.list"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      request: {
+        kind: "skill",
+      },
+      response: {
+        targets: [],
+        has_more: false,
+      },
+    },
+    fields: [
+      { path: "request.kind", type: "TargetKind", required: false },
+      { path: "response.targets", type: "TargetDescriptor[]", required: true },
+      { path: "response.has_more", type: "boolean", required: true },
+    ],
+  },
+
+  "targets.pull": {
+    id: "targets.pull",
+    ...operation("targets.pull"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      request: {
+        target_id: "skill:review-helper",
+      },
+      response: {
+        binding_version: {
+          binding_id: "skill:review-helper",
+          digest: "…",
+          generation: 3,
+        },
+      },
+    },
+    fields: [
+      { path: "request.target_id", type: "string", required: true },
+      { path: "response.binding_version", type: "BindingVersion", required: true },
+    ],
+  },
+
+  "targets.push": {
+    id: "targets.push",
+    ...operation("targets.push"),
+    family: "extension",
+    idempotency: "request_id",
+    example: {
+      request: {
+        request_id: "publish-01",
+        candidate: {
+          target_id: "skill:review-helper",
+          binding_id: "skill:review-helper",
+          candidate_digest: "…",
+        },
+        verification: {
+          format: "target-proof/1",
+          ref: "…",
+        },
+      },
+      response: {
+        restore_ref: "…",
+      },
+    },
+    fields: [
+      { path: "request.request_id", type: "string", required: true },
+      { path: "request.candidate", type: "CandidateBinding", required: true },
+      { path: "request.verification", type: "ProofRef", required: true },
+      { path: "response.restore_ref", type: "string", required: true },
+    ],
+  },
+
+  "targets.rollback": {
+    id: "targets.rollback",
+    ...operation("targets.rollback"),
+    family: "extension",
+    idempotency: "request_id",
+    example: {
+      request: {
+        request_id: "rollback-01",
+        binding_id: "skill:review-helper",
+        expected_current: {
+          binding_id: "skill:review-helper",
+          digest: "…",
+          generation: 4,
+        },
+        restore_ref: "…",
+        reason: "Regression",
+      },
+    },
+    fields: [
+      { path: "request.request_id", type: "string", required: true },
+      { path: "request.binding_id", type: "string", required: true },
+      { path: "request.expected_current", type: "BindingVersion", required: true },
+      { path: "request.restore_ref", type: "string", required: true },
+      { path: "request.reason", type: "string", required: true },
+    ],
+  },
+
+  "eval.jobs.get": {
+    id: "eval.jobs.get",
+    ...operation("eval.jobs.get"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      response: {
+        job_id: "job_eval_20261127_04",
+        state: "running",
+        created_at: "2026-11-27T10:12:00Z",
+        updated_at: "2026-11-27T10:12:01Z",
+      },
+    },
+    fields: [
+      { path: "response.job_id", type: "string", required: true },
+      { path: "response.state", type: "EvalJobState", required: true },
+      { path: "response.created_at", type: "string", required: true },
+      { path: "response.updated_at", type: "string", required: true },
     ],
   },
 
@@ -872,7 +1000,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
     family: "model",
     provider: "shared",
     idempotency: "(source_id, session_id, revision)",
-    scope: "ingest:write / control:read",
+    scope: "traces:push / control:read",
     example: SESSION_SNAPSHOT_EXAMPLE as unknown as Record<string, unknown>,
     fields: [
       { path: "session_id", type: "string", required: true },
@@ -881,7 +1009,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       { path: "harness_version", type: "string", required: false },
       { path: "workspace", type: "string", required: false },
       { path: "forked_from_id", type: "string | null", required: false },
-      { path: "started_at_source", type: "string (ISO 8601)", required: true },
+      { path: "started_at_source", type: "string", required: true },
       { path: "child_sessions", type: "ChildRef[]", required: false },
       { path: "child_sessions[].source_id", type: "string", required: false },
       { path: "child_sessions[].relation", type: "string", required: true },
@@ -931,7 +1059,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
     family: "model",
     provider: "shared",
     idempotency: "proof_sha256 (RFC 8785 JCS)",
-    scope: "control + skills:write",
+    scope: "skills:write",
     example: VERIFICATION_PROOF_EXAMPLE as unknown as Record<string, unknown>,
     fields: [
       { path: "proof_version", type: '"1"', required: true },

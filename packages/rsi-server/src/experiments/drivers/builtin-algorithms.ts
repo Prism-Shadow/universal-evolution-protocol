@@ -269,6 +269,7 @@ async function runProposal(
       rationale: String(chosen.rationale ?? reply.rationale ?? ""),
       input_summary: `${baseSummary}${suffix}`,
       raw_reply: recorded.raw,
+      ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
     };
   }
 
@@ -299,6 +300,7 @@ async function runProposal(
       rationale: String(reply.rationale ?? ""),
       input_summary: baseSummary,
       raw_reply: recorded.raw,
+      ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
     };
   }
 
@@ -334,6 +336,7 @@ async function runProposal(
     repairs,
     input_summary: `${baseSummary}${suffix}`,
     raw_reply: recorded.raw,
+    ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
   };
 }
 
@@ -349,7 +352,11 @@ export function createReflexionAlgorithmDrivers(
         clusters?: Array<Record<string, unknown>>;
       }>(deps.model, {
         system: REFLEXION_DIAGNOSE_SYSTEM_PROMPT,
-        user: JSON.stringify({ algorithm: REFLEXION_EXPERIMENT_ALGORITHM, cases }),
+        user: JSON.stringify({
+          algorithm: REFLEXION_EXPERIMENT_ALGORITHM,
+          cases,
+          ...(ctx.seedSessions?.length ? { seed_sessions: ctx.seedSessions } : {}),
+        }),
       });
       const reply = recorded.value ?? {};
       if (!Array.isArray(reply.critiques) && !Array.isArray(reply.clusters)) {
@@ -360,26 +367,32 @@ export function createReflexionAlgorithmDrivers(
         : Array.isArray(reply.clusters)
           ? reply.clusters
           : [];
-      const clusters: DiagnosticCluster[] = items.map((item, idx) => ({
-        cluster_id: `reflexion-r${ctx.round}-${idx + 1}`,
-        label: String(item.label ?? `Textual gradient ${idx + 1}`),
-        severity: normalizeSeverity(item.severity),
-        case_ids:
+      const allCaseIds = [...validIds];
+      const clusters: DiagnosticCluster[] = items.map((item, idx) => {
+        const matched =
           typeof item.case_id === "string" && validIds.has(item.case_id)
             ? [item.case_id]
             : Array.isArray(item.case_ids)
               ? item.case_ids.filter((id): id is string => typeof id === "string" && validIds.has(id))
-              : [],
-        evidence_summary: String(item.textual_gradient ?? item.evidence_summary ?? ""),
-      }));
+              : [];
+        return {
+          cluster_id: `reflexion-r${ctx.round}-${idx + 1}`,
+          label: String(item.label ?? `Textual gradient ${idx + 1}`),
+          severity: normalizeSeverity(item.severity),
+          case_ids: matched.length > 0 ? matched : (ctx.seedSessions?.length ? allCaseIds : []),
+          evidence_summary: String(item.textual_gradient ?? item.evidence_summary ?? ""),
+        };
+      });
       return {
         clusters,
         summary: String(reply.summary ?? ""),
         input_summary: `${REFLEXION_EXPERIMENT_ALGORITHM}: ${summarizeDiagnoseInput(
           ctx.round,
           ctx.baselineEval.case_scores.map((item) => item.score),
+          ctx.seedSessions?.length ?? 0,
         )}`,
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
     proposeCandidate: (ctx) =>
@@ -414,6 +427,7 @@ export function createGepaAlgorithmDrivers(
           passing_anchors: passingAnchors,
           failing_cases: failingCases,
           cases,
+          ...(ctx.seedSessions?.length ? { seed_sessions: ctx.seedSessions } : {}),
         }),
       });
       const reply = recorded.value ?? {};
@@ -424,16 +438,20 @@ export function createGepaAlgorithmDrivers(
         : [];
       const note = invariants.length > 0 ? ` [Invariants: ${invariants.join("; ")}]` : "";
       if (!Array.isArray(reply.clusters)) throw new Error("GEPA diagnosis requires a clusters array.");
+      const allCaseIds = [...validIds];
       const clusters: DiagnosticCluster[] = reply.clusters.map(
-        (cluster, idx) => ({
-          cluster_id: `gepa-r${ctx.round}-${idx + 1}`,
-          label: String(cluster.label ?? `Pareto objective ${idx + 1}`),
-          severity: normalizeSeverity(cluster.severity),
-          case_ids: Array.isArray(cluster.case_ids)
+        (cluster, idx) => {
+          const matched = Array.isArray(cluster.case_ids)
             ? cluster.case_ids.filter((id): id is string => typeof id === "string" && validIds.has(id))
-            : [],
-          evidence_summary: `${String(cluster.evidence_summary ?? "")}${note}`.trim(),
-        }),
+            : [];
+          return {
+            cluster_id: `gepa-r${ctx.round}-${idx + 1}`,
+            label: String(cluster.label ?? `Pareto objective ${idx + 1}`),
+            severity: normalizeSeverity(cluster.severity),
+            case_ids: matched.length > 0 ? matched : (ctx.seedSessions?.length ? allCaseIds : []),
+            evidence_summary: `${String(cluster.evidence_summary ?? "")}${note}`.trim(),
+          };
+        },
       );
       return {
         clusters,
@@ -441,8 +459,10 @@ export function createGepaAlgorithmDrivers(
         input_summary: `${GEPA_EXPERIMENT_ALGORITHM}: ${summarizeDiagnoseInput(
           ctx.round,
           ctx.baselineEval.case_scores.map((item) => item.score),
+          ctx.seedSessions?.length ?? 0,
         )} (pass=${passingAnchors.length}, fail=${failingCases.length})`,
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
     proposeCandidate: (ctx) =>

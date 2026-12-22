@@ -69,7 +69,7 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
   const project = locateProject(cwd);
   const home = fx.homedir();
   const codex = path.resolve(fx.env.CODEX_HOME || path.join(home, ".codex"));
-  const codexHome = existsSync(codex) ? realpathSync(codex) : codex;
+  const codexHome = existsSync(codex) ? realpathSync.native(codex) : codex;
   const identity = fx.platform === "win32" ? codexHome.toLowerCase() : codexHome;
   const sourceId = "codex-" + createHash("sha256").update(identity).digest("hex").slice(0, 24);
   const dir = path.join(home, ".penguin", "rsi-projects", project.worktreeId, sourceId);

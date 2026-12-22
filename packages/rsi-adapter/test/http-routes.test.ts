@@ -3,22 +3,24 @@
  * - Given /healthz and /v1/info, responds with capabilities after enforcing bearer scopes.
  * - Given unsupported hook/eval routes or unknown /v1 paths, enforces auth first then responds
  *   with 501 unsupported_capability or 404 JSON error envelopes.
- * - Given non-JSON or oversized (> 20 MiB) /v1/skills/push payloads, responds with 415 or 413.
+ * - Given non-JSON or oversized (> 20 MiB) /v1/skill-deployments payloads, responds with 415 or 413.
  * - Given a non-eval body over the 2 MiB default cap, responds with 413 payload_too_large.
- * - Given trustedProofKeys on the HTTP surface, /v1/skills/push refuses unsigned or forged
+ * - Given trustedProofKeys on the HTTP surface, /v1/skill-deployments refuses unsigned or forged
  *   proofs with 422 verification_gate_failed and accepts validly Ed25519-signed proofs.
  * - Given RSI_ADAPTER_TRUSTED_PROOF_KEYS (map or { keys: [...] }), file paths, and
  *   RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE, resolveConfig parses them and fails fast on bad inputs.
  * - Given a pending rollback intent on disk, startRsiAdapter reconciles it before serving so
- *   a subsequent /v1/skills/rollback replays already_restored: true.
+ *   a subsequent /v1/skill-rollbacks replays already_restored: true.
  * - Given an ingest endpoint, the outbound push client sends session snapshots with bearer auth.
  */
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { operations } from "@prismshadow/rsi-protocol/http-v1.json";
 import {
   computeEvaluationId,
   computeProofSha256,
@@ -60,9 +62,9 @@ const CAPABILITIES: HarnessCapabilities = {
 
 const UNSUPPORTED = [
   { method: "POST", path: "/v1/hooks" },
-  { method: "GET", path: "/v1/hooks/status" },
+  { method: "GET", path: "/v1/hooks" },
   { method: "DELETE", path: "/v1/hooks/hook-1" },
-  { method: "POST", path: "/v1/eval/run" },
+  { method: "POST", path: "/v1/evaluations" },
 ] as const;
 
 const COVERAGE = {
@@ -234,7 +236,7 @@ describe("adapter HTTP routes", () => {
     }
   });
 
-  async function app() {
+  async function app(extraScopes: string[] = []) {
     const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-http-"));
     cleanupDirs.push(dir);
     const database = openAdapterDatabase(dir);
@@ -256,6 +258,7 @@ describe("adapter HTTP routes", () => {
       tokens: [
         controlCredential(FULL, [
           "control:read",
+          "project:preview",
           "skills:write",
           "hooks:read",
           "hooks:manage",
@@ -263,6 +266,7 @@ describe("adapter HTTP routes", () => {
         ]),
         controlCredential(READ, ["control:read"]),
         controlCredential(HOOKS, ["hooks:read", "hooks:manage", "eval:run"]),
+        ...extraScopes.map((scope) => controlCredential("only-" + scope, [scope])),
       ],
     });
   }
@@ -283,6 +287,105 @@ describe("adapter HTTP routes", () => {
       ...(body !== undefined ? { body } : {}),
     });
   }
+
+  it("enforces exactly the published v1 routes and alternative scopes before processing input", async () => {
+    const routes = Object.values(operations).filter((op) => op.service === "rsi-adapter");
+    const scopes = [...new Set(Object.values(operations).flatMap((op) => op.any_scope))];
+    const application = await app(scopes);
+    const actual = new Set(application.routes
+      .filter((r) => r.path.startsWith("/v1/") && r.method !== "ALL")
+      .map((r) => r.method + " " + r.path.replace(/:(\w+)/g, "{$1}")));
+    const expected = routes.map((op) => op.method + " " + op.path);
+    expect([...actual].sort()).toEqual(expected.sort());
+    for (const op of routes) {
+      const route = op.path.replace(/\{\w+\}/g, "probe");
+      const probe = (token?: string) =>
+        call(application, op.method, route, token, op.method === "POST" ? "{" : undefined);
+      expect((await probe()).status, route).toBe(401);
+      for (const scope of scopes) {
+        const response = await probe("only-" + scope);
+        const label = op.method + " " + route + " with " + scope;
+        if (op.any_scope.includes(scope)) {
+          // No mutation. Authorized POSTs see a deliberately malformed body, or an absent capability.
+          expect([200, 400, 501], label).toContain(response.status);
+        } else {
+          expect(response.status, label).toBe(403);
+          expect((await errorOf(response)).code, label).toBe("permission_denied");
+        }
+      }
+    }
+  });
+
+  it("rejects non-blank bodies on every authorized GET before dispatch", async () => {
+    const application = await app();
+    function get(route: string, body: string, token = FULL) {
+      // Fetch omits GET bodies. Hono's Node server exposes the stream via env.incoming.
+      const incoming = Readable.from([Buffer.from(body)]);
+      const headers = {
+        authorization: `Bearer ${token}`,
+        "content-length": String(Buffer.byteLength(body)),
+      };
+      return application.request(route, { method: "GET", headers }, { incoming });
+    }
+    for (const op of Object.values(operations)) {
+      if (op.service !== "rsi-adapter" || op.method !== "GET") continue;
+      const route = op.path.replace(/\{\w+\}/g, "probe");
+      const res = await get(route, "{}");
+      expect(res.status, route).toBe(400);
+      expect((await errorOf(res)).code, route).toBe("invalid_request");
+    }
+    expect((await get("/v1/info", " \n")).status).toBe(200);
+    expect((await get("/v1/info", "{}", HOOKS)).status).toBe(403);
+  });
+
+  it("preserves the resource phase on unknown deployment and rollback subpaths", async () => {
+    const application = await app();
+    for (const resource of ["skill", "target"]) {
+      for (const [action, phase] of [["deployments", "push"], ["rollbacks", "rollback"]] as const) {
+        const route = `/v1/${resource}-${action}/extra`;
+        const res = await call(application, "POST", route, FULL, "{}");
+        expect(res.status, route).toBe(404);
+        expect(await errorOf(res), route).toMatchObject({ code: "invalid_request", phase });
+      }
+    }
+  });
+
+  it("rejects query parameters on every authorized POST before dispatch", async () => {
+    const application = await app();
+    for (const op of Object.values(operations)) {
+      if (op.service !== "rsi-adapter" || op.method !== "POST") continue;
+      for (const query of ["dry_run=true", "x=1&x=2"]) {
+        const route = op.path + "?" + query;
+        const res = await call(application, "POST", route, FULL, "{}");
+        expect(res.status, route).toBe(400);
+        expect((await errorOf(res)).code, route).toBe("invalid_request");
+      }
+    }
+  });
+
+  it("parses GET filters strictly and does not mount legacy action aliases", async () => {
+    const application = await app();
+    const page = await call(application, "GET", "/v1/traces?page=2", READ);
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(await page.json()).toEqual({ sessions: [], page: 2, page_size: 200, has_more: false });
+    for (const path of [
+      "/v1/traces?page=0", "/v1/traces?page_size=201", "/v1/traces?page=1&page=2",
+      "/v1/traces/s1?include_raw_path=0", "/v1/traces/s1?session_id=other",
+      "/v1/skills?names=&names=a", "/v1/skills?name=a",
+    ]) {
+      const res = await call(application, "GET", path, READ);
+      expect(res.status, path).toBe(400);
+      expect((await errorOf(res)).code).toBe("invalid_request");
+    }
+    for (const path of [
+      "traces/list", "traces/pull", "targets/list", "targets/pull", "targets/push",
+      "targets/rollback", "skills/pull", "skills/push", "skills/rollback", "eval/run",
+    ]) {
+      expect((await call(application, "POST", "/v1/" + path, FULL, "{}")).status).toBe(404);
+    }
+    expect((await call(application, "GET", "/v1/hooks/status", FULL)).status).toBe(404);
+    expect((await call(application, "GET", "/v1/eval/jobs/job-1", FULL)).status).toBe(404);
+  });
 
   it("answers healthz without a token and describes real capabilities on /v1/info", async () => {
     const application = await app();
@@ -357,7 +460,7 @@ describe("adapter HTTP routes", () => {
 
   it("rejects a non-JSON skills.push and a body over 20 MiB", async () => {
     const application = await app();
-    const wrongType = await application.request("/v1/skills/push", {
+    const wrongType = await application.request("/v1/skill-deployments", {
       method: "POST",
       headers: { authorization: `Bearer ${FULL}`, "content-type": "text/plain" },
       body: "hello",
@@ -365,7 +468,7 @@ describe("adapter HTTP routes", () => {
     expect(wrongType.status).toBe(415);
     expect((await errorOf(wrongType)).code).toBe("invalid_request");
 
-    const huge = await application.request("/v1/skills/push", {
+    const huge = await application.request("/v1/skill-deployments", {
       method: "POST",
       headers: { authorization: `Bearer ${FULL}`, "content-type": "application/json" },
       body: Buffer.alloc(20 * 1024 * 1024 + 1, 0x78),
@@ -376,7 +479,7 @@ describe("adapter HTTP routes", () => {
 
   it("rejects a non-eval body over the 2 MiB default with 413", async () => {
     const application = await app();
-    const huge = await application.request("/v1/traces/list", {
+    const huge = await application.request("/v1/skill-rollbacks", {
       method: "POST",
       headers: { authorization: `Bearer ${FULL}`, "content-type": "application/json" },
       body: Buffer.alloc(2 * 1024 * 1024 + 1, 0x78),
@@ -384,10 +487,10 @@ describe("adapter HTTP routes", () => {
     expect(huge.status).toBe(413);
     const body = await errorOf(huge);
     expect(body.code).toBe("payload_too_large");
-    expect(body.phase).toBe("pull_traces");
+    expect(body.phase).toBe("rollback");
   });
 
-  it("enforces Ed25519 VerificationProof signatures over HTTP /v1/skills/push", async () => {
+  it("enforces Ed25519 VerificationProof signatures over HTTP /v1/skill-deployments", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "rsi-http-sig-"));
     cleanupDirs.push(root);
     const stateDir = path.join(root, "state");
@@ -428,7 +531,7 @@ describe("adapter HTTP routes", () => {
     const unsignedRes = await call(
       application,
       "POST",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
       FULL,
       JSON.stringify(built.payload),
     );
@@ -446,7 +549,7 @@ describe("adapter HTTP routes", () => {
     const forgedRes = await call(
       application,
       "POST",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
       FULL,
       JSON.stringify(forgedPayload),
     );
@@ -460,10 +563,27 @@ describe("adapter HTTP routes", () => {
         privateKey: kp.privateKeyPem,
       }),
     };
+    const route = "/v1/skill-deployments";
+    const skillFile = path.join(skillsDir, "http-skill", "SKILL.md");
+    const rejected = await call(application, "POST", route + "?dry_run=true", FULL, JSON.stringify(signedPayload));
+    expect(rejected.status).toBe(400);
+    await expect(readFile(skillFile)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const preview = await call(
+      application,
+      "POST",
+      route,
+      FULL,
+      JSON.stringify({ ...signedPayload, request_id: "req-http-preview", dry_run: true }),
+    );
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ applied: ["http-skill"] });
+    await expect(readFile(skillFile)).rejects.toMatchObject({ code: "ENOENT" });
+
     const okRes = await call(
       application,
       "POST",
-      "/v1/skills/push",
+      route,
       FULL,
       JSON.stringify(signedPayload),
     );
@@ -606,7 +726,7 @@ describe("adapter HTTP routes", () => {
       statusOverlay: false,
     });
     try {
-      const res = await fetch(`${started.url}/v1/skills/rollback`, {
+      const res = await fetch(`${started.url}/v1/skill-rollbacks`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${FULL}`,

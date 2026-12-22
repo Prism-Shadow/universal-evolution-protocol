@@ -6,13 +6,19 @@ import {
   RsiError,
   TARGET_KINDS,
   TARGET_OPERATION_TYPES,
+  computeSessionContentSha256,
+  computeSessionMetadataSha256,
+  validateAndDecodeSkillBundle,
   type BindingVersion,
   type EvalEnvironment,
   type GatePolicy,
   type ProofRuntime,
+  type SkillBundle,
+  type SnapshotHeader,
   type TargetKind,
   type TargetOperationType,
 } from "@prismshadow/rsi-protocol";
+import type { AmspRecord } from "@prismshadow/amsp/records";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
@@ -59,7 +65,7 @@ import { mountProjectRoutes } from "../project/routes.js";
 export interface ConsoleDeps {
   project?: ProjectLifetime;
   repo: RsiRepo;
-  ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs">;
+  ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs" | "ingestPush">;
   adapterClient: AdapterClient;
   benchmarks: BenchmarkStore;
   experiments: ExperimentEngine;
@@ -395,6 +401,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             sourceId: source.sourceId,
             scope: "default",
             bindingId: skillName,
+            kind: "skill",
+            agentId: source.agentId ?? "default_agent",
             restoreRef: backupId,
             appliedDigest,
             harnessGeneration: (existing?.liveGeneration ?? 1) + 1,
@@ -563,6 +571,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const enrichedTargets = [];
       for (const descriptor of res.targets) {
         const effScope = descriptor.scope || "default";
+        if (effScope !== (scope ?? "default")) {
+          fail(409, "binding_conflict", "Adapter returned a target in another scope.");
+        }
         const existingLive = repo.getTargetVersion(
           source.sourceId,
           effScope,
@@ -583,6 +594,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               scope: effScope,
             })
             .catch(() => null);
+        }
+        if (pulledAsset && (pulledAsset.target.scope !== effScope ||
+            pulledAsset.target.target_id !== descriptor.target_id)) {
+          fail(409, "binding_conflict", "Adapter returned a different target.");
         }
         const synced = repo.syncTargetFromHarness({
           sourceId: source.sourceId,
@@ -634,6 +649,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         target_id: targetId,
         ...(scope !== undefined ? { scope } : {}),
       });
+      if (res.target.scope !== (scope ?? "default") || res.target.target_id !== targetId) {
+        fail(409, "binding_conflict", "Adapter returned a different target.");
+      }
       const synced = repo.syncTargetFromHarness({
         sourceId: source.sourceId,
         projectId: auth.projectId,
@@ -710,19 +728,22 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       let targetDigest: string;
       let scope: string;
       let reason: string;
-      let requestId: string;
+      let requestId: string | undefined;
       try {
         const body = await readJsonObject(c, fail);
         bindingId = requireString(body, "binding_id", fail, 128);
         restoreRef = requireString(body, "restore_ref", fail, 256);
         scope = body.scope === undefined ? "default" : requireString(body, "scope", fail, 128);
+        if (bindingId === "context_memory:AGENTS.md") {
+          fail(409, "unsupported_capability", "AGENTS.md is read-only.");
+        }
         reason =
           body.reason === undefined
             ? "console_rollback"
             : requireString(body, "reason", fail, 1024);
         requestId =
           body.request_id === undefined
-            ? `rbk-${randomBytes(8).toString("hex")}`
+            ? undefined
             : requireString(body, "request_id", fail, 256);
         const expCurRaw = body.expected_current;
         if (typeof expCurRaw !== "object" || expCurRaw === null || Array.isArray(expCurRaw)) {
@@ -733,6 +754,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           expCurObj.binding_id === undefined
             ? bindingId
             : requireString(expCurObj, "binding_id", fail, 128);
+        if (expBindingId !== bindingId) {
+          fail(400, "invalid_request", "expected_current.binding_id must match binding_id.");
+        }
         const expDigest = requireString(expCurObj, "digest", fail, 128);
         const expGen = expCurObj.generation;
         if (typeof expGen !== "number" || !Number.isSafeInteger(expGen) || expGen < 0) {
@@ -744,27 +768,29 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           generation: expGen,
         };
 
-        if (typeof body.target_digest === "string" && body.target_digest !== "") {
-          targetDigest = body.target_digest;
-        } else {
-          // Discover previous_version.digest from any experiment round that produced restoreRef.
-          let discovered: string | undefined;
-          const exps = repo.listExperiments({
-            projectId: auth.projectId,
-            sourceId: source.sourceId,
-          });
-          for (const exp of exps) {
-            const st = exp.state as Partial<ExperimentState>;
-            for (const r of Object.values(st.rounds ?? {})) {
-              if (r.write_receipt?.restore_ref === restoreRef) {
-                discovered = r.write_receipt.previous_version.digest;
-                break;
-              }
+        // Discover previous_version.digest from any experiment round that produced restoreRef.
+        let discovered: string | undefined;
+        const exps = repo.listExperiments({
+          projectId: auth.projectId,
+          sourceId: source.sourceId,
+        });
+        for (const exp of exps) {
+          if ((exp.scope ?? "default") !== scope || exp.agentId !== source.agentId ||
+              (exp.bindingId ?? exp.skillName) !== bindingId) continue;
+          const st = exp.state as Partial<ExperimentState>;
+          for (const r of Object.values(st.rounds ?? {})) {
+            if (r.write_receipt?.restore_ref === restoreRef && r.write_receipt.binding_id === bindingId) {
+              discovered = r.write_receipt.previous_version.digest;
+              break;
             }
-            if (discovered !== undefined) break;
           }
-          targetDigest = discovered ?? "absent";
+          if (discovered !== undefined) break;
         }
+        if (discovered !== undefined && body.target_digest !== undefined && body.target_digest !== discovered) {
+          fail(400, "invalid_request", "target_digest does not match the recorded restore_ref.");
+        }
+        targetDigest = discovered ?? (typeof body.target_digest === "string" && body.target_digest !== ""
+          ? body.target_digest : "absent");
       } catch (err) {
         recordAudit(repo, deps.now, {
           projectId: auth.projectId,
@@ -811,6 +837,115 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     });
     return c.json({ sessions: page.items.map(sessionView), total: page.total, limit, offset });
   });
+
+  app.post(
+    "/sessions/import",
+    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
+    bodyLimit({
+      maxSize: 16 * 1024 * 1024,
+      onError: () => {
+        throw new ConsoleError(
+          413,
+          "payload_too_large",
+          "The request body must not exceed 16 MiB.",
+        );
+      },
+    }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const body = await readJsonObject(c, fail);
+      const sourceId = sourceIdValue(requireString(body, "source_id", fail, 128), fail);
+      const source = repo.getSource(sourceId);
+      assertConsoleSourceAccess(auth, source);
+      let pushPayload: unknown = body;
+      const shorthandRecords: AmspRecord[] | null = Array.isArray(body.records)
+        ? (body.records as AmspRecord[])
+        : Array.isArray(body.messages)
+          ? ((body.messages as Array<Record<string, unknown>>)
+              .filter((m) => m && typeof m === "object")
+              .map((m, idx) => ({
+                id: typeof m.id === "string" && m.id ? m.id : `msg_${idx + 1}`,
+                seq: idx + 1,
+                ts: typeof m.ts === "string" && m.ts ? m.ts : deps.now().toISOString(),
+                type: "model_msg",
+                payload: {
+                  role: m.role === "assistant" ? "assistant" : "user",
+                  type: "text",
+                  text:
+                    typeof m.text === "string"
+                      ? m.text
+                      : typeof m.content === "string"
+                        ? m.content
+                        : "",
+                },
+              })) as unknown as AmspRecord[])
+          : null;
+      if (body.mode === undefined && shorthandRecords !== null) {
+        const sessionId =
+          typeof body.session_id === "string" && body.session_id.trim() !== ""
+            ? requireString(body, "session_id", fail, 256)
+            : `ses_${randomBytes(8).toString("hex")}`;
+        const records = shorthandRecords;
+        const nowIso = deps.now().toISOString();
+        const existing = repo.getSession(source.sourceId, sessionId);
+        const revision =
+          typeof body.revision === "number" && Number.isInteger(body.revision) && body.revision >= 1
+            ? body.revision
+            : (existing?.storedRevision ?? 0) + 1;
+        const startedAt =
+          typeof body.started_at === "string" && body.started_at !== "" ? body.started_at : nowIso;
+        const updatedAt =
+          typeof body.updated_at === "string" && body.updated_at !== "" ? body.updated_at : nowIso;
+        const status =
+          typeof body.status === "string" && body.status !== "" ? body.status : "completed";
+        const baseHeader = {
+          session_id: sessionId,
+          source_id: source.sourceId,
+          harness_type: source.harnessType,
+          normalization: "normalized" as const,
+          started_at: startedAt,
+          started_at_source: "inferred" as const,
+          updated_at: updatedAt,
+          status: status as SnapshotHeader["status"],
+          revision,
+          visibility: source.defaultVisibility,
+          ...(typeof body.workspace === "string" ? { workspace: body.workspace } : {}),
+          ...(typeof body.summary === "object" && body.summary !== null ? { summary: body.summary as SnapshotHeader["summary"] } : {}),
+          ...(Array.isArray(body.active_skills) ? { active_skills: body.active_skills as string[] } : {}),
+        };
+        const contentSha256 = computeSessionContentSha256(records);
+        const metadataSha256 = computeSessionMetadataSha256({
+          ...baseHeader,
+          content_sha256: contentSha256,
+          metadata_sha256: "0".repeat(64),
+        });
+        pushPayload = {
+          protocol_version: "v1",
+          mode: "snapshot",
+          source_id: source.sourceId,
+          snapshot: {
+            ...baseHeader,
+            content_sha256: contentSha256,
+            metadata_sha256: metadataSha256,
+            records,
+          },
+        };
+      }
+      const ack = await deps.ingest.ingestPush(source, pushPayload);
+      recordAudit(repo, deps.now, {
+        projectId: auth.projectId,
+        sourceId: source.sourceId,
+        actor: auth.actor,
+        tokenId: auth.token.tokenId,
+        action: "session.import",
+        proofSha256: null,
+        backupId: null,
+        result: ack.accepted,
+        details: { session_id: ack.session_id, stored_revision: ack.stored_revision },
+      });
+      return c.json(ack, 201);
+    },
+  );
 
   app.get(
     "/sessions/:sourceId/:sessionId",
@@ -962,7 +1097,20 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(side !== undefined ? { side } : {}),
         ...(runIndex !== undefined ? { runIndex } : {}),
       });
-      return c.json({ ...detail, workspace_diff });
+      const diagnostic_eval =
+        split !== "holdout"
+          ? deps.experiments.getDiagnosticCaseEval(auth, expId, benchmarkId, caseId, round)
+          : null;
+      const holdout_eval =
+        split !== "diagnostic"
+          ? deps.experiments.getHoldoutCaseEval(auth, expId, benchmarkId, caseId, round)
+          : null;
+      return c.json({
+        ...detail,
+        workspace_diff,
+        ...(diagnostic_eval !== null ? { diagnostic_eval } : {}),
+        ...(holdout_eval !== null ? { holdout_eval } : {}),
+      });
     },
   );
 
@@ -1024,6 +1172,29 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (algorithm !== undefined && !isAlgorithmName(algorithm)) {
         fail(400, "invalid_request", "algorithm must be a name of at most 64 characters.");
       }
+      let skillBundle: SkillBundle | undefined;
+      if (body.skill_bundle !== undefined) {
+        const checked = validateAndDecodeSkillBundle(body.skill_bundle);
+        if (!checked.ok) {
+          fail(
+            checked.kind === "skill_too_large" ? 413 : 422,
+            checked.kind,
+            `Invalid skill_bundle (${checked.reason}${checked.rel_path ? `: ${checked.rel_path}` : ""}).`,
+          );
+        }
+        if (skillName !== undefined && checked.name !== skillName) {
+          fail(400, "invalid_request", "skill_bundle.name must match skill_name.");
+        }
+        skillBundle = body.skill_bundle as SkillBundle;
+      }
+      const seedSessionIds =
+        body.seed_session_ids === undefined
+          ? undefined
+          : parseShortStrings(
+              body.seed_session_ids,
+              "seed_session_ids",
+              (message) => new ConsoleError(400, "invalid_request", message),
+            );
       const created = await deps.experiments.createExperiment(auth, {
         source_id: sourceId,
         benchmark_id: benchmarkId,
@@ -1038,6 +1209,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(runsPerCase !== undefined ? { runs_per_case: runsPerCase } : {}),
         ...(runtime !== undefined ? { runtime } : {}),
         ...(algorithm !== undefined ? { algorithm } : {}),
+        ...(skillBundle !== undefined ? { skill_bundle: skillBundle } : {}),
+        ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
       });
       return c.json({ experiment: created }, 201);
     },
@@ -1131,6 +1304,24 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         stage === undefined ? "first_start" : "allow_rerun",
       );
       return c.json(queued, 202);
+    },
+  );
+
+  app.post(
+    "/experiments/:expId/rounds/:round/pause",
+    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
+    (c) => {
+      const auth = c.get("consoleAuth");
+      const round = parseNonNegativeInt(c.req.param("round") ?? "");
+      if (round === null || round < 1) {
+        fail(400, "invalid_request", "round must be a positive integer.");
+      }
+      const res = deps.experiments.pauseStageRun(
+        auth,
+        c.req.param("expId") ?? "",
+        round,
+      );
+      return c.json(res, 200);
     },
   );
 

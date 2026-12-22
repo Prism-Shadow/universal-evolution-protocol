@@ -1,9 +1,8 @@
 /**
  * The hooks HTTP surface.
  *
- * - `GET /v1/hooks/status` passes `hook_id` through and omits it when absent.
- * - `DELETE /v1/hooks/:id` reads `purge_buffer` from an optional JSON body: absent, empty, true
- *   and false are all distinguished; invalid JSON or a non-boolean is a 400 invalid_request.
+ * - `GET /v1/hooks` passes `hook_id` through and omits it when absent.
+ * - `DELETE /v1/hooks/:id` uses a strict purge_buffer query flag and rejects JSON bodies.
  * - A driver's `hook_not_found` becomes a 404 error envelope.
  */
 import { describe, expect, it } from "vitest";
@@ -127,10 +126,10 @@ describe("hooks HTTP surface", () => {
   it("passes hook_id through status and omits it when absent", async () => {
     const calls = { status: [] as (string | undefined)[], remove: [] as [string, boolean][] };
     const app = makeApp(calls);
-    const all = await call(app, "GET", "/v1/hooks/status");
+    const all = await call(app, "GET", "/v1/hooks");
     expect(all.status).toBe(200);
     expect(calls.status).toEqual([undefined]);
-    const one = await call(app, "GET", "/v1/hooks/status?hook_id=stop");
+    const one = await call(app, "GET", "/v1/hooks?hook_id=stop");
     expect(one.status).toBe(200);
     expect(calls.status).toEqual([undefined, "stop"]);
   });
@@ -138,7 +137,7 @@ describe("hooks HTTP surface", () => {
   it("turns a driver's hook_not_found into 404", async () => {
     const calls = { status: [] as (string | undefined)[], remove: [] as [string, boolean][] };
     const app = makeApp(calls);
-    const response = await call(app, "GET", "/v1/hooks/status?hook_id=missing");
+    const response = await call(app, "GET", "/v1/hooks?hook_id=missing");
     expect(response.status).toBe(404);
     expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
       "hook_not_found",
@@ -154,10 +153,10 @@ describe("hooks HTTP surface", () => {
     expect(((await response.json()) as { purged_count: number }).purged_count).toBe(0);
   });
 
-  it("reads purge_buffer from the DELETE body", async () => {
+  it("reads purge_buffer from the DELETE query", async () => {
     const calls = { status: [] as (string | undefined)[], remove: [] as [string, boolean][] };
     const app = makeApp(calls);
-    const response = await call(app, "DELETE", "/v1/hooks/stop", '{"purge_buffer":true}');
+    const response = await call(app, "DELETE", "/v1/hooks/stop?purge_buffer=true");
     expect(response.status).toBe(200);
     expect(calls.remove).toEqual([["stop", true]]);
     expect(((await response.json()) as { purged_count: number }).purged_count).toBe(2);
@@ -174,7 +173,10 @@ describe("hooks HTTP surface", () => {
   it("refuses invalid JSON and a non-boolean purge_buffer", async () => {
     const calls = { status: [] as (string | undefined)[], remove: [] as [string, boolean][] };
     const app = makeApp(calls);
-    for (const body of ["{ not json", '{"purge_buffer":"yes"}', "[]"]) {
+    for (const query of ["purge_buffer=yes", "purge_buffer=true&purge_buffer=false", "purge=true"]) {
+      expect((await call(app, "DELETE", "/v1/hooks/stop?" + query)).status).toBe(400);
+    }
+    for (const body of ['{"purge_buffer":true}', "{ not json", '{"purge_buffer":"yes"}', "[]"]) {
       const response = await call(app, "DELETE", "/v1/hooks/stop", body);
       expect(response.status).toBe(400);
       expect(((await response.json()) as { error: { code: string } }).error.code).toBe(

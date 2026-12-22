@@ -1,0 +1,12 @@
+time: "2026-12-14T09:06:20.568Z"
+summary: "Holdout candidate (v3) blind evaluation on 4 unseen SQL databases across 3 attempts (approved & deployed)."
+summary_zh: "SQL 保留集候选（v3）4 题 × 3 次跨库盲测（通过门禁并部署）。"
+score_mean: 83.33
+score_std: 14.43
+pass@k: 100
+n_attempt: 3
+cost: 0.0
+duration_ms: 1134082
+n_input_tokens: 852249
+n_cache_tokens: 798123
+n_output_tokens: 33304

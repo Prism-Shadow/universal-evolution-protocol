@@ -133,13 +133,6 @@ export function createEvalRunner(options: EvalRunnerOptions): EvalRunner {
       ...(options.spawnImpl !== undefined ? { spawnImpl: options.spawnImpl } : {}),
       newRunId,
     });
-    if (result.target_evidence !== undefined && result.target_evidence.length > 0) {
-      options.db.targets?.appendUsageEvidence(
-        options.sourceId,
-        result.target_evidence,
-        now().toISOString(),
-      );
-    }
     return result;
   }
 

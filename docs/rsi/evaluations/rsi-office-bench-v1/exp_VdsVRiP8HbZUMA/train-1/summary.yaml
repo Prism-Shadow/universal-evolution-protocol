@@ -1,0 +1,12 @@
+time: "2026-12-14T10:13:27.238Z"
+summary: "Diagnostic baseline (v0) on 5 Document (Word/PDF) tasks across 3 attempts."
+summary_zh: "Document 文档处理诊断集基线（v0）5 题 × 3 次独立评测。"
+score_mean: 60
+score_std: 11.55
+pass@k: 60
+n_attempt: 3
+cost: 0.0
+duration_ms: 1432508
+n_input_tokens: 3238429
+n_cache_tokens: 3098069
+n_output_tokens: 66084

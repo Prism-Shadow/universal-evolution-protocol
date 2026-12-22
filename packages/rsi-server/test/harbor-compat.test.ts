@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  computeSkillBundleSha256,
+  computeSkillBundleSha256, computeTargetEvidenceSha256,
   type SkillBundle,
   type HarnessInfo,
 } from "@prismshadow/rsi-protocol";
@@ -246,7 +246,7 @@ describe("harbor compatibility layer", () => {
     ).rejects.toMatchObject({ name: "BenchmarkError" });
   });
 
-  it.each(["legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project"])("enforces Harbor gates in %s mode", async (mode) => {
+  it.each(["legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project", "unconfirmed_project"])("enforces Harbor gates in %s mode", async (mode) => {
     const isolated = mode !== "legacy";
     const local = mode.endsWith("project");
     const comparison = mode === "fixed_project";
@@ -453,10 +453,40 @@ describe("harbor compatibility layer", () => {
       const target_id = "skill:" + v0.name;
       const version = { digest: v0.content_sha256, binding_id: v0.name, generation: 1 };
       const target = { scope, target_id, path: ".agents/skills/" + v0.name + "/SKILL.md", version };
+      // Harbor scores alone cannot prove Skill usage. Only this synthetic runner supplies
+      // action records. The unmodified runner must keep the project read-only.
+      if (mode === "project") {
+        const evaluate = drivers.evaluateSide!;
+        drivers.evaluateSide = async ctx => {
+          const output = await evaluate(ctx);
+          const digest = output.agent_state_version;
+          for (const item of output.case_scores) for (const run of item.runs) {
+            const run_id = run.session_id;
+            const entries = (["configured", "bound", "triggered", "acted"] as const).map(coverage => ({
+              run_id, target_id, binding_id: version.binding_id, actual_digest: digest, expected_digest: digest,
+              coverage, ...(coverage === "acted" ? { call_id: "fixture", record_index: 0 } : {}),
+            }));
+            run.run_id = run_id;
+            run.target_run = {
+              actual_binding: { ...version, digest }, target_evidence: entries,
+              target_evidence_sha256: computeTargetEvidenceSha256(entries),
+            };
+          }
+          return output;
+        };
+      }
       Object.assign(adapterClient, {
+        getInfo: async () => ({
+          source_id: "codex-local", capabilities: { eval: { run: false } },
+          extensions: {
+            project: { version: "1", worktree_id: auth.projectId },
+            targets: { version: "1", scoped_subjects: true, scopes: [scope], kinds: ["skill"] },
+          },
+        }),
         projectCatalog: async () => ({ targets: [target] }),
         pullTarget: async () => ({
-          target: { ...target, operations: [{ type: "bind_artifact", schema: {} }] },
+          target: { ...target, kind: "skill", locator: "skills/" + v0.name, contract_version: "1", binding_id: v0.name, current_version: version,
+            capabilities: { observe: true, experiment: true }, operations: [{ type: "bind_artifact", schema: {} }] },
           asset: { kind: "skill", format: "skill-bundle/1", body: v0, digest: v0.content_sha256 },
           binding_version: version,
         }),
@@ -492,6 +522,13 @@ describe("harbor compatibility layer", () => {
       const { exp_id } = await projectOperation(ctx, "start", request);
       await engine.flushActiveRuns();
       const result = await projectOperation(ctx, "review", { exp_id });
+      expect(repo.listRoundRuns(String(exp_id), 1)[0]?.error).toBeFalsy();
+      if (mode === "unconfirmed_project") {
+        expect(result).toMatchObject({ status: "completed", completed: 16, gate: "inconclusive",
+          proof_issued: false, can_apply: false, reasons: ["target_execution_unconfirmed"] });
+        expect(trialSeq).toBe(16);
+        return;
+      }
       expect(result).toMatchObject({ status: "completed", completed: 16, proof_issued: !comparison,
         gate: comparison ? null : "approved", candidate: (comparison ? v1 : v2).files[0]!.content });
       expect(adapterClient.pullSkills).not.toHaveBeenCalled();

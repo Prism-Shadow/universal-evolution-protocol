@@ -2,7 +2,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkbenchHost, WorkbenchRequest } from "@prismshadow/penguin-server/plugin";
+import type { WorkbenchRequest } from "@prismshadow/penguin-server/api";
+import type { RsiStackEffects } from "@prismshadow/rsi-stack";
+import type { RsiWorkbenchConfigReader } from "../src/config.js";
+import { RsiStackService } from "../src/stack-service.js";
 import plugin, {
   resolveLocalHandoffPath,
   validateL3Url,
@@ -15,14 +18,14 @@ function makeHandler() {
   tempDirs.push(dir);
   const host = {
     dataPaths: () => ({ dataDir: dir, cacheDir: dir, stateDir: dir }),
-  } as unknown as WorkbenchHost;
+    createSession: vi.fn(),
+    run: vi.fn(),
+    sessionStatus: vi.fn(),
+    sessionResult: vi.fn(),
+  };
   return {
     dir,
-    main: plugin.modules.Workbench.create({
-      use: { host },
-      pageId: "page-test",
-      effect: () => {},
-    }).api.main,
+    main: plugin.modules.Workbench.create({ use: { host } }).api.main,
   };
 }
 
@@ -79,13 +82,18 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(createExp.status).toBe(503);
   });
 
-  it("rejects non-owner callers when caller metadata is provided", async () => {
+  it.each([
+    ["member", "api", 403],
+    ["member", "human", 403],
+    ["owner", "api", 403],
+    ["owner", "human", 200],
+  ] as const)("checks %s via %s before reading workbench targets", async (role, via, status) => {
     const { main } = makeHandler();
     const res = await main.handle({
       ...req({ method: "GET", path: "/workbench/state" }),
-      caller: { userId: "u1", role: "member", via: "api" },
+      caller: { userId: "u1", role, via },
     } as WorkbenchRequest);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(status);
   });
 
   it("verifies and persists L3 config without ever exposing console_token", async () => {
@@ -196,6 +204,24 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(attempts.body).toEqual({
       url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/attempts",
       method: "GET",
+    });
+    const pauseRes = await main.handle(req({
+      method: "POST",
+      path: "/workbench/experiments/exp_1/rounds/2/pause",
+      body: {},
+    }));
+    expect(pauseRes.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/pause",
+      method: "POST",
+    });
+    const importSessRes = await main.handle(req({
+      method: "POST",
+      path: "/workbench/sessions/import",
+      body: { source_id: "src-1", records: [] },
+    }));
+    expect(importSessRes.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/sessions/import",
+      method: "POST",
     });
   });
 
@@ -599,9 +625,17 @@ describe("RSI Experiment Workbench L3 bridge", () => {
         return Response.json({ sessions: [], total: 0 });
       }
       if (target.endsWith("/console/v1/sources/src-targets/health")) {
-        return Response.json({ ok: true, active_skills: [] });
+        return Response.json({ ok: true, active_skills: [],
+          info: { extensions: { targets: { version: "1", scopes: ["default", "global"] } } },
+        });
       }
       if (target.endsWith("/console/v1/sources/src-targets/targets/list")) {
+        if (JSON.parse(String(init?.body ?? "{}")).scope === "global") {
+          return Response.json({ targets: [
+            { scope: "global", target_id: "context_memory:AGENTS.md", kind: "context_memory" },
+            { scope: "default", target_id: "skill:wrong" },
+          ], has_more: false });
+        }
         return Response.json({
           targets: [
             {
@@ -680,7 +714,10 @@ describe("RSI Experiment Workbench L3 bridge", () => {
     expect(stateRes.status).toBe(200);
     expect(stateRes.body).toMatchObject({
       configured: true,
-      active_source_targets: [{ target_id: "prompt:system#rules", kind: "prompt" }],
+      active_source_targets: [
+        { target_id: "prompt:system#rules", kind: "prompt" },
+        { scope: "global", target_id: "context_memory:AGENTS.md", kind: "context_memory" },
+      ],
     });
 
     const pullRes = await main.handle(
@@ -842,11 +879,7 @@ describe("Penguin text assistant", () => {
       status: "completed", text: "Final answer", error: null as string | null,
     }));
     const host = { dataPaths: () => ({ stateDir: "/unused" }), createSession, run, sessionStatus, sessionResult };
-    const main = plugin.modules.Workbench.create({
-      use: { host: host as unknown as WorkbenchHost },
-      pageId: "page-test",
-      effect: () => {},
-    }).api.main;
+    const main = plugin.modules.Workbench.create({ use: { host } }).api.main;
     const post = (route: string, body: unknown) =>
       main.handle(req({ method: "POST", path: "/workbench/assistant/" + route, body }));
     return { post, ...host };
@@ -872,6 +905,24 @@ describe("Penguin text assistant", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it("passes only a complete Penguin model reference and keeps general tools denied in agent mode", async () => {
+    const { post, createSession, run } = chatHost();
+    for (const model of [{ provider: "p" }, { provider: " ", modelId: "m" }, "m", null]) {
+      expect((await post("send", { text: "ready?", agent: true, model })).status).toBe(400);
+    }
+    expect(createSession).not.toHaveBeenCalled();
+    const model = { provider: "project", modelId: "model-a" };
+    const res = await post("send", {
+      text: "创建实验", agent: true, model: { ...model, label: "ui only" }, approvalMode: "allow-all",
+    });
+    expect(res.status).toBe(202);
+    expect(createSession).toHaveBeenCalledWith({ approvalMode: "deny-all", model });
+    expect(run).toHaveBeenCalledWith("host-only", [{ text: expect.stringContaining('"workbench":"create"') }]);
+    await post("send", { ...res.body as object, text: "继续", agent: true });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenLastCalledWith("host-only", [{ text: "继续" }]);
+  });
+
   it("rejects invalid prompts and arbitrary session IDs before contacting the model", async () => {
     const { post, createSession, run, sessionResult } = chatHost();
     for (const text of [" ", null, "x".repeat(8001)]) {
@@ -895,5 +946,618 @@ describe("Penguin text assistant", () => {
     const error = await post("result", res.body);
     expect(error.status).toBe(502);
     expect(JSON.stringify(error.body)).not.toContain("private");
+  });
+});
+
+describe("L3 bridge resilience and null-safety", () => {
+  it("handles undefined request.query and request.headers across routes without throwing", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
+
+    const encoder = new TextEncoder();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        const target = String(url);
+        if (target.endsWith("/console/v1/session")) {
+          return Response.json({ project_id: "p1", scopes: ["experiment:read"] });
+        }
+        if (target.endsWith("/console/v1/sources")) return Response.json({ sources: [] });
+        if (target.endsWith("/console/v1/benchmarks")) return Response.json({ benchmarks: [] });
+        if (target.endsWith("/console/v1/experiments")) return Response.json({ experiments: [] });
+        if (target.includes("/console/v1/sessions")) {
+          return Response.json({ sessions: [], total: 0 });
+        }
+        if (target.endsWith("/console/v1/runs/run_1/events")) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode("event: ping\ndata: {}\n\n"));
+              controller.close();
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        }
+        return Response.json({ ok: true, url: target });
+      }),
+    );
+
+    const bare = (method: "GET" | "POST", routePath: string): WorkbenchRequest =>
+      ({ method, path: routePath, body: null }) as unknown as WorkbenchRequest;
+
+    expect((await main.handle(bare("GET", "/workbench/state"))).status).toBe(200);
+    expect((await main.handle(bare("GET", "/workbench/sources/src-1/targets"))).status).toBe(200);
+    expect(
+      (await main.handle(bare("GET", "/workbench/sources/src-1/target-versions"))).status,
+    ).toBe(200);
+    expect(
+      (
+        await main.handle(
+          bare("GET", `/workbench/sources/src-1/targets/${encodeURIComponent("prompt:system#rules")}/versions`),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await main.handle(bare("GET", "/workbench/sessions"))).status).toBe(200);
+    expect(
+      (await main.handle(bare("GET", "/workbench/benchmarks/bench-1/cases/case-1"))).status,
+    ).toBe(200);
+    const sse = await main.handle(bare("GET", "/workbench/runs/run_1/events"));
+    expect(sse.status).toBe(200);
+    const chunks: string[] = [];
+    for await (const c of sse.stream!) {
+      chunks.push(typeof c === "string" ? c : new TextDecoder().decode(c));
+    }
+    expect(chunks.join("")).toContain("event: ping");
+  });
+
+  it("paginates default and advertised scopes independently with bounded, cycle-safe reads", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "read_only");
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const skill = (scope: string, name = "same") => ({ target_id: "skill:" + name, scope, kind: "skill" });
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      if (url.pathname.endsWith("/session")) return Response.json({ scopes: ["experiment:read"] });
+      if (url.pathname.endsWith("/health")) return Response.json({
+        info: { extensions: { targets: { version: "1",
+          scopes: ["default", "repo:a", "repo:a", "repo:b", "repo:c", "repo:d", "../bad", "", 2],
+        } } },
+      });
+      if (url.pathname.endsWith("/targets")) return Response.json({
+        targets: [skill("repo:b", "stored"), skill("repo:a", "stale"), skill("repo:c", "removed"), skill("repo:unlisted")],
+      });
+      if (!url.pathname.endsWith("/targets/list")) return Response.json({});
+      const { scope = "default", cursor = "" } = JSON.parse(String(init.body));
+      calls.push(scope + "/" + cursor);
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      if (scope === "repo:b") return Response.json({}, { status: 502 });
+      if (scope === "repo:c") return Response.json({ targets: [], has_more: false });
+      if (scope === "default" || scope === "repo:a") {
+        const next = cursor === "" ? "z" : cursor === "z" ? "a" : scope === "default" ? "z" : "";
+        return Response.json({
+          targets: [skill(scope, cursor || "same"), skill(scope), skill("repo:wrong")],
+          has_more: Boolean(next), next_cursor: next,
+        });
+      }
+      return Response.json({ targets: [skill(scope)] });
+    });
+    const res = await main.handle(req({ query: { source_id: "src-1" } }));
+    expect(res.status).toBe(200);
+    expect(calls.sort()).toEqual([
+      "default/", "default/a", "default/z", "repo:a/", "repo:a/a", "repo:a/z",
+      "repo:b/", "repo:c/", "repo:d/",
+    ]);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect((res.body as { active_source_targets: unknown[] }).active_source_targets).toEqual([
+      skill("default"), skill("default", "z"), skill("default", "a"),
+      skill("repo:a"), skill("repo:a", "z"), skill("repo:a", "a"),
+      { ...skill("repo:b", "stored"), from_replica: true,
+        capabilities: { observe: true, experiment: false, publish: false, rollback: false } },
+      skill("repo:d"),
+    ]);
+  });
+
+  it("rejects malformed scopes and does not substitute a different scope during pull or recovery", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "read_only");
+    const pull = (scope: string) => main.handle(req({
+      method: "POST", path: "/sources/src-1/targets/pull",
+      body: { target_id: "context_memory:AGENTS.md", scope },
+    }));
+    let online = true;
+    let storedScope = "global";
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      const target = { target_id: "context_memory:AGENTS.md", kind: "context_memory", scope: storedScope };
+      if (url.pathname.endsWith("/pull")) {
+        seen.push(JSON.parse(String(init.body)).scope);
+        return online ? Response.json({ target }) : Response.json({}, { status: 502 });
+      }
+      seen.push(String(url.searchParams.get("scope")));
+      return Response.json({ target, versions: [{ is_live: true, target_value: "stored" }] });
+    });
+    expect((await pull("../bad")).status).toBe(400);
+    expect(seen).toEqual([]);
+    expect((await pull("repo:a")).status).toBe(409);
+    online = false;
+    expect((await pull("repo:a")).status).toBe(502);
+    storedScope = "repo:a";
+    expect((await pull("repo:a")).body).toMatchObject({
+      target: { scope: "repo:a" }, from_replica: true, target_value: "stored",
+    });
+    expect(seen).toEqual(Array(5).fill("repo:a"));
+  });
+
+  it("falls back to stored target replica when POST /sources/:id/targets/pull fails with 502 or 409", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
+
+    let pullStatus = 502;
+    let pullCode = "source_unavailable";
+    let versionsAvailable = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        const target = String(url);
+        if (target.endsWith("/console/v1/sources/pi-isolated-local/targets/pull")) {
+          return Response.json(
+            { error: { code: pullCode, message: "Adapter offline" } },
+            { status: pullStatus },
+          );
+        }
+        if (
+          target.includes("/console/v1/sources/pi-isolated-local/targets/prompt%3Asystem%23rules/versions/v1")
+        ) {
+          return Response.json({
+            target: {
+              target_id: "prompt:system#rules",
+              kind: "prompt",
+              binding_id: "system",
+              locator: "prompts/system.md",
+              operations: [{ type: "replace_section" }],
+              current_version: { binding_id: "system", digest: "sha_v1", generation: 2 },
+            },
+            version: {
+              version_tag: "v1",
+              binding_id: "system",
+              status: "deployed",
+              is_live: true,
+              asset_digest: "sha_v1",
+              harness_generation: 2,
+              asset: { format: "prompt-template/1", content: "# Live Prompt" },
+              target_value: "# Live Prompt",
+            },
+          });
+        }
+        if (
+          target.includes("/console/v1/sources/pi-isolated-local/targets/prompt%3Asystem%23rules/versions/live")
+        ) {
+          return Response.json({
+            target: {
+              target_id: "prompt:system#rules",
+              kind: "prompt",
+              binding_id: "system",
+              current_version: { binding_id: "system", digest: "sha_live", generation: 3 },
+            },
+            version: {
+              version_tag: "v2",
+              binding_id: "system",
+              status: "deployed",
+              is_live: true,
+              asset_digest: "sha_live",
+              harness_generation: 3,
+              asset: { format: "prompt-template/1", content: "# Live via /live" },
+              target_value: "# Live via /live",
+            },
+          });
+        }
+        if (
+          target.includes("/console/v1/sources/pi-isolated-local/targets/prompt%3Asystem%23rules/versions")
+        ) {
+          if (!versionsAvailable) {
+            return Response.json({ error: { code: "not_found" } }, { status: 404 });
+          }
+          return Response.json({
+            target: {
+              target_id: "prompt:system#rules",
+              kind: "prompt",
+              binding_id: "system",
+              current_version: { binding_id: "system", digest: "sha_v1", generation: 2 },
+            },
+            versions: [
+              {
+                version_tag: "v0",
+                status: "baseline",
+                is_baseline: true,
+                is_live: false,
+                target_value: "# Baseline",
+              },
+              {
+                version_tag: "v1",
+                status: "deployed",
+                is_baseline: false,
+                is_live: true,
+                target_value: "# Live Prompt",
+              },
+            ],
+          });
+        }
+        return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      }),
+    );
+
+    const res502 = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sources/pi-isolated-local/targets/pull",
+        body: { target_id: "prompt:system#rules" },
+      }),
+    );
+    expect(res502.status).toBe(200);
+    expect(res502.body).toMatchObject({
+      target: { target_id: "prompt:system#rules", kind: "prompt" },
+      binding_version: { binding_id: "system", digest: "sha_v1", generation: 2 },
+      asset: { format: "prompt-template/1" },
+      target_value: "# Live Prompt",
+      from_replica: true,
+    });
+
+    pullStatus = 409;
+    pullCode = "push_only_source";
+    versionsAvailable = false;
+    const res409 = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sources/pi-isolated-local/targets/pull",
+        body: { target_id: "prompt:system#rules" },
+      }),
+    );
+    expect(res409.status).toBe(200);
+    expect(res409.body).toMatchObject({
+      binding_version: { binding_id: "system", digest: "sha_live", generation: 3 },
+      target_value: "# Live via /live",
+      from_replica: true,
+    });
+
+    pullStatus = 403;
+    pullCode = "permission_denied";
+    const res403 = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sources/pi-isolated-local/targets/pull",
+        body: { target_id: "prompt:system#rules" },
+      }),
+    );
+    expect(res403.status).toBe(403);
+  });
+
+  it("returns structured 200 results from POST /workbench/sync when selected source is push-only or L2 is offline", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
+
+    const fakeHome = mkdtempSync(path.join(os.tmpdir(), "rsi-sync-home-"));
+    tempDirs.push(fakeHome);
+    vi.spyOn(os, "homedir").mockReturnValue(fakeHome);
+    const credDir = path.join(fakeHome, ".penguin", "rsi-adapter", "offline-local");
+    mkdtempSync(path.join(fakeHome, ".penguin"));
+    // Create adapter local credentials for offline-local source.
+    await import("node:fs/promises").then(async ({ mkdir, writeFile }) => {
+      await mkdir(credDir, { recursive: true });
+      await writeFile(
+        path.join(credDir, "local-credentials.json"),
+        JSON.stringify({ control_token: "ctrl_tok", ingest_token: "ing_tok" }),
+      );
+    });
+
+    let fetchCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        const target = String(url);
+        fetchCalls.push(target);
+        if (target.endsWith("/console/v1/sources")) {
+          return Response.json({
+            sources: [
+              {
+                source_id: "pi-push-only",
+                harness_type: "custom",
+                connection_modes: ["push"],
+              },
+              {
+                source_id: "offline-local",
+                harness_type: "codex",
+                connection_modes: ["push", "pull"],
+                endpoint_url: "http://127.0.0.1:7399",
+              },
+            ],
+          });
+        }
+        if (target.startsWith("http://127.0.0.1:7399/")) {
+          throw new Error("connect ECONNREFUSED 127.0.0.1:7399");
+        }
+        return Response.json({});
+      }),
+    );
+
+    const pushOnlyRes = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sync",
+        body: { source_id: "pi-push-only" },
+      }),
+    );
+    expect(pushOnlyRes.status).toBe(200);
+    expect(pushOnlyRes.body).toMatchObject({
+      ok: true,
+      skipped: true,
+      reason: "push_only_source",
+      source_id: "pi-push-only",
+      synced_sessions: 0,
+      session_ids: [],
+    });
+    expect(fetchCalls.some((u) => u.includes("/v1/traces?"))).toBe(false);
+
+    fetchCalls = [];
+    const offlineRes = await main.handle(
+      req({
+        method: "POST",
+        path: "/workbench/sync",
+        body: { source_id: "offline-local" },
+      }),
+    );
+    expect(offlineRes.status).toBe(200);
+    expect(fetchCalls).toContain("http://127.0.0.1:7399/v1/traces?page=1&page_size=20");
+    expect(offlineRes.body).toMatchObject({
+      ok: false,
+      unreachable: true,
+      reason: "l2_unreachable",
+      source_id: "offline-local",
+      synced_sessions: 0,
+      session_ids: [],
+    });
+
+    // Once L2 recovers, the bridge reads with control credentials and pushes with ingest only.
+    const snapshot = { session_id: "a/b#c" };
+    const requests: Array<[string, string | undefined, string | null, unknown]> = [];
+    vi.stubGlobal("fetch", async (url: URL, init?: RequestInit) => {
+      if (url.pathname === "/console/v1/sources") {
+        return Response.json({ sources: [{
+          source_id: "offline-local", harness_type: "codex", connection_modes: ["push", "pull"],
+          endpoint_url: "http://127.0.0.1:7399",
+        }] });
+      }
+      requests.push([String(url), init?.method, new Headers(init?.headers).get("authorization"),
+        init?.body ? JSON.parse(String(init.body)) : null]);
+      if (url.pathname === "/v1/traces") return Response.json({ sessions: [snapshot] });
+      return Response.json({ snapshot });
+    });
+    const recovered = await main.handle(req({
+      method: "POST", path: "/workbench/sync", body: { source_id: "offline-local" },
+    }));
+    expect(recovered.body).toMatchObject({ ok: true, synced_sessions: 1, session_ids: ["a/b#c"] });
+    expect(requests).toEqual([
+      ["http://127.0.0.1:7399/v1/traces?page=1&page_size=20", "GET", "Bearer ctrl_tok", null],
+      ["http://127.0.0.1:7399/v1/traces/a%2Fb%23c", "GET", "Bearer ctrl_tok", null],
+      ["http://127.0.0.1:7373/v1/traces/push", "POST", "Bearer ing_tok",
+        { mode: "snapshot", source_id: "offline-local", snapshot }],
+    ]);
+  });
+});
+
+describe("RsiStackService stale lock and orphan L2 recovery", () => {
+  function makeInMemoryFx(opts: {
+    home: string;
+    initialFiles?: Record<string, string>;
+    alivePids?: Set<number>;
+    l2HealthBody?: Record<string, unknown> | null;
+    l3Alive?: boolean;
+  }) {
+    const files = new Map<string, string>(Object.entries(opts.initialFiles ?? {}));
+    const alivePids = opts.alivePids ?? new Set<number>();
+    const killedPids: number[] = [];
+    let l2Health = opts.l2HealthBody ?? null;
+    let l3Alive = opts.l3Alive ?? false;
+    let spawnedServer = false;
+    let spawnedAdapter = false;
+    let nowMs = 1_700_000_000_000;
+
+    const fx: Partial<RsiStackEffects> = {
+      homedir: () => opts.home,
+      platform: "linux",
+      env: { RSI_ADMIN_TOKEN: "adm_tok", RSI_EXPERIMENT_MODEL: "gpt-5" },
+      isCodexAvailable: () => true,
+      now: () => new Date(nowMs),
+      sleep: async (ms: number) => {
+        nowMs += ms;
+      },
+      isPidAlive: (pid) => alivePids.has(pid),
+      killPid: (pid) => {
+        const target = Math.abs(pid);
+        killedPids.push(target);
+        alivePids.delete(target);
+        l2Health = null;
+      },
+      readTextFile: async (filePath) => files.get(path.normalize(filePath)) ?? null,
+      writeFileAtomic: async (filePath, content) => {
+        files.set(path.normalize(filePath), content);
+      },
+      mkdir: async () => {},
+      spawnDetached: async ({ args }) => {
+        if (args.some((a) => a.includes("rsi-server") || a === "--data-dir")) {
+          spawnedServer = true;
+          l3Alive = true;
+        }
+        if (args.some((a) => a.includes("rsi-adapter") || a === "--driver")) {
+          spawnedAdapter = true;
+          l2Health = {
+            ok: true,
+            service: "rsi-adapter",
+            protocol_version: "v1",
+            harness_type: "codex",
+          };
+        }
+        return { ok: true };
+      },
+      fetch: (async (url: string | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target === "http://127.0.0.1:7373/healthz") {
+          if (!l3Alive) throw new Error("ECONNREFUSED");
+          return Response.json({
+            ok: true,
+            service: "rsi-server",
+            protocol_version: "v1",
+            diagnostic_policy: "auto",
+          });
+        }
+        if (target === "http://127.0.0.1:7374/healthz") {
+          if (!l2Health) throw new Error("ECONNREFUSED");
+          return Response.json(l2Health);
+        }
+        if (target.endsWith("/v1/info")) {
+          if (!spawnedAdapter) return Response.json({}, { status: 401 });
+          return Response.json({
+            protocol_version: "v1",
+            source_id: "codex-local",
+            harness_type: "codex",
+            extensions: { binding: { project_id: "default_project", agent_id: "default_agent" } },
+          });
+        }
+        if (target.endsWith("/admin/v1/console-tokens")) {
+          return Response.json({ secret: "con_tok_1" });
+        }
+        if (target.endsWith("/admin/v1/sources/codex-local/tokens") && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body ?? "{}")) as { role?: string };
+          return Response.json({ secret: parsed.role === "ingest" ? "ing_tok_1" : "ctrl_tok_1" });
+        }
+        if (target.endsWith("/admin/v1/sources/codex-local/tokens")) {
+          return Response.json({ tokens: [] }, { status: 404 });
+        }
+        if (target.endsWith("/admin/v1/sources")) {
+          return Response.json({ ok: true });
+        }
+        if (target.endsWith("/console/v1/session")) {
+          return Response.json({
+            project_id: "default_project",
+            agent_id: null,
+            scopes: ["experiment:read"],
+          });
+        }
+        if (target.includes("/console/v1/sources/codex-local/health")) {
+          return Response.json({ ok: true, active_skills: [] });
+        }
+        return Response.json({});
+      }) as typeof fetch,
+    };
+
+    const config: RsiWorkbenchConfigReader = {
+      get: () => ({}),
+      watch: () => () => {},
+    };
+
+    return {
+      fx,
+      files,
+      killedPids,
+      wasSpawned: () => ({ spawnedServer, spawnedAdapter }),
+      service: new RsiStackService(config, fx),
+    };
+  }
+
+  it("clears stale adapter.lock when L2 port is down and retries rsiUp without killing unrelated PIDs", async () => {
+    const home = path.join(os.tmpdir(), "rsi-fake-home-stale");
+    const adapterDir = path.join(home, ".penguin", "rsi-adapter", "codex-local");
+    const lockPath = path.normalize(path.join(adapterDir, "adapter.lock"));
+    const credsPath = path.normalize(path.join(adapterDir, "local-credentials.json"));
+
+    const harness = makeInMemoryFx({
+      home,
+      alivePids: new Set([44444]), // Recycled PID on OS, not listening on 7374
+      initialFiles: {
+        [lockPath]: "44444\n",
+        [credsPath]: JSON.stringify({
+          version: 1,
+          source_id: "codex-local",
+          l2_url: "http://127.0.0.1:7374",
+          l3_url: "http://127.0.0.1:7373",
+          project_id: "other_project",
+          driver: "codex",
+          ingest_token: "old_ing",
+          control_token: "old_ctrl",
+        }),
+      },
+    });
+
+    const result = await harness.service.up();
+    expect(result.ok).toBe(true);
+    expect(harness.killedPids).toEqual([]);
+    expect(harness.files.get(lockPath)).toBe("");
+    expect(harness.wasSpawned()).toEqual({ spawnedServer: true, spawnedAdapter: true });
+  });
+
+  it("stops an orphaned rsi-adapter holding port 7374 from another config when L3 is down", async () => {
+    const home = path.join(os.tmpdir(), "rsi-fake-home-orphan");
+    const penguinDir = path.join(home, ".penguin", "rsi-adapter", "penguin-local");
+    const lockPath = path.normalize(path.join(penguinDir, "adapter.lock"));
+    const credsPath = path.normalize(path.join(penguinDir, "local-credentials.json"));
+
+    const harness = makeInMemoryFx({
+      home,
+      alivePids: new Set([55555]), // Orphaned penguin-local adapter, parent dead
+      l2HealthBody: {
+        ok: true,
+        service: "rsi-adapter",
+        protocol_version: "v1",
+        harness_type: "penguin",
+      },
+      initialFiles: {
+        [lockPath]: "55555\n99999\n",
+        [credsPath]: JSON.stringify({
+          version: 1,
+          source_id: "penguin-local",
+          l2_url: "http://127.0.0.1:7374",
+          l3_url: "http://127.0.0.1:7373",
+          project_id: "default_project",
+          driver: "penguin",
+          ingest_token: "old_ing",
+          control_token: "old_ctrl",
+        }),
+      },
+    });
+
+    const result = await harness.service.up();
+    expect(result.ok).toBe(true);
+    expect(harness.killedPids).toEqual([55555]);
+    expect(harness.files.get(lockPath)).toBe("");
+    expect(harness.wasSpawned()).toEqual({ spawnedServer: true, spawnedAdapter: true });
+  });
+
+  it("does not kill anything when port 7374 is occupied by a non-rsi-adapter service", async () => {
+    const home = path.join(os.tmpdir(), "rsi-fake-home-foreign");
+    const adapterDir = path.join(home, ".penguin", "rsi-adapter", "codex-local");
+    const lockPath = path.normalize(path.join(adapterDir, "adapter.lock"));
+
+    const harness = makeInMemoryFx({
+      home,
+      alivePids: new Set([66666]),
+      l2HealthBody: { ok: true, service: "other-http-server" },
+      initialFiles: {
+        [lockPath]: "66666\n",
+      },
+    });
+
+    const result = await harness.service.up();
+    expect(result.ok).toBe(false);
+    expect(harness.killedPids).toEqual([]);
+    expect(harness.files.get(lockPath)).toBe("66666\n");
   });
 });

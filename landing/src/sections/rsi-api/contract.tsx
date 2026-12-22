@@ -1,6 +1,6 @@
 /**
  * `#contract` section for `/rsi-api`: interactive contract browser mirroring `AmspRecords`
- * with 11 standard methods + 4 core models across 6 groups, native `<select>` on `< md`,
+ * with 18 operations + 4 core models across 6 groups, native `<select>` on `< md`,
  * de-nested hairline callouts (`VerificationProof` 8-step checklist, `SessionSnapshot` 3-branch
  * revision merge, `RsiError` 6 recovery actions), syntax-highlighted JSON, and a 5-column
  * responsive field table.

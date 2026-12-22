@@ -203,12 +203,12 @@
           <div class="stream">
             <div class="row"><span>GET /info</span><span>200 white_box</span></div>
             <div class="row stored"><span>POST /traces/push</span><span>200 rev 12</span></div>
-            <div class="row stored"><span>POST /skills/pull</span><span>200 v0</span></div>
+            <div class="row stored"><span>GET /skills</span><span>200 v0</span></div>
             <div class="row"><span>Proof 8-step</span><span>8/8 pass</span></div>
             <div class="row stored">
-              <span>POST /skills/push</span><span class="closer">approved</span>
+              <span>POST /skill-deployments</span><span class="closer">approved</span>
             </div>
-            <div class="row stored"><span>POST /skills/rollback</span><span>200 atomic</span></div>
+            <div class="row stored"><span>POST /skill-rollbacks</span><span>200 atomic</span></div>
           </div>
         </div>
         <div class="foot">

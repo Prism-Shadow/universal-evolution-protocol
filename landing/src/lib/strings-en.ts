@@ -51,13 +51,13 @@ export const en: Strings = {
     lineage: {
       lead: "Built on ",
       link: "AMSP",
-      tail: " records, bridging Codex CLI, Claude Code, OpenCode, and custom agents through a thin adapter.",
+      tail: " records with built-in Codex CLI and Penguin drivers. Connect other sources through the read-only SDK.",
     },
     browseContract: "Browse protocol contract",
     copyPrompt: "Copy adapter prompt",
     copied: "Copied",
     agentPrompt: (specUrl: string) =>
-      `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /v1 for the target agent harness.\n\nRequirements:\n1. On the L2 adapter (127.0.0.1:7374) implement GET /v1/info, POST /v1/traces/list, POST /v1/traces/pull, POST /v1/skills/pull, POST /v1/skills/push (plus optional POST /v1/skills/rollback, POST /v1/hooks, GET /v1/hooks/status, DELETE /v1/hooks/:hook_id, POST /v1/eval/run), and push incremental SessionSnapshot payloads to the L3 RSI server POST /v1/traces/push at 127.0.0.1:7373.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes). The L3 server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. Restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
+      `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /v1 for the target agent harness.\n\nRequirements:\n1. Start with @prismshadow/rsi-adapter/sdk for read-only GET /v1/info, GET /v1/traces and GET /v1/traces/{session_id}. Advertise only supported capabilities. Add traces.push, hooks, skills, targets/1 or asynchronous evaluation as needed.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes). The L3 server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. If writeback is supported, restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
 
     player: {
       label: "Protocol loop replay",
@@ -133,7 +133,7 @@ export const en: Strings = {
       lanes: {
         harness: {
           title: "L1 External Harness",
-          subtitle: "Codex CLI / Claude Code / OpenCode / Custom",
+          subtitle: "Codex CLI / Penguin / Custom",
           note: "Observation hooks emit empty stdout and exit 0 with zero blocking",
         },
         adapter: {
@@ -220,7 +220,7 @@ export const en: Strings = {
         l3Badge: "Collect, freeze, optimize, verify",
         harnessRuntime: {
           title: "Harness runtime",
-          line: "Codex / Claude Code / OpenCode / HTTP",
+          line: "Codex CLI / Penguin / HTTP",
         },
         observerHook: {
           title: "Observation hook",
@@ -304,7 +304,7 @@ export const en: Strings = {
     contract: {
       title: "Protocol contract and core models",
       subtitle:
-        "All 11 standard methods and 4 core data models. Select an item to inspect its route metadata, valid JSON example, field specifications, 8-step Proof checklist, and recovery mapping.",
+        "Browse 18 HTTP operations and 4 core models. Check /v1/info for capabilities. Where multiple scopes appear, any one suffices.",
       choose: "Choose a contract item",
       families: {
         discovery: "Discovery",
@@ -328,7 +328,7 @@ export const en: Strings = {
         idempotency: "Idempotency",
         scope: "Scope",
       },
-      exampleLabel: "Valid JSON example",
+      exampleLabel: "JSON excerpt",
       fieldsLabel: "Fields",
       head: {
         field: "Field",
@@ -424,7 +424,7 @@ export const en: Strings = {
             "response.sessions[].status":
               "Session state: running, idle, completed, interrupted, or unknown.",
             "response.sessions[].started_at":
-              "Session start time recorded by the source (UTC ISO 8601).",
+              "Origin of the start time, such as rollout or session_index.",
             "response.sessions[].source_updated_at":
               "Last update time recorded by the source (UTC ISO 8601).",
             "response.sessions[].workspace":
@@ -545,8 +545,9 @@ export const en: Strings = {
             "request.candidate_skills":
               "Candidate SkillBundle objects mounted for this isolated run.",
             "request.timeout_s": "Per-case timeout in seconds.",
+            "request.run_id": "Reuse for identical requests on drivers with deduplication.",
             "request.async":
-              "When true, return 202 with a job_id immediately and poll eval.jobs for the result.",
+              "When true, return 202 with a job_id immediately and poll eval.jobs.get for the result.",
             "response.status": "Execution outcome: completed, failed, or timeout.",
             "response.session_id": "Generated session ID fetched later via traces.pull.",
             "response.duration_ms": "Elapsed case duration in milliseconds.",
@@ -557,7 +558,70 @@ export const en: Strings = {
             "response.artifacts[].sha256": "Artifact content digest.",
             "response.candidate_hashes": "Applied candidate skill names mapped to bundle digests.",
             "response.job_id": "Job identifier returned by an asynchronous 202 response.",
-            "response.state": "Initial state queued for an asynchronous job.",
+            "response.state": "Initial state queued or running for an asynchronous job.",
+          },
+        },
+        "project.catalog": {
+          summary: "List local Skills and session metadata on a project adapter.",
+          fields: {
+            "request.cwd": "Worktree-relative directory.",
+            "request.range": "Sessions in this directory or the entire tree.",
+            "request.page": "One-based page number.",
+            "response.targets": "Skill paths and binding versions.",
+            "response.sessions": "Session metadata only.",
+            "response.has_more": "Whether another page exists.",
+          },
+        },
+        "project.excerpts": {
+          summary: "Preview user excerpts with separate permission. The full transcript stays local.",
+          fields: {
+            "request.cwd": "Worktree-relative directory.",
+            "request.range": "Sessions in this directory or the entire tree.",
+            "request.session_id": "Choose a session from the catalog.",
+            "response.excerpts": "User messages available for selection.",
+          },
+        },
+        "targets.list": {
+          summary: "Page through targets in scope. Check each descriptor before evaluation or publication.",
+          fields: {
+            "request.kind": "Filter by target kind.",
+            "response.targets": "Descriptors on this page.",
+            "response.has_more": "Whether another page exists.",
+          },
+        },
+        "targets.pull": {
+          summary: "Read an asset by target ID. Keep its binding version as the candidate base.",
+          fields: {
+            "request.target_id": "ID from targets.list.",
+            "response.binding_version": "Binding ID, digest and generation.",
+          },
+        },
+        "targets.push": {
+          summary: "Publish a candidate with signed proof. Include grant_ref when policy requires it. Signatures and asset bodies are omitted here.",
+          fields: {
+            "request.request_id": "Reuse on identical retries.",
+            "request.candidate": "Base binding, change and candidate digest.",
+            "request.verification": "Signed target proof.",
+            "response.restore_ref": "Keep for rollback.",
+          },
+        },
+        "targets.rollback": {
+          summary: "Check the current binding before restoring. Supply a rollback grant when required.",
+          fields: {
+            "request.request_id": "Rollback request ID.",
+            "request.binding_id": "Binding to restore.",
+            "request.expected_current": "Must match the current version.",
+            "request.restore_ref": "Restore reference from the write receipt.",
+            "request.reason": "Reason for rollback.",
+          },
+        },
+        "eval.jobs.get": {
+          summary: "Poll with the job_id from asynchronous eval.run. At completed, failed or timeout, inspect result or error.",
+          fields: {
+            "response.job_id": "Job ID from the path.",
+            "response.state": "Queued, running or terminal state.",
+            "response.created_at": "Creation time.",
+            "response.updated_at": "Last update.",
           },
         },
         SessionSnapshot: {
@@ -571,7 +635,7 @@ export const en: Strings = {
             workspace: "Session workspace path, present only when the source reports it.",
             forked_from_id:
               "Session this one was forked from. Null or omitted when there is no fork.",
-            started_at_source: "Session start time recorded by the source (UTC ISO 8601).",
+            started_at_source: "Origin of the start time, such as rollout or session_index.",
             child_sessions:
               "Child session references. Omit the field and record a Gap when the domain is unknown or unavailable.",
             "child_sessions[].source_id": "source_id of the adapter that owns the child session.",
@@ -616,7 +680,7 @@ export const en: Strings = {
             "Mandatory writeback proof demonstrating candidate v1 beats baseline v0 on the same published Benchmark.",
           fields: {
             proof_version: 'Schema version, fixed to "1".',
-            proof_sha256: "RFC 8785 JCS canonical SHA-256 computed after omitting proof_sha256.",
+            proof_sha256: "RFC 8785 JCS canonical SHA-256 computed after omitting proof_sha256 and signature.",
             target:
               "Target triple { agent_id, source_id, harness_type } matching the active connection.",
             benchmark_id: "Benchmark identifier.",
@@ -685,7 +749,7 @@ export const en: Strings = {
           },
           proof_integrity: {
             title: "Tamper check",
-            detail: "Recompute RFC 8785 JCS SHA-256 excluding proof_sha256",
+            detail: "Recompute RFC 8785 JCS SHA-256 excluding proof_sha256 and signature",
           },
           benchmark_locked: {
             title: "Benchmark locked",
@@ -784,7 +848,7 @@ export const en: Strings = {
         modesLabel: "Connection modes",
         bindLabel: "Default bind",
         securityNote:
-          "Separate ingest tokens (traces) from control tokens (reads and skill writeback).",
+          "Use ingest tokens for L3 pushes and control tokens for L2 access. The read-only SDK supports pull only. Set a dedicated RSI_CONTROL_TOKEN and leave port 7374 free for the SDK example.",
         topologies: {
           bidirectional: {
             name: "Bidirectional (push + pull)",
@@ -799,11 +863,11 @@ export const en: Strings = {
         },
       },
       step2: {
-        title: "Verify the minimal /v1 contract",
+        title: "Probe a running adapter or start a read-only SDK source",
         label: "Choose example",
         curl: "HTTP curl",
-        typescript: "TypeScript skeleton",
-        response: "Sample responses",
+        typescript: "Read-only SDK",
+        response: "Full driver response excerpts",
       },
     },
 
@@ -812,8 +876,11 @@ export const en: Strings = {
       items: {
         spec: {
           name: "PRFC-0028",
-          text: "RSI API specification: full contract, Codex CLI 0.172.0 verification plan, and v1 boundaries",
+          text: "Standalone routes, targets, asynchronous evaluation and writeback proofs",
         },
+        cli: { name: "CLI", text: "Start the local stack and import benchmarks or Harbor subsets" },
+        sdk: { name: "Adapter SDK", text: "Connect a custom source with a read-only trace adapter" },
+        workbench: { name: "RSI Workbench", text: "Extract cases from sessions, run, pause and replay experiments" },
         amsp: {
           name: "AMSP protocol page",
           text: "The underlying session stream and record envelope reused by SessionSnapshot",
@@ -827,7 +894,7 @@ export const en: Strings = {
           text: "RSI Toolkits: self-improvement workbench and optimizer design",
         },
         repo: {
-          name: "PenguinHarness repository",
+          name: "UEP repository",
           text: "Browse the source code and specification docs on GitHub",
         },
       },

@@ -15,13 +15,22 @@ Wait for the loopback URL, then use the same shell.
 ```bash
 auth="Authorization: Bearer $TRACE_DEMO_TOKEN"
 curl -fsS -H "$auth" http://127.0.0.1:7375/v1/info
-curl -fsS -H "$auth" --json '{}' http://127.0.0.1:7375/v1/traces/list
-curl -fsS -H "$auth" --json '{"session_id":"demo-1"}' http://127.0.0.1:7375/v1/traces/pull
+curl -fsS -H "$auth" http://127.0.0.1:7375/v1/traces
+curl -fsS -H "$auth" http://127.0.0.1:7375/v1/traces/demo-1
 kill "$adapter_pid"
 unset TRACE_DEMO_TOKEN auth
 ```
 
 The source advertises `custom`, pull-only traces and the optional adapter identity. Pulling twice returns the same revision. Set `TRACE_DEMO_DIR` to choose a private persistent directory or `TRACE_DEMO_PORT` to change ports. Never share state directories between sources.
+
+## Implement the HTTP contract
+
+Run `pnpm --filter @prismshadow/rsi-protocol build` and copy the two standalone JSON files from `packages/rsi-protocol/dist/`. An installed protocol package containing these exports also makes them available as `@prismshadow/rsi-protocol/l2.openapi.json` and `@prismshadow/rsi-protocol/l2.schema.json`.
+
+- The OpenAPI 3.1 document describes all 17 L2 operations. Authenticate with a control Bearer token with any one of the listed `x-any-scope` values. Check capabilities and extensions before enabling optional operations.
+- The JSON Schema 2020-12 document is a definitions library. Reference the desired message, e.g. `l2.schema.json#/$defs/TracesPullResponse`, or `l2.schema.json#/$defs/RsiErrorEnvelope` for errors.
+- For a read-only source, start with the three GET calls above. Use `page` and `page_size` (1–200 items), advance while `has_more` is true, and encode each resource ID once as a single path segment. Encode `#` as `%23` in target IDs. GET and DELETE carry no body. Use lowercase `true` and `false`. Only `names` can repeat.
+- The old L2 action routes have been removed. Upgrade callers and adapters together and smoke-test listing and pulling a trace. Old implementations can still answer discovery with `protocol_version: "v1"`. The L3 ingest route remains `POST /v1/traces/push`.
 
 ## Connect your own source
 

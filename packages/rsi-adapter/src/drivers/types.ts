@@ -30,13 +30,8 @@ export type RevisionAssigner = (
   metadataSha256: string,
 ) => number;
 
-export interface ListTracesArgs extends TracesListRequest {
-  agent_id?: string;
-}
-
-export interface PullTraceArgs extends TracesPullRequest {
-  agent_id?: string;
-}
+export type ListTracesArgs = TracesListRequest;
+export type PullTraceArgs = TracesPullRequest;
 
 export interface HarnessHookControl {
   install(body: unknown): Promise<HookInstallResponse>;
@@ -49,6 +44,8 @@ export interface TargetRoots {
   skillsDir: string;
   promptsDir?: string;
   loopFile?: string;
+  agentsRoot?: string;
+  agentsOnly?: boolean;
 }
 
 export interface HarnessDriver {
@@ -64,11 +61,19 @@ export interface HarnessDriver {
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
   readonly codexCell?: { version: string; model: string };
+  /**
+   * List recent on-disk sessions between hook wakes. Codex and Claude Code set this:
+   * their transcripts grow during a turn, and Stop / SessionEnd fire only at the end.
+   */
+  readonly backgroundDiscovery?: boolean;
   /** The operations this process really performs. Never a copy of a stored claim. */
   capabilities(): HarnessCapabilities;
   listTraces(req: ListTracesArgs): Promise<TracesListResponse>;
   pullTrace(req: PullTraceArgs, assignRevision: RevisionAssigner): Promise<TracesPullResponse>;
   resolveSkillsDir(agentId: string, phase: RsiErrorPhase): Promise<string>;
+  /** Additional host-registered scopes. Requires an explicit target root resolver. */
+  readonly targetScopes?: readonly string[];
+  readonly supportsAgentsFile?: boolean;
   resolveTargetRoots?(agentId: string, scope: string, phase: RsiErrorPhase): Promise<TargetRoots>;
   hooks?: HarnessHookControl;
   /** A synchronous result, or `{ job_id }` when the request asked for a job. */

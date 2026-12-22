@@ -56,12 +56,12 @@ function parseDriver(
   if (raw === undefined) return undefined;
   const parsed = parseDriverPreference(raw);
   if (parsed === undefined) {
-    err(io).write(`invalid --driver ${raw}; use auto, codex, or penguin\n`);
+    err(io).write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, or opencode\n`);
     return undefined;
   }
   if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
     err(io).write(
-      `driver ${parsed} is registered but not implemented; use auto, codex, or penguin\n`,
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, or opencode\n`,
     );
     return undefined;
   }
@@ -170,7 +170,7 @@ function printDownHuman(result: RsiDownResult, io: RsiStackIo | undefined): void
 
 const sharedStackOpts = (cmd: Command): Command =>
   cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, or penguin)", "auto")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, or opencode)", "auto")
     .option("--project <id>", "RSI project id", "default_project")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id (default <driver>-local)")

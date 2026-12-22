@@ -1,0 +1,48 @@
+- source:
+    - benchmark_id: "office-sql-strat42-k8-r3-diagnostic"
+      task_id: "CASE-001-spider2-local007"
+  time: "2026-12-14T08:27:25.578837Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 253230
+  n_input_tokens: 123601
+  n_cache_tokens: 110592
+  n_output_tokens: 6625
+  trace_filepath: "01a273a8-c7f8-7131-8192-4ffb96f067d6"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-sql-strat42-k8-r3-diagnostic"
+      task_id: "CASE-003-spider2-local022"
+  time: "2026-12-14T08:27:07.477417Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 234949
+  n_input_tokens: 80661
+  n_cache_tokens: 76160
+  n_output_tokens: 2961
+  trace_filepath: "01a273a8-ce41-7760-b5b0-cf89fee81ac4"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-sql-strat42-k8-r3-diagnostic"
+      task_id: "CASE-004-spider2-local025"
+  time: "2026-12-14T08:29:17.221145Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 364796
+  n_input_tokens: 453271
+  n_cache_tokens: 419328
+  n_output_tokens: 20945
+  trace_filepath: "01a273a8-c575-7ce2-b6a4-881968061588"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-sql-strat42-k8-r3-diagnostic"
+      task_id: "CASE-007-spider2-local059"
+  time: "2026-12-14T08:31:15.211487Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 233267
+  n_input_tokens: 121030
+  n_cache_tokens: 109056
+  n_output_tokens: 7720
+  trace_filepath: "01a273ac-1948-7c32-96cb-53393b4c613a"
+  error_reason: ""

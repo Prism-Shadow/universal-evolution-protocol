@@ -6,6 +6,7 @@ import type { Hono } from "hono";
 import { resolveConfig, type AdapterOptions } from "./config.js";
 import { openAdapterDatabase } from "./db.js";
 import { createHarnessDriver, type DriverBuildContext } from "./drivers/registry.js";
+import { capabilitiesForSource } from "./http/routes.js";
 import type { HarnessDriver } from "./drivers/types.js";
 import { createAdapterApp } from "./http/app.js";
 import { controlCredential } from "./http/gate.js";
@@ -50,6 +51,7 @@ export async function startRsiAdapter(
     sourceId: config.sourceId,
     harnessType: driver.harnessType,
     stateDir: config.stateDir,
+    strictWrites: config.strictWrites === true,
     trustedProofKeys: config.trustedProofKeys,
     requireProofSignature: config.requireProofSignature,
   });
@@ -58,6 +60,7 @@ export async function startRsiAdapter(
     driver,
     sourceId: config.sourceId,
     stateDir: config.stateDir,
+    strictWrites: config.strictWrites === true,
     ...(config.agentId !== undefined ? { defaultAgentId: config.agentId } : {}),
     ...(config.trustedProofKeys !== undefined
       ? { trustedVerifierKeys: config.trustedProofKeys }
@@ -114,7 +117,7 @@ export async function startRsiAdapter(
         ...(driver.harnessVersion !== undefined ? { harness_version: driver.harnessVersion } : {}),
         connection_modes: [...config.connectionModes],
         access_level: config.accessLevel,
-        capabilities: driver.capabilities(),
+        capabilities: capabilitiesForSource(driver, targets),
         default_visibility: config.visibility,
       },
       onError: (err) => {

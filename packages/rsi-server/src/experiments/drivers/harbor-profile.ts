@@ -47,7 +47,10 @@ export function readHarborProfile(file: string, model: string, codexVersion?: st
     }
     const apiKey = short ? values.apikey : values.OPENAI_API_KEY;
     const base = new URL((short ? values.base_url : values.OPENAI_BASE_URL) ?? "");
-    if (apiKey && !/\s/.test(apiKey) && base.protocol === "https:" &&
+    const allowedScheme =
+      base.protocol === "https:" ||
+      (base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname));
+    if (apiKey && !/\s/.test(apiKey) && allowedScheme &&
         !/\/(chat\/completions|responses)\/*$/i.test(base.pathname) &&
         !base.username && !base.password && !base.search && !base.hash) {
       return { url: base.href.replace(/\/+$/, ""), apiKey, model, codexVersion, revision };

@@ -129,9 +129,6 @@ importers:
       '@prismshadow/rsi-adapter':
         specifier: workspace:^
         version: link:../rsi-adapter
-      '@prismshadow/rsi-protocol':
-        specifier: workspace:^
-        version: link:../rsi-protocol
       '@prismshadow/rsi-server':
         specifier: workspace:^
         version: link:../rsi-server

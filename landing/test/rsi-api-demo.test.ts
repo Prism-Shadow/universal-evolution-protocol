@@ -6,11 +6,15 @@
  *   and 8-step `VerificationProof` / optimistic lock / rollback receipts.
  * - `ARCHITECTURE_PROFILES` covers `white_box`, `gray_box`, `black_box` across all 6 steps and 5
  *   domains, with `black_box` rejecting steps 3/5/6 (`unsupported_501`) and skill attribution.
- * - `RSI_CATALOG_GROUPS` & `RSI_CATALOG_DOCS` cover all 11 methods + 4 models (15 entries) with
+ * - `RSI_CATALOG_GROUPS` & `RSI_CATALOG_DOCS` cover all 18 operations + 4 models (22 entries) with
  *   valid JSON examples, complete `VerificationProof` required fields, and resolvable field docs.
  * - `RSI_SERVER_URL`, `RSI_ADAPTER_URL`, `RSI_CURL_FLOW`, `RSI_TS_ADAPTER`, and `RSI_CURL_RESPONSE`
  *   match the standalone `/v1` contract (L3 :7373, L2 :7374).
  */
+import { createPublicKey, verify } from "node:crypto";
+import http from "../../packages/rsi-protocol/http-v1.json";
+import { zh } from "../src/lib/strings";
+import { en } from "../src/lib/strings-en";
 import { describe, expect, it } from "vitest";
 import {
   ALL_DOMAINS,
@@ -108,9 +112,9 @@ describe("RSI API scripted scenarios", () => {
     expect(verified.steps.map((s) => s.route)).toEqual([
       "/v1/info",
       "/v1/traces/push",
-      "/v1/skills/pull",
+      "/v1/skills",
       "Proof 8-step check",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
     ]);
     const proofStep = verified.steps[3]!;
     expect(proofStep.kind).toBe("proof_check");
@@ -136,7 +140,7 @@ describe("RSI API scripted scenarios", () => {
     expect(partial.steps.map((s) => s.route)).toEqual([
       "/v1/info",
       "/v1/traces/push",
-      "/v1/hooks/status",
+      "/v1/hooks",
     ]);
     const traceStep = partial.steps[1]!;
     if (traceStep.kind === "http" && traceStep.payload.type === "traces_push") {
@@ -164,10 +168,10 @@ describe("RSI API scripted scenarios", () => {
 
     const conflict = RSI_SCENARIOS.find((s) => s.id === "conflict_rollback")!;
     expect(conflict.steps.map((s) => s.route)).toEqual([
-      "/v1/skills/push",
-      "/v1/skills/pull",
-      "/v1/skills/push",
-      "/v1/skills/rollback",
+      "/v1/skill-deployments",
+      "/v1/skills",
+      "/v1/skill-deployments",
+      "/v1/skill-rollbacks",
     ]);
     expect(conflict.steps[0]).toMatchObject({
       status: 409,
@@ -223,18 +227,41 @@ describe("RSI_CATALOG_GROUPS and RSI_CATALOG_DOCS", () => {
     "skills.push",
     "skills.rollback",
     "eval.run",
+    "eval.jobs.get",
+    "project.catalog",
+    "project.excerpts",
+    "targets.list",
+    "targets.pull",
+    "targets.push",
+    "targets.rollback",
     "SessionSnapshot",
     "SkillBundle",
     "VerificationProof",
     "RsiError",
   ];
 
-  it("covers all 11 methods + 4 models without duplicates or omissions", () => {
+  it("covers all 18 operations + 4 models without duplicates or omissions", () => {
     const grouped = RSI_CATALOG_GROUPS.flatMap((g) => [...g.items]);
-    expect(grouped).toHaveLength(15);
-    expect(new Set(grouped).size).toBe(15);
+    expect(grouped).toHaveLength(22);
+    expect(new Set(grouped).size).toBe(22);
     expect(grouped.sort()).toEqual([...expectedIds].sort());
     expect(Object.keys(RSI_CATALOG_DOCS).sort()).toEqual([...expectedIds].sort());
+  });
+
+  it("matches the published HTTP catalog and explains each field in both languages", () => {
+    const methods = Object.values(RSI_CATALOG_DOCS).filter(doc => doc.kind === "method");
+    expect(methods.map(doc => doc.id).sort()).toEqual(Object.keys(http.operations).sort());
+    for (const doc of methods) {
+      const op = http.operations[doc.id as keyof typeof http.operations];
+      expect(doc.route).toBe(op.path);
+      expect(doc.httpMethod).toBe(op.method);
+      expect(doc.scope.split(" / ")).toEqual(op.any_scope);
+      expect(doc.provider).toBe(op.service === "rsi-server" ? "rsi_receiver" : "adapter");
+      for (const locale of [zh, en]) {
+        const fields = locale.rsiApi.contract.items[doc.id].fields as Record<string, string>;
+        for (const field of doc.fields) expect(fields[field.path], field.path).toBeTruthy();
+      }
+    }
   });
 
   it("gives every entry a valid JSON example and resolvable field examples", () => {
@@ -323,6 +350,14 @@ describe("RSI catalog `/v1` wire shapes (standalone landing contract)", () => {
 
   it("keeps VerificationProof evaluation ids and proof_sha256 on the documented example", () => {
     const proof = RSI_CATALOG_DOCS.VerificationProof.example as unknown as VerificationProof;
+    // Only the public half of this disposable example key is retained.
+    const key = createPublicKey("-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAVkMu2PPIHWyb8UZvlG70mKyIr6DoHkYj/hr1xtCDfx4=\n-----END PUBLIC KEY-----\n");
+    expect(verify(
+      null,
+      Buffer.from("rsi-proof-sig-v1\0" + proof.proof_sha256),
+      key,
+      Buffer.from(proof.signature!.value, "base64url"),
+    )).toBe(true);
     expect(proof.proof_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(proof.baseline.evaluation_id).toBeTruthy();
     expect(proof.candidate.evaluation_id).toBeTruthy();
@@ -446,16 +481,21 @@ describe("tones and quickstart snippets", () => {
     expect(RSI_ADAPTER_URL).toBe("http://127.0.0.1:7374/v1");
     expect(RSI_CURL_FLOW).toContain(`${RSI_ADAPTER_URL}/info`);
     expect(RSI_CURL_FLOW).toContain(`${RSI_SERVER_URL}/traces/push`);
-    expect(RSI_CURL_FLOW).toContain(`${RSI_ADAPTER_URL}/skills/push`);
+    expect(RSI_CURL_FLOW).toContain(`${RSI_ADAPTER_URL}/skill-deployments`);
     expect(RSI_CURL_FLOW).not.toContain("7364");
     expect(RSI_CURL_FLOW).not.toContain("/api/rsi/v1");
     expect(RSI_TS_ADAPTER).toContain('const BASE = "/v1"');
     expect(RSI_TS_ADAPTER).toContain("startRsiAdapter(port = 7374)");
+    expect(RSI_TS_ADAPTER).toContain("@prismshadow/rsi-adapter/sdk");
+    expect(RSI_TS_ADAPTER).not.toContain("skill-deployments");
+    expect(RSI_CURL_FLOW.split("\n").filter(line => line.startsWith("curl "))).toHaveLength(1);
     expect(RSI_TS_ADAPTER).not.toContain("7364");
     expect(RSI_TS_ADAPTER).not.toContain("/api/rsi/v1");
     expect(RSI_TS_ADAPTER).not.toContain('phase: "common"');
     expect(RSI_TOPOLOGIES.map((t) => t.id)).toEqual(["bidirectional", "outbound_only"]);
     expect(RSI_TOPOLOGIES[0]?.bindAddress).toBe("127.0.0.1:7373 (L3) / 127.0.0.1:7374 (L2)");
-    expect(() => JSON.parse(RSI_CURL_RESPONSE)).not.toThrow();
+    const response = JSON.parse(RSI_CURL_RESPONSE);
+    expect(response.traces_push.sync.state).toBe("synced");
+    expect(response.traces_push).not.toHaveProperty("content_sha256");
   });
 });

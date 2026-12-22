@@ -2,7 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { RsiError } from "@prismshadow/rsi-protocol";
 import { openRsiDatabase } from "../src/db.js";
+import { issuePublishGrant } from "../src/proof/issuer.js";
+import { ProofKeyStore } from "../src/proof/key-store.js";
+import { sendTargetWrite } from "../src/service/target-write.js";
 import { RsiRepo } from "../src/store/repo.js";
 import { RsiRevisionNotMonotonicError } from "../src/store/types.js";
 import type { UpdateSourceConnectionInput } from "../src/store/types.js";
@@ -51,6 +55,85 @@ function commit(
 }
 
 describe("schema", () => {
+  it.each([
+    { code: "binding_conflict", status: 409 },
+    { code: "ref_expired", status: 410 },
+  ] as const)("reopens the signed request and releases the reservation on $code", async ({ code, status }) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "rsi-write-"));
+    const file = path.join(dir, "rsi.db");
+    const key = {
+      sourceId: "src", agentId: "a", scope: "default",
+      requestId: "first", bindingId: "prompt", action: "rollback" as const,
+    };
+    const intent = {
+      scope: key.scope, binding_id: key.bindingId, restore_ref: "saved", reason: "restore",
+      expected_current: { binding_id: key.bindingId, generation: 1, digest: "after" },
+    };
+    const keys = ProofKeyStore.createEphemeral(() => NOW);
+    const sign = (id: string) => ({
+      request: {
+        ...intent, request_id: id,
+        grant_ref: issuePublishGrant({
+          action: "rollback", source_id: key.sourceId, agent_id: key.agentId, scope: key.scope,
+          binding_id: key.bindingId, expected_current: intent.expected_current,
+          target_digest: "before", now: NOW,
+        }, keys),
+      },
+    });
+    let db = openRsiDatabase(file);
+    try {
+      const repo = new RsiRepo(db);
+      repo.upsertSource(source("src", "p1", { agentId: "a", controlTokenEnc: "private-value" }));
+      const first = repo.reserveTargetWrite(key, intent, () => sign("first"));
+      expect(JSON.stringify(db.prepare("SELECT * FROM rsi_target_writes").get()))
+        .not.toContain("private-value");
+      db.close();
+      db = openRsiDatabase(file);
+      const reopened = new RsiRepo(db);
+      const restored = reopened.reserveTargetWrite(key, intent, () => {
+        throw new Error("Must not sign a replay");
+      });
+      expect(JSON.stringify(restored.request)).toBe(JSON.stringify(first.request));
+      const next = () => reopened.reserveTargetWrite(
+        { ...key, requestId: "second" }, intent, () => sign("second"),
+      );
+      const receipt = {
+        request_id: "first", binding_id: key.bindingId, previous_version: intent.expected_current,
+        applied_version: { binding_id: key.bindingId, digest: "before", generation: 2 },
+        restore_ref: intent.restore_ref, usage_evidence: [],
+      };
+      for (const bad of [
+        { request_id: "different" }, { binding_id: "wrong" }, { restore_ref: "another" },
+        { previous_version: { ...receipt.previous_version, digest: "different" } },
+        { previous_version: { ...receipt.previous_version, generation: 0 } },
+        { applied_version: { ...receipt.applied_version, generation: 3 } },
+        { applied_version: { ...receipt.applied_version, digest: "wrong" } },
+        { applied_version: { ...receipt.applied_version, binding_id: "wrong" } },
+        { usage_evidence: [{
+          target_id: "prompt:system", binding_id: key.bindingId, run_id: "run",
+          coverage: "acted" as const, actual_digest: "before", expected_digest: "mismatched",
+        }] },
+      ]) {
+        await expect(sendTargetWrite(reopened, key, first.request, async () => ({ ...receipt, ...bad })))
+          .rejects.toMatchObject({ code: "source_unavailable" });
+      }
+      expect(next).toThrow(/unresolved/);
+      await expect(sendTargetWrite(reopened, key, first.request, async () => {
+        throw new RsiError("unauthorized", "Expired token", { phase: "rollback" });
+      })).rejects.toMatchObject({ status: 401 });
+      expect(next).toThrow(/unresolved/);
+      await expect(sendTargetWrite(reopened, key, first.request, async () => {
+        throw new RsiError(code, "Write refused", { phase: "rollback" });
+      })).rejects.toMatchObject({ code, status });
+      expect(db.prepare("SELECT status FROM rsi_target_writes WHERE request_id = ?").get(key.requestId))
+        .toEqual({ status: "rejected" });
+      expect(next().request.request_id).toBe("second");
+    } finally {
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("creates the L3 tables with audit log, enables pragmas, and upgrades legacy 5-table DBs cleanly", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "rsi-db-"));
     const dbPath = path.join(dir, "rsi.db");
@@ -76,6 +159,7 @@ describe("schema", () => {
           "rsi_experiment_runs",
           "rsi_targets",
           "rsi_target_versions",
+          "rsi_target_writes",
         ]),
       );
       expect(db.prepare("PRAGMA foreign_keys").get()).toMatchObject({ foreign_keys: 1 });
@@ -87,7 +171,7 @@ describe("schema", () => {
     const again = openRsiDatabase(dbPath);
     try {
       expect(again.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toMatchObject({
-        n: 5,
+        n: 6,
       });
     } finally {
       again.close();

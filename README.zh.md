@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI 和 Penguin 两种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用诊断集生成并评测候选，再用留出集决定是否通过门禁。写回需要单独授权。
+**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI、Penguin、OpenCode 和 Claude Code 四种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用诊断集生成并评测候选，再用留出集决定是否通过门禁。写回需要单独授权。
 
 - [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [本机项目看板](docs/rsi/project-workbench.zh.md)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
@@ -50,7 +50,9 @@
 │   ├── PRFC-0028-rsi-api*.md
 │   └── rsi/                    # 架构与 CLI 文档
 ├── examples/
-│   └── codex-cli-adapter/      # 零依赖 M2 参考实现
+│   ├── codex-cli-adapter/      # 零依赖 M2 参考实现
+│   └── trace-adapter/          # 第三方只读会话 Adapter
+├── skills/uep/                 # 外部 Harness 使用的 Skill 和脚本
 ├── landing/                    # 交互式协议展示页（GitHub Pages）
 └── .github/workflows/
     ├── ci.yml
@@ -76,14 +78,13 @@ pnpm build
 
 在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。然后：
 
-- 执行 `penguin rsi up`（标志与 `uep-rsi` 相同，见 [docs/rsi/cli.md](docs/rsi/cli.md)），或
-- 打开 RSI Experiment Workbench，点击 **Start local RSI**（启动本地 RSI）。
+执行 `penguin rsi up`，或打开 RSI Workbench，点击 **启动本机 RSI**。在系统图中选择来源和 Skill，导入题库或从会话提取题目。运行期间可以暂停、继续或回看历史轮次。写回仍需单独审核。
 
-插件内置 L3/L2 编排、HTTP 控制、Settings 状态与作用域 `console` 令牌，供四阶段实验 UI 使用。
+详见[工作台操作指南](plugins/rsi-experiment-workbench/README.zh.md)和 [CLI 参数](docs/rsi/cli.md)。
 
 ### 2. 独立运行（无需 Penguin 主服务）
 
-[独立运行指南](docs/rsi/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
+[早期独立运行指南（归档）](docs/rsi/archive/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
 
 ```bash
 pnpm --filter '@prismshadow/rsi-stack...' build
@@ -115,7 +116,7 @@ pnpm bench:check
 栈启动后导入示例：
 
 ```bash
-uep-rsi benchmark import benchmarks/public/demo-codex-skill
+node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill
 ```
 
 详见 [benchmarks/README.md](benchmarks/README.md)。
@@ -128,21 +129,15 @@ uep-rsi benchmark import benchmarks/public/demo-codex-skill
 sh docker/rsi-codex-cell/build.sh
 ```
 
-仅当 Docker 与该镜像可用时，Adapter 才对外声明 `eval.run`（`RSI_EVAL_IMAGE` / `--eval-image`）。
+L2 的 `eval.run` 取决于驱动探测到的评测后端。Codex 默认使用上述镜像，可用 `RSI_EVAL_IMAGE` 覆盖。Penguin 使用独立的 `hiyouga/penguinharness:latest` 镜像，可用 `RSI_PENGUIN_EVAL_IMAGE` 覆盖。Penguin 缺少隔离环境时不会回退到宿主机执行。
+
+Harbor 任务由 L3 调度 Docker。子集导入见 [CLI 指南](docs/rsi/cli.md#harbor-subsets)。
 
 使用本机登录和同版本 Codex CLI 进行隔离评测、评分和提案，请参阅[原生 Codex 驱动](docker/rsi-codex-cell/README.md)。
 
-## 开发命令
+## 开发检查
 
-在仓库根目录：
-
-```bash
-pnpm build
-pnpm typecheck
-pnpm test
-pnpm pack:check
-pnpm bench:check
-```
+快速检查 `pnpm check:fast`，完整检查 `pnpm check`，评测 `pnpm eval:context --help`。
 
 ## 落地页本地开发
 
@@ -150,7 +145,7 @@ pnpm bench:check
 
 ```bash
 cd landing
-pnpm install
+pnpm install --frozen-lockfile --ignore-workspace
 pnpm dev        # http://localhost:7366
 pnpm typecheck
 pnpm test
@@ -164,9 +159,9 @@ GitHub Pages 由 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy
 - **M0 · 规范定稿与展示页（已完成）**：PRFC-0028 v1、JCS 测试向量与交互式 landing。
 - **M1 · 独立 L3/L2 运行时（已完成）**：`rsi-protocol`、`rsi-server`、`rsi-adapter`（Penguin 驱动）及一致性测试。
 - **M2 · Codex 驱动与评测 cell（已完成）**：Codex L2 驱动、Docker cell、Hook 与队列路径；历史独立参考见 [examples/codex-cli-adapter/](examples/codex-cli-adapter/)。
-- **M3 · 实验工作台插件（当前）**：`@penguinharness/rsi-experiment-workbench`、作用域 console 令牌、四阶段实验与 `penguin rsi` / `uep-rsi` 编排；Claude Code、OpenCode 等将复用同一 L2 驱动扩展模式。
+- **M3 · 实验工作台插件（已交付）**：RSI Workbench 提供会话提题、Skill 分块选择、实验控制、实时进度和按轮回放。
 
-架构说明：[docs/rsi/rsi-api-standalone-design.md](docs/rsi/rsi-api-standalone-design.md)。
+参阅[当前协议栈与兼容性](docs/rsi/protocol-stack.zh.md)及[早期独立进程设计（归档）](docs/rsi/archive/rsi-api-standalone-design.md)。
 
 ## 开源协议
 

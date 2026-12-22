@@ -15,7 +15,7 @@ import { createRsiWorkbenchStatus } from "./status.js";
 import { RSI_WORKBENCH_GROUP, stackServiceFor } from "./stack-service.js";
 
 export { RsiWorkbenchConfigReader } from "./config.js";
-export { resolveBundledBinary } from "./stack-service.js";
+export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
 
 @Component({
   contributes: {
@@ -83,6 +83,8 @@ export { resolveBundledBinary } from "./stack-service.js";
               },
               { value: "codex", title: "Codex CLI", titleZh: "Codex CLI" },
               { value: "penguin", title: "PenguinHarness", titleZh: "PenguinHarness" },
+              { value: "claude_code", title: "Claude Code", titleZh: "Claude Code" },
+              { value: "opencode", title: "OpenCode", titleZh: "OpenCode" },
             ],
             title: "Harness driver",
             titleZh: "Harness 驱动",

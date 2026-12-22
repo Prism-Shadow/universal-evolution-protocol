@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
-import { projectServiceProof } from "@prismshadow/rsi-protocol";
+import { projectServiceProof } from "@prismshadow/rsi-adapter";
 import { assertOwnerOnly, harborProfileRevision } from "@prismshadow/rsi-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerRsiStackCommands } from "../src/cli.js";

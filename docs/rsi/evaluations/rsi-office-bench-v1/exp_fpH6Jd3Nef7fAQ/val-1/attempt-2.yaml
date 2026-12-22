@@ -1,0 +1,48 @@
+- source:
+    - benchmark_id: "office-ppt-strat42-k8-r3-diagnostic"
+      task_id: "CASE-001-osworld-04578141"
+  time: "2026-12-14T10:28:38.194466Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 305490
+  n_input_tokens: 257728
+  n_cache_tokens: 235392
+  n_output_tokens: 7852
+  trace_filepath: "01a27416-b7cd-7f03-b104-00dcaa3bcf5c"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-ppt-strat42-k8-r3-diagnostic"
+      task_id: "CASE-002-osworld-05dd4c1d"
+  time: "2026-12-14T10:29:35.790093Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 363315
+  n_input_tokens: 489719
+  n_cache_tokens: 457600
+  n_output_tokens: 14376
+  trace_filepath: "01a27416-b763-7e12-9fe1-9d83377cbe55"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-ppt-strat42-k8-r3-diagnostic"
+      task_id: "CASE-004-osworld-4ed5abd0"
+  time: "2026-12-14T10:33:17.477832Z"
+  score: 100
+  cost: 0.0
+  duration_ms: 221614
+  n_input_tokens: 204080
+  n_cache_tokens: 182784
+  n_output_tokens: 7803
+  trace_filepath: "01a2741b-bfed-7ba1-8dd3-eb0e6307c0af"
+  error_reason: ""
+- source:
+    - benchmark_id: "office-ppt-strat42-k8-r3-diagnostic"
+      task_id: "CASE-007-osworld-9cf05d24"
+  time: "2026-12-14T10:33:30.196182Z"
+  score: 0
+  cost: 0.0
+  duration_ms: 231978
+  n_input_tokens: 277813
+  n_cache_tokens: 254976
+  n_output_tokens: 10874
+  trace_filepath: "01a2741b-c9aa-7670-b6ee-2ec8d595798e"
+  error_reason: ""

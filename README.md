@@ -2,7 +2,7 @@
 
 [中文版](README.zh.md)
 
-**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI and Penguin are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on diagnostic and holdout cases, records the gate decision and requires separate authorization for writeback.
+**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI, Penguin, OpenCode and Claude Code are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on diagnostic and holdout cases, records the gate decision and requires separate authorization for writeback.
 
 - [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [Local project Workbench](docs/rsi/cli.md#project-mode)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
@@ -50,7 +50,9 @@ Letting an AI agent edit its own `SKILL.md` is easy; proving the edit actually i
 │   ├── PRFC-0028-rsi-api*.md
 │   └── rsi/                    # Architecture + CLI docs
 ├── examples/
-│   └── codex-cli-adapter/      # Zero-dependency M2 reference adapter
+│   ├── codex-cli-adapter/      # Zero-dependency M2 reference adapter
+│   └── trace-adapter/          # Read-only third-party trace adapter
+├── skills/uep/                 # Skill and helper for external harnesses
 ├── landing/                    # Interactive protocol showcase (GitHub Pages)
 └── .github/workflows/
     ├── ci.yml                  # Monorepo build / test / bench / pack checks
@@ -76,10 +78,9 @@ From the built checkout run `node skills/uep/scripts/uep.mjs project open --cwd 
 
 Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing). Then either:
 
-- Run `penguin rsi up` (same flags as `uep-rsi`; see [`docs/rsi/cli.md`](docs/rsi/cli.md)), or
-- Open the RSI Experiment Workbench and click **Start local RSI**.
+Run `penguin rsi up` or open RSI Workbench and click **启动本机 RSI** (Start local RSI). Select a source and Skill in the system diagram. Import a benchmark or extract cases from sessions. You can pause, resume and review previous rounds. Writeback requires separate approval.
 
-The plugin bundles L3/L2 orchestration, HTTP stack controls, Settings status, and scoped console tokens for the four-stage experiment UI.
+See the [Workbench guide](plugins/rsi-experiment-workbench/README.md) and [CLI reference](docs/rsi/cli.md).
 
 ### 2. Standalone (no Penguin server)
 
@@ -113,7 +114,7 @@ pnpm bench:check    # validate manifests, CASE trees, catalog.json hashes
 Import after starting the stack:
 
 ```bash
-uep-rsi benchmark import benchmarks/public/demo-codex-skill
+node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill
 ```
 
 See [`benchmarks/README.md`](benchmarks/README.md) for layout, `catalog.json`, and CI rules.
@@ -126,21 +127,15 @@ Isolated Codex evaluations use the image defined in [`docker/rsi-codex-cell/`](d
 sh docker/rsi-codex-cell/build.sh
 ```
 
-The adapter advertises `eval.run` only when Docker and this image are available (`RSI_EVAL_IMAGE` / `--eval-image`).
+L2 advertises `eval.run` according to the backend detected by each driver. Codex uses the image above by default (`RSI_EVAL_IMAGE`). Penguin uses a separate image, `hiyouga/penguinharness:latest` (`RSI_PENGUIN_EVAL_IMAGE`), with no host fallback.
+
+L3 schedules Harbor tasks through Docker. See [importing a Harbor subset](docs/rsi/cli.md#harbor-subsets).
 
 To run tasks, grading and proposals with the same Codex CLI version as your host, see the [isolated Codex driver](docker/rsi-codex-cell/README.md).
 
-## Development commands
+## Development checks
 
-From the repository root:
-
-```bash
-pnpm build
-pnpm typecheck
-pnpm test
-pnpm pack:check
-pnpm bench:check
-```
+Run `pnpm check:fast` or `pnpm check`. For experiments, see `pnpm eval:context --help`.
 
 ## Landing page development
 
@@ -148,7 +143,7 @@ Prerequisites match the monorepo (Node 24, pnpm 9.x).
 
 ```bash
 cd landing
-pnpm install
+pnpm install --frozen-lockfile --ignore-workspace
 pnpm dev        # http://localhost:7366
 pnpm typecheck
 pnpm test
@@ -162,9 +157,9 @@ GitHub Pages deploy runs via [`.github/workflows/deploy-pages.yml`](.github/work
 - **M0 — Specification and showcase (shipped)**: PRFC-0028 v1, JCS hash vectors, and the interactive landing page.
 - **M1 — Standalone L3/L2 runtime (shipped)**: `@prismshadow/rsi-protocol`, `rsi-server`, `rsi-adapter` with the Penguin driver, conformance tests, and merge/pin engine.
 - **M2 — Codex driver and eval cell (shipped)**: Codex L2 driver, Docker eval cell, hooks, and queue paths; see [`examples/codex-cli-adapter/`](examples/codex-cli-adapter/) for the historical standalone reference.
-- **M3 — Experiment workbench plugin (current)**: `@penguinharness/rsi-experiment-workbench`, scoped console tokens, four-stage experiments, and `penguin rsi` / `uep-rsi` orchestration; additional harnesses (Claude Code, OpenCode) follow the same L2 driver pattern.
+- **M3 — Experiment workbench plugin (shipped)**: RSI Workbench supports case extraction from sessions, Skill section selection, run controls, live progress and round history.
 
-Architecture notes: [`docs/rsi/rsi-api-standalone-design.md`](docs/rsi/rsi-api-standalone-design.md).
+See [current architecture and compatibility (中文)](docs/rsi/protocol-stack.zh.md) and the [archived standalone design](docs/rsi/archive/rsi-api-standalone-design.md).
 
 ## License
 

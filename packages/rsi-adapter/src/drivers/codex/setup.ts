@@ -4,7 +4,11 @@
  * driver itself. Both `bin.ts` and `server.ts` build the stack here so the CLI and the HTTP
  * surface cannot drift.
  */
-import { matchedCodexBackend, type EvalSubjectContext } from "@prismshadow/rsi-eval-cell";
+import {
+  hostCodexBackend,
+  matchedCodexBackend,
+  type EvalSubjectContext,
+} from "@prismshadow/rsi-eval-cell";
 import type { EvalSubject } from "@prismshadow/rsi-protocol";
 import { CodexAppServerClient } from "./app-server.js";
 import { CodexDriver } from "./driver.js";
@@ -47,12 +51,39 @@ export function createCodexStack(
   options: CodexStackOptions = {},
 ): CodexStack {
   const image = config.evalImage;
-  const matched = config.codexEvalModel !== undefined
-    ? matchedCodexBackend(config.codexEvalModel, image)
-    : undefined;
+  const allowHostEval = process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true";
+  let matched: (EvalBackend & { runtime: { version: string; model: string } }) | undefined;
+  if (config.codexEvalModel !== undefined) {
+    try {
+      matched = matchedCodexBackend(config.codexEvalModel, image);
+    } catch (err) {
+      if (allowHostEval) {
+        matched = hostCodexBackend({
+          model: config.codexEvalModel,
+          codexHomeSource: config.codexHome,
+        });
+      } else {
+        throw err;
+      }
+    }
+  }
   const isolation: IsolationReport = matched
     ? { docker: true, bubblewrap: false, backend: "docker" }
     : options.isolation ?? inspectIsolation({}, image);
+  let fallbackHost: EvalBackend | null = null;
+  if (
+    !matched &&
+    options.evalBackend === undefined &&
+    options.isolation === undefined &&
+    isolation.backend === null &&
+    allowHostEval
+  ) {
+    try {
+      fallbackHost = hostCodexBackend({ codexHomeSource: config.codexHome });
+    } catch {
+      fallbackHost = null;
+    }
+  }
   const hooks = createCodexHooks({
     db,
     sourceId: config.sourceId,
@@ -83,7 +114,9 @@ export function createCodexStack(
     },
   });
   const backend =
-    matched ?? options.evalBackend ?? (isolation.backend === "docker" ? dockerBackend(image) : null);
+    matched ??
+    options.evalBackend ??
+    (isolation.backend === "docker" ? dockerBackend(image) : fallbackHost);
   const evalRunner = createEvalRunner({
     db,
     sourceId: config.sourceId,

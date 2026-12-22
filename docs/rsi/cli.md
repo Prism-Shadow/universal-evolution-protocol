@@ -2,7 +2,8 @@
 
 English reference for bringing up the local L3 `rsi-server` + L2 `rsi-adapter` pair, checking status, tearing down, and importing public benchmarks. A short 中文速查 section is at the end.
 
-The original stack commands share flags across two entry points. Project mode is available from the standalone CLI.
+Both entry points manage the local stack. The plugin uses Settings defaults. Only the standalone CLI exposes Harbor subset flags.
+Project mode is available through the standalone CLI.
 
 | Context | Command prefix | Package |
 | --- | --- | --- |
@@ -16,6 +17,8 @@ pnpm install --frozen-lockfile
 pnpm build
 node packages/rsi-stack/dist/bin.js --help
 ```
+
+In a source checkout, use `node packages/rsi-stack/dist/bin.js` wherever the examples use `uep-rsi`.
 
 Default loopback URLs: L3 `http://127.0.0.1:7373`, L2 `http://127.0.0.1:7374`. Data dirs default to `~/.penguin/rsi-server` and `~/.penguin/rsi-adapter/<source_id>`.
 
@@ -46,6 +49,8 @@ Pass a JSON object via `--stdin` for structured input. The CLI supplies the actu
 | `show`, `pause`, `resume`, `cancel`, `review` | Supply `exp_id`. Cancel permanently ends only a paused run, preserving all finished scores. Resume checks the frozen inputs and completed trial count before continuing. Unknown outcomes after a crash are never replayed automatically. |
 | `apply`, `rollback` | Submit `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only the selected project's `SKILL.md` can change. |
 | `stop` | Request shutdown when idle or paused. Closing a tab leaves active work running. Idle services normally retire after ten minutes. |
+
+Project writes require trusted execution evidence for both versions on the diagnostic and holdout splits. Scores alone cannot authorize publication. Without action records, including with the current built-in Harbor and mirror runners, expect `target_execution_unconfirmed` and review the diff without applying it.
 
 Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex projects. The legacy stack below retains its own state and synchronization behavior.
 
@@ -88,7 +93,7 @@ Exit codes: `0` stopped cleanly, `1` stop incomplete, `2` invalid flags.
 
 ### `benchmark import <dir>`
 
-Import an **official** benchmark directory (for example `benchmarks/public/demo-codex-skill`) into the L3 console store. Requires a running L3 and a **console** token (from the handoff file or flags).
+Both clients import official and Harbor benchmarks into the L3 console store. A directory containing `benchmark_config.toml` uses the official format. Otherwise the importer looks for Harbor tasks. Requires a running L3 and a **console** token (from the handoff file or flags).
 
 ```bash
 penguin rsi benchmark import benchmarks/public/demo-codex-skill
@@ -99,9 +104,21 @@ Benchmark-specific flags:
 
 | Flag | Description |
 | --- | --- |
+| `--json` | Print the import result as JSON |
 | `--l3-url <url>` | L3 base URL (default from handoff or `http://127.0.0.1:7373`) |
 | `--console-token <token>` | Console API bearer token |
 | `--handoff-file <path>` | Read `l3_url` and `console_token` from workbench handoff JSON |
+
+#### Harbor subsets
+
+Use the standalone CLI to select tasks, change the benchmark ID or set the default runs per case. Replace the path and task IDs with values from your dataset.
+
+```bash
+uep-rsi benchmark import ./harbor-dataset \
+  --id sql-subset --tasks sql-1,sql-2 --runs 2
+```
+
+`--tasks` accepts comma-separated IDs or a task list file. `--runs` accepts integers from 2 to 1000. Official benchmarks reject all three options. To import a full Harbor dataset with its defaults, use either client without these flags.
 
 ---
 
@@ -109,7 +126,7 @@ Benchmark-specific flags:
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--driver <kind>` | `auto` | L2 harness driver: `auto`, `codex`, or `penguin` |
+| `--driver <kind>` | `auto` | L2 harness driver: `auto`, `codex`, `penguin`, `claude_code`, or `opencode` |
 | `--project <id>` | `default_project` | RSI project id registered on L3 |
 | `--agent <id>` | _(unset)_ | Bound agent id (optional opaque label) |
 | `--source-id <id>` | `<driver>-local` | Stable L2 source id |
@@ -159,13 +176,13 @@ Override L3 admin token for automation with `RSI_ADMIN_TOKEN` (still prefer owne
 
 ## Workbench handoff
 
-After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. The RSI Experiment Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
+After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. RSI Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
 
 From an external harness, use [UEP Skill](../../skills/uep/SKILL.md) or run `node skills/uep/scripts/uep.mjs list` in the repository root. Set `PENGUIN_RSI_HANDOFF_FILE` in both clients for a custom handoff path. The helper reads the credential locally and reports only experiment summaries. If a running service or its credentials do not match, check service ports and the project, source, agent and driver settings before retrying.
 
 The CLI preserves scoped credentials. If the L3 URL, project, agent, source or driver changes, choose a separate `--handoff-file` for the new binding. An invalid or revoked credential will stop startup instead of being replaced with full permissions.
 
-In PenguinHarness you can also open the workbench and choose **Start local RSI** (same orchestration as `penguin rsi up`).
+In PenguinHarness you can also open the workbench and choose **启动本机 RSI** (Start local RSI) (same orchestration as `penguin rsi up`).
 
 ---
 
@@ -236,4 +253,5 @@ pnpm bench:check
 - **默认端口**：L3 `7373`，L2 `7374`；数据目录 `~/.penguin/rsi-server` 与 `~/.penguin/rsi-adapter/<source_id>`。
 - **密钥文件**：POSIX `0600`；Windows 用 `icacls` 仅当前用户可读写。
 - **公开示例基准**：`benchmarks/public/demo-codex-skill`；仓库内校验 `pnpm bench:check`。
-- 完整说明见上文；协议与拓扑见 [独立进程设计](rsi-api-standalone-design.md)。
+- **Harbor 子集**：仅独立 CLI 支持 `--id`、`--tasks` 和 `--runs`（2–1000）。官方格式题库不接受这三个参数。
+- 从源码运行时，用 `node packages/rsi-stack/dist/bin.js` 替代 `uep-rsi`。协议与权限见[当前协议栈](protocol-stack.zh.md)。

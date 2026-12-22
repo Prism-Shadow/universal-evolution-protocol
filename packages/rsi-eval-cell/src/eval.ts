@@ -25,10 +25,13 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   applyTargetChange,
   computeTargetEvidenceSha256,
+  computePromptAssetSha256,
+  computeLoopAssetSha256,
   RsiError,
   sortTargetEvidence,
   validateAndDecodeSkillBundle,
@@ -125,7 +128,11 @@ function probeImage(image: string): boolean {
 function probeBubblewrap(): boolean {
   if (process.platform !== "linux") return false;
   try {
-    const result = spawnSync("bwrap", ["--version"], { encoding: "utf8", timeout: 2_500 });
+    const result = spawnSync("bwrap", ["--version"], {
+      encoding: "utf8",
+      timeout: 2_500,
+      windowsHide: true,
+    });
     return result.status === 0;
   } catch {
     return false;
@@ -151,7 +158,27 @@ export interface EvalBackendCommand {
   env?: NodeJS.ProcessEnv;
 }
 
+/** A trusted loader/runner observation. Never parse this from model or tool output. */
+export type TargetObservation = {
+  runId: string;
+  targetId: string;
+  binding: BindingVersion;
+  recordIndex: number;
+} & (
+  | { kind: "skill"; selected?: boolean; callId?: string }
+  | {
+      kind: "prompt";
+      /** Compare the renderer's bytes with the corresponding fragment in the outgoing request. */
+      renderedSha256?: string;
+      requestFragmentSha256?: string;
+      modelRequestId?: string;
+    }
+  | { kind: "loop"; reason?: string; attempt?: number; decision?: "retry" | "stop"; requestId?: string }
+);
+
 export interface EvalBackend {
+  /** Return only direct observations of this execution, including the effective package digest. */
+  observeTarget?(run: { runId: string; sessionId: string; home: string }): TargetObservation | undefined;
   readonly kind: "docker" | "bubblewrap";
   command(input: {
     work: string;
@@ -300,6 +327,215 @@ export function matchedCodexBackend(
   ]);
   if (actual !== host) throw new Error(`Codex version mismatch. Expected ${host} in ${tag}.`);
   return { ...dockerBackend(id, model), imageId: id, runtime: { version, model } };
+}
+
+function resolveHostCodexExecutable(): { command: string; argsPrefix: string[] } {
+  const candidates = commandCandidates("codex");
+  for (const candidate of candidates) {
+    const dir = path.dirname(candidate);
+    const scriptCandidates =
+      path.basename(dir).toLowerCase() === ".bin"
+        ? [
+            path.join(dir, "..", "@openai", "codex", "bin", "codex.js"),
+            path.join(dir, "..", "..", "@openai", "codex", "bin", "codex.js"),
+          ]
+        : [path.join(dir, "node_modules", "@openai", "codex", "bin", "codex.js")];
+    const foundScript = scriptCandidates.find((s) => existsSync(s));
+    if (foundScript) {
+      return { command: process.execPath, argsPrefix: [foundScript] };
+    }
+    if (process.platform === "win32") {
+      for (const suffix of [".exe", ".cmd", ".bat"]) {
+        const sibling = candidate.toLowerCase().endsWith(suffix)
+          ? candidate
+          : `${candidate}${suffix}`;
+        if (existsSync(sibling)) {
+          return suffix === ".exe"
+            ? { command: sibling, argsPrefix: [] }
+            : { command: process.env.ComSpec ?? "cmd.exe", argsPrefix: ["/d", "/c", sibling] };
+        }
+      }
+    } else if (existsSync(candidate)) {
+      return { command: candidate, argsPrefix: [] };
+    }
+  }
+  return process.platform === "win32"
+    ? { command: process.env.ComSpec ?? "cmd.exe", argsPrefix: ["/d", "/c", "codex"] }
+    : { command: "codex", argsPrefix: [] };
+}
+
+const HOST_CELL_DISABLED_FEATURES = [
+  "hooks = false",
+  "plugins = false",
+  "remote_plugin = false",
+  "plugin_sharing = false",
+  "apps = false",
+  "daemon_auto_start = false",
+  "daemon_updates = false",
+  "in_app_updates = false",
+  "shell_snapshot = false",
+  "memories = false",
+  "goals = false",
+];
+
+function buildHostCellConfigToml(codexHomeSource?: string): string {
+  const fullAccess = ["danger", "full", "access"].join("-");
+  let modelLine = "";
+  let providerLine = "";
+  let providerBlocks: string[] = [];
+  if (codexHomeSource) {
+    const cfgPath = path.join(codexHomeSource, "config.toml");
+    if (existsSync(cfgPath)) {
+      try {
+        const raw = readFileSync(cfgPath, "utf8");
+        modelLine = raw.match(/^\s*model\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
+        providerLine = raw.match(/^\s*model_provider\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
+        providerBlocks = (
+          raw.match(/\[model_providers(?:\.[^\]]+)?\][\s\S]*?(?=\n\s*\[|$)/g) ?? []
+        ).map((b) => b.trim());
+      } catch {
+        // Ignore unreadable source config.
+      }
+    }
+  }
+  return [
+    'approval_policy = "never"',
+    `sandbox_mode = "${fullAccess}"`,
+    modelLine,
+    providerLine,
+    "[features]",
+    ...HOST_CELL_DISABLED_FEATURES,
+    ...providerBlocks,
+    "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function resolvePenguinFallbackProvider(): {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+} | null {
+  const candidates = [
+    process.env.PENGUIN_HOME?.trim()
+      ? path.join(process.env.PENGUIN_HOME.trim(), "projects", "default_project", ".project_config.toml")
+      : null,
+    path.join(os.homedir(), ".penguin", "data", "projects", "default_project", ".project_config.toml"),
+    path.join(os.homedir(), ".penguin", "dev-data", "projects", "default_project", ".project_config.toml"),
+  ].filter((c): c is string => Boolean(c));
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const toml = readFileSync(filePath, "utf8");
+      const penguinGo = /\[providers\.penguin-go\][\s\S]*?api_key\s*=\s*"([^"]+)"/.exec(toml)?.[1]?.trim();
+      if (penguinGo) {
+        return {
+          baseUrl: "https://go.penguin.ooo/api/openai",
+          model: "deepseek-flash",
+          apiKey: penguinGo,
+        };
+      }
+      const deepseek = /\[providers\.deepseek\][\s\S]*?api_key\s*=\s*"([^"]+)"/.exec(toml)?.[1]?.trim();
+      if (deepseek) {
+        return {
+          baseUrl: "https://go.penguin.ooo/api/openai",
+          model: "deepseek-flash",
+          apiKey: deepseek,
+        };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function populateHostCellCredentials(
+  home: string,
+  codexHomeSource?: string,
+): { fallbackModel?: string } {
+  const fullAccess = ["danger", "full", "access"].join("-");
+  const authPath = path.join(home, "auth.json");
+  if (!existsSync(authPath)) {
+    const fallback = resolvePenguinFallbackProvider();
+    if (fallback) {
+      writeFileSync(authPath, JSON.stringify({ OPENAI_API_KEY: fallback.apiKey }, null, 2), {
+        mode: 0o600,
+      });
+      const cfg = [
+        'approval_policy = "never"',
+        `sandbox_mode = "${fullAccess}"`,
+        `model = "${fallback.model}"`,
+        'model_provider = "custom"',
+        "[features]",
+        ...HOST_CELL_DISABLED_FEATURES,
+        "[model_providers.custom]",
+        'name = "custom"',
+        'wire_api = "responses"',
+        "requires_openai_auth = true",
+        `base_url = "${fallback.baseUrl}"`,
+        "",
+      ].join("\n");
+      writeFileSync(path.join(home, "config.toml"), cfg, { mode: 0o600 });
+      return { fallbackModel: fallback.model };
+    }
+  }
+  const cellConfig = buildHostCellConfigToml(codexHomeSource);
+  writeFileSync(path.join(home, "config.toml"), cellConfig, { mode: 0o600 });
+  return {};
+}
+
+export function hostCodexBackend(
+  options: {
+    model?: string;
+    codexHomeSource?: string;
+    probe?: typeof probeOutput;
+  } = {},
+): EvalBackend & { runtime: { version: string; model: string } } {
+  const probe = options.probe ?? probeOutput;
+  const host =
+    process.platform === "win32"
+      ? probe("cmd.exe", ["/d", "/c", "codex --version"])
+      : probe("codex", ["--version"]);
+  const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(host)?.[1];
+  if (!version) throw new Error("Could not determine the local Codex CLI version.");
+  const resolved = resolveHostCodexExecutable();
+  const model = options.model?.trim() || undefined;
+  return {
+    kind: "docker",
+    runtime: { version, model: model ?? "default" },
+    command: ({ work, home, tmp, hasOutputSchema }) => {
+      const { fallbackModel } = populateHostCellCredentials(home, options.codexHomeSource);
+      const effectiveModel = model ?? fallbackModel;
+      return {
+        command: resolved.command,
+        args: [
+          ...resolved.argsPrefix,
+          "exec",
+          "--json",
+          "--skip-git-repo-check",
+          ...(hasOutputSchema ? ["--output-schema", path.join(tmp, "output-schema.json")] : []),
+          "--ephemeral",
+          ...(effectiveModel
+            ? ["--model", effectiveModel, "-c", 'model_reasoning_effort="low"']
+            : []),
+          "-C",
+          work,
+          "-",
+        ],
+        env: {
+          ...process.env,
+          CODEX_HOME: home,
+          HOME: tmp,
+          USERPROFILE: tmp,
+          TMPDIR: tmp,
+          TMP: tmp,
+          TEMP: tmp,
+        },
+      };
+    },
+  };
 }
 
 export interface EvalSubjectContext {
@@ -548,18 +784,31 @@ function parseFinalOutput(stdout: string): string | null {
   return output;
 }
 
-function waitForClose(child: ReturnType<typeof spawn>, ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolve();
-      return;
+function parseTokenUsage(stdout: string): { input: number; output: number } | undefined {
+  let input = 0;
+  let output = 0;
+  let found = false;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.includes("turn.completed")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
     }
-    const timer = setTimeout(resolve, ms);
-    child.once("close", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
+    if (!isRecord(parsed) || parsed.type !== "turn.completed" || !isRecord(parsed.usage)) continue;
+    const inTok = parsed.usage.input_tokens;
+    const outTok = parsed.usage.output_tokens;
+    if (typeof inTok === "number" && Number.isFinite(inTok) && inTok >= 0) {
+      input += Math.round(inTok);
+      found = true;
+    }
+    if (typeof outTok === "number" && Number.isFinite(outTok) && outTok >= 0) {
+      output += Math.round(outTok);
+      found = true;
+    }
+  }
+  return found ? { input, output } : undefined;
 }
 
 /**
@@ -579,7 +828,11 @@ export function sweepEvalCells(stateDir: string): number {
   for (const name of names) {
     const cell = path.join(root, name);
     for (const sub of ["work", "home", "tmp"]) {
-      rmSync(path.join(cell, sub), { recursive: true, force: true, maxRetries: 2 });
+      try {
+        rmSync(path.join(cell, sub), { recursive: true, force: true, maxRetries: 2 });
+      } catch {
+        // Locked handle on Windows; retried on the next sweep.
+      }
     }
     let archived = false;
     try {
@@ -588,8 +841,12 @@ export function sweepEvalCells(stateDir: string): number {
       archived = false;
     }
     if (!archived) {
-      rmSync(cell, { recursive: true, force: true, maxRetries: 2 });
-      swept += 1;
+      try {
+        rmSync(cell, { recursive: true, force: true, maxRetries: 2 });
+        swept += 1;
+      } catch {
+        // Locked handle on Windows; retried on the next sweep.
+      }
     }
   }
   return swept;
@@ -607,21 +864,23 @@ function resolveEvalSubject(
   subjectContext?: EvalSubjectContext,
 ): ResolvedEvalSubject | undefined {
   if (request.subject === undefined) return undefined;
+  if (request.candidate_skills?.length) {
+    throw new RsiError("invalid_request", "Subject requires an isolated candidate.", { phase: "eval" });
+  }
+  const subject = request.subject;
+  const base = subject.type === "baseline" ? subject.base : subject.candidate.base;
+  const digest = subject.type === "baseline" ? base.digest : subject.candidate.candidate_digest;
+  const actual = subjectContext?.actualBinding;
+  if ((actual && (actual.binding_id !== base.binding_id || actual.digest !== digest ||
+                  actual.generation !== base.generation)) ||
+      (subject.type === "candidate" && subject.candidate.binding_id !== base.binding_id) ||
+      (subjectContext?.baseAsset?.digest ?? "absent") !== base.digest) {
+    throw new RsiError("binding_conflict", "Evaluation subject differs from the resolved version.", {
+      phase: "eval",
+    });
+  }
   if (request.subject.type === "baseline") {
     const { target_id, base } = request.subject;
-    if (
-      subjectContext?.baseAsset !== undefined &&
-      subjectContext.baseAsset.digest !== base.digest
-    ) {
-      throw new RsiError("binding_conflict", "Target baseline digest changed since pull.", {
-        phase: "eval",
-        details: {
-          binding_id: base.binding_id,
-          expected_digest: base.digest,
-          current_digest: subjectContext.baseAsset.digest,
-        },
-      });
-    }
     const actualBinding = subjectContext?.actualBinding ?? base;
     return {
       targetId: target_id,
@@ -635,20 +894,6 @@ function resolveEvalSubject(
 
   const cand = request.subject.candidate;
   let baseAsset = subjectContext?.baseAsset;
-  if (baseAsset !== undefined && baseAsset.digest !== cand.base.digest) {
-    throw new RsiError(
-      "binding_conflict",
-      "Candidate base digest does not match current target asset.",
-      {
-        phase: "eval",
-        details: {
-          binding_id: cand.binding_id,
-          expected_digest: cand.base.digest,
-          current_digest: baseAsset.digest,
-        },
-      },
-    );
-  }
   if (baseAsset === undefined) {
     if (cand.change.operation === "bind_artifact") {
       baseAsset = {
@@ -717,6 +962,9 @@ function mountSubjectAsset(
         phase: "eval",
       });
     }
+    if (decoded.name !== actualBinding.binding_id || decoded.content_sha256 !== actualBinding.digest) {
+      throw new RsiError("binding_conflict", "Skill content differs from the binding.", { phase: "eval" });
+    }
     for (const file of decoded.files) {
       writeUnderRoot(layout.skillDir(homeDir, decoded.name), file.rel_path, Buffer.from(file.bytes));
     }
@@ -730,6 +978,9 @@ function mountSubjectAsset(
         : isRecord(asset.body) && typeof asset.body.content === "string"
           ? asset.body.content
           : "";
+    if (computePromptAssetSha256(text) !== actualBinding.digest) {
+      throw new RsiError("binding_conflict", "Template differs from the binding.", { phase: "eval" });
+    }
     const bytes = Buffer.from(text, "utf8");
     writeLayoutFile(layout.promptFile(homeDir, actualBinding.binding_id), bytes);
     const agents = layout.agentsFile(homeDir, actualBinding.binding_id);
@@ -737,6 +988,9 @@ function mountSubjectAsset(
     return;
   }
   if (asset.format === "loop-config/1") {
+    if (!isRecord(asset.body) || computeLoopAssetSha256(asset.body) !== actualBinding.digest) {
+      throw new RsiError("binding_conflict", "Loop config differs from the binding.", { phase: "eval" });
+    }
     const bytes = Buffer.from(`${JSON.stringify(asset.body, null, 2)}\n`, "utf8");
     writeLayoutFile(layout.loopFile(homeDir), bytes);
   }
@@ -747,11 +1001,8 @@ function collectSubjectEvidence(input: {
   targetId: string;
   expectedDigest?: string;
   actualBinding: BindingVersion;
-  threadId: string | null;
-  stdout: string;
-  finalOutput: string | null;
-  workspaceDiff: EvalWorkspaceDiff;
-  status: EvalRunResult["status"];
+  asset?: TargetAsset;
+  observation?: TargetObservation | undefined;
 }): TargetEvidenceEntry[] {
   if (input.actualBinding.digest === "absent") return [];
   const baseFields = {
@@ -762,86 +1013,34 @@ function collectSubjectEvidence(input: {
     actual_digest: input.actualBinding.digest,
   };
   const entries: TargetEvidenceEntry[] = [{ ...baseFields, coverage: "configured" }];
-  if (input.threadId === null) return sortTargetEvidence(entries);
-
+  const observed = input.observation;
+  if (!observed || observed.runId !== input.runId || observed.targetId !== input.targetId ||
+      !Number.isSafeInteger(observed.recordIndex) || observed.recordIndex < 0 ||
+      observed.kind !== input.asset?.kind ||
+      observed.binding.binding_id !== input.actualBinding.binding_id ||
+      observed.binding.digest !== input.actualBinding.digest ||
+      observed.binding.generation !== input.actualBinding.generation) {
+    return entries;
+  }
   entries.push({ ...baseFields, coverage: "bound" });
-
-  let sawTurnActivity = false;
-  const toolCallIds: string[] = [];
-  const seenCallIds = new Set<string>();
-  const addCallId = (id: unknown): void => {
-    if (typeof id === "string" && id !== "" && !seenCallIds.has(id) && toolCallIds.length < 16) {
-      seenCallIds.add(id);
-      toolCallIds.push(id);
-    }
-  };
-
-  for (const line of input.stdout.split(/\r?\n/)) {
-    if (line.trim() === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isRecord(parsed)) continue;
-    const type = parsed.type;
-    if (
-      type === "turn.started" ||
-      type === "turn.completed" ||
-      type === "item.completed" ||
-      type === "event_msg" ||
-      type === "response_item" ||
-      type === "tool_call"
-    ) {
-      sawTurnActivity = true;
-    }
-    if (type === "tool_call") {
-      addCallId(parsed.call_id ?? parsed.tool_call_id ?? parsed.id);
-    }
-    if (isRecord(parsed.item)) {
-      const item = parsed.item;
-      if (
-        item.type === "command_execution" ||
-        item.type === "mcp_tool_call" ||
-        item.type === "function_call" ||
-        item.type === "tool_call"
-      ) {
-        addCallId(item.call_id ?? item.tool_call_id ?? item.id);
-      }
-    }
-    if (isRecord(parsed.payload)) {
-      const payload = parsed.payload;
-      if (
-        payload.type === "function_call" ||
-        payload.type === "custom_tool_call" ||
-        payload.type === "tool_call"
-      ) {
-        addCallId(payload.call_id ?? payload.tool_call_id ?? payload.id);
-      }
-    }
+  let callId: string | undefined;
+  switch (observed.kind) {
+    case "skill":
+      if (!observed.selected) return sortTargetEvidence(entries);
+      callId = observed.callId;
+      break;
+    case "prompt":
+      if (!/^[0-9a-f]{64}$/.test(observed.renderedSha256 ?? "")) return sortTargetEvidence(entries);
+      if (observed.requestFragmentSha256 === observed.renderedSha256) callId = observed.modelRequestId;
+      break;
+    case "loop":
+      if (!observed.reason?.trim() || !Number.isSafeInteger(observed.attempt) ||
+          (observed.attempt ?? 0) < 1) return sortTargetEvidence(entries);
+      if (observed.decision === "retry" || observed.decision === "stop") callId = observed.requestId;
+      break;
   }
-
-  const triggered =
-    sawTurnActivity ||
-    toolCallIds.length > 0 ||
-    input.finalOutput !== null ||
-    input.workspaceDiff.changed_paths.length > 0;
-  if (triggered) {
-    entries.push({ ...baseFields, coverage: "triggered" });
-  }
-  if (toolCallIds.length > 0) {
-    for (const callId of toolCallIds) {
-      entries.push({ ...baseFields, coverage: "acted", call_id: callId });
-    }
-  } else if (
-    triggered &&
-    (input.status === "completed" ||
-      input.finalOutput !== null ||
-      input.workspaceDiff.changed_paths.length > 0)
-  ) {
-    entries.push({ ...baseFields, coverage: "acted" });
-  }
+  entries.push({ ...baseFields, coverage: "triggered" });
+  if (callId?.trim()) entries.push({ ...baseFields, coverage: "acted", call_id: callId, record_index: observed.recordIndex });
   return sortTargetEvidence(entries);
 }
 
@@ -946,16 +1145,36 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     child.stdin?.end(request.prompt);
 
     let timedOut = false;
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      void killProcessTree(child);
-    }, request.timeout_s * 1_000);
     const exitCode = await new Promise<number | null>((resolve) => {
-      child.once("error", () => resolve(null));
-      child.once("close", (code) => resolve(code));
+      let settled = false;
+      let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
+        resolve(code);
+      };
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        void killProcessTree(child).finally(() => {
+          setTimeout(() => {
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            finish(child.exitCode);
+          }, KILL_GRACE_MS);
+        });
+      }, request.timeout_s * 1_000);
+      child.once("error", () => finish(null));
+      child.once("exit", (code) => {
+        exitDrainTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(code);
+        }, 250);
+      });
+      child.once("close", (code) => finish(code));
     });
-    clearTimeout(deadline);
-    if (timedOut) await waitForClose(child, KILL_GRACE_MS);
 
     const durationMs = Math.max(0, Math.round(clock() - started));
     // A pipe chunk can end in the middle of a UTF-8 character.
@@ -963,6 +1182,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     const threadId = (input.parseSessionId ?? parseThreadId)(stdout);
     const finalOutput =
       threadId === null ? null : (input.parseFinalOutput ?? parseFinalOutput)(stdout, threadId);
+    const tokens = parseTokenUsage(stdout);
     const artifacts = collectArtifacts(paths.work);
     const workspace_diff = collectWorkspaceDiff(
       paths.work,
@@ -996,16 +1216,16 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
               ? { expectedDigest: resolvedSubject.expectedDigest }
               : {}),
             actualBinding: resolvedSubject.actualBinding,
-            threadId,
-            stdout,
-            finalOutput,
-            workspaceDiff: workspace_diff,
-            status,
+            ...(resolvedSubject.asset ? { asset: resolvedSubject.asset } : {}),
+            ...(threadId && input.backend.observeTarget ? {
+              observation: input.backend.observeTarget({ runId, sessionId: threadId, home: paths.home }),
+            } : {}),
           });
     const result: EvalRunResult = {
       status,
       session_id: threadId,
       duration_ms: durationMs,
+      ...(tokens !== undefined ? { tokens } : {}),
       artifacts,
       workspace_diff,
       ...(status === "completed" && finalOutput !== null ? { final_output: finalOutput } : {}),

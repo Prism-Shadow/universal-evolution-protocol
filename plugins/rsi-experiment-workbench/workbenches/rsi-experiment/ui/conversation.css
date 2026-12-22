@@ -1,8 +1,9 @@
-#astra {
+#rsi-workbench {
   #shortcuts {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(64px, 1fr) auto;
+    overflow: auto;
     gap: 14px;
     padding: 16px;
     width: min(410px, calc(100vw - 2 * var(--inset)));
@@ -14,13 +15,59 @@
     backdrop-filter: blur(18px);
     transform-origin: 90% 90%;
   }
+  #shortcuts > .between .tool { color: var(--graphite); }
+  #shortcuts > .between .tool:hover { color: var(--ink); }
   #chat-start {
     align-content: start;
     gap: 14px;
   }
-  #chat-intro h2 {
-    margin-bottom: 6px;
+  #chat-brief {
+    background: var(--back);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    align-self: start;
   }
+  #chat-brief summary {
+    padding: 11px 13px;
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  #chat-brief summary::marker { color: var(--hot); }
+  #chat-brief summary:focus-visible, .briefCase:focus-visible { outline-offset: -3px; }
+  #brief-heading.warning { color: var(--danger); }
+  #brief-content { padding: 0 13px 6px; gap: 10px; }
+  .briefEvidence {
+    max-height: clamp(110px, 46dvh - 140px, 238px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    gap: 8px;
+  }
+  #brief-progress:empty, #brief-cases:empty { display: none; }
+  #suggestion { white-space: pre-line; font-variant-numeric: tabular-nums; }
+  #brief-cases { gap: 4px; }
+  .briefCase {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: var(--surface);
+    text-align: left;
+  }
+  .briefCase:hover { background: var(--tint); }
+  .briefCase span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .briefCase .mono { color: var(--danger); }
+  .briefTools {
+    padding-top: 5px;
+    border-top: 1px solid var(--line);
+    gap: 4px;
+  }
+  .briefTools .flat { padding: 6px 8px; font-size: 12px; }
+  #brief-insert { color: var(--hot); }
+  #quick, #chat-links { flex-wrap: wrap; gap: 8px; }
+  #quick button { flex: 1; }
   #chat-prompts {
     gap: 8px;
     margin-bottom: 8px;
@@ -53,9 +100,6 @@
     margin-top: 14px;
     font-size: 13px;
   }
-  #quick {
-    gap: 8px;
-  }
   #chat-form {
     border-radius: 14px;
     border: 1px solid var(--stroke);
@@ -67,6 +111,32 @@
     border-color: var(--signal);
     box-shadow: 0 0 0 3px var(--apricot);
   }
+  .agentControls {
+    gap: 10px;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  .agentControls label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  #chat-model {
+    display: block;
+    margin-left: auto;
+    color: var(--sub);
+    padding: 5px 7px;
+    font-size: 12px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  #chat-model::after { content: " ⌄"; }
+  #chat-log .agentNote {
+    font-size: 12px;
+    margin: 9px 0;
+    padding: 6px 10px;
+    background: var(--back);
+    border-radius: 8px;
+    color: var(--graphite);
+  }
+  #agent-review-summary { white-space: pre-line; overflow-wrap: anywhere; }
   #chat-input {
     border: 0;
     box-shadow: none;
@@ -90,9 +160,25 @@
   #chat-send svg {
     transform: rotate(-90deg);
   }
-  .list > [data-session-key] {
-    flex-wrap: wrap;
+  .traceOpen {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    gap: 11px;
+    text-align: left;
+    white-space: normal;
   }
+  .traceOpen .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    padding: 5px 10px;
+    border: 1px solid var(--stroke);
+    color: var(--ink);
+  }
+  .traceOpen:hover .btn { background: var(--tint); }
+  .traceOpen small { overflow-wrap: anywhere; }
   [data-session-key] .grow .row {
     flex-wrap: wrap;
     gap: 6px;
@@ -101,23 +187,95 @@
     max-width: 100%;
     white-space: normal;
   }
-  .sessionDetail {
-    flex: 1 0 100%;
-    min-width: 0;
-    padding: 16px clamp(0px, 5vw, 72px) 6px;
-    border-top: 1px solid var(--line);
+  #trace-dialog {
+    inset: 0;
+    margin: auto;
+    width: min(920px, 100vw - 32px);
+    height: min(760px, 88dvh);
+    border-radius: 20px;
+    overflow: hidden;
+  }
+  #trace-dialog[open], #trace-content {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  #trace-dialog .drawer-header { padding: 14px 20px; }
+  #trace-dialog .drawer-header .tool { width: 34px; height: 34px; }
+  #trace-dialog .drawer-header .row, #trace-dialog .drawer-header .row > div { min-width: 0; }
+  #trace-meta { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #trace-content > p { padding: 24px; }
+  .traceToolbar {
+    color: var(--sub);
+    font-size: 12px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--line);
+    gap: 8px;
+  }
+  #trace-jump { display: none; padding: 7px 10px; }
+  .traceLayout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
+    min-height: 0;
   }
-  .sessionDetail .traceTurn {
-    width: min(380px, 100%);
-    font-size: 13px;
-    padding: 7px 10px;
+  .traceLayout:has(nav) { grid-template-columns: 24% minmax(0, 1fr); }
+  .traceLayout nav, .traceLog {
+    position: relative;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
   }
-  .sessionDetail details {
+  .traceLayout nav {
+    background: var(--back);
+    border-right: 1px solid var(--line);
+    padding: 10px;
+  }
+  .traceLayout nav button {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    text-align: left;
+    border-radius: 8px;
+    margin-bottom: 3px;
     color: var(--sub);
-    font-size: 13px;
+    padding: 10px 8px;
+    white-space: normal;
+  }
+  .traceLayout nav button span:first-child { font: 11px var(--mono); }
+  .traceLayout nav button span:last-child {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .traceLayout nav button:hover { background: var(--surface); }
+  .traceLayout nav button[aria-current=true] {
+    background: var(--apricot);
+    color: var(--hot);
+    font-weight: 580;
+  }
+  .traceLog { padding: 0 clamp(14px, 3vw, 30px) 18px; font-size: 14px; }
+  .traceLog:focus-visible { outline-offset: -3px; }
+  .traceLayout nav button:focus-visible, .traceOpen:focus-visible { outline-offset: 0; }
+  .traceSection {
+    padding: 15px 0 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .traceSection:last-child { border-bottom: none; }
+  .traceHeading { font-size: 12px; color: var(--sub); margin-bottom: 12px; }
+  .traceHeading .flat { font-size: 12px; }
+  .traceHeading [aria-pressed=true] { background: var(--tint); color: var(--graphite); }
+  .traceLog time { font: 11px var(--mono); color: var(--sub); }
+  .traceLog details { color: var(--sub); font-size: 13px; }
+  .traceLog summary { cursor: pointer; padding-block: 6px; }
+  .traceLog .message + small { display: block; margin-top: 12px; }
+  .traceLog .toolTrace, .traceProof {
+    margin: 12px 0;
+    background: var(--back);
+    padding: 3px 12px;
+    border-radius: 9px;
   }
   .toolTrace ol {
     border-left: 2px solid var(--line);
@@ -146,6 +304,60 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
+  }
+  .messageBody.markdown {
+    white-space: normal;
+    > * { margin: 0; }
+    > * + * { margin-top: 0.7em; }
+    p { color: inherit; }
+    :is(h1, h2, h3, h4, h5, h6) {
+      font-size: 1.04em;
+      line-height: 1.45;
+      letter-spacing: normal;
+    }
+    :is(h1, h2) { font-size: 1.15em; }
+    :is(ul, ol) { padding-left: 1.6em; }
+    li + li { margin-top: 0.18em; }
+    blockquote {
+      border-left: 3px solid var(--line);
+      padding-left: 0.8em;
+      color: var(--sub);
+    }
+    hr { border: 0; border-top: 1px solid var(--line); }
+    a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--hot); }
+    code { background: var(--back); border-radius: 4px; padding: 0.1em 0.3em; }
+    .mdCode, .mdTable {
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      overflow-x: auto;
+    }
+    .mdCode .between {
+      padding: 3px 6px 3px 12px;
+      background: var(--back);
+      font: 12px var(--mono);
+      color: var(--sub);
+    }
+    .mdCode .flat { font-size: 12px; padding: 4px 7px; }
+    pre {
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      white-space: pre;
+      line-height: 1.55;
+    }
+    pre code { font: inherit; background: transparent; padding: 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.94em;
+      font-variant-numeric: tabular-nums;
+      text-align: left;
+    }
+    th, td { padding: 5px 9px; white-space: nowrap; }
+    th { background: var(--back); font-weight: 600; }
+    td { border-top: 1px solid var(--line); }
   }
   .message.user {
     justify-self: end;
@@ -178,10 +390,8 @@
       #page {
         --inset: 24px;
       }
-      #hint {
-        left: auto;
-        right: var(--inset);
-        transform: none;
+      #bottom-dock {
+        max-width: calc(100% - 210px);
       }
     }
     #shortcuts {
@@ -236,12 +446,9 @@
       margin: auto;
       width: 100%;
     }
-    #chat-intro h2 {
-      font-size: 24px;
-    }
-    #quick {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
+    #brief-content { padding-inline: 18px; }
+    #chat-brief summary { padding-inline: 18px; }
+    #quick button { flex: initial; }
     #chat-form {
       padding: 16px;
       box-shadow: var(--shade);
@@ -254,7 +461,9 @@
     }
   }
   @media (max-width: 700px) {
-    #chat-expand, #chat-prompts, #chat-start > small, #chat-intro h2 {
+    #suggestion { line-height: 1.5; }
+    #brief-content { gap: 7px; }
+    #chat-expand {
       display: none;
     }
     &.chatExpanded {
@@ -264,23 +473,21 @@
       #shortcuts {
         padding: 12px;
       }
-      #quick {
-        grid-template-columns: 1fr;
-      }
       #chat-keys {
         display: none;
       }
     }
   }
-  /* Keep the launcher clear of long transcripts in narrow workbench frames. */
+  /* Keep the launcher off row actions in narrow workbench frames. */
   @media (max-width: 840px) {
-    &:has(#page:not([hidden]) [data-session-key]) {
+    &:has(#page:not([hidden])) {
       header {
         padding-right: calc(var(--inset) + 44px);
       }
+      #assistant:has(#orb:not([hidden])) { z-index: 31; }
       #orb {
         position: fixed;
-        top: 10px;
+        top: calc((var(--bar) - 36px) / 2);
         right: var(--inset);
         width: 36px;
         height: 36px;
@@ -298,9 +505,15 @@
     }
   }
   @media (max-width: 590px) {
-    .sessionDetail {
-      padding-inline: 0;
+    #trace-dialog {
+      width: calc(100vw - 12px);
+      height: calc(100dvh - 16px);
+      border-radius: 14px;
     }
+    #trace-jump { display: flex; }
+    .traceToolbar { padding: 8px 14px; }
+    .traceLayout nav { display: none; }
+    .traceLayout:has(nav) { grid-template-columns: minmax(0, 1fr); }
     #shortcuts {
       padding: 12px;
       gap: 10px;
@@ -308,7 +521,9 @@
     #sessions-skill-filter {
       max-width: 100%;
     }
-    [data-session-key] > .art {
+    .traceOpen { gap: 6px; }
+    .traceOpen .btn { padding-inline: 6px; }
+    [data-session-key] .art {
       display: none;
     }
     #chat-input {

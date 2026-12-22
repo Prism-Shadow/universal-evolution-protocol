@@ -81,6 +81,7 @@ export interface SkillPushReceipt extends SkillReceipt {
 
 export interface SkillStore {
   epoch(sourceId: string, agentId: string): number;
+  recordPreview(receipt: SkillPushReceipt): void;
   receipt(sourceId: string, agentId: string, requestId: string, epoch: number): SkillReceipt | null;
   backup(backupId: string): SkillBackup | null;
   recordRollback(backupId: string, sourceId: string, agentId: string, at: string): number;
@@ -165,6 +166,10 @@ function insertPushLedger(db: DatabaseSync, backup: SkillBackup, receipt: SkillP
     backup.createdAt,
     backup.restoredAt,
   );
+  insertReceipt(db, receipt);
+}
+
+function insertReceipt(db: DatabaseSync, receipt: SkillPushReceipt): void {
   db.prepare(
     `INSERT INTO skill_push_receipts
        (source_id, agent_id, request_id, epoch, payload_sha256, response_json, created_at)
@@ -210,6 +215,9 @@ export function createSkillStore(
         .prepare("SELECT epoch FROM skill_epochs WHERE source_id = ? AND agent_id = ?")
         .get(sourceId, agentId) as Row | undefined;
       return row === undefined ? 0 : Number(row.epoch);
+    },
+    recordPreview(receipt) {
+      insertReceipt(db, receipt);
     },
     receipt(sourceId, agentId, requestId, epoch) {
       const row = db

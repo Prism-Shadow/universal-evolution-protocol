@@ -82,10 +82,10 @@ function nullableDelta(a: number | null | undefined, b: number | null | undefine
   return roundDelta(b - a);
 }
 
-function isParetoImproved(
+export function isParetoImproved(
   baseline: ProofMetrics,
   candidate: ProofMetrics,
-  regressions: readonly ProofRegression[],
+  regressions: readonly { case_id: string }[] = [],
 ): boolean {
   if (regressions.length > 0) return false;
   if (candidate.score < baseline.score) return false;
@@ -100,6 +100,17 @@ function isParetoImproved(
     if (candidate.duration_ms === null || candidate.duration_ms === undefined) return false;
     if (candidate.duration_ms > baseline.duration_ms) return false;
     if (candidate.duration_ms < baseline.duration_ms) improved = true;
+  }
+  const baseTokens =
+    baseline.tokens && typeof baseline.tokens.input === "number" && typeof baseline.tokens.output === "number"
+      ? baseline.tokens.input + baseline.tokens.output
+      : null;
+  const candTokens =
+    candidate.tokens && typeof candidate.tokens.input === "number" && typeof candidate.tokens.output === "number"
+      ? candidate.tokens.input + candidate.tokens.output
+      : null;
+  if (baseTokens !== null && baseTokens > 0 && candTokens !== null) {
+    if (candTokens < baseTokens) improved = true;
   }
   return improved;
 }

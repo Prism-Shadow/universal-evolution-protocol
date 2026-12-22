@@ -122,9 +122,9 @@ async function captureDeliveryTick(
       }
     }
 
-    // Periodically scan recent Codex rollout files so active in-progress turns and sessions created
-    // before hooks fired are captured incrementally without waiting for Stop / SessionEnd.
-    if (discoverActive && !isClosed?.() && opts.driver.harnessType === "codex" && caps.list) {
+    // List sessions whose transcripts grow between Stop and SessionEnd. The driver opts in
+    // with backgroundDiscovery; Codex keeps doing so, and a harness that does not stays pull-only.
+    if (discoverActive && !isClosed?.() && opts.driver.backgroundDiscovery === true && caps.list) {
       try {
         const nowMs = (opts.now ?? (() => new Date()))().getTime();
         const listed = await opts.driver.listTraces({

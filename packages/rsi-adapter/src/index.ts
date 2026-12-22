@@ -12,6 +12,7 @@ export type {
   ControlScope,
   ControlTokenInput,
 } from "./config.js";
+export { projectServiceProof } from "@prismshadow/rsi-protocol";
 export { locateProject } from "./drivers/codex/project.js";
 export { AdapterDatabase, openAdapterDatabase } from "./db.js";
 export type {
@@ -22,8 +23,12 @@ export type {
   RevisionAssigner,
   TargetRoots,
 } from "./drivers/types.js";
+export { ClaudeCodeDriver } from "./drivers/claude-code/driver.js";
+export type { ClaudeCodeDriverOptions } from "./drivers/claude-code/driver.js";
 export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
+export { OpenCodeDriver } from "./drivers/opencode/driver.js";
+export type { OpenCodeDriverOptions } from "./drivers/opencode/driver.js";
 export {
   HARNESS_DRIVER_NAMES,
   IMPLEMENTED_DRIVER_NAMES,

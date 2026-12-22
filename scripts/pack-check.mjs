@@ -102,6 +102,17 @@ function checkSkillVersion() {
   if (!/^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(match[1])) {
     fail(`SKILL.md version must match YYYY.MM.DD.N, got ${match[1]}`);
   }
+  const modules = Object.values(readJson(path.join(pluginDir, "ifaces.json")).modules);
+  const commands = new Set(modules.flatMap((mod) =>
+    (mod.contributes?.["PluginCliCommandsProvider.commands"] ?? []).map((cmd) => cmd.key)));
+  for (const [, key] of text.matchAll(/\bpenguin exec (rsi\.[\w.]+)/g)) {
+    if (!commands.has(key)) fail("Unknown Workbench Skill command " + key);
+  }
+  const skills = modules.flatMap((mod) => mod.contributes?.["PluginLibraryModule.skills"] ?? []);
+  const registration = skills.find((s) => s.path === "skills/rsi-workbench");
+  if (!registration || registration.name !== text.match(/^name:\s*(\S+)/m)?.[1]) {
+    fail("Workbench Skill name does not match the bundled plugin registration");
+  }
 }
 
 const BARE_IMPORT = /^\s*import\s+(?:[\s\w*{},]+from\s+)?["']([^"']+)["']/gm;
@@ -168,7 +179,7 @@ function checkWorkbenchTree() {
     (mod) => mod.contributes?.["WebModule.sessionTabs"] ?? [],
   );
   if (tabs.length !== 1 || tabs[0].renderer?.iframe?.src !== "ui/index.html") {
-    fail("expected a single Astra UI entry point");
+    fail("expected a single RSI Workbench UI entry point");
   }
   walkWorkbench(dir);
 }
@@ -191,10 +202,12 @@ function sha512File(filePath) {
 }
 
 function npmPack(dest) {
-  const result = spawnSync("npm", ["pack", "--pack-destination", dest], {
+  const args = ["pack", "--pack-destination", dest];
+  const windows = process.platform === "win32";
+  if (windows) args.unshift(path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"));
+  const result = spawnSync(windows ? process.execPath : "npm", args, {
     cwd: pluginDir,
     encoding: "utf8",
-    shell: process.platform === "win32",
   });
   if (result.status !== 0) {
     fail(`npm pack failed: ${result.stderr || result.stdout}`);

@@ -1,0 +1,12 @@
+time: "2026-12-14T11:18:40.309Z"
+summary: "Holdout candidate (v1) blind evaluation on 2 Spreadsheet tasks across 3 attempts (100% ceiling, held at v0)."
+summary_zh: "Spreadsheet 电子表格保留集候选（v1）2 题 × 3 次盲测（满分天花板 100 对 100，门禁维持 v0）。"
+score_mean: 100
+score_std: 0
+pass@k: 100
+n_attempt: 3
+cost: 0.0
+duration_ms: 451896
+n_input_tokens: 140057
+n_cache_tokens: 127019
+n_output_tokens: 7715

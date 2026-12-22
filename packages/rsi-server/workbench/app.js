@@ -345,6 +345,9 @@ function decision() {
   if (run.result === "no_change") return ["诊断未发现需要修复的问题 · 未生成候选", ""];
   if (run.mode === "comparison") return ["只读复验 · 未签发写回证明", run.regressions.length ? "bad" : "warn"];
   if (run.regressions.length) return ["保留原版 · 有题目退步", "bad"];
+  if (run.reasons.includes("target_execution_unconfirmed")) {
+    return ["保留原版 · 缺少执行器实际使用这份 Skill 的证据，无法签发写回证明", "warn"];
+  }
   if (run.proof_issued && !run.proof_valid) return ["保留原版 · 验证证明已过期", "warn"];
   if (run.gate === "approved" && run.proof_valid) return ["验证通过 · 等待确认", "good"];
   return ["保留原版 · 未通过验证", "warn"];

@@ -18,7 +18,6 @@ import {
   extractMarkdownSections,
   type EvalRunResult,
   type TargetsPullResponse,
-  type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -552,7 +551,7 @@ describe("real-process adapter → server delivery", () => {
         },
       });
 
-      // 3. Direct L2 /v1/eval/run invoking the real local codex-cli 0.174.0 binary
+      // 3. Direct L2 /v1/evaluations invoking the real local codex-cli 0.174.0 binary
       const basePromptDigest = computePromptAssetSha256(initialPrompt);
       const basePromptAsset = {
         kind: "prompt" as const,
@@ -594,7 +593,7 @@ describe("real-process adapter → server delivery", () => {
         },
       };
 
-      const evalRes1 = await fetch(`${adapter.url}/v1/eval/run`, {
+      const evalRes1 = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -609,14 +608,11 @@ describe("real-process adapter → server delivery", () => {
       expect(evalOut1.session_id).toBeTruthy();
       expect(evalOut1.final_output).toBeTruthy();
       expect(evalOut1.target_evidence?.map((e) => e.coverage)).toEqual([
-        "acted",
-        "bound",
         "configured",
-        "triggered",
       ]);
 
       // Idempotent replay with same run_id + identical request returns cached result without re-running Codex
-      const evalRes2 = await fetch(`${adapter.url}/v1/eval/run`, {
+      const evalRes2 = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -633,7 +629,7 @@ describe("real-process adapter → server delivery", () => {
       }
 
       // Conflicting payload with same run_id returns 409 request_id_conflict
-      const evalResConflict = await fetch(`${adapter.url}/v1/eval/run`, {
+      const evalResConflict = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -751,37 +747,14 @@ describe("real-process adapter → server delivery", () => {
         propose: { status: "completed" },
         holdout_eval: { status: "completed" },
       });
-      expect(round1.gate_status).toBe("approved");
-      expect(round1.target_proof_ref).toBeTruthy();
+      expect(round1.gate_status).toBe("inconclusive");
+      expect(round1.target_proof_ref).toBeFalsy();
 
-      // Deploy prompt candidate via Workbench -> L3 mints ProofRef + PublishGrant -> L2 verifies & writes
+      // The uninstrumented harness cannot attest actual template use.
       const deployRes = await wbCall("POST", `/experiments/${expId}/rounds/1/deploy`, {
         candidate_hash: round1.candidate_hash,
       });
-      expect(deployRes.status).toBe(200);
-      const deployBody = deployRes.body as { write_receipt: WriteReceipt };
-      expect(deployBody.write_receipt.applied_version.generation).toBe(2);
-      expect(deployBody.write_receipt.restore_ref).toMatch(/^trst_/);
-      expect(deployBody.write_receipt.usage_evidence.length).toBeGreaterThan(0);
-
-      const updatedPromptOnDisk = readFileSync(
-        path.join(codexHome, "prompts", "system.md"),
-        "utf8",
-      );
-      expect(updatedPromptOnDisk).not.toBe(initialPrompt);
-      expect(updatedPromptOnDisk).toContain("{{task_name}}");
-
-      // Rollback via Workbench -> L3 discovers previous_version.digest from WriteReceipt & mints PublishGrant
-      const rbkRes = await wbCall("POST", "/sources/src-targets-e2e/targets/rollback", {
-        binding_id: "system",
-        restore_ref: deployBody.write_receipt.restore_ref,
-        expected_current: deployBody.write_receipt.applied_version,
-        reason: "e2e rollback verification",
-      });
-      expect(rbkRes.status).toBe(200);
-      const rbkReceipt = rbkRes.body as WriteReceipt;
-      expect(rbkReceipt.applied_version.generation).toBe(3);
-      expect(rbkReceipt.applied_version.digest).toBe(basePromptDigest);
+      expect(deployRes.status).toBe(422);
       expect(readFileSync(path.join(codexHome, "prompts", "system.md"), "utf8")).toBe(
         initialPrompt,
       );
@@ -813,24 +786,16 @@ describe("real-process adapter → server delivery", () => {
         }
       ).experiment;
       const loopRound1 = loopDetail.rounds[0];
-      expect(loopRound1.gate_status).toBe("approved");
+      expect(loopRound1.gate_status).toBe("inconclusive");
       expect(loopRound1.base_value).toBe(12);
       expect(loopRound1.candidate_value).toBe(14);
 
       const loopDeployRes = await wbCall("POST", `/experiments/${loopExpId}/rounds/1/deploy`, {
         candidate_hash: loopRound1.candidate_hash,
       });
-      expect(loopDeployRes.status).toBe(200);
-      const loopDeployBody = loopDeployRes.body as { write_receipt: WriteReceipt };
-      expect(loopDeployBody.write_receipt.applied_version.generation).toBe(2);
-
-      const updatedLoopOnDisk = JSON.parse(
-        readFileSync(path.join(codexHome, "loop.json"), "utf8"),
-      ) as Record<string, unknown>;
-      expect(updatedLoopOnDisk.max_steps).toBe(14);
-      expect(computeLoopAssetSha256(updatedLoopOnDisk)).toBe(
-        loopDeployBody.write_receipt.applied_version.digest,
-      );
+      expect(loopDeployRes.status).toBe(422);
+      const unchanged = JSON.parse(readFileSync(path.join(codexHome, "loop.json"), "utf8"));
+      expect(computeLoopAssetSha256(unchanged)).toBe(computeLoopAssetSha256(initialLoop));
     } finally {
       await adapter.close();
       await new Promise<void>((resolve) => modelServer.close(() => resolve()));

@@ -13,6 +13,7 @@ import {
   type HarnessInfo,
   type RsiErrorCode,
   type RsiErrorPhase,
+  type SkillsPullRequest,
   type SkillsPullResponse,
   type SkillsPushResponse,
   type SkillsRollbackResponse,
@@ -22,6 +23,10 @@ import {
   type TargetsPullResponse,
   type TargetsPushRequest,
   type TargetsRollbackRequest,
+  type TracesListRequest,
+  type TracesListResponse,
+  type TracesPullRequest,
+  type TracesPullResponse,
   type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import { decryptControlToken } from "../service/crypto.js";
@@ -39,6 +44,30 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const TRACE_PULL_MAX_RESPONSE_BYTES = 68 * 1024 * 1024;
 const EVAL_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+function queryPath(
+  path: string,
+  fields: Record<string, string | number | boolean | string[] | undefined>,
+): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      if (!value.length) query.append(name, "");
+      for (const item of value) query.append(name, item);
+    } else {
+      query.set(name, String(value));
+    }
+  }
+  return query.size ? path + "?" + query : path;
+}
+
+function resourceId(value: string, phase: RsiErrorPhase): string {
+  if (!value || value === "." || value === "..") {
+    throw new RsiError("invalid_request", "Invalid adapter resource id.", { phase });
+  }
+  return encodeURIComponent(value);
+}
 
 export async function getBoundAdapterInfo(client: Pick<AdapterClient, "getInfo">, source: RsiSourceRow) {
   const info = await client.getInfo(source);
@@ -92,43 +121,43 @@ export class AdapterClient {
 
   async projectCatalog(source: RsiSourceRow, body: ProjectQuery) {
     return this.request<ProjectCatalog>(
-      source, "POST", "/v1/project/catalog", "discovery", { ...body },
+      source, "GET", queryPath("/v1/project/catalog", { ...body }), "discovery",
     );
   }
 
   async projectExcerpts(source: RsiSourceRow, query: ProjectQuery, sessionId: string) {
     return this.request<{ excerpts: ProjectExcerpt[] }>(
-      source, "POST", "/v1/project/excerpts", "pull_traces", { ...query, session_id: sessionId },
+      source, "GET", queryPath("/v1/project/excerpts", { ...query, session_id: sessionId }), "pull_traces",
     );
   }
 
-  async listTraces(source: RsiSourceRow, body: Record<string, unknown> = {}): Promise<unknown> {
-    return this.request(source, "POST", "/v1/traces/list", "pull_traces", body);
+  async listTraces(source: RsiSourceRow, args: TracesListRequest = {}): Promise<TracesListResponse> {
+    const { agent_id, page, page_size, workspace } = args;
+    const path = queryPath("/v1/traces", { agent_id, page, page_size, workspace });
+    return this.request(source, "GET", path, "pull_traces");
   }
 
-  async pullTrace(source: RsiSourceRow, body: Record<string, unknown>): Promise<unknown> {
-    return this.request(
-      source,
-      "POST",
-      "/v1/traces/pull",
-      "pull_traces",
-      body,
-      TRACE_PULL_MAX_RESPONSE_BYTES,
-    );
+  async pullTrace(source: RsiSourceRow, args: TracesPullRequest): Promise<TracesPullResponse> {
+    const { session_id, agent_id, include_raw_path } = args;
+    const path = queryPath("/v1/traces/" + resourceId(session_id, "pull_traces"), {
+      agent_id,
+      include_raw_path,
+    });
+    return this.request(source, "GET", path, "pull_traces", undefined, TRACE_PULL_MAX_RESPONSE_BYTES);
   }
 
   async pullSkills(
     source: RsiSourceRow,
-    body: Record<string, unknown> = {},
+    { agent_id, names }: SkillsPullRequest = {},
   ): Promise<SkillsPullResponse> {
-    return this.request<SkillsPullResponse>(source, "POST", "/v1/skills/pull", "skills", body);
+    return this.request(source, "GET", queryPath("/v1/skills", { agent_id, names }), "skills");
   }
 
   async pushSkills(
     source: RsiSourceRow,
     body: Record<string, unknown>,
   ): Promise<SkillsPushResponse> {
-    return this.request<SkillsPushResponse>(source, "POST", "/v1/skills/push", "push", body);
+    return this.request<SkillsPushResponse>(source, "POST", "/v1/skill-deployments", "push", body);
   }
 
   async rollbackSkills(
@@ -138,7 +167,7 @@ export class AdapterClient {
     return this.request<SkillsRollbackResponse>(
       source,
       "POST",
-      "/v1/skills/rollback",
+      "/v1/skill-rollbacks",
       "rollback",
       body,
     );
@@ -148,28 +177,32 @@ export class AdapterClient {
     source: RsiSourceRow,
     body: TargetsListRequest = {},
   ): Promise<TargetsListResponse> {
-    return this.request<TargetsListResponse>(source, "POST", "/v1/targets/list", "skills", body);
+    const { agent_id, scope, kind, cursor, limit } = body;
+    const path = queryPath("/v1/targets", { agent_id, scope, kind, cursor, limit });
+    return this.request(source, "GET", path, "skills");
   }
 
   async pullTarget(
     source: RsiSourceRow,
     body: TargetsPullRequest,
   ): Promise<TargetsPullResponse> {
-    return this.request<TargetsPullResponse>(source, "POST", "/v1/targets/pull", "skills", body);
+    const { target_id, agent_id, scope } = body;
+    const path = queryPath("/v1/targets/" + resourceId(target_id, "skills"), { agent_id, scope });
+    return this.request(source, "GET", path, "skills");
   }
 
   async pushTarget(
     source: RsiSourceRow,
     body: TargetsPushRequest,
   ): Promise<WriteReceipt> {
-    return this.request<WriteReceipt>(source, "POST", "/v1/targets/push", "push", body);
+    return this.request<WriteReceipt>(source, "POST", "/v1/target-deployments", "push", body);
   }
 
   async rollbackTarget(
     source: RsiSourceRow,
     body: TargetsRollbackRequest,
   ): Promise<WriteReceipt> {
-    return this.request<WriteReceipt>(source, "POST", "/v1/targets/rollback", "rollback", body);
+    return this.request<WriteReceipt>(source, "POST", "/v1/target-rollbacks", "rollback", body);
   }
 
   async runEval(
@@ -179,7 +212,7 @@ export class AdapterClient {
     return this.request<EvalRunResult | EvalJobAccepted>(
       source,
       "POST",
-      "/v1/eval/run",
+      "/v1/evaluations",
       "eval",
       body,
       EVAL_MAX_RESPONSE_BYTES,
@@ -191,7 +224,7 @@ export class AdapterClient {
     return this.request<EvalJob>(
       source,
       "GET",
-      `/v1/eval/jobs/${encodeURIComponent(jobId)}`,
+      `/v1/evaluations/${resourceId(jobId, "eval")}`,
       "eval",
       undefined,
       EVAL_MAX_RESPONSE_BYTES,

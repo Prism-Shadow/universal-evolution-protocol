@@ -55,13 +55,13 @@ export const zh = {
     lineage: {
       lead: "基于 ",
       link: "AMSP",
-      tail: " 轨迹信封，向外通过薄 Adapter 连接 Codex CLI、Claude Code、OpenCode 与任意自定义 Agent。",
+      tail: " 记录，内置 Codex CLI 和 Penguin 驱动。其他来源可通过只读 SDK 接入。",
     },
     browseContract: "浏览协议契约",
     copyPrompt: "复制 Adapter 提示词",
     copied: "已复制",
     agentPrompt: (specUrl: string) =>
-      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 在 L2 Adapter（127.0.0.1:7374）实现 GET /v1/info、POST /v1/traces/list、POST /v1/traces/pull、POST /v1/skills/pull、POST /v1/skills/push（可选 POST /v1/skills/rollback、POST /v1/hooks、GET /v1/hooks/status、DELETE /v1/hooks/:hook_id、POST /v1/eval/run），并将增量快照推送到 L3 RSI Server（127.0.0.1:7373）POST /v1/traces/push。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。L3 接收端绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
+      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 先实现只读接入，使用 @prismshadow/rsi-adapter/sdk 提供 GET /v1/info、GET /v1/traces 和 GET /v1/traces/{session_id}。仅声明实际支持的能力。按需扩展 traces.push、hooks、skills、targets/1 和异步评测。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。L3 接收端绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. 如需写回，skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
 
     player: {
       label: "协议闭环回放",
@@ -137,7 +137,7 @@ export const zh = {
       lanes: {
         harness: {
           title: "L1 外部 Harness",
-          subtitle: "Codex CLI / Claude Code / OpenCode / 自定义",
+          subtitle: "Codex CLI / Penguin / 自定义",
           note: "观察型 Hook 空 stdout 且 exit 0，主流程零阻塞",
         },
         adapter: {
@@ -220,7 +220,7 @@ export const zh = {
         l3Badge: "采集、冻结、优化、验证",
         harnessRuntime: {
           title: "Harness 运行",
-          line: "Codex / Claude Code / OpenCode / HTTP",
+          line: "Codex CLI / Penguin / HTTP",
         },
         observerHook: {
           title: "观察型 Hook",
@@ -304,7 +304,7 @@ export const zh = {
     contract: {
       title: "协议契约与核心模型",
       subtitle:
-        "包含 11 个标准方法与 4 个核心数据模型。选择任意条目查看路由元数据、合法 JSON 示例、字段约束以及 8 步 Proof 校验与恢复映射。",
+        "浏览 18 个 HTTP 操作与 4 个核心模型。多个权限满足其一即可。调用前请通过 /v1/info 确认能力。",
       choose: "选择契约条目",
       families: {
         discovery: "能力发现",
@@ -328,7 +328,7 @@ export const zh = {
         idempotency: "幂等性",
         scope: "凭据 Scope",
       },
-      exampleLabel: "合法 JSON 示例",
+      exampleLabel: "JSON 示例节选",
       fieldsLabel: "字段说明",
       head: {
         field: "字段",
@@ -412,7 +412,7 @@ export const zh = {
             "response.sessions[].harness_type": "来源 Harness 枚举。",
             "response.sessions[].status":
               "会话运行态：running、idle、completed、interrupted 或 unknown。",
-            "response.sessions[].started_at": "来源侧记录的会话开始时间（UTC ISO 8601）。",
+            "response.sessions[].started_at": "开始时间的来源，如 rollout 或 session_index。",
             "response.sessions[].source_updated_at": "来源侧最后更新时间（UTC ISO 8601）。",
             "response.sessions[].workspace": "会话工作区路径，仅在来源上报时出现。",
             "response.sessions[].parent_session_id": "父会话 ID；无分叉或子会话时为 null 或省略。",
@@ -513,7 +513,8 @@ export const zh = {
             "request.prompt": "本次用例输入提示词。",
             "request.candidate_skills": "本轮注入隔离 Runner 的完整候选 SkillBundle 数组。",
             "request.timeout_s": "单用例超时秒数。",
-            "request.async": "为 true 时立即返回 202 与 job_id，后台执行并可通过 eval.jobs 查询。",
+            "request.run_id": "支持去重时，相同请求复用同一标识。",
+            "request.async": "为 true 时立即返回 202 与 job_id，后台执行并可通过 eval.jobs.get 查询。",
             "response.status": "执行状态：completed、failed 或 timeout。",
             "response.session_id": "生成的隔离会话 ID，平台据此调用 traces.pull。",
             "response.duration_ms": "用例运行耗时（毫秒）。",
@@ -524,7 +525,70 @@ export const zh = {
             "response.artifacts[].sha256": "产物内容摘要。",
             "response.candidate_hashes": "已应用的候选 Skill 名称到整包摘要的映射。",
             "response.job_id": "异步受理（202）时返回的任务标识。",
-            "response.state": "异步受理时的初始状态 queued。",
+            "response.state": "异步受理时的初始状态 queued 或 running。",
+          },
+        },
+        "project.catalog": {
+          summary: "列出项目适配器中的本地 Skill 和会话元数据。",
+          fields: {
+            "request.cwd": "工作树内的相对目录。",
+            "request.range": "仅当前目录或整个工作树的会话。",
+            "request.page": "从 1 开始的页码。",
+            "response.targets": "Skill 路径和绑定版本。",
+            "response.sessions": "仅会话元数据。",
+            "response.has_more": "是否还有下一页。",
+          },
+        },
+        "project.excerpts": {
+          summary: "预览用户消息需要单独权限，完整会话保留在本地。",
+          fields: {
+            "request.cwd": "工作树内的相对目录。",
+            "request.range": "仅当前目录或整个工作树的会话。",
+            "request.session_id": "从项目目录选择会话。",
+            "response.excerpts": "可选择的用户消息片段。",
+          },
+        },
+        "targets.list": {
+          summary: "分页列出当前作用域内的目标。使用返回的能力决定能否评测或发布。",
+          fields: {
+            "request.kind": "按目标类型筛选。",
+            "response.targets": "本页的目标描述。",
+            "response.has_more": "是否还有下一页。",
+          },
+        },
+        "targets.pull": {
+          summary: "按目标 ID 读取资产。生成候选时保留返回的绑定版本。",
+          fields: {
+            "request.target_id": "从 targets.list 获取。",
+            "response.binding_version": "绑定标识、摘要和代次。",
+          },
+        },
+        "targets.push": {
+          summary: "提交候选与签名证明。按策略附上 grant_ref。示例省略签名和资产内容。",
+          fields: {
+            "request.request_id": "相同请求重试时复用。",
+            "request.candidate": "基线绑定、变更和候选摘要。",
+            "request.verification": "签名的目标证明。",
+            "response.restore_ref": "保留以供回滚。",
+          },
+        },
+        "targets.rollback": {
+          summary: "回滚前核对当前绑定。按策略提供独立的回滚授权。",
+          fields: {
+            "request.request_id": "回滚请求标识。",
+            "request.binding_id": "待恢复的绑定。",
+            "request.expected_current": "须与当前版本匹配。",
+            "request.restore_ref": "写入回执中的恢复引用。",
+            "request.reason": "回滚原因。",
+          },
+        },
+        "eval.jobs.get": {
+          summary: "用异步 eval.run 返回的 job_id 查询。终态为 completed、failed 或 timeout，检查 result 或 error。",
+          fields: {
+            "response.job_id": "路径参数中的任务标识。",
+            "response.state": "排队、运行或终态。",
+            "response.created_at": "创建时间。",
+            "response.updated_at": "最近更新时间。",
           },
         },
         SessionSnapshot: {
@@ -537,7 +601,7 @@ export const zh = {
             harness_version: "外部 Harness 自身版本号（与 Adapter 版本分离）。",
             workspace: "会话工作区路径，仅在来源上报时出现。",
             forked_from_id: "分叉来源会话 ID。无分叉时为 null 或省略。",
-            started_at_source: "来源侧记录的会话开始时间（UTC ISO 8601）。",
+            started_at_source: "开始时间的来源，如 rollout 或 session_index。",
             child_sessions: "子会话引用列表。unknown 或 unavailable 时省略本字段并记 Gap。",
             "child_sessions[].source_id": "子会话所在 Adapter 的 source_id。跨来源时填写。",
             "child_sessions[].relation": "与父会话的关系，例如 subagent。",
@@ -564,7 +628,7 @@ export const zh = {
             version: "自报版本号，不作为内容身份。",
             content_sha256: "按规范化 rel_path UTF-8 排序重算的整包摘要。",
             files:
-              "完整普通文件清单（必含根 SKILL.md，拒绝对路径、.. 与符号链接；<= 14 MB / 200 文件）。",
+              "完整普通文件清单（必含根 SKILL.md，拒绝绝对路径、.. 与符号链接；<= 14 MB / 200 文件）。",
             "files[].rel_path": "统一 / 分隔的相对路径（Unicode NFC）。",
             "files[].encoding": "内容编码：utf8 或 base64。",
             "files[].content": "文件原始内容或 base64 字节串。",
@@ -575,7 +639,7 @@ export const zh = {
             "先验后写的强制准入凭证，证明候选 v1 在同一 Benchmark 上优于基线 v0，由 Adapter 执行 8 步确定性校验。",
           fields: {
             proof_version: '凭证结构版本，固定为 "1"。',
-            proof_sha256: "去掉 proof_sha256 后按 RFC 8785 JCS 规范化重算的整块摘要。",
+            proof_sha256: "去掉 proof_sha256 和 signature 后按 RFC 8785 JCS 规范化重算的整块摘要。",
             target: "目标连接三元组 { agent_id, source_id, harness_type }，须与当前连接一致。",
             benchmark_id: "所依据的 Benchmark 标识。",
             benchmark_content_sha256: "冻结 Benchmark 的内容摘要，须与基线和候选两侧一致。",
@@ -634,7 +698,7 @@ export const zh = {
           },
           proof_integrity: {
             title: "整块防篡改",
-            detail: "剔除 proof_sha256 后按 RFC 8785 JCS 规范化重算并比对摘要",
+            detail: "剔除 proof_sha256 和 signature 后按 RFC 8785 JCS 规范化重算并比对摘要",
           },
           benchmark_locked: {
             title: "尺子锁定",
@@ -725,7 +789,7 @@ export const zh = {
           "L3 RSI Server 绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374，使用 Bearer Token + JSON 通信；跨机部署必须走 TLS 反向代理或 SSH 隧道，禁止裸露公网。",
         modesLabel: "连接方向",
         bindLabel: "默认地址",
-        securityNote: "按 ingest token（写 trace）与 control token（读数据与写 Skill）分权隔离。",
+        securityNote: "L3 推送使用 ingest 令牌，L2 访问使用 control 令牌。只读 SDK 仅支持 pull。请为示例单独设置 RSI_CONTROL_TOKEN，并确保 7374 端口空闲。",
         topologies: {
           bidirectional: {
             name: "双向可达（push + pull）",
@@ -740,11 +804,11 @@ export const zh = {
         },
       },
       step2: {
-        title: "验证 /v1 最小契约",
+        title: "探测现有服务或用 SDK 启动只读来源",
         label: "选择验证方式",
         curl: "HTTP curl",
-        typescript: "TypeScript 骨架",
-        response: "响应示例",
+        typescript: "只读 SDK",
+        response: "完整驱动响应节选",
       },
     },
 
@@ -753,12 +817,15 @@ export const zh = {
       items: {
         spec: {
           name: "PRFC-0028",
-          text: "RSI API：完整协议契约、Codex CLI 0.172.0 验证方案与范围边界",
+          text: "独立服务路由、目标扩展、异步评测与写回凭证",
         },
+        cli: { name: "CLI", text: "启动本地服务、导入题库与选择 Harbor 子集" },
+        sdk: { name: "Adapter SDK", text: "用只读示例接入自定义会话来源" },
+        workbench: { name: "RSI Workbench", text: "从会话提题，运行、暂停和回放实验" },
         amsp: { name: "AMSP 协议页", text: "SessionSnapshot 复用的底层事件流与记录信封协议" },
         prfc18: { name: "PRFC-0018", text: "AMSP：标准化 Agent 消息与轨迹流协议" },
         prfc19: { name: "PRFC-0019", text: "RSI Toolkits：PenguinHarness 自进化优化工具箱设计" },
-        repo: { name: "PenguinHarness 源码仓库", text: "在 GitHub 上查看完整协议文档与实现进展" },
+        repo: { name: "UEP 源码仓库", text: "在 GitHub 上查看完整协议文档与实现进展" },
       },
     },
   },

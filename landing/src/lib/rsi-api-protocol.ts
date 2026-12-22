@@ -21,7 +21,7 @@ export type VisibilityState = "available" | "partial" | "unavailable" | "unknown
 /** Protocol groupings used by the contract browser, tones, and wire legend. */
 export type RsiDomainFamily = "discovery" | "hooks" | "traces" | "skills" | "extension" | "model";
 
-/** All 11 standard RSI API v1 methods (`9 core + 2 optional extensions`). */
+/** Standalone operations in rsi-protocol/http-v1.json. */
 export type RsiMethodId =
   | "harness.info"
   | "hooks.install"
@@ -33,12 +33,19 @@ export type RsiMethodId =
   | "skills.pull"
   | "skills.push"
   | "skills.rollback"
-  | "eval.run";
+  | "eval.run"
+  | "project.catalog"
+  | "project.excerpts"
+  | "targets.list"
+  | "targets.pull"
+  | "targets.push"
+  | "targets.rollback"
+  | "eval.jobs.get";
 
 /** All 4 core payload/envelope models documented in the contract browser. */
 export type RsiModelId = "SessionSnapshot" | "SkillBundle" | "VerificationProof" | "RsiError";
 
-/** All 15 entries shown in the interactive contract browser. */
+/** All 22 entries shown in the interactive contract browser. */
 export type CatalogItemId = RsiMethodId | RsiModelId;
 
 /** Three scripted scenarios replayed by the hero player. */

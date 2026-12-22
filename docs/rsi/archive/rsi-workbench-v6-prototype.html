@@ -1,0 +1,2032 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>历史原型 · RSI Workbench v6</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{
+ --surface:#fff;--ink:#20232a;--sub:#666d79;--light:#8a909a;--line:#e2e5e9;--stroke:#c9cdd4;
+ --back:#f6f7f9;--tint:#fafbfc;--dots:#dce0e5;--rail:#a5aebb;--glass:#ffffffeb;
+ --signal:#fa6224;--accent:#e54c0f;--hot:#c54009;--apricot:#fff0e7;--orange:#fc6324;
+ --mint:#12836a;--mild:#e5f7ef;--lav:#7161ce;--lilac:#f0edff;
+ --shade:0 6px 20px #26375208,0 2px 5px #15243908,0 1px 1px #1015210a;
+ --lift:0 18px 46px #1e304119,0 4px 12px #1e30410e;
+ --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+ --inset:clamp(20px,2.5vw,48px);--bar:66px;
+ font:14px/1.55 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+ color:var(--ink);background:var(--surface)
+}
+:root.dark{
+ color-scheme:dark;--surface:#22252c;--ink:#f5f6f9;--sub:#b0b6c1;--light:#a4aaba;--line:#383d45;--stroke:#555d69;
+ --back:#191b20;--tint:#292d34;--dots:#30343a;--rail:#747d8c;--glass:#23262df2;
+ --accent:#ff834c;--hot:#ffa470;--apricot:#432b22;--mint:#63d6b3;--mild:#1c3932;--lav:#c4b6ff;--lilac:#352f4c
+}
+body{margin:0;overflow:hidden}
+button,input,textarea,select{font:inherit;color:inherit;min-width:0;accent-color:var(--accent)}
+button{cursor:pointer;border:1px solid transparent;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1.45;transition:background .16s,border-color .16s,color .16s,box-shadow .16s,transform .16s}
+button:disabled{cursor:default;opacity:.45}
+:focus-visible{outline:3px solid #ff894b80;outline-offset:3px}
+input:not([type=checkbox]),textarea,select{background:var(--surface);border:1px solid var(--stroke);border-radius:9px;padding:10px 12px;width:100%;outline:none;transition:.15s}
+input:not([type=checkbox]):focus,textarea:focus,select:focus{border-color:var(--signal);box-shadow:0 0 0 3px var(--apricot)}
+textarea{resize:vertical;display:block}
+input[type=checkbox]{width:17px;height:17px;margin:0;flex:none;cursor:pointer}
+h1,h2,h3,h4,p,dl,dd{margin:0}
+h1{font-size:26px;letter-spacing:-.6px}
+h2{font-size:20px;letter-spacing:-.4px}
+h3{font-size:16px}
+small,.small{font-size:12px;color:var(--sub)}
+p{color:var(--sub);line-height:1.75}
+b,strong,h1,h2,h3,h4{font-weight:620}
+.mono,code{font-family:var(--mono);font-size:.93em}
+.muted{color:var(--sub)}
+.hot{color:var(--hot)}
+.good{color:var(--mint)}
+.art{width:52px;height:50px;flex:none}
+.icon{width:18px;height:18px;flex:none;display:inline-block;vertical-align:middle}
+.row,.actions,.between,header{display:flex;align-items:center;gap:10px}
+.between{justify-content:space-between}
+.actions,.wrap,.between{flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+.push{margin-left:auto}
+.rule{width:1px;height:18px;background:var(--line);flex:none}
+.btn,.flat,.tool,.primary,.link{font-size:14px;border-radius:9px;font-weight:520;padding:9px 15px;white-space:nowrap}
+.btn{border-color:var(--line);box-shadow:0 1px 2px #00000007;background:var(--surface)}
+.btn:hover:enabled,.flat:hover:enabled,.tool:hover:enabled{color:var(--ink);background:var(--back);border-color:var(--line)}
+.flat,.link,.tool{color:var(--sub);padding:7px 10px}
+.tool{width:35px;height:35px;padding:0;flex:none}
+.primary{color:white;background:linear-gradient(#ff763a,#f85a1d);border-color:#ed581c;box-shadow:inset 0 1px 0 #ffffff44,0 2px 4px #fb713524}
+.primary:hover:enabled{background:var(--accent);box-shadow:0 3px 12px #fb713545}
+.dark .primary:hover:enabled{background:#ea5613}
+.link{padding:4px 0;color:var(--hot)}
+.link:hover:enabled{text-decoration:underline}
+.btn:active:enabled,.primary:active:enabled,.tool:active:enabled{transform:scale(.97)}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:1.55;white-space:nowrap;background:var(--back);border-radius:6px;padding:3px 8px;color:var(--sub)}
+.pill.ready{background:var(--mild);color:var(--mint)}
+.pill.warn{background:var(--apricot);color:var(--hot)}
+.pill.violet{background:var(--lilac);color:var(--lav)}
+.pill .icon{width:14px;height:14px}
+.led{display:inline-block;background:var(--stroke);width:7px;height:7px;border-radius:50%;flex:none}
+.led.on{background:#28bb8c;box-shadow:0 0 0 3px #2ec69919}
+header{position:relative;z-index:4;height:var(--bar);background:var(--surface);border-bottom:1px solid var(--line);padding:0 var(--inset);gap:16px}
+#brand{font-size:18px;letter-spacing:-.7px;font-weight:670;gap:9px}
+#brand svg{width:32px;height:35px}
+.divider{color:var(--stroke);font-size:20px;font-weight:350}
+.app{font-weight:570;font-size:16px;letter-spacing:-.3px}
+.sim{font-size:12px;color:var(--sub);margin-left:-5px;border:1px solid var(--line);padding:2px 7px;background:var(--tint);border-radius:6px}
+header .row{gap:7px}
+main{position:absolute;inset:var(--bar) 0 0}
+#canvas{isolation:isolate;background:radial-gradient(var(--dots) .92px,transparent 1px) center / 21px 21px,var(--back);overflow:hidden}
+#canvas:before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 55% 50%,transparent 40%,var(--back));opacity:.8;z-index:-1}
+#canvasHead{position:absolute;top:24px;left:var(--inset);right:var(--inset);gap:8px;pointer-events:none;z-index:2}
+#canvasHead button{pointer-events:auto}
+#canvasHead h1{font-size:21px;margin-right:5px;letter-spacing:-.4px}
+#canvasHead .btn{font-size:13px;padding:8px 13px}
+#canvasHead .row{gap:12px}
+#status{font-size:13px;color:var(--sub);display:flex;align-items:center;gap:9px}
+#viewport{position:absolute;inset:0;touch-action:none;cursor:grab;user-select:none}
+#viewport.panning{cursor:grabbing}
+#board{width:1360px;height:576px;transform-origin:0 0;position:absolute;pointer-events:none}
+#wires{position:absolute;z-index:1;pointer-events:none;inset:0;overflow:visible;width:100%;height:100%}
+.wire{fill:none;stroke:var(--rail);stroke-width:2.1;stroke-linejoin:round;stroke-linecap:round}
+.waiting{stroke-dasharray:5 7}
+.live{stroke:#8d98a8}
+.dark .live{stroke:#9ba7b6}
+.hit{fill:none;stroke:transparent;stroke-width:24;pointer-events:stroke;cursor:pointer}
+.edge:hover .wire,.edge.active .wire,.edge:focus-visible .wire{stroke:var(--signal);stroke-dasharray:none;stroke-width:2.8}
+.edge:hover .tag,.edge.active .tag{fill:var(--flowText,var(--hot))}
+.tag{font-size:14px;fill:var(--sub);pointer-events:auto;cursor:pointer;paint-order:stroke;stroke-width:9px;stroke:var(--back);stroke-linejoin:round}
+.tipArrow{fill:none;stroke:var(--rail);stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round}
+.edge:hover .tipArrow,.edge.active .tipArrow{stroke:var(--signal)}
+.socket{pointer-events:all;cursor:crosshair;fill:var(--surface);stroke:var(--rail);stroke-width:2}
+.socket:hover,.compatible{stroke:var(--accent);stroke-width:3;fill:var(--apricot)}
+#cable{fill:none;stroke:var(--signal);stroke-width:2.7;stroke-dasharray:7 5}
+.packet{filter:drop-shadow(0 3px 3px #6f49352a);pointer-events:none}
+.node{pointer-events:auto;position:absolute;transform:translate(-50%,-50%);border-radius:20px;border:1.5px solid var(--stroke);background:linear-gradient(150deg,var(--surface) 38%,var(--tint));box-shadow:inset 0 -4px 0 var(--back),0 3px 0 var(--line),0 7px 16px #2633430b;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:0;color:var(--ink);transition:box-shadow .2s,border-color .2s,background .2s}
+.node.empty{border-style:dashed;border-width:1.75px;box-shadow:0 2px 5px #26334306;background:var(--glass)}
+.node:hover,.node.lit,.node.dest{border-color:var(--signal);border-style:solid;box-shadow:0 0 0 4px #fb71351a,0 10px 24px #3344550b}
+.node:hover .art{transform:translateY(-3px)}
+.node .led{position:absolute;top:16px;left:16px}
+.node .corner{position:absolute;top:13px;right:13px;color:var(--light);width:16px;height:16px}
+.node .art{width:90px;height:78px;transition:.24s;overflow:visible;flex:none;margin-bottom:6px}
+.node strong{font-size:19px;letter-spacing:-.45px;line-height:1.35}
+.node small{margin-top:5px;font-size:14px;display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node.low{flex-direction:row;gap:13px;text-align:left;padding:0 13px 0 5px;justify-content:center}
+.node.low .art{width:70px;margin-bottom:0}
+.node.low .led{display:none}
+.node.low small{max-width:122px}
+.node .source span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.node[data-node=target] small{max-width:155px}
+#modalTitle,.title h1{overflow-wrap:anywhere;min-width:0}
+#modalTitle{flex:1}
+#crumbs,.title{overflow-wrap:anywhere}
+.node[data-node="core"]{background:radial-gradient(ellipse at 50% 25%,var(--apricot),transparent 65%),linear-gradient(130deg,var(--surface),var(--tint));border:1.5px solid #fa9b66;box-shadow:0 0 0 5px #ff80300d,0 6px 0 -2px #fec5a6,0 13px 29px #f07c2830,inset 0 0 0 4px var(--surface)}
+.dark .node[data-node="core"]{box-shadow:0 4px 0 #9e4921,0 8px 30px #f07c2814}
+.node[data-node="core"] strong{font-size:21px}
+.node[data-node="core"] .art{height:105px;width:122px;margin-bottom:8px}
+.node[data-node="core"]:hover{border-color:var(--signal);box-shadow:0 0 0 6px #ff80301a,0 10px 24px #fb803624}
+#harness{padding:17px;justify-content:space-between;gap:8px}
+#harness .art{width:86px;height:69px;margin:0}
+#harness>button{width:100%;z-index:1}
+#harness .primary{font-size:15px;border-radius:10px}
+#harness .open{flex-direction:column;gap:4px;flex:1}
+#harness .open:after{content:"";position:absolute;inset:0;z-index:-1}
+#harness .source{width:100%;padding:10px 10px;border-radius:10px;border:1px solid var(--line);background:var(--tint);justify-content:flex-start;font-size:16px;gap:10px}
+#harness .source:hover{border-color:var(--signal)}
+#harness .source .led{position:static;margin-left:auto}
+#harness .source .icon{width:22px;height:22px}
+#harness .flat{font-size:14px;color:var(--sub);padding:5px}
+#harness .between{width:100%;flex-wrap:nowrap}
+#harness .between button{font-size:17px;font-weight:600}
+#harness .between .icon{width:16px}
+#harness.scanning:after{content:"";position:absolute;inset:4px;border:2px solid var(--signal);border-radius:20px;animation:scan 1.2s linear infinite;pointer-events:none}
+@keyframes scan{to{transform:scale(1.25);opacity:0}}
+#controls{position:absolute;bottom:26px;left:var(--inset);background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:4px;box-shadow:var(--shade);gap:2px;z-index:2}
+#controls button{color:var(--ink)}
+#controls .icon{width:17px;height:17px}
+#zoom{font-size:13px;min-width:50px}
+#controls .rule{margin:0 4px}
+#hint{color:var(--sub);font-size:12px;position:absolute;bottom:38px;left:50%;transform:translateX(-50%);pointer-events:none}
+#hint .icon{width:15px;margin-right:5px}
+
+/* Resource pages */
+#page{overflow:auto;background:var(--tint);padding:26px var(--inset) 140px}
+#page>div{max-width:1110px;margin:auto}
+#crumbs{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--sub);margin-bottom:27px;flex-wrap:wrap}
+#crumbs button{color:var(--ink);font-weight:550}
+#crumbs button:hover{color:var(--hot)}
+#crumbs .icon{width:16px}
+.title{margin:0 0 25px}
+.title p{margin-top:5px;font-size:14px}
+.title .art{width:64px;height:60px}
+.title .row{gap:17px}
+.panel,.list{background:var(--surface);border:1px solid var(--line);box-shadow:0 2px 4px #14243303;border-radius:16px;overflow:hidden}
+.panel{padding:24px}
+.panel h3{margin-bottom:6px}
+.list>*,.item{width:100%;display:flex;gap:14px;align-items:center;justify-content:flex-start;text-align:left;padding:18px 22px;border:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.list>:last-child{border-bottom:0}
+.list>button:hover,.item:hover{background:var(--back)}
+.list small,.item small{margin-top:4px;display:block;font-size:13px}
+.list b{font-size:15px}
+.list .icon:last-child{color:var(--light);width:16px}
+.list .art{width:48px;height:44px}
+.item{cursor:pointer}
+.item:has(input:checked){background:var(--apricot)}
+.list .kind,.kind{width:40px;height:40px;border-radius:12px;display:inline-grid;place-items:center;flex:none;background:var(--back);color:var(--sub)}
+.kind.Skill{background:var(--apricot);color:var(--hot)}
+.kind.Prompt{background:var(--lilac);color:var(--lav)}
+.kind.Loop{background:#e8f3ff;color:#3c71bb}
+.kind .icon:last-child{color:inherit;width:20px;height:20px}
+.tabs{display:flex;gap:22px;align-items:center;overflow:auto;margin:0 0 18px}
+.tabs button{border:0;color:var(--sub);padding:8px 1px;border-bottom:2px solid transparent;white-space:nowrap;font-weight:500}
+.tabs button.selected{color:var(--ink);border-color:var(--signal)}
+.tabs button:hover{color:var(--ink)}
+.tabs small{color:var(--light);font-weight:400}
+.emptyMsg{text-align:center;padding:56px 24px;display:flex;flex-direction:column;align-items:center;gap:13px}
+.emptyMsg .art{width:90px;height:84px}
+.emptyMsg p{max-width:420px;margin-bottom:6px}
+.stack{display:grid;gap:16px;min-width:0}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+.split.editor{grid-template-columns:minmax(0,1fr) 306px}
+.stack>*,.split>*,.list,.panel{min-width:0;overflow-wrap:anywhere}
+.row>div{min-width:0}
+.space{margin-top:20px}
+.field{display:grid;gap:7px;font-size:13px;font-weight:550}
+.field :is(input,textarea,select){font-weight:400;font-size:14px}
+textarea#code{font:14px/1.9 var(--mono);min-height:300px;background:var(--tint);padding:17px;tab-size:2}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--back);padding:15px;border-radius:10px;font:13px/1.8 var(--mono)}
+pre.new{background:var(--mild);color:var(--mint)}
+.notice{padding:14px 16px;background:var(--back);border-radius:10px;font-size:13px;color:var(--sub)}
+.notice strong{color:var(--ink)}
+.score{font-size:36px;font-weight:630;letter-spacing:-1.5px}
+progress{width:100%;height:9px;display:block;accent-color:var(--mint);border:0;border-radius:5px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--back)}
+progress::-webkit-progress-value{background:var(--mint)}
+dialog{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:21px;padding:0;width:min(550px,94vw);max-height:88dvh;box-shadow:var(--lift)}
+dialog[open]{display:flex;flex-direction:column;animation:pop .2s ease-out}
+@keyframes pop{from{opacity:0;transform:translateY(7px) scale(.985)}}
+dialog::backdrop{background:#1e253340;backdrop-filter:blur(3px)}
+dialog .between{gap:6px}
+#modalHead{padding:18px 24px;border-bottom:1px solid var(--line)}
+#body{padding:20px 24px;overflow:auto}
+#body .list>*{padding:14px 15px}
+#body .actions .btn{flex:1}
+#modalFoot{padding:16px 24px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--line)}
+#modalFoot:empty{display:none}
+.error{color:var(--hot);font-size:13px}
+#toast{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);max-width:85vw;border-radius:12px;box-shadow:var(--shade);padding:11px 19px;background:#26282e;color:white;font-size:14px;pointer-events:none;z-index:9;text-align:center}
+#toast:empty{display:none}
+/* Penguin */
+#assistant{position:fixed;bottom:24px;right:var(--inset);z-index:6}
+#orb{width:66px;height:66px;border-radius:48% 52% 46% 54%/55% 54% 46% 45%;position:relative;background:radial-gradient(ellipse at 69% 29%,#fffce5 0,#ffce87 34%,#ff8841 67%,#ff6c1e);box-shadow:0 8px 16px #d665272e,0 2px 4px #ac48113d,inset 0 -3px 4px #ffce91,inset 0 4px 7px #fff7,inset 5px 1px 5px #ffffffad;border:1px solid #ffd5b4;transform-origin:50% 92%;animation:breathe 6s ease-in-out infinite}
+#orb:before{content:"";position:absolute;top:5px;left:12px;width:19px;height:9px;border-radius:50%;transform:rotate(-26deg);background:linear-gradient(white,#fff0)}
+#orb svg{width:46px;height:46px;margin-top:4px;filter:drop-shadow(0 3px 2px #9f471a55);transition:transform .24s}
+#orb:hover svg{transform:translateY(-3px) rotate(-8deg)}
+#orb:hover{animation:jelly .55s ease-out}
+#orb:after{content:"";position:absolute;right:1px;bottom:2px;background:#2ac590;border:2.5px solid var(--surface);width:10px;height:10px;border-radius:50%}
+@keyframes breathe{0%,60%,100%{transform:scale(1)}30%{transform:translateY(-3px) scale(.978,1.04)}}
+@keyframes jelly{30%{transform:scale(1.14,.82)}58%{transform:scale(.94,1.08)}82%{transform:scale(1.03,.97)}}
+#bubble{position:absolute;bottom:12px;right:80px;padding:10px 15px;border:1px solid var(--line);background:var(--surface);box-shadow:var(--shade);white-space:nowrap;border-radius:16px 16px 3px 16px;font-size:13px;animation:pop .32s ease}
+#bubble:hover{border-color:var(--orange)}
+#chat{position:relative;display:flex;flex-direction:column;width:min(364px,91vw);height:min(488px,74dvh);overflow:hidden;border-radius:24px;background:var(--glass);backdrop-filter:blur(25px);box-shadow:0 12px 63px #23314926,0 2px 9px #622b1f0b;border:1px solid var(--line);transform-origin:calc(100% - 31px) calc(100% - 30px)}
+#chat:not(:has(.me)){height:min(318px,74dvh)}
+#chatTop{touch-action:none;cursor:grab;user-select:none;padding:14px 16px;border-bottom:1px solid var(--line);background:linear-gradient(155deg,var(--apricot),transparent 80%)}
+#chatTop:active{cursor:grabbing}
+#orb{touch-action:none}
+#assistant.shifted #bubble{display:none}
+#context{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#chatTop>svg{width:32px;height:32px}
+#log{flex:1;overflow:auto;padding:17px;display:flex;flex-direction:column;gap:12px;font-size:14px}
+.msg{align-self:start;overflow-wrap:anywhere;line-height:1.75;max-width:94%}
+.msg.me{background:var(--apricot);padding:9px 13px;border-radius:14px 14px 4px 14px;align-self:flex-end}
+#quick{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px}
+#quick button{font-size:12px;padding:6px 10px;border-radius:20px}
+#compose{padding:12px 14px 14px;gap:6px}
+#compose input{border-radius:14px}
+#compose button{padding:10px;border-radius:13px}
+@media(max-width:840px){
+ :root{--bar:57px;--inset:16px}
+ .split,.split.editor{grid-template-columns:1fr}
+ #canvasHead{top:15px}
+ #hint,.wide{display:none}
+ header{gap:10px}
+ .app{font-size:14px}
+ #canvasHead h1{font-size:18px}
+ #viewport{bottom:0}
+ .title .art{width:48px}
+ h1{font-size:22px}
+ .panel{padding:17px}
+ .list>*{padding:15px;gap:10px}
+ .list .kind{width:33px;height:33px}
+ #page{padding-top:18px}
+ #controls,#assistant{bottom:15px}
+ #orb{width:55px;height:55px}
+ #orb svg{width:40px;height:40px}
+ #bubble{right:64px;bottom:7px}
+}
+@media(max-width:590px), (max-width:920px) and (orientation:portrait){
+ .desktop,#brand span,#bubble,#hint,.sim{display:none}
+ header .row{gap:0}
+ header{gap:8px}
+ header .flat{padding:7px}
+ #canvasHead .btn{font-size:12px;padding:7px 10px}
+ #canvasHead .row{gap:7px}
+ #status{font-size:12px;gap:5px}
+ #body,#modalHead,#modalFoot{padding:15px}
+ #controls{padding:2px}
+ #controls button{width:32px}
+ #chat{width:calc(100vw - 32px)}
+ #page .list small{font-size:12px}
+ .title h1{font-size:20px}
+ .title .row{gap:10px}
+ .title .actions{margin-top:8px}
+ .title .btn,.title .primary{font-size:13px;padding:8px 12px}
+ .tabs{gap:17px}
+ .node.low{flex-direction:column;text-align:center;gap:1px;padding:5px}
+ .node.low .art{width:64px;height:55px}
+ .node.low small{margin-top:2px}
+ .node strong,.node[data-node=core] strong{font-size:17px}
+ .node small{font-size:13px;margin-top:3px}
+ .node[data-node=target] small{max-width:132px}
+ .node .art,.node[data-node=core] .art,#harness .art{width:62px;height:54px;margin-bottom:0}
+ .node .led{top:11px;left:11px}
+ .node .corner{top:9px;right:9px}
+ #harness{padding:8px;gap:3px}
+ #harness .primary{font-size:13px;padding:7px 10px}
+ #harness .flat{font-size:12px;padding:2px}
+ #harness .source{font-size:13px;padding:4px 6px}
+ #harness .source .icon{width:16px;height:16px}
+ #harness .between button{font-size:14px}
+ #harness .between small{font-size:11px}
+}
+@media(max-width:365px){#canvasHead .rule,#status{display:none}}
+/* Live engine. The canvas and work area share the same set of plates. */
+.motor{overflow:visible;display:block;--beam:#ff732f;--hotspot:#ffad51}
+.motor .wake,.motor .current,.motor .diagnostic,.motor .capMarks,.motor .feed{opacity:0}
+.motor .charge{opacity:.24}
+.motor .cover{transform:translateY(-52px)}
+.motor .deck{transform:translateY(-21px)}
+.motor .current{fill:none;stroke:#ff813e;stroke-linecap:round}
+.motor .channel{--lane:#fb9536}
+.motor .channel.bench{--lane:#9371f5}
+.motor .channel.candidate{--lane:var(--signal)}
+.motor .pathway{fill:none;stroke:var(--stroke);stroke-width:1.65}
+.motor .terminal{stroke:var(--stroke);stroke-width:1;fill:var(--surface)}
+.motor .channel text{font-weight:500;font-size:13px;fill:var(--sub)}
+.motor .feed,.motor .spark{fill:none;stroke:var(--lane);stroke-linecap:round;stroke-width:2.4;opacity:0}
+.motor .spark{stroke-width:5.5}
+.motor .portHalo{fill:var(--lane);opacity:0}
+.motor .wavefront,.motor .standoffs{opacity:0}
+.motor .candidate .object{opacity:.48}
+.motor .phase{opacity:0}
+.motor:not([data-step]) .cover{animation:suspension 4.4s ease-in-out infinite}
+.motor:not([data-step]) .deck{animation:floatGlass 4.4s ease-in-out infinite}
+.motor:not([data-step]) .charge{animation:ignite 4.4s ease-in-out infinite}
+.motor:not([data-step]) .shine{animation:skim 7.5s ease-in-out infinite}
+.motor .shine{transform:translateX(-110px)}
+.node .motor:not([data-step]) :is(.cover,.deck,.wake){transition:translate .5s cubic-bezier(.2,.8,.3,1.22),opacity .36s}
+.node:is(:hover,:focus-visible,.receiving) .motor:not([data-step]) .cover{translate:0 -21px}
+.node:is(:hover,:focus-visible,.receiving) .motor:not([data-step]) .deck{translate:0 -6px}
+.node:is(:hover,:focus-visible,.receiving) .motor:not([data-step]) .wake{opacity:.88}
+.node:is(:hover,:focus-visible,.receiving) .motor:not([data-step]) .shine{animation-duration:1.85s}
+.node:is(:hover,:focus-visible,.receiving) .motor:not([data-step]) .current{animation:orbit 1.5s linear infinite}
+.node[data-node=core].working .led{background:var(--signal);box-shadow:0 0 0 4px #ff70172b}
+.node[data-node=core].working small{color:var(--hot)}
+@keyframes suspension{0%,100%{transform:translateY(-50px)}50%{transform:translateY(-57px)}}
+@keyframes floatGlass{0%,100%{transform:translateY(-20px)}50%{transform:translateY(-22px)}}
+@keyframes ignite{0%,100%{opacity:.2}50%{opacity:.62}}
+@keyframes skim{0%,63%{transform:translateX(-110px)}87%,100%{transform:translateX(110px)}}
+@keyframes orbit{0%{opacity:0;stroke-dashoffset:12}25%,75%{opacity:1}100%{opacity:0;stroke-dashoffset:-88}}
+#enginePanel{display:grid;grid-template-columns:37% 1fr;align-items:center;min-height:258px;position:relative;padding:0;margin-bottom:20px;box-shadow:0 2px 3px #141d2b03,0 8px 26px #141d2b04;border-radius:19px}
+.reactor{align-self:stretch;display:grid;place-items:center;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(closest-side,#ff9e391c,transparent)}
+.reactor:before{content:"";position:absolute;inset:0;background:radial-gradient(var(--dots) .85px,transparent 1px) center / 15px 15px;mask-image:linear-gradient(90deg,#000 35%,transparent);z-index:-1}
+.reactor .motor{width:100%;max-width:402px}
+.engineInfo{padding:28px 34px 25px 18px;min-width:0}
+.engineInfo .between{gap:10px}
+.engineInfo h2{font-size:23px;letter-spacing:-.55px}
+.engineInfo p{margin:8px 0 15px;font-size:14px;min-height:24px}
+.engineInfo .actions{gap:8px}
+.engineInfo .actions button{font-size:13px;padding:8px 13px}
+#stageName{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#stageName small{font:12px var(--mono);color:var(--hot);letter-spacing:.6px}
+#stageName .pill{font-weight:500;letter-spacing:0}
+#stages{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+#stages button{position:relative;min-width:0;display:grid;grid-template-columns:auto 1fr;gap:10px 7px;justify-items:start;align-items:center;font-size:13px;color:var(--sub);border:0;padding:9px 0 3px;text-align:left;white-space:nowrap}
+#stages button:disabled{opacity:1}
+#stages button:enabled:hover{color:var(--hot)}
+#stages .track{grid-column:1/-1;position:relative;background:var(--line);width:100%;height:4px;border-radius:8px}
+#stages button:enabled:hover .track{background:color-mix(in srgb,var(--signal) 28%,var(--line))}
+#stages b{display:block;height:100%;border-radius:inherit;transform-origin:left;transform:scaleX(0);background:linear-gradient(90deg,#ff8f44,var(--signal))}
+#stages span{display:grid;place-items:center;font:11px var(--mono);font-variant-numeric:tabular-nums;width:22px;height:22px;border-radius:7px;background:var(--back);color:var(--sub)}
+#stages .now{color:var(--hot);font-weight:600}
+#stages .now span{background:var(--apricot);color:var(--hot)}
+#stages .now .track:after{content:"";position:absolute;left:var(--cursor);top:50%;width:7px;height:7px;transform:translate(-50%,-50%);border-radius:50%;background:var(--signal);box-shadow:0 0 0 3px #ff76212a,0 0 7px #ff743472}
+#stages .past{color:var(--ink)}
+#stages .past b{transform:scaleX(1)}
+#stages .past span{display:flex;align-items:center;justify-content:center;color:var(--hot);background:var(--apricot);font-size:0}
+#stages .past span:before{content:"";width:9px;height:4px;border:solid currentColor;border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+#stages button:enabled:focus-visible{border-radius:5px}
+#enginePanel+.split{align-items:stretch}
+#enginePanel+.split .panel{grid-template-rows:auto 1fr auto}
+#enginePanel+.split h2{font-size:17px}
+#enginePanel+.split .btn{font-size:13px;padding:8px 13px}
+#enginePanel+.split .art{height:42px;width:46px}
+#enginePanel+.split .panel>p{font-size:13px}
+#enginePanel+.split .panel>div:not(.between){padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--tint)}
+#enginePanel+.split h3{margin:0 0 3px;font-size:15px}
+#enginePanel+.split h3+p{font-size:13px}
+@media(prefers-reduced-motion:reduce){
+ .node .motor:not([data-step]) :is(.cover,.deck){translate:none!important}
+}
+@media(max-width:985px){
+ #enginePanel{grid-template-columns:36% 1fr}
+ .engineInfo{padding:18px}
+ .engineInfo .actions button{padding:7px 10px}
+ #stages{gap:9px}
+ #stages button{column-gap:4px}
+}
+@media(max-width:820px){
+ #enginePanel{grid-template-columns:1fr;gap:0}
+ .reactor .motor{height:203px;width:100%;max-width:365px}
+ .reactor:before{mask-image:linear-gradient(#000 45%,transparent)}
+ .engineInfo{padding:0 18px 18px}
+ .engineInfo h2{font-size:19px}
+ .engineInfo p{font-size:13px;margin:10px 0 10px;min-height:0}
+ .engineInfo .between{align-items:center}
+ #stages button{font-size:12px}
+ #stageName small{font-size:11px}
+ #stageName{gap:6px}
+}
+@media(max-width:525px){
+ .engineInfo .between{display:contents}
+ .engineInfo{display:flex;flex-direction:column}
+ #engineControls{order:1;margin-top:15px}
+ #engineControls button{flex:1;font-size:14px}
+ #stages span,#stages .past span{display:none}
+ #stages button{display:block}
+ #stages .track{margin-bottom:9px}
+}
+@media(max-width:355px){
+ #stages button{font-size:11px}
+ .engineInfo{padding-inline:12px}
+}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+/* Run view: progress stays live while a previous event is being inspected. */
+#page:has(#runTrail){padding-top:17px}
+#page:has(#runTrail) #crumbs{margin-bottom:12px}
+#page:has(#runTrail) .title{margin-bottom:15px}
+#page:has(#runTrail) .title h1{font-size:21px}
+#page:has(#runTrail) .title p{margin-top:0;font-size:13px}
+#page:has(#runTrail) .title .art{width:47px;height:44px}
+#page:has(#runTrail) .title .row{gap:10px}
+#page:has(#runTrail) #enginePanel{min-height:212px;margin-bottom:16px}
+#page:has(#runTrail) .reactor .motor{max-width:342px}
+#page:has(#runTrail) #enginePanel{grid-template-columns:34% 1fr}
+#runTrail{padding:0;border-radius:18px;--mark:var(--signal)}
+.trailBar{padding:13px 22px;gap:12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.trailBar h3{margin:0;font-size:16px}
+.trailBar .flat{font-size:13px;color:var(--hot);padding:4px 8px}
+.trailBar time{font:13px var(--mono);color:var(--sub);font-variant-numeric:tabular-nums}
+.trailBar .led{background:var(--mark);box-shadow:0 0 0 4px var(--apricot)}
+#runTrail[data-state=done] .led{background:var(--mint);box-shadow:0 0 0 4px var(--mild)}
+#runTrail[data-state=paused] .led{background:var(--light);box-shadow:0 0 0 4px var(--back)}
+.liveLink{font-size:13px;color:var(--sub);gap:8px;padding:3px 0}
+.liveLink:enabled{color:var(--hot)}
+.liveLink:disabled{opacity:1}
+.traceGrid{display:grid;grid-template-columns:minmax(300px,36%) minmax(0,1fr);min-height:271px}
+#eventList{position:relative;border-right:1px solid var(--line);padding:10px;height:282px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--stroke) transparent;overscroll-behavior:contain}
+#eventList button{display:grid;grid-template-columns:52px 19px minmax(0,1fr) 15px;gap:9px;align-items:center;text-align:left;width:100%;border:0;padding:0 13px;height:43px;border-radius:8px;font-size:14px}
+#eventList button:disabled{opacity:1;color:var(--light)}
+#eventList button:disabled>.icon{visibility:hidden}
+#eventList button:disabled time{color:var(--light)}
+#runTrail .scoreKey{line-height:1.6}
+#eventList button:not(:disabled):hover{background:var(--back)}
+#eventList button[aria-pressed=true]{color:var(--hot);background:var(--apricot);font-weight:550}
+#eventList time{font:12px var(--mono);color:var(--sub);font-variant-numeric:tabular-nums}
+#eventList .label{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#eventList .icon{width:15px;height:15px}
+.eventDot{height:100%;display:grid;place-items:center;position:relative}
+.eventDot:before,.eventDot:after{position:absolute;height:13px;width:1px;background:var(--line);content:'';top:0}
+.eventDot:after{top:auto;bottom:0}
+#eventList button:first-child .eventDot:before,#eventList button:last-child .eventDot:after{display:none}
+.eventDot i{display:grid;place-items:center;border-radius:50%;color:var(--mint);background:var(--mild);width:17px;height:17px}
+.eventDot .icon{width:12px!important;height:12px!important}
+.eventDot .icon path{stroke-width:2.6}
+.currentEvent .eventDot i{width:9px;height:9px;background:var(--signal);box-shadow:0 0 0 4px #ff72272b}
+#eventList button:disabled .eventDot i{background:var(--surface);border:1.5px solid var(--stroke);width:9px;height:9px}
+#eventDetail{padding:20px 26px;min-width:0;overflow-wrap:anywhere}
+#eventDetail h3{margin:10px 0 5px;font-size:19px}
+#eventDetail p{font-size:13px}
+#eventDetail .link{font-size:13px}
+.eventMeta{gap:8px;min-height:25px}
+.eventMeta small{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.eventMeta .pill{font-weight:550}
+.factGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);background:var(--tint);border-radius:12px;padding:15px 0;margin-top:16px}
+.factGrid div{display:grid;gap:6px;padding:0 16px}
+.factGrid div+div{border-left:1px solid var(--line)}
+.factGrid dt{color:var(--sub);font-size:12px}
+.factGrid dd{font-size:17px;font-weight:600}
+.trailDiff{display:grid;gap:6px;margin-top:13px}
+.trailDiff div{display:grid;grid-template-columns:16px 1fr;gap:6px;font:13px/1.7 var(--mono);background:var(--apricot);color:var(--hot);padding:8px 12px;border-radius:8px;white-space:pre-wrap;max-height:125px;overflow:auto}
+.trailDiff .added{color:var(--mint);background:var(--mild)}
+.scores{margin-top:14px;display:grid;gap:10px}
+.scoreLine{display:grid;grid-template-columns:65px minmax(0,1fr) 75px;gap:14px;align-items:center;font-size:13px}
+.scoreLine strong{text-align:right;font-variant-numeric:tabular-nums}
+.scoreStrip{display:flex;gap:3px}
+.scoreStrip i{height:16px;background:var(--line);border-radius:3px;flex:1}
+.scoreStrip i.pass{background:#51b79d}
+.scoreStrip i.fail{background:#f7ab65}
+.scoreStrip i.fixed{background:var(--mint)}
+
+.scoreKey{display:flex;gap:15px;flex-wrap:wrap;font-size:12px;color:var(--sub)}
+.scoreKey span{display:inline-flex;gap:6px;align-items:center}
+.scoreKey i{width:8px;height:8px;border-radius:2px}
+.scoreKey .improved{background:var(--mint)}
+.scoreKey .missed{background:#f7ab65}
+.scoreKey .same{background:#51b79d}
+.caseRow{display:grid;grid-template-columns:1fr 70px 70px;align-items:center;gap:7px;padding:11px 4px;border-bottom:1px solid var(--line);font-size:13px}
+.caseRow>span:not(:first-child){text-align:center}
+.caseRow:first-child{color:var(--sub);font-weight:550;position:sticky;top:-1px;background:var(--surface)}
+.caseRow:last-child{border:0}
+#engineControls .speed{font:13px var(--mono);padding:8px 6px;min-width:42px}
+#enginePanel:has(+ #runTrail) .engineInfo p{font-size:13px}
+#enginePanel:has(+ #runTrail) #stageName{font-size:21px}
+@media(max-width:940px){
+ #eventDetail{padding:18px}
+ #eventList button{padding-inline:8px;gap:6px;font-size:13px;grid-template-columns:46px 18px minmax(0,1fr) 14px}
+ .factGrid div{padding:0 10px}
+ .factGrid dd{font-size:15px}
+ .traceGrid{grid-template-columns:minmax(264px,36%) minmax(0,1fr)}
+ #enginePanel:has(+ #runTrail) #stageName .pill{display:none}
+}
+@media(max-width:820px){
+ #page:has(#runTrail) #enginePanel{grid-template-columns:1fr;min-height:0}
+ #page:has(#runTrail) .reactor .motor{height:146px}
+ #page:has(#runTrail) .title{display:none}
+ #page:has(#runTrail) .title:has(.actions button){display:block;position:absolute;top:11px;right:var(--inset)}
+ #page:has(#runTrail) .title .row{display:none}
+ #page:has(#runTrail) .title .actions{margin-top:0}
+ #page:has(#runTrail) .title .actions button{padding:4px 8px;font-size:12px}
+ #page:has(#runTrail) #crumbs{margin-bottom:10px}
+ #page:has(#runTrail) #engineControls .speed{flex:0 0 48px}
+ #page:has(#runTrail) #enginePanel{margin-bottom:12px}
+ .trailBar{padding:10px 15px;gap:8px}
+ .trailBar .pill{display:none}
+ #eventList{height:274px}
+ .traceGrid{grid-template-columns:245px minmax(0,1fr)}
+ .factGrid dd{font-size:14px}
+}
+@media(max-width:670px){
+ .traceGrid{grid-template-columns:1fr}
+ #eventList{height:133px;border-right:none;border-bottom:1px solid var(--line);padding:6px 9px}
+ #eventList button{height:40px}
+ #eventDetail{padding:14px 34px 17px 16px}
+ body:has(#page:not([hidden]) #runTrail) #assistant:not(.shifted):has(#chat[hidden]){bottom:9px;right:6px}
+ body:has(#page:not([hidden]) #runTrail) #orb{width:40px;height:40px}
+ body:has(#page:not([hidden]) #runTrail) #orb svg{width:30px;height:30px}
+ body:has(#page:not([hidden]) #runTrail) #orb:after{width:7px;height:7px;bottom:-2px;right:-1px}
+ #eventDetail h3{font-size:16px;margin:7px 0 4px}
+ .scoreStrip i{min-width:0}
+ .trailBar time{font-size:12px}
+ .trailBar h3{font-size:15px}
+ .trailBar .liveLink{font-size:12px}
+ .factGrid{padding:10px 0;margin-top:12px}
+ .factGrid div{gap:3px}
+ .scoreLine{grid-template-columns:51px minmax(0,1fr) 56px;gap:7px;font-size:12px}
+ .scoreStrip{gap:2px}
+ .scoreStrip i{height:12px;border-radius:1px}
+
+ .caseRow{grid-template-columns:1fr 46px 46px}
+ .scoreKey{gap:9px;font-size:11px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="penguin" viewBox="0 0 40 40">
+ <path d="M2 29c0-4 2-7 2-11C4 8 10 2 20 2s16 6 16 16c0 4 2 7 2 11l-4-1c-2 6-7 10-14 10S8 34 6 28z" fill="#20242b" stroke="#ffffff77" stroke-width="1.2"/>
+ <path d="M8 23c0-5 1-12 7-12 2 0 4 2 5 4 1-2 3-4 5-4 6 0 7 7 7 12 0 7-6 11-12 11S8 30 8 23" fill="#fff"/>
+ <g fill="#1b2027"><ellipse cx="14.5" cy="20" rx="1.65" ry="2.2"/><ellipse cx="25.5" cy="20" rx="1.65" ry="2.2"/></g>
+ <path d="M16 24q4-4 8 0-4 6-8 0" fill="#ff9126"/>
+</symbol>
+<linearGradient id="silver" x2=".18" y2="1"><stop stop-color="#fff"/><stop offset=".52" stop-color="#e9ecf1"/><stop offset="1" stop-color="#adb5c4"/></linearGradient>
+<linearGradient id="dark" x2=".25" y2="1"><stop stop-color="#555f71"/><stop offset="1" stop-color="#202634"/></linearGradient>
+<linearGradient id="ice" x2=".34" y2="1"><stop stop-color="#eeffff"/><stop offset=".36" stop-color="#99d5fc"/><stop offset="1" stop-color="#3785db"/></linearGradient>
+<linearGradient id="royal" x2=".4" y2="1"><stop stop-color="#e4dbff"/><stop offset=".48" stop-color="#b49bff"/><stop offset="1" stop-color="#704bde"/></linearGradient>
+<linearGradient id="jade" x2=".25" y2="1"><stop stop-color="#c0fbe9"/><stop offset=".35" stop-color="#61d7bb"/><stop offset="1" stop-color="#109a82"/></linearGradient>
+<linearGradient id="gold" x2=".35" y2="1"><stop stop-color="#fff4c0"/><stop offset=".45" stop-color="#ffc663"/><stop offset="1" stop-color="#ed8828"/></linearGradient>
+<filter id="shade" x="-.35" width="1.7" y="-.35" height="1.8"><feDropShadow dx="0" dy="3.2" stdDeviation="2.4" flood-color="#1f2636" flood-opacity=".18"/></filter>
+<!-- Each instrument is drawn at the same scale, with a shared light source. -->
+<symbol id="art-harness" viewBox="0 0 96 84">
+ <g filter="url(#shade)" transform="translate(1 -1) rotate(-8 50 43)">
+ <rect x="18" y="13" width="67" height="58" rx="11" fill="#8e96a5"/>
+ <rect x="12" y="11" width="68" height="58" rx="11" fill="url(#silver)" stroke="#b4bcc9"/>
+ <rect x="16" y="15" width="60" height="49" rx="8" fill="url(#dark)" stroke="#222933"/>
+ <path d="m28 29 10 10-10 9m15 0h17" stroke="#fff" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+ <circle cx="66" cy="24" r="2.7" fill="#62edbc"/>
+ </g>
+</symbol>
+<g id="server">
+ <path d="M8 9 24-2q2-2 7-2h45q8 0 8 6v12q0 3-4 6L67 29H14Z" fill="#9199a9"/>
+ <path d="M8 9 24-2q2-2 7-2h45q4 0 6 2L66 11Z" fill="url(#silver)" stroke="#b5bbca"/>
+ <rect x="6" y="8" width="64" height="23" rx="6" fill="url(#silver)" stroke="#a7afbc"/>
+ <rect x="12" y="13" width="52" height="12" rx="3.4" fill="url(#dark)"/>
+ <path d="M18 19h18" stroke="#979eac" stroke-width="2" stroke-linecap="round"/><circle cx="57" cy="19" r="2.6" fill="#67f6bb"/><circle cx="49" cy="19" r="2" fill="#ffb464"/>
+</g>
+<symbol id="art-adapter" viewBox="0 0 96 84">
+ <g filter="url(#shade)" transform="translate(2 11)"><use href="#server" y="27"/><use href="#server"/></g>
+</symbol>
+<symbol id="art-trace" viewBox="0 0 96 84">
+ <g filter="url(#shade)" transform="rotate(-8 49 42)">
+ <rect x="34" y="10" width="48" height="62" rx="8" fill="#488fd6"/><rect x="23" y="7" width="48" height="62" rx="8" fill="url(#ice)" stroke="#76adf1"/>
+ <rect x="11" y="12" width="50" height="61" rx="8" fill="#edf7ff" stroke="#8dbaf1"/>
+ <path d="M12 36h48v29q0 7-7 7H19q-7 0-7-7Z" fill="url(#ice)" opacity=".76"/>
+ <path d="M19 48h8l5-11 8 21 5-10h8" stroke="#2573cf" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+ <path d="M20 24h21" stroke="#7bbaff" stroke-width="4" stroke-linecap="round"/>
+ </g>
+</symbol>
+<symbol id="art-bench" viewBox="0 0 96 84">
+ <g filter="url(#shade)" transform="rotate(8 48 44)">
+ <rect x="24" y="10" width="53" height="65" rx="9" fill="#6541c6"/><rect x="18" y="9" width="54" height="65" rx="8" fill="url(#royal)" stroke="#8a72d5"/>
+ <rect x="24" y="16" width="42" height="50" rx="5" fill="#faf8ff"/>
+ <rect x="34" y="6" width="22" height="14" rx="4" fill="url(#silver)" stroke="#9298aa"/>
+ <path d="M31 33l3 3 5-6m-8 17 3 3 5-6m6-11h13M45 47h13" stroke="#8e6ce5" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+ </g>
+</symbol>
+<symbol id="art-target" viewBox="0 0 96 84">
+ <g filter="url(#shade)" transform="rotate(-6 48 42)">
+ <path d="M11 61V23q0-7 7-7h20l8 7h28q7 0 7 7v34z" fill="#e88421"/>
+ <rect x="18" y="25" width="58" height="38" rx="5" fill="#fff9de" stroke="#f4b653"/>
+ <rect x="22" y="31" width="56" height="34" rx="4" fill="white" stroke="#f4bb68"/>
+ <path d="M11 39h72l-4 26q-1 6-8 6H20q-7 0-7-6Z" fill="url(#gold)" stroke="#efa13c"/>
+ <path d="M37 49h19" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+ </g>
+</symbol>
+<symbol id="art-gate" viewBox="0 0 96 84">
+ <g filter="url(#shade)">
+ <path d="M51 5Q67 16 80 17v21Q80 61 51 76 20 62 20 37V17Q36 16 51 5Z" fill="#128972"/>
+ <path d="M45 5Q60 16 75 17v20Q75 61 45 76 15 62 15 37V17Q32 16 45 5Z" fill="url(#jade)" stroke="#39ad95"/>
+ <path d="M45 12Q58 21 69 22v16Q69 56 45 69 21 56 21 38V22Q33 21 45 12Z" fill="none" stroke="white" stroke-opacity=".72" stroke-width="1.4"/>
+ <path d="m32 39 9 9 18-19" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+ </g>
+</symbol>
+<!-- Machined base, optical glass and amber lid. Edges share the same isometric profile. -->
+<linearGradient id="glass" x2=".42" y2="1">
+ <stop stop-color="#fbfdff"/><stop offset=".34" stop-color="#d7dfe8"/><stop offset=".61" stop-color="#fbfcff"/><stop offset="1" stop-color="#d8e1eb"/>
+</linearGradient>
+<linearGradient id="metal">
+ <stop stop-color="#8d97a6"/><stop offset=".04" stop-color="#edf1f6"/><stop offset=".1" stop-color="#ccd3dc"/><stop offset=".33" stop-color="#f6f9ff"/>
+ <stop offset=".46" stop-color="#dce1e6"/><stop offset=".492" stop-color="#fff"/><stop offset=".54" stop-color="#a8b1bd"/><stop offset=".73" stop-color="#c8d0dc"/><stop offset=".958" stop-color="#8b96a5"/><stop offset="1" stop-color="#d2dae4"/>
+</linearGradient>
+<linearGradient id="signal" x1=".23" x2=".78" y1="0" y2="1">
+ <stop stop-color="#ffcb86"/><stop offset=".19" stop-color="#ff9f51"/><stop offset=".56" stop-color="#ff6927"/><stop offset="1" stop-color="#ed400c"/>
+</linearGradient>
+<linearGradient id="side">
+ <stop stop-color="#ffac66"/><stop offset=".07" stop-color="#ff8532"/><stop offset=".24" stop-color="#ffb066"/><stop offset=".46" stop-color="#f86720"/>
+ <stop offset=".494" stop-color="#ffb860"/><stop offset=".55" stop-color="#df3b08"/><stop offset=".76" stop-color="#fa5615"/><stop offset=".955" stop-color="#d9390c"/><stop offset="1" stop-color="#ffa15f"/>
+</linearGradient>
+<linearGradient id="quartz" x2=".18" y2="1">
+ <stop stop-color="#fdfefe" stop-opacity=".87"/><stop offset=".56" stop-color="#e3eaf4" stop-opacity=".45"/><stop offset=".99" stop-color="#fff" stop-opacity=".92"/>
+</linearGradient>
+<linearGradient id="lidSheen" x1=".16" x2=".75" y2="1">
+ <stop stop-color="#fffbef" stop-opacity=".66"/><stop offset=".5" stop-color="#ffdf91" stop-opacity=".13"/>
+ <stop offset=".51" stop-color="#ffdf91" stop-opacity="0"/><stop offset=".93" stop-color="#fff" stop-opacity=".08"/>
+</linearGradient>
+<radialGradient id="warmPool">
+ <stop stop-color="#ff731f" stop-opacity=".57"/><stop offset=".56" stop-color="#ff882f" stop-opacity=".28"/><stop offset="1" stop-color="#ff9956" stop-opacity="0"/>
+</radialGradient>
+<filter id="blur" x="-.5" y="-.7" width="2" height="2.4"><feGaussianBlur stdDeviation="5"/></filter>
+<path id="plate" d="M-67 -6 -11 -36Q0 -42 11 -36L67 -6Q78 0 67 6L11 36Q0 42 -11 36L-67 6Q-78 0 -67 -6Z"/>
+<path id="rim" d="M-72.5 0L-72.5 7Q-72 10 -67 13L-11 43Q0 49 11 43L67 13Q72 10 72.5 7V0Z"/>
+<path id="bevel" d="M-72 1Q-72 4-67 6L-11 36Q0 42 11 36L67 6Q72 4 72 1" fill="none" stroke-linecap="round"/>
+<g id="layer">
+ <use href="#rim" fill="url(#metal)" stroke="#939faf" stroke-width=".8"/>
+ <use href="#bevel" y="5.5" stroke="#fff" stroke-opacity=".53"/>
+ <use href="#plate" fill="url(#glass)" stroke="#b2becb" stroke-width=".9"/>
+ <use href="#plate" transform="scale(.97)" fill="none" stroke="#fff" stroke-width="1.5"/>
+</g>
+<g id="footing">
+ <use href="#plate" transform="translate(0 13) scale(.91)" fill="#8491a0"/>
+ <use href="#plate" transform="translate(0 11) scale(.91)" fill="#414958"/>
+ <use href="#layer"/>
+ <use href="#plate" transform="scale(.83)" fill="#8996a6" stroke="#677483"/>
+ <use href="#plate" transform="scale(.79)" fill="url(#metal)" stroke="#f8fafc"/>
+ <use href="#plate" transform="scale(.69)" fill="#8893a0" stroke="#fafaff"/>
+ <path d="M-59 14l15 8m3 1.6 6 3.2" stroke="#768393" stroke-width="2.3" stroke-linecap="round"/>
+ <path d="M13 38 30 29" fill="none" stroke="#626d79" stroke-width="3.5" stroke-linecap="round"/>
+ <path d="M43 20l17-9" stroke="#68727f" stroke-dasharray="1.5 2" stroke-width="3.1"/>
+</g>
+<g id="glassShelf">
+ <use href="#rim" fill="url(#metal)" fill-opacity=".88" stroke="#95a0ab" stroke-width=".65"/>
+ <use href="#bevel" stroke="#fff" stroke-width="1.6" y="5"/>
+ <use href="#bevel" stroke="#ff9e63" stroke-opacity=".64" stroke-width="1.3" y="2.6"/>
+ <use href="#plate" fill="url(#quartz)" stroke="#edf2fa" stroke-width="1"/>
+ <use href="#plate" transform="scale(.94)" fill="none" stroke="#fff" stroke-width="1.7"/>
+ <use href="#plate" transform="scale(.82)" fill="none" stroke="#d5a282" stroke-width=".8"/>
+ <g fill="none" stroke="#e7925f" stroke-width=".9" opacity=".92">
+  <path d="M-64 1l12 6 23-12m93 6L52 7 29-5M-48 12l14 7 14-7m68 0-14 7-14-7M-22 24 0 35 22 24M-19 17 0 27 19 17"/>
+  <path d="M-55 0 0-29 55 0" stroke-width="3" stroke-dasharray="1.3 3"/>
+ </g>
+ <path d="M-58 1H-55M55 1h3M-2 31h4" stroke="#fff" stroke-linecap="round" stroke-width="2.5"/>
+</g>
+<clipPath id="capWindow"><use href="#plate"/></clipPath>
+<linearGradient id="beamFade" x1="0" x2="0" y1="0" y2="1">
+ <stop stop-color="#ffebbd" stop-opacity="0"/><stop offset=".52" stop-color="#ffba50" stop-opacity=".43"/><stop offset="1" stop-color="#ff621c" stop-opacity=".74"/>
+</linearGradient>
+<linearGradient id="reflection">
+ <stop stop-color="white" stop-opacity="0"/><stop offset=".85" stop-color="#fff7db" stop-opacity=".5"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+</linearGradient>
+<g id="orangePlate">
+ <use href="#rim" y="1.6" fill="#de410d" stroke="#bb370d" stroke-width=".5"/>
+ <use href="#rim" fill="url(#side)" stroke="#e85b1a" stroke-width=".6"/>
+ <use href="#bevel" y="5.6" stroke="#ffb471" stroke-width="1.1"/>
+ <use href="#plate" fill="url(#signal)" stroke="#f76c27" stroke-width=".7"/>
+ <use href="#plate" transform="scale(.962)" fill="url(#lidSheen)" stroke="#ffe5c6" stroke-width="1.15"/>
+ <use href="#plate" transform="scale(.904)" fill="none" stroke="#ffcf96" stroke-width=".8" opacity=".58"/>
+ <path d="M-64 1h3m122 0h3M-1 34h2M-1-34h2" stroke="#ffedc7" stroke-width="1.5" stroke-linecap="round"/>
+</g>
+<!-- Projected face of the candidate bundle, shared by the engine and map. -->
+<g id="bundle" stroke-linejoin="round" stroke-width=".85" stroke="#fff">
+ <path d="M-12-6 0-12 12-6 0 .6Z" fill="#ffb165"/>
+ <path d="M-12-6 0 .6V14L-12 7Z" fill="#ff792f"/>
+ <path d="M0 .6 12-6V7L0 14Z" fill="#ed4d14"/>
+ <path d="M-6-9 6-3V2" fill="none" stroke="#fff8e9" stroke-width="2"/>
+</g>
+<path id="rsiMark" d="m-30 1 14 8 20-11-14-8zM-7 13l14 7L34 5l-14-7zM-2-14l13 7 10-5-14-7z" fill="white"/>
+<symbol id="art-core" viewBox="105 21 172 155">
+<g transform="translate(191 117)">
+ <use href="#plate" y="16" fill="#191807" opacity=".16" filter="url(#blur)"/>
+ <use href="#layer"/>
+ <use href="#plate" transform="translate(0 -8) scale(.84)" fill="#676453" opacity=".3" filter="url(#blur)"/>
+ <use href="#layer" y="-20"/>
+ <use href="#plate" transform="translate(0 -27) scale(.84)" fill="#ed6221" opacity=".4" filter="url(#blur)"/>
+ <g transform="translate(0 -51)">
+  <use href="#orangePlate"/><use href="#rsiMark"/>
+ </g>
+</g>
+
+</symbol>
+</defs></svg>
+<header>
+ <button id="brand" onclick="home()" aria-label="返回系统图"><svg><use href="#penguin"/></svg><span>Penguin</span></button>
+ <span class="divider">/</span><span class="app">RSI Workbench</span><span class="sim">历史原型 v6</span>
+ <div class="row push">
+  <button class="flat" onclick="historyPage()" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
+  <span class="rule"></span>
+  <button class="tool" onclick="help()" title="操作说明" aria-label="操作说明"><i data-icon="help"></i></button>
+  <button id="theme" class="tool" title="切换主题" aria-label="切换主题"><i data-icon="moon"></i></button>
+ </div>
+</header>
+<main id="canvas">
+ <div id="canvasHead" class="between">
+  <div class="row"><h1>系统图</h1><span class="rule"></span><span id="status"></span></div>
+  <button class="btn" id="example" onclick="example()"></button>
+ </div>
+ <div id="viewport">
+  <div id="board"><svg id="wires" aria-label="资源传输路径"></svg><div id="nodes"></div></div>
+ </div>
+ <div class="row" id="controls">
+  <button class="tool" onclick="scaleBy(.84)" aria-label="缩小"><i data-icon="minus"></i></button>
+  <button id="zoom" title="重置视图" onclick="fit()"></button>
+  <button class="tool" onclick="scaleBy(1.19)" aria-label="放大"><i data-icon="plus"></i></button>
+  <span class="rule"></span>
+  <button class="tool" title="适应屏幕" aria-label="适应屏幕" onclick="fit()"><i data-icon="fit"></i></button>
+ </div>
+ <div id="hint"><i data-icon="pointer"></i>点击组件查看资源，点击或拖动连线进行操作</div>
+</main>
+<main id="page" hidden></main>
+<div id="toast" role="status"></div>
+<aside id="assistant">
+ <button id="bubble" onclick="openAgent()">我可以帮你发现 Harness</button>
+ <button id="orb" title="与 Agent 对话 · 拖动可移动" aria-label="与 Penguin Agent 对话" aria-expanded="false" onclick="openAgent()"><svg><use href="#penguin"/></svg></button>
+ <section id="chat" hidden aria-label="Penguin Agent">
+  <div class="row" id="chatTop"><svg><use href="#penguin"/></svg><div class="grow"><b>Penguin Agent</b><div class="small" id="context"></div></div>
+   <button class="tool" aria-label="收起对话" onclick="closeAgent()"><i data-icon="minus"></i></button>
+  </div>
+  <div id="log" role="log"></div>
+  <div id="quick"></div>
+  <form class="row" id="compose"><input id="query" autocomplete="off" placeholder="让 Agent 帮你操作…" aria-label="发送给 Agent"><button class="primary" aria-label="发送"><i data-icon="send"></i></button></form>
+ </section>
+</aside>
+<dialog id="modal" aria-labelledby="modalTitle">
+ <div class="between" id="modalHead"><h2 id="modalTitle"></h2><button class="tool" onclick="dismiss()" aria-label="关闭"><i data-icon="x"></i></button></div>
+ <div id="body"></div><div id="modalFoot"></div>
+</dialog>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+const narrow=matchMedia('(max-width:590px), (max-width:920px) and (orientation:portrait)')
+const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const paths={
+ pause:'M8 5v14M16 5v14',
+ arrow:'M4 12h16m-6-6 6 6-6 6',back:'M20 12H4m6-6-6 6 6 6',out:'M5 19 19 5M6 5h13v13',next:'M9 5l7 7-7 7',
+ plus:'M12 4v16M4 12h16',minus:'M4 12h16',send:'M12 20V4m-7 7 7-7 7 7',x:'M5 5l14 14m0-14L5 19',
+ check:'M4 12l6 6L21 6',moon:'M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10',
+ sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+ history:'M3 11a9 9 0 1 1 2 7 M3 5v6h6m3-4v6l3 2',help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2M12 17v.25',
+ pointer:'M4 3l16 8-7 2-2 7z',fit:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+ play:'M6 4v16l14-8z',scan:'M4 8V4h4m8 0h4v4M4 16v4h4m8 0h4v-4M2 12h20',
+ plug:'M7 6h10v5a5 5 0 1 1-10 0ZM9 2v4m6-4v4m-3 10v6M5 6h14',
+ pull:'M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5',upload:'M12 15V3m-5 5 5-5 5 5M3 15v5h18v-5',
+ Skill:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5m-9 5v10M8 4l9 5',
+ Prompt:'M3 4h18v13H9l-6 4ZM8 9h9M8 13h5',Loop:'M3 11V7h17l-3-3m3 3-3 3m4 3v4H4l3-3m-3 3 3 3',
+ terminal:'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',doc:'M5 3h10l4 4v14H5zM9 11h6m-6 4h6',
+ lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+ star:'M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9zM19 2v5m-2.5-2.5h5'
+}
+const icon=id=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="'+paths[id]+'"/></svg>'
+const art=id=>'<svg class="art" aria-hidden="true"><use href="#art-'+id+'"/></svg>'
+document.querySelectorAll('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon))
+$('theme').onclick=()=>{$('theme').innerHTML=icon(document.documentElement.classList.toggle('dark')?'sun':'moon')}
+const btn=(text,action,glyph='',type='btn')=>`<button class="${type}" onclick="${action}">${glyph?icon(glyph):''}${text}</button>`
+const primary=(text,action,glyph)=>btn(text,action,glyph,'primary')
+const pill=(text,type='')=>`<span class="pill ${type}">${text}</span>`
+const kindIcon=kind=>`<span class="kind ${kind}">${icon(kind)}</span>`
+function modal(title,body,foot=''){
+ $('modalTitle').textContent=title
+ $('body').innerHTML=body
+ $('modalFoot').innerHTML=foot
+ $('body').scrollTop=0
+ if(!$('modal').open)$('modal').showModal()
+}
+function dismiss(){$('modal').close()}
+$('modal').onclick=e=>{if(e.target===$('modal')){
+ const r=$('modal').getBoundingClientRect()
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismiss()
+}}
+let timer
+function toast(text){
+ clearTimeout(timer);$('toast').textContent=text
+ timer=setTimeout(()=>$('toast').textContent='',2800)
+}
+function help(){
+ modal('使用系统图',`<div class="stack">
+ <p><strong>从左侧 Harness 开始</strong><br>发现环境或填写 Adapter 地址，连接后选择需要的资源。也可以从「载入示例」查看一轮完整实验。</p>
+ <p><strong>点组件，或从圆点拖到相邻组件</strong><br>点击组件进入独立管理页。点击连线或拖线来获取资源、绑定实验和查看写回路径。拖动画布空白处移动视图。</p>
+ <p><strong>右下角随时唤起 Agent</strong><br>试试“找一下 Codex 里和审查相关的 Skill”。Agent 和手动操作共用当前画布。</p>
+ <div class="notice">离线交互原型。所有环境、服务检查、模型对话、运行和写回均为演示。不会发起网络请求或更改外部文件。数据仅保留至页面刷新。</div></div>`,primary('知道了','dismiss()'))
+}
+// Local fixtures. The catalog remains separate from resources acquired by this project.
+const source=(name,port,mode='full')=>({name,addr:'localhost:'+port,mode,up:false})
+const sources=[source('Codex CLI',7374),source('Penguin',7375),source('Claude Code',7376,'read'),source('OpenCode',7377,'push')]
+const patch='code-patch-verifier'
+const standard='Patch regression'
+const available=[
+ [patch,'Skill','命令退出码为 0 时，判定补丁成功。','检查实际文件差异。若变更为空，返回失败并说明原因。','补丁校验与代码审查'],
+ ['review-helper','Skill','检查变更是否符合规范。','逐文件检查变更，列出回归风险和测试建议。','代码审查与风险识别'],
+ ['docs-check','Skill','校对 Markdown 文档。','逐个检查文档中的相对链接。','文档校对'],
+ ['migration-planner','Prompt','生成 {{dialect}} 迁移计划。','为 {{dialect}} 生成可回滚的迁移计划。','数据库迁移'],
+ ['repair-cycle','Loop','2','4','修复重试次数']
+]
+const sessions=[['S-17','空补丁被判为成功','命令退出码为 0，但没有文件变化。','失败'],['S-18','补丁复核','识别了两处文件变更。','完成'],['S-19','文档检查','未发现断链。','完成'],['S-20','测试超时','第二次重试后超时。','失败']]
+const connected=()=>sources.filter(s=>s.up)
+const targets=[],traces=[],suites=[],runs=[]
+const preset=()=>({name:standard,count:demoTotal,detail:'12 道诊断题 · 8 道留出题',sample:true})
+function acquire(i,n){
+ const [name,kind,base,suggestion,desc]=available[n]
+ targets.push({name,kind,base,suggestion,desc,src:i,version:1,draft:base,saved:base})
+}
+let selected=-1,suite=-1,run=null,view='map',context='',scanning=false
+const activeTarget=()=>targets[selected]
+const activeSuite=()=>suites[suite]
+const names={harness:'Harness',adapter:'Adapter',trace:'Traces',bench:'Benchmark',target:'Targets',core:'RSI 进化引擎',gate:'验证与交付'}
+const hasDemo=()=>runs.some(r=>r.verified)
+function example(){
+ if(playback||trail){lab();return}
+ if(hasDemo()){openRecord(run.id-1);return}
+ sources[0].up=true
+ for(const i of [0,3,4])if(!targets.some(t=>t.src===0&&t.name===available[i][0]))acquire(0,i)
+ sessions.forEach((r,i)=>{if(!traces.some(t=>t.src===0&&t.n===i))traces.push({src:0,n:i})})
+ if(!suites.some(s=>s.sample))suites.push(preset())
+ suite=suites.findIndex(s=>s.sample)
+ selected=targets.findIndex(t=>t.src===0&&t.name===patch)
+ const t=activeTarget()
+ // Load the recorded example independently of any edits in progress.
+ if(t.draft===t.base&&t.saved===t.base&&t.version===1)t.saved=t.draft=t.suggestion
+ finish({...captureRun(),candidate:t.suggestion,verified:true})
+ home()
+ transport(['source','collect','samples','benchmark','get','bind','candidate'],true)
+}
+
+// Each edge maps a compatible pair of ports to the same action as the resource pages.
+const wideLayout={
+ harness:[136,315,239,234],adapter:[400,315,180,168],trace:[674,105,226,116],
+ bench:[961,105,236,116],target:[674,315,190,168],core:[961,315,220,204],gate:[1246,315,192,168]
+}
+const tallLayout={
+ harness:[103,102,179,188],adapter:[319,102,150,143],trace:[319,321,149,127],
+ bench:[319,514,149,127],target:[103,321,154,127],core:[103,514,160,145],gate:[103,713,160,127]
+}
+const edgeActions={
+ source:['harness','adapter',()=>connectList()],
+ collect:['adapter','trace',()=>chooseSource('trace')],
+ samples:['trace','bench',()=>createSuite()],
+ benchmark:['bench','core',()=>binder('bench')],
+ get:['adapter','target',()=>chooseSource('target')],
+ bind:['target','core',()=>binder('target')],
+ candidate:['core','gate',()=>go('gate')],
+ deliver:['gate','adapter',()=>go('gate')],
+ receipt:['adapter','harness',()=>go('harness')]
+}
+function wiring(){
+ const active=connected().length,collect=traces.length,get=targets.length,done=run?.published
+ const label=done?'已写回 '+sources[run.src].name:run?.rolled?'已回滚':run?.verified?'已通过盲测 · 等待审核写回':'验证通过后写回'
+ // Paths run between the edges of adjacent devices. Labels stay clickable.
+ const lines=narrow.matches?{
+ source:['M193 83H244',218,83,0],receipt:['M244 126H193',218,126,180],
+ collect:['M319 174V257',319,217,90,'会话',349,222],
+ get:['M278 174V202Q278 215 265 215H116Q103 215 103 228V257',197,215,180,'获取目标',219,203],
+ samples:['M319 385V450',319,418,90,'出题',349,423],
+ benchmark:['M244 514H183',213,514,180],
+ bind:['M103 385V441',103,413,90,'绑定',135,418],
+ candidate:['M103 587V650',103,618,90,'候选',136,623],
+ deliver:['M183 713H389Q408 713 408 694V123Q408 110 394 110',278,713,0,'写回',273,696]
+ }:{
+ source:['M256 292H310',283,292,0],receipt:['M310 341H256',283,341,180],
+ collect:['M400 231V127Q400 105 422 105H561',483,105,0,'拉取会话',484,85],
+ samples:['M787 105H843',816,105,0],
+ benchmark:['M961 163V213',961,188,90,'题库',997,193],
+ get:['M490 315H579',534,315,0,'获取',534,294],
+ bind:['M769 315H851',810,315,0,'绑定',810,294],
+ candidate:['M1071 315H1150',1111,315,0,'候选',1111,294],
+ deliver:['M1246 399V493Q1246 515 1224 515H422Q400 515 400 493V399',696,515,180,label,829,497]
+ }
+ const states={source:active,collect,samples:suites.some(s=>s.from||s.sample),benchmark:activeSuite(),get,bind:activeTarget(),candidate:run,deliver:done,receipt:done}
+ const descriptions={source:'连接 Adapter',collect:'获取会话',samples:'从会话创建题库',benchmark:'绑定题库',get:'获取目标',bind:'绑定目标',candidate:'查看候选',deliver:'审核写回',receipt:'查看目标环境'}
+ let wires='',ports=''
+ for(const [id,[path,x,y,angle,text,tx,ty]] of Object.entries(lines)){
+  const d=descriptions[id]
+  wires+=`<g class="edge" id="edge-${id}" tabindex="0" role="button" aria-label="${d}" onclick="follow('${id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();follow('${id}')}">
+   <title>${d}</title><path class="wire ${states[id]?'live':'waiting'}" d="${path}"/>
+   <path class="tipArrow" transform="translate(${x} ${y}) rotate(${angle})" d="M-4 -5L2 0L-4 5"/>
+   <path class="hit" d="${path}"/>${text?`<text class="tag" x="${tx}" y="${ty}" text-anchor="middle">${esc(text)}</text>`:''}</g>`
+  // Resolve end points from SVG geometry after mounting.
+  ports+=['from','to'].map(side=>`<circle data-port="${id}" data-side="${side}" class="socket" r="5.5"><title>${d}</title></circle>`).join('')
+ }
+ $('wires').innerHTML=wires+'<g id="packets"></g>'+ports+'<path id="cable"/>'
+ document.querySelectorAll('.socket').forEach(port=>{
+  const path=$('edge-'+port.dataset.port).querySelector('path')
+  const p=path.getPointAtLength(port.dataset.side==='from'?0:path.getTotalLength())
+  port.setAttribute('cx',p.x);port.setAttribute('cy',p.y)
+ })
+}
+let drag=null, ignoreClick=false
+function follow(id){if(!ignoreClick)edgeActions[id][2]()}
+function draw(){
+ const count=connected().length
+ const a=count>0,ready=activeTarget()&&activeSuite()
+ $('status').innerHTML=`<i class="led ${a?'on':''}"></i>`+(a?count+' 个环境已连接':'等待接入')
+ $('example').innerHTML=playback||trail||hasDemo()?icon('history')+'查看运行轨迹':icon('play')+'载入示例'
+ const data={
+ adapter:[a,a?count+' 个已连接':'等待连接'],
+ trace:[traces.length,traces.length?traces.length+' 条会话':'获取会话'],
+ bench:[suites.length,suites.length?suites.length+' 套题库':'导入题库'],
+ target:[targets.length,targets.length?targets.length+' 个目标':'获取目标'],
+ core:[ready,run?(run.published?'已完成写回':run.rolled?'已回滚':'评测已完成'):ready?'准备就绪':'等待绑定'],
+ gate:[run,run?(run.published?'已交付':run.rolled?'已回滚':run.verified?'待审核':'无验证凭证'):'等待候选']
+ }
+ const layout=narrow.matches?tallLayout:wideLayout
+ $('board').style.width=narrow.matches?'420px':'1360px'
+ $('board').style.height=narrow.matches?'800px':'576px'
+ $('nodes').innerHTML=Object.entries(layout).map(([id,[x,y,w,h]])=>{
+  const pos=`left:${x}px;top:${y}px;width:${w}px;height:${h}px`
+  if(id==='harness')return `<div id="harness" data-node="harness" class="node ${a?'':'empty'} ${scanning?'scanning':''}" style="${pos}">
+    ${a?`<div class="between"><button onclick="go('harness')">Harness ${icon('out')}</button><small>${count} 个</small></div>
+    ${connected().slice(0,2).map(s=>`<button class="source" onclick="sourceDetail(${sources.indexOf(s)})">${icon('terminal')}<span>${esc(s.name)}</span><i class="led on"></i></button>`).join('')}
+    ${count===1?'<small>已接入工作台</small>':''}
+    ${btn('添加来源','scan()','plus','flat')}`:
+    `<button class="open" onclick="go('harness')">${art(id)}<strong>Harness</strong></button>
+     ${primary(scanning?'正在发现…':'发现 Harness','scan()','scan')}${btn('手动连接 Adapter','manual()','plug','flat')}`}
+   </div>`
+  const [live,sub]=data[id]
+  const label=id==='target'&&activeTarget()?'已绑定 '+activeTarget().name:
+   id==='bench'&&activeSuite()?'已绑定 '+activeSuite().name:names[id]+' · '+sub
+  return `<button class="node ${live||id==='core'?'':'empty'} ${['trace','bench'].includes(id)?'low':''}" data-node="${id}" title="${esc(label)}" style="${pos}" onclick="go('${id}')">
+   <i class="led ${live?'on':''}"></i>${icon('out').replace('class="icon"','class="icon corner"')}${id==='core'?motor():art(id)}
+   <span><strong>${names[id]}</strong><small>${esc(sub)}</small></span>
+  </button>`
+ }).join('')
+ wiring()
+ updateEngine()
+ $('bubble').hidden=a||!$('chat').hidden||view!=='map'
+}
+let zoom=1,baseScale=1,panX=0,panY=0
+function place(){
+ $('board').style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`
+ $('zoom').textContent=Math.round(100*zoom/baseScale)+'%'
+}
+function fit(){
+ const w=$('viewport').clientWidth,h=$('viewport').clientHeight,m=narrow.matches
+ if(!w)return
+ baseScale=Math.min(m?1.12:1.24,(w-(m?8:44))/(m?420:1360),Math.max(m ? .83 : .74,(h-123)/(m?800:576)))
+ if(!m&&w<950)baseScale=Math.max(.69,baseScale)
+ zoom=baseScale;panX=Math.max(4,(w-(m?420:1360)*zoom)/2);panY=Math.max(m?56:72,(h-(m?800:576)*zoom)/2)
+ place()
+}
+function scaleBy(factor,x=$('viewport').clientWidth/2,y=$('viewport').clientHeight/2){
+ const prev=zoom
+ zoom=Math.min(2.1*baseScale,Math.max(.55*baseScale,zoom*factor))
+ panX=x-(x-panX)*zoom/prev;panY=y-(y-panY)*zoom/prev
+ place()
+}
+function pan(dx,dy){
+ const w=$('viewport').clientWidth,h=$('viewport').clientHeight
+ panX=Math.max(80-$('board').offsetWidth*zoom,Math.min(w-80,panX+dx))
+ panY=Math.max(80-$('board').offsetHeight*zoom,Math.min(h-80,panY+dy))
+ place()
+}
+$('viewport').onwheel=e=>{
+ e.preventDefault()
+ if(e.ctrlKey||e.metaKey)scaleBy(e.deltaY>0 ? .94 : 1.06,e.clientX,e.clientY-$('viewport').getBoundingClientRect().y)
+ else pan(-e.deltaX,-e.deltaY)
+}
+$('viewport').onpointerdown=e=>{
+ if(e.button!==0)return
+ const port=e.target.closest('[data-port]')
+ if(!port&&e.target.closest('.node,.edge'))return
+ drag={x:e.clientX,y:e.clientY,port}
+ if(!port){$('viewport').classList.add('panning');return}
+ const from=port.dataset.side==='from'?0:1
+ drag.compatible=Object.entries(edgeActions).filter(([,pair])=>pair[from]===edgeActions[port.dataset.port][from]).map(([id,pair])=>[id,pair[1-from]])
+ drag.compatible.forEach(([,to])=>document.querySelector('[data-node="'+to+'"]').classList.add('dest'))
+}
+window.addEventListener('pointermove',e=>{
+ if(!drag)return
+ const {x,y,port}=drag
+ if(!port){pan(e.clientX-x,e.clientY-y);drag.x=e.clientX;drag.y=e.clientY;return}
+ const r=$('board').getBoundingClientRect()
+ const a=port.cx.baseVal.value,b=port.cy.baseVal.value,c=(e.clientX-r.left)/zoom,d=(e.clientY-r.top)/zoom
+ drag.moved=Math.hypot(c-a,d-b)>9
+ $('cable').setAttribute('d',`M${a} ${b}C${(a+c)/2} ${b} ${(a+c)/2} ${d} ${c} ${d}`)
+})
+function release(e){
+ if(!drag)return
+ $('viewport').classList.remove('panning')
+ const {port,moved,compatible}=drag;drag=null
+ if(!port)return
+ $('cable').removeAttribute('d')
+ document.querySelectorAll('.dest').forEach(el=>el.classList.remove('dest'))
+ if(e.type!=='pointerup')return
+ const hit=document.elementFromPoint(e.clientX,e.clientY)
+ const pair=compatible.find(([id,to])=>to===hit?.closest('[data-node]')?.dataset.node||id===hit?.dataset.port)
+ const id=moved?pair?.[0]:port.dataset.port
+ if(!id){toast('请把连线拖到高亮组件');return}
+ ignoreClick=true;setTimeout(()=>ignoreClick=false,50)
+ edgeActions[id][2]()
+}
+window.addEventListener('pointerup',release)
+window.addEventListener('pointercancel',release)
+let needFit=false
+window.addEventListener('resize',()=>{
+ if(view==='map'){draw();fit()}else{needFit=true;if(view==='core'&&trail)paintTrail(true)}
+})
+function parcel(edge){
+ if(edge==='source')return '<circle r="8" fill="#ff7129" stroke="#fff" stroke-width="2"/><circle r="3" fill="white"/>'
+ const kind={collect:'trace',samples:'trace',benchmark:'bench',get:'target',bind:'target'}[edge]
+ return kind?`<use href="#art-${kind}" x="-16" y="-14" width="32" height="28"/>`:'<use href="#bundle"/>'
+}
+function transport(ids,demo=false){
+ if(reduced.matches||view!=='map')return
+ const svg=$('wires')
+ // In the demo the two branches converge before the candidate is sent out.
+ const schedule={source:0,collect:.68,get:.97,samples:1.35,bind:1.92,benchmark:2.12,candidate:3.1}
+ const times=ids.map((id,i)=>demo?schedule[id]:i*.85)
+ const duration=demo ? .8 : 1
+ const intake=ids.findIndex(id=>id==='bind'||id==='benchmark')
+ if(intake>=0){
+  const core=document.querySelector('[data-node="core"]')
+  const delay=times[intake]*1000
+  setTimeout(()=>core.classList.add('receiving'),delay+260)
+  setTimeout(()=>core.classList.remove('receiving'),delay+1640)
+ }
+ svg.setCurrentTime(0)
+ $('packets').innerHTML=ids.map((id,i)=>{
+  const edge=$('edge-'+id),path=edge.querySelector('path')
+  const start=times[i]
+  const tint=({collect:'#4792dc',samples:'#4792dc',benchmark:'var(--lav)',get:'#f4942c',bind:'#f4942c'})[id]
+  if(tint){
+   edge.style.setProperty('--signal',tint)
+   edge.style.setProperty('--flowText','color-mix(in srgb,'+tint+' 67%,var(--ink))')
+  }
+  setTimeout(()=>edge.classList.add('active'),start*1000)
+  setTimeout(()=>edge.classList.remove('active'),(start+duration)*1000)
+  return `<g class="packet" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.12;.88;1" begin="${start}s" dur="${duration}s"/><g>${parcel(id)}<animateTransform attributeName="transform" type="scale" values=".45;1;1;.45" keyTimes="0;.17;.83;1" begin="${start}s" dur="${duration}s"/></g><animateMotion begin="${start}s" dur="${duration}s" path="${path.getAttribute('d')}"/></g>`
+ }).join('')
+}
+
+// Page navigation keeps the viewport and chat session alive.
+function home(){
+ dismiss()
+ const back=view!=='map'
+ if(back)toast('')
+ view='map';context=''
+ $('canvas').hidden=false;$('page').hidden=true
+ draw();agentContext()
+ if(needFit){fit();needFit=false}
+ if(back&&!reduced.matches)$('canvas').animate([{opacity:.5},{opacity:1}],{duration:260})
+}
+function go(id){
+ if(id==='harness'||id==='adapter')return connections(id)
+ if(id==='trace')return tracePage()
+ if(id==='target')return targetPage()
+ if(id==='bench')return benchPage()
+ if(id==='core')return lab()
+ if(id==='gate')return playback?lab():gate()
+}
+function sheet(id,heading,desc,body,actions='',back=''){
+ dismiss()
+ toast('')
+ const from=view==='map',previous=document.querySelector('[data-node="'+id+'"]')?.getBoundingClientRect()
+ view=id;context=heading
+ $('page').innerHTML=`<div><div id="crumbs">${btn('系统图','home()','back','')} ${icon('next')} ${back?btn(names[id],back,'','')+icon('next')+esc(heading):names[id]||'运行记录'}</div>
+ <div class="between title"><div class="row">${art(id==='history'?'core':id)}<div><h1>${esc(heading)}</h1><p>${desc}</p></div></div>
+ <div class="actions">${actions}</div></div>${body}</div>`
+ $('page').hidden=false;$('canvas').hidden=true;$('bubble').hidden=true;$('page').scrollTop=0
+ if(!reduced.matches&&from&&previous){
+  $('page').style.transformOrigin=(previous.x+previous.width/2)+'px '+(previous.y+previous.height/2-$('page').offsetTop)+'px'
+  $('page').animate([{opacity:.1,transform:'scale(.93)'},{opacity:1,transform:'scale(1)'}],{duration:270,easing:'cubic-bezier(.2,.75,.22,1)'})
+ }
+ if(narrow.matches&&!$('chat').hidden)closeAgent()
+ agentContext()
+}
+function empty(id,t,desc,action){
+ return `<div class="panel emptyMsg">${art(id)}<h2>${t}</h2><p>${desc}</p><div class="actions">${action}</div></div>`
+}
+function line(glyph,title,detail,tag,action=''){
+ const inner=glyph+`<div class="grow"><b>${esc(title)}</b><small>${esc(detail)}</small></div>`+tag
+ return action?`<button onclick="${action}">${inner}${icon('next')}</button>`:'<div>'+inner+'</div>'
+}
+function tabs(keys,active,callback){
+ return '<div class="tabs">'+keys.map((k,i)=>btn(k,callback+'('+i+')','',active===i?'selected':'')).join('')+'</div>'
+}
+function connections(id){
+ const a=id==='adapter',has=connected().length
+ const actions=btn('手动连接 Adapter','manual()','plug')+primary('发现 Harness','scan()','scan')
+ const body=has?'<div class="list">'+connected().map(s=>line(art(id),a?s.addr:s.name,(a?s.name:s.addr)+' · '+permission(s),pill('已连接','ready'),'sourceDetail('+sources.indexOf(s)+',\''+id+'\')')).join('')+'</div>':
+ empty(id,'尚未连接环境','先发现可用 Harness，或填写已有 Adapter 地址。连接后可以逐项选择需要获取的资源。',actions)
+ sheet(id,a?'Adapter':'外部 Harness',a?'检查连接、数据方向和可用能力。':'查看每个来源提供的实验目标和会话。',body,has?actions:'')
+}
+function permission(s){return s.mode==='push'?'仅接收推送':s.mode==='read'?'只读 · 可实验':'双向 · 可实验与写回'}
+function sourceDetail(i,id='harness'){
+ const s=sources[i],push=s.mode==='push',write=s.mode==='full'
+ const tasks=push?'':btn('获取会话',`catalog(${i},'trace')`,'pull')+primary('获取目标',`catalog(${i},'target')`,'pull')
+ const list=[
+ ['会话',push?'此来源仅支持主动推送':'按会话 ID 获取快照',traces.filter(t=>t.src===i).length+' 条已获取','trace'],
+ ['Targets',push?'无法在线浏览':'Skill、Prompt、Loop',targets.filter(t=>t.src===i).length+' 项已获取','target'],
+ ['写回与回滚',write?'需验证凭证与基线版本匹配':'当前来源未开放',write?'已开放':'不可用','gate']]
+ sheet(id,s.name,esc(s.addr)+' · '+permission(s),
+ `<div class="list">${list.map(([title,sub,tag,k])=>line(art(k),title,sub,pill(tag),push||k==='gate'&&!write?'':k==='gate'?'gate()':`catalog(${i},'${k}')`)).join('')}</div>
+ <div class="notice space">这是模拟连接。选择本轮所需的资源后，工作台才会将其加入项目。</div>`,tasks,`go('${id}')`)
+}
+function scan(request=''){
+ if(scanning)return
+ home();scanning=true;draw()
+ toast('正在检查模拟环境和 Adapter…')
+ setTimeout(()=>{
+  scanning=false;draw();toast('')
+  if(view==='map'&&!$('modal').open)connectList(request)
+ },reduced.matches?0:1050)
+}
+function connectList(request=''){
+ const match=sources.filter(s=>request.toLowerCase().includes(s.name.split(' ')[0].toLowerCase()))
+ const list=match.length?match:sources.filter(s=>!s.local)
+ modal('发现 Harness',`<div class="stack"><p>选择一个环境，检查对应的 Adapter。仅模拟发现和连接，不会同步资源。</p><div class="list">${list.map(s=>line(kindIcon('terminal'),s.name,s.addr+' · '+permission(s),s.up?pill('已连接','ready'):pill('可连接'),`previewConnection(${sources.indexOf(s)})`)).join('')}</div>
+ ${btn('手动连接 Adapter','manual()','plug')}</div>`)
+ requestText=request
+}
+let requestText=''
+function manual(){
+ requestText=''
+ modal('手动连接 Adapter',`<div class="stack"><p>填写示例地址体验连接流程。请勿输入令牌或真实凭据。</p>
+ <label class="field">Harness 名称<input maxlength="24" id="customName" placeholder="本地 Codex"></label>
+ <label class="field">Adapter 地址<input id="endpoint" placeholder="http://127.0.0.1:7374" maxlength="180"></label>
+ <label class="field">模拟能力<select id="mode"><option value="full">双向 · 可实验与写回</option><option value="read">只读 · 可实验</option><option value="push">仅接收推送</option></select></label>
+ <div id="error" class="error" role="alert"></div></div>`,primary('检查模拟连接','checkManual()','plug'))
+}
+function checkManual(){
+ const name=$('customName').value.trim(),address=$('endpoint').value.trim()
+ let url
+ try{url=new URL(address.includes('://')?address:'http://'+address)}catch{}
+ if(!url||!/^https?:$/.test(url.protocol)||url.username||url.password||url.search||url.hash||!name){
+  $('error').textContent='请填写名称和有效的 HTTP 或 HTTPS 地址，不带凭据、参数或片段。';return
+ }
+ const addr=url.origin+url.pathname.replace(/\/$/,'')
+ let i=sources.findIndex(s=>s.addr===addr||('http://'+s.addr)===addr)
+ if(i<0)i=sources.push({name,addr,mode:$('mode').value,up:false})-1
+ previewConnection(i)
+}
+function previewConnection(i){
+ const s=sources[i],push=s.mode==='push'
+ const useTrace=/会话|轨迹|trace/i.test(requestText)
+ const next=push?'查看连接':useTrace?'选择会话':'选择目标'
+ modal(s.name,`<div class="stack"><div class="row">${art('adapter')}<div class="grow"><h3>Adapter</h3><p>${esc(s.addr)}</p></div>${pill('模拟检查通过','ready')}</div>
+ <div class="list">${line(icon('plug'),'接入方式',permission(s),'')}${line(icon('doc'),'可用资源',push?'只接收来源推送的快照':'会话 · Skill · Prompt · Loop','')}</div>
+ <p>${push?'这个来源没有开放主动拉取。':'可先浏览资源目录，确认后只获取所选项。'}</p></div>`,
+ btn(s.up?'返回':'仅连接',s.up?'connectList()':`linkSource(${i})`)+primary((s.up?'':'连接并')+next,`linkSource(${i},'${push?'detail':useTrace?'trace':'target'}')`))
+}
+function linkSource(i,kind){
+ const s=sources[i];s.up=true
+ home();transport(['source']);toast(s.name+' 已连接')
+ if(kind==='detail')sourceDetail(i)
+ else if(kind)catalog(i,kind,requestText)
+ requestText=''
+}
+function chooseSource(kind){
+ const readable=connected().filter(s=>s.mode!=='push')
+ if(readable.length===1)return catalog(sources.indexOf(readable[0]),kind)
+ const noun=kind==='trace'?'会话':'目标'
+ modal('获取'+noun,readable.length?'<div class="list">'+readable.map(s=>line(kindIcon('terminal'),s.name,s.addr,pill('已连接','ready'),`catalog(${sources.indexOf(s)},'${kind}')`)).join('')+'</div>':
+ '<p>'+(connected().length?'当前连接只接收推送，无法主动获取。':'请先连接提供'+noun+'的 Harness。')+'</p>',
+ btn('手动连接','manual()','plug')+primary('发现 Harness',`scan('${noun}')`,'scan'))
+}
+function catalog(i,kind,request=''){
+ const s=sources[i],trace=kind==='trace',noun=trace?'会话':'目标'
+ if(!s.up||s.mode==='push')return
+ const subset=/审查|评审|review/i.test(request)?'审查':/skill|技能/i.test(request)?'Skill':/prompt/i.test(request)?'Prompt':/loop/i.test(request)?'Loop':''
+ const rows=(trace?sessions:available).map((row,n)=>{
+  const [name,k]=row
+  const got=trace?traces.some(t=>t.src===i&&t.n===n):targets.some(t=>t.src===i&&t.name===name)
+  return `<label class="item"><input type="checkbox" value="${n}" ${got?'disabled':''} onchange="countPick()">${kindIcon(trace?'doc':k)}
+  <span class="grow"><b>${name}</b><small>${trace?row[1]+' · '+row[3]:k+' · '+row[4]}</small></span>${got?pill('已获取','ready'):''}</label>`
+ }).join('')
+ modal(s.name+' · 获取'+noun,`<div class="stack"><p>选择要加入项目的${noun}。未勾选的内容会留在来源中。</p>
+ <input type="search" id="filter" placeholder="按名称或类型筛选" aria-label="筛选目录" oninput="filterCatalog()" value="${trace?'':subset}">
+ <div class="list" id="picks">${rows}</div><p id="noHits" hidden>没有匹配项，请换个名称。</p></div>`,
+ btn('取消','dismiss()')+`<button class="primary" id="pick" onclick="transfer(${i},'${kind}')" disabled>获取所选</button>`)
+ filterCatalog()
+}
+function filterCatalog(){
+ for(const row of $('picks').children)row.hidden=!row.textContent.toLowerCase().includes($('filter').value.toLowerCase().trim())
+ $('noHits').hidden=!!$('picks').querySelector('.item:not([hidden])')
+}
+const picks=()=>[...$('picks').querySelectorAll('input:checked')].map(el=>Number(el.value))
+function countPick(){
+ const n=picks().length
+ $('pick').disabled=!n;$('pick').textContent=n?'获取选中的 '+n+' 项':'获取所选'
+}
+function transfer(i,kind){
+ const ids=picks(),trace=kind==='trace'
+ if(!ids.length)return
+ for(const n of ids)trace?traces.push({src:i,n}):acquire(i,n)
+ home();transport(ids.map(()=>trace?'collect':'get'))
+ toast('已获取 '+ids.length+' 项 · 点击 '+names[kind]+' 查看')
+ if(!$('chat').hidden)message('已把选中的 '+ids.length+' 项加入 '+names[kind]+'。')
+}
+function tracePage(){
+ const action=primary('获取会话',`chooseSource('trace')`,'pull')
+ const body=traces.length?'<div class="list">'+traces.map(({src,n},i)=>{
+  const [id,title,desc,status]=sessions[n]
+  return line(kindIcon('doc'),id+' · '+title,sources[src].name+' · '+desc,pill(status,status==='失败'?'warn':'ready'),'traceDetail('+i+')')
+ }).join('')+'</div>':empty('trace','轨迹仓库为空','从已连接的 Harness 中选择会话，查看任务结果和失败证据。',action)
+ sheet('trace','Traces','已获取 '+traces.length+' 条会话。单条轨迹用于诊断，改进效果由冻结题库验证。',body,traces.length?btn('选取样本','createSuite()','plus')+action:'')
+}
+function traceDetail(i){
+ const t=traces[i],[id,title,desc,status]=sessions[t.n]
+ modal(id+' · '+title,`<div class="stack"><p>${esc(sources[t.src].name)} · 快照 r1 · ${status}</p><div class="notice">${desc}</div><p>此示例只展示会话摘要。原始日志与 Skill 调用证据未提供。</p></div>`,primary('用于出题',`createSuite(${i})`))
+}
+
+function targetPage(tab=0){
+ editing=-1
+ const kinds=['全部','Skill','Prompt','Loop']
+ const list=targets.map((t,i)=>{
+  if(tab&&t.kind!==kinds[tab])return ''
+  const status=i===selected?pill('已绑定','ready'):t.draft!==t.base?pill('草稿','warn'):pill('可实验')
+  return line(kindIcon(t.kind),t.name,`${t.kind} · ${sources[t.src].name} · v${t.version} · ${t.desc}`,status,'editor('+i+')')
+ }).join('')
+ const actions=btn('导入 Skill','importSkill()','upload')+primary('获取目标',`chooseSource('target')`,'pull')
+ const body=targets.length?tabs(kinds.map((k,i)=>k+' <small>'+(i?targets.filter(t=>t.kind===k).length:targets.length)+'</small>'),tab,'targetPage'):''
+ sheet('target','Targets','浏览和编辑已获取的资源，选择本轮实验要优化的目标。',body+(list?'<div class="list">'+list+'</div>':empty('target',tab?'还没有 '+kinds[tab]:'还没有目标','从 Harness 获取已有目标，也可以导入本地 SKILL.md 文件。',targets.length?'':actions)),targets.length?actions:'')
+}
+function importSkill(){
+ modal('导入 Skill',`<div class="stack"><p>选择本地 Markdown 文件作为实验草稿。文件只在当前页面中读取，导入的副本不能写回外部环境。</p>
+ <label class="field">Skill 名称<input id="fileName" placeholder="review-helper" maxlength="52"></label>
+ <input type="file" accept=".md,.txt" id="file"><div class="error" id="error"></div></div>`,primary('导入并编辑','readSkill()','upload'))
+}
+async function readSkill(){
+ const f=$('file').files[0],name=$('fileName').value.trim()
+ if(!name||!f||!f.size||f.size>300000||!/[.](md|txt)$/i.test(f.name))return $('error').textContent='请填写名称并选择不超过 300 KB 的 Markdown 或 TXT 文件。'
+ const body=$('body').firstChild
+ try{
+  const text=await f.text()
+  if(!body.isConnected||!$('modal').open)return
+  let src=sources.findIndex(s=>s.local)
+  if(src<0)src=sources.push({name:'本地文件',local:true,mode:'read'})-1
+  targets.push({name,kind:'Skill',src,version:1,base:text,draft:text,saved:text,desc:'本地导入'})
+  editor(targets.length-1)
+ }catch{if(body.isConnected)$('error').textContent='读取失败，请重新选择文本文件。'}
+}
+let editing=-1
+function editor(i,tab=0){
+ editing=i
+ const t=targets[i],s=sources[t.src],loop=t.kind==='Loop'
+ const code=`<div class="panel stack"><div class="between"><b>${loop?'最大重试次数':t.kind==='Prompt'?'Prompt 模板':'SKILL.md'}</b>
+ <div class="actions">${t.suggestion?btn('使用示例改写','suggest()','star','flat'):''}${btn('恢复已保存','restore()','history','flat')}</div></div>
+ <label class="field">${loop?'填写 1 至 8 的整数':'候选内容'}<textarea id="code" spellcheck="false" oninput="updateDraft()">${esc(t.draft)}</textarea></label>
+ <div class="between"><small id="saveState">${t.draft===t.saved?'草稿已保存到当前页面':'有未保存的修改'}</small>${btn('保存草稿','saveDraft()','check')}</div></div>`
+ const compared=diff(t.base,t.draft)
+ const history='<div class="list">'+line(icon('history'),'当前基线 v'+t.version,s.name,pill('生效中','ready'))+runs.filter(r=>r.target===i).slice().reverse().map(r=>runLine(r)).join('')+'</div>'
+ sheet('target',t.name,esc(t.desc),tabs(['编辑','变更对照','版本与记录'],tab,'editorTab')+`
+ <div class="split editor">${[code,compared,history][tab]}
+ <div class="panel stack"><h3>目标信息</h3>${[['来源',s.name],['类型',t.kind],['基线','v'+t.version],['写回',s.mode==='full'?'需通过验证':'未开放']].map(([a,b])=>`<div class="between"><span class="muted">${a}</span><b>${esc(b)}</b></div>`).join('')}
+ <div class="notice">这里编辑的是实验副本。保存草稿不会改变来源中的版本。</div></div></div>`,
+ btn('导出草稿','download()','pull')+primary('绑定到实验',`bind('target',${i},true)`,'arrow'),'targetPage()')
+}
+function editorTab(i){editor(editing,i)}
+function updateDraft(){
+ const t=targets[editing];t.draft=$('code').value
+ $('saveState').textContent=t.saved===t.draft?'草稿已保存到当前页面':'有未保存的修改'
+}
+function restore(){$('code').value=targets[editing].saved;updateDraft()}
+function suggest(){$('code').value=targets[editing].suggestion;updateDraft()}
+function valid(t){
+ if(!t.draft.trim()){toast('请先填写候选内容');return false}
+ if(t.kind==='Loop'&&!/^[1-8]$/.test(t.draft)){toast('重试次数需为 1 至 8 的整数');return false}
+ return true
+}
+function saveDraft(){
+ const t=targets[editing]
+ if(!valid(t))return
+ t.saved=t.draft;updateDraft();toast('已保存草稿')
+}
+function download(){
+ const t=targets[editing],a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([t.draft],{type:'text/plain'}));a.download=t.kind==='Skill'?'SKILL.md':'candidate.txt';a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),1500)
+}
+function diff(before,after){
+ return `<div class="panel stack"><h3>基线版本</h3><pre>${esc(before)}</pre><h3>候选版本</h3><pre class="new">${esc(after)}</pre></div>`
+}
+function benchPage(){
+ const actions=btn('从会话出题','createSuite()','plus')+primary('导入题库','importSuite()','upload')
+ const body=suites.length?'<div class="list">'+suites.map((s,i)=>line(kindIcon('doc'),s.name,s.detail+' · '+s.count+' 题',pill(i===suite?'已绑定':'已冻结',i===suite?'ready':'violet'),'suiteDetail('+i+')')).join('')+'</div>':empty('bench','还没有题库','导入题库，或从已有会话选取样本，创建冻结的题库版本。',actions)
+ sheet('bench','Benchmark','为基线和候选版本使用同一套冻结题库。',body,suites.length?actions:'')
+}
+function createSuite(preselect=-1){
+ if(!traces.length)return modal('从会话出题','<p>需要先获取会话。也可以直接导入已有题库。</p>',btn('导入题库','importSuite()')+primary('获取会话',`chooseSource('trace')`))
+ modal('从会话出题',`<div class="stack"><p>每个选中的会话生成一道演示诊断题。冻结后保留来源快照。</p>
+ <label class="field">题库名称<input id="suiteName" value="诊断题集 ${suites.length+1}" maxlength="64"></label>
+ <div class="list" id="picks">${traces.map(({src,n},i)=>`<label class="item"><input value="${i}" type="checkbox" ${preselect===i?'checked':''}><span>${sessions[n][0]} · ${sessions[n][1]}<small>${esc(sources[src].name)} · r1</small></span></label>`).join('')}</div><div id="error" class="error"></div></div>`,primary('生成并冻结','freezeTraces()','lock'))
+}
+function freezeTraces(){
+ const from=picks(),name=$('suiteName').value.trim()
+ if(!from.length||!name)return $('error').textContent='请填写名称并至少选择一条会话。'
+ suites.push({name,from,count:from.length,detail:'诊断题 · 会话快照 r1'})
+ home();transport(['samples']);toast('题库已冻结 · 点击 Benchmark 绑定')
+}
+function importSuite(){
+ modal('导入题库',`<div class="stack">
+ ${suites.some(s=>s.sample)?'':'<div class="list">'+line(art('bench'),standard,'示例 · 12 道诊断题与 8 道留出题',pill('导入示例','warn'),'addPreset()')+'</div>'}
+ <label class="field">本地 JSON 文件<input type="file" accept=".json" id="jsonFile"></label>
+ <p>原型支持简单的题库清单。只读取名称和题目数量。</p><pre>{"name":"Review","cases":[{"id":"01"}]}</pre><div id="error" class="error"></div></div>`,primary('导入并冻结','readSuite()','lock'))
+}
+function addPreset(){suites.push(preset());benchPage();toast('已导入示例题库')}
+async function readSuite(){
+ const f=$('jsonFile').files[0],body=$('body').firstChild
+ try{
+  if(!f||f.size>1000000)throw Error()
+  const data=JSON.parse(await f.text())
+  if(!body.isConnected||!$('modal').open)return
+  if(typeof data.name!=='string'||!data.name.trim()||!Array.isArray(data.cases)||!data.cases.length)throw Error()
+  suites.push({name:data.name.slice(0,64),count:data.cases.length,detail:'本地清单'})
+  benchPage();toast('已导入本地清单')
+ }catch{if(body.isConnected)$('error').textContent='请选择 1 MB 以内、包含 name 和非空 cases 数组的 JSON 文件。'}
+}
+function suiteDetail(i){
+ const s=suites[i]
+ modal(s.name,`<div class="stack"><p>${esc(s.detail)} · 共 ${s.count} 题 · 已冻结</p>${s.from?'<div class="list">'+s.from.map(n=>line(icon('doc'),sessions[traces[n].n][1],sources[traces[n].src].name+' · r1','')).join('')+'</div>':''}<div class="notice">已冻结的版本可以重复用于实验。更新题库时请导入新版本。</div></div>`,primary('绑定到实验',`bind('bench',${i},true)`,'arrow'))
+}
+function binder(kind){
+ const t=kind==='target',title=t?'实验目标':'冻结题库',items=t?targets:suites
+ if(!items.length)return modal('绑定'+title,'<p>尚无可用的'+title+'，请先'+(t?'获取或导入目标。':'导入题库或从会话出题。')+'</p>',
+ t?btn('导入 Skill','importSkill()')+primary('获取目标',`chooseSource('target')`):btn('从会话出题','createSuite()')+primary('导入题库','importSuite()'))
+ modal('绑定'+title,'<div class="list">'+items.map((item,i)=>line(t?kindIcon(item.kind):art('bench'),item.name,
+ t?item.kind+' · '+sources[item.src].name:item.detail,i===(t?selected:suite)?pill('当前绑定','ready'):pill('绑定'),`bind('${kind}',${i})`)).join('')+'</div>')
+}
+function bind(kind,i,enter=false){
+ const target=kind==='target'
+ if(target&&!valid(targets[i])){
+  if($('modal').open){dismiss();editor(i);valid(targets[i])}
+  return
+ }
+ if(target)selected=i;else suite=i
+ if(!playback)trail=null
+ if(view==='map'&&!enter){home();transport([target?'bind':'benchmark']);toast('已绑定 · '+(target?activeTarget():activeSuite()).name)}
+ else lab()
+}
+
+// Only the fixed example has a recorded evaluation. Custom runs never fabricate a passing score.
+function knownScenario(){
+ const t=activeTarget()
+ return t?.src===0&&t.name===patch&&t.version===1&&t.draft===t.suggestion&&activeSuite()?.sample
+}
+// SVG instruments use local coordinates, with the bottom plate at (0, 0).
+// Paths run in data order. Marks and packets use the same palette on both views.
+const lanes=[
+ ['target','目标',-157,-85,'M-136 -85H-119Q-111 -85 -105 -79L-85 -59Q-79 -53 -71 -53H-50'],
+ ['bench','题库',-157,10,'M-136 10H-119Q-111 10 -105 4L-85 -16Q-79 -22 -71 -22H-50'],
+ ['candidate','候选',157,-38,'M49 -38H136']
+]
+function ports(){
+ return lanes.map(([kind,name,x,y,d])=>{
+  const glyph=kind==='candidate'?'<use href="#bundle" transform="scale(.91)"/>':
+   `<use href="#art-${kind}" x="-17" y="-15" width="34" height="30"/>`
+  return `<g class="channel ${kind}">
+   <path d="${d}" class="pathway"/>
+   <path transform="translate(${x<0?-124:108} ${y})" d="M-3 -3.1 0 0-3 3.1" fill="none" stroke="var(--rail)" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"/>
+   <path d="${d}" class="feed" pathLength="100" stroke-dasharray="23 100"/>
+   <path d="${d}" class="spark" pathLength="100" stroke-dasharray=".1 123"/>
+   <g transform="translate(${x} ${y})">
+    <rect class="portHalo" x="-23" y="-23" width="46" height="46" rx="15"/>
+    <rect fill="var(--line)" x="-19" y="-17" width="38" height="38" rx="11"/>
+    <rect class="terminal" x="-19" y="-19" width="38" height="38" rx="11"/>
+    <g class="object">${glyph}</g>
+    <text y="40" text-anchor="middle">${name}</text>
+   </g>
+  </g>`
+ }).join('')
+}
+function motor(wide=false){
+ return `<svg class="motor${wide?'':' art'}" viewBox="${wide?'-199 -158 398 254':'-90 -115 180 185'}" aria-hidden="true">
+  ${wide?ports():''}
+  <use href="#plate" y="20" fill="#151e32" opacity=".18" filter="url(#blur)"/>
+  <use href="#plate" transform="translate(0 17) scale(.9)" fill="#111c29" opacity=".24" filter="url(#blur)"/>
+  <use href="#footing"/>
+  <path d="M14 37.6 29 29.5" stroke="#a2e5df" stroke-width="1.4" stroke-linecap="round"/>
+  <path class="current" d="M14 37.6 29 29.5" stroke-width="2.4" pathLength="100" stroke-dasharray="32 97"/>
+  <use href="#plate" transform="translate(0 -4) scale(.94)" fill="#424f67" opacity=".26" filter="url(#blur)"/>
+  <g class="standoffs">
+   ${[-45,-20,20,45].map(x=>`<g transform="translate(${x} ${31-Math.abs(x)*.53})"><rect x="-3" y="-28" width="6" height="28" rx="2" fill="url(#metal)" stroke="#8e96a4" stroke-width=".6"/><rect x="-2.5" y="-6" width="5" height="4" rx="1" fill="#ff9958"/></g>`).join('')}
+  </g>
+  <g class="deck">
+   <use href="#glassShelf"/>
+   <ellipse cx="0" cy="-2" rx="74" ry="39" fill="url(#warmPool)"/>
+   <use class="charge" href="#plate" transform="translate(0 -3) scale(.66)" fill="#ff7419" filter="url(#blur)"/>
+   <g class="wake">
+    <path d="M-40 -49V0L0 22 40 0V-49Z" fill="url(#beamFade)"/>
+    <path d="M-40 -38V0L0 22 40 0V-38M0 22V-18M-21 11V-25M21 11V-25" fill="none" stroke="#ffedc7" stroke-width="1.3"/>
+    <use href="#plate" transform="scale(.54)" fill="none" stroke="#fff4d3" stroke-width="3"/>
+    <use class="wavefront" href="#plate" stroke="#fff5ca" stroke-width="2.5" fill="none"/>
+    ${[-49,-29,-9,9,29,49].map(x=>`<path d="M${x} ${31-Math.abs(x)*.53}v-5" class="photon" stroke="#ff8024" stroke-width="2.5" stroke-linecap="round"/>`).join('')}
+   </g>
+  </g>
+  <g class="cover">
+   <use href="#orangePlate"/>
+   <g clip-path="url(#capWindow)">
+    <g class="shine"><path d="M-30 -50H5L43 50H9Z" fill="url(#reflection)"/></g>
+    <g class="diagnostic"><path d="M-11 -51H5V51H-11Z" fill="url(#reflection)"/><path d="M4 -51V51" stroke="#fff8d2" stroke-width="1.8"/></g>
+   </g>
+   <use class="logo" href="#rsiMark"/>
+   <g transform="matrix(1 .53 -1 .53 0 0)" fill="white">
+    <g class="phase balance">${[-15,-5,5,15].map(x=>`<rect x="${x-3}" y="-13" width="6" height="27" rx="2"/>`).join('')}</g>
+    <g class="phase lens" fill="none" stroke="#fff" stroke-width="4.6" stroke-linecap="round">
+     <circle cx="-4" cy="-4" r="13"/><path d="m6 6 12 12"/><circle cx="-4" cy="-4" r="3" fill="white" stroke="none"/>
+    </g>
+    <g class="phase tiles">${[[-16,-16],[2,-16],[-16,2],[2,2]].map(([x,y])=>`<rect x="${x}" y="${y}" width="14" height="14" rx="2"/>`).join('')}</g>
+    <g class="phase shield" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+     <path d="M0 -21Q8 -16 17 -15V-3Q17 11 0 20Q-17 11-17-3V-15Q-8-16 0-21Z" stroke-width="3.4"/>
+     <path class="seal" d="m-8 0 6 6 10-12" stroke-width="4.5" pathLength="1" stroke-dasharray="1"/>
+    </g>
+   </g>
+   <path class="capMarks" pathLength="100" d="M-62 11 -9 39Q0 44 9 39L62 11" fill="none" stroke="#fff2ca" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="2 4.25"/>
+  </g>
+ </svg>`
+}
+const phases=[
+ ['基线评测','用冻结题库评测原始版本，记录各题表现。'],
+ ['缺陷诊断','对照失败样本和会话轨迹，定位需要改进的环节。'],
+ ['候选改写','在隔离副本中组装候选版本，保留原始基线。'],
+ ['盲测验证','用留出题对照两个版本，检查改进效果和回归。']
+]
+// The fixed demo has public diagnostic examples. Holdout results are aggregate only.
+const diagnostics=[
+ ['单文件修改',true,true],['跨文件修改',true,true],['新增文件',true,true],['删除文件',true,true],
+ ['文件重命名',true,true],['命令失败',true,true],['多段补丁',true,true],['部分修改',true,true],
+ ['空补丁 · S-17',false,true],['重复应用同一补丁',false,true],['内容未改变',false,true],['仅文件权限变化',false,false]
+]
+const holdout={count:8,base:8,candidate:8}
+const baselineCount=diagnostics.filter(row=>row[1]).length
+const candidateCount=diagnostics.filter(row=>row[2]).length
+const baseTotal=baselineCount+holdout.base,candidateTotal=candidateCount+holdout.candidate
+const demoTotal=diagnostics.length+holdout.count
+function demoSnapshot(){
+ return {name:patch,source:'Codex CLI',base:available[0][2],candidate:available[0][3],bench:standard,
+  version:1,verified:true,count:demoTotal}
+}
+function caseReport(){
+ const status=ok=>'<span class="'+(ok?'good':'hot')+'">'+(ok?'通过':'失败')+'</span>'
+ modal('诊断题对照',`<p>示例题库 · 12 道诊断题。3 道由失败转为通过，1 道仍未通过。</p>
+ <div class="space"><div class="caseRow"><span>诊断题</span><span>基线</span><span>候选</span></div>
+ ${diagnostics.slice().reverse().map(([name,a,b])=>`<div class="caseRow"><span>${name}</span>${status(a)}${status(b)}</div>`).join('')}</div>
+ <div class="notice space">“仅文件权限变化”仍未通过。候选规则检查了内容差异，尚未覆盖权限变化。盲测只显示汇总结果。</div>`,btn('关闭','dismiss()'))
+}
+function sessionEvidence(){
+ modal('S-17 · 空补丁误判',`<div class="stack">
+ <p>Codex CLI · 快照 r1 · 示例会话</p>
+ <div class="list">
+ ${line(icon('terminal'),'执行补丁命令','命令正常退出，退出码为 0。',pill('退出正常','ready'))}
+ ${line(icon('doc'),'检查工作区','变更文件 0 个，未发现内容差异。',pill('无变更','warn'))}
+ ${line(icon('scan'),'对照任务要求','基线仅依据退出码返回成功，未满足修改文件的要求。',pill('误判','warn'))}
+ </div><div class="notice">这条会话解释了失败原因。是否改进，要在冻结题库上对比两个版本。</div></div>`,btn('关闭','dismiss()'))
+}
+const facts=(...items)=>'<dl class="factGrid">'+items.map(([key,value,color])=>`<div><dt>${key}</dt><dd class="${color||''}">${esc(value)}</dd></div>`).join('')+'</dl>'
+function changePreview(r){
+ return `<div class="trailDiff"><div><b>−</b><span>${esc(r.base)}</span></div><div class="added"><b>+</b><span>${esc(r.candidate)}</span></div></div>`
+}
+function scoreEvidence(){
+ const strip=(name,col,count)=>`<div class="scoreLine"><span>${name}</span>
+ <div class="scoreStrip" aria-hidden="true">${diagnostics.map(row=>`<i class="${!row[col]?'fail':!row[1]?'fixed':'pass'}"></i>`).join('')}</div>
+ <strong>${count} / ${diagnostics.length}</strong></div>`
+ return `<div class="scores">${strip('基线诊断',1,baselineCount)}${strip('候选诊断',2,candidateCount)}
+ <div class="scoreKey"><span><i class="same"></i>保持通过 8</span><span><i class="improved"></i>修复 3</span><span><i class="missed"></i>仍失败 1</span></div></div>`
+}
+// All events are rendered from the captured input, never from a subsequently edited draft.
+// Offsets are relative to the demo clock (five seconds per stage).
+function eventLog(r){
+ const events=[]
+ const add=(at,label,title,detail,body='',action='')=>events.push({at,label,title,detail,body,action})
+ add(0,'读取目标版本','锁定实验基线',r.source+' · '+r.name,
+  facts(['版本','v'+r.version],['工作区','隔离副本'],['来源写入','关闭']))
+ add(2,'加载冻结题库',r.bench,'基线和候选版本使用同一份题库。',r.verified?
+  facts(['题目总数',demoTotal],['诊断题',diagnostics.length],['盲测题',holdout.count]):
+  facts(['题目总数',r.count],['分组','未评测'],['模式','预演']))
+ if(!r.verified){
+  add(4,'基线评测待执行','没有基线成绩','当前只预演流程，没有调用评测服务。')
+  add(5,'检查诊断输入','等待有效评测结果','未获得失败用例，无法归因。')
+  add(8,'检查轨迹覆盖','本轮无诊断证据','未关联会话。缺少证据不会计作通过。')
+  add(10,'读取候选草稿','保留原始版本','已将实验开始时的草稿保存在本轮记录中。')
+  add(12,'对照候选内容','基线与候选',r.base===r.candidate?'两个版本内容相同。':'以下内容来自启动时的草稿。',changePreview(r))
+  add(15,'检查验证条件','缺少对照成绩','未获得盲测结果，无法生成验证凭证。')
+  add(20,'预演结束','未执行验证','未调用外部服务，不能据此发布候选版本。',facts(['基线','未评测'],['候选','未评测'],['写回','未开放','hot']))
+  return events
+ }
+ const cases=btn('诊断明细','caseReport()','out','link')
+ const session=btn('查看会话','sessionEvidence()','out','link')
+ add(4,'记录基线成绩','基线通过 16 / 20','12 道诊断题中有 4 道失败。盲测只记录汇总成绩，不用于改写。',
+  facts(['基线通过率','80%'],['诊断','8 / 12'],['盲测','8 / 8']))
+ add(5,'定位失败样本','排查 4 道诊断题','其中 3 道在命令正常退出后没有实际内容变化。另 1 道涉及文件权限。',
+  facts(['未改变内容','3 道','hot'],['仅权限变化','1 道'],['关联会话','S-17']))
+ add(7,'追溯会话 S-17','命令成功，文件没有变化',sessions[0][2]+' 基线仍将补丁判为成功。',
+  facts(['命令退出码','0'],['变更文件','0 个'],['基线判断','误判为成功','hot']),session)
+ add(9,'确认误判原因','缺少实际变更检查','基线只看退出码。候选规则需要检查工作区差异，同时保留正常补丁的行为。',
+  facts(['诊断依据','S-17 · r1'],['影响范围','3 道诊断题'],['改写位置','SKILL.md']),session)
+ add(10,'准备隔离副本','在副本中改写 Skill','原始文件保持不变。本轮只修改补丁校验规则。',
+  facts(['原始版本','v'+r.version],['编辑文件','SKILL.md'],['来源写入','关闭']))
+ add(12,'生成候选规则','增加文件差异检查','候选规则要求实际文件发生变化。',changePreview(r))
+ add(14,'复测诊断题','诊断通过 8 → 11','修复了 3 道题，没有新增失败。仅文件权限变化的情况仍未通过。',scoreEvidence(),cases)
+ add(15,'开始盲测','在留出题上验证候选','沿用冻结的 8 道盲测题，隔离评测候选版本。',facts(['基线','8 / 8'],['候选','评测中'],['验证','待完成']))
+ add(18,'完成盲测','盲测通过 8 / 8','候选版本与基线的盲测成绩一致。整体提升来自诊断题。',facts(['基线盲测','8 / 8'],['候选盲测','8 / 8','good'],['盲测回归','0 道']))
+ add(20,'汇总验证结果','盲测通过 · 总通过率 80% → 95%','20 道题中通过 19 道，盲测 8 / 8。仅文件权限变化仍未通过。',scoreEvidence(),cases)
+ return events
+}
+const upcoming={
+ '记录基线成绩':'评测原始版本','定位失败样本':'分析诊断题','追溯会话 S-17':'检查来源会话',
+ '确认误判原因':'归纳失败原因','完成盲测':'对照盲测结果','预演结束':'结束预演'
+}
+const clockLabel=s=>'00:'+String(Math.floor(s)).padStart(2,'0')
+let trail=null
+function newTrail(record){
+ return {record,events:eventLog(record),focus:null,last:-1,selected:-1}
+}
+function runPane(){
+ const {record,events}=trail
+ const rows=events.map((event,i)=>`<button disabled onclick="pickEvent(${i})" aria-pressed="false">
+  <time>--:--</time><span class="eventDot"><i></i></span><span class="label">待执行</span>${icon('next')}</button>`).join('')
+ return `<section id="runTrail" class="panel">
+  <div class="row trailBar"><h3>运行轨迹</h3>
+   ${pill(record.id?'运行 #'+record.id:record.verified?'补丁校验示例':'自定义预演')}
+   <time id="trailClock"></time>
+   <button class="liveLink push" id="follow" onclick="pickEvent(null)"></button>
+  </div>
+  <div class="traceGrid"><div id="eventList" role="group" aria-label="按时间查看事件">${rows}</div>
+   <div id="eventDetail" aria-live="polite"></div></div></section>`
+}
+function pickEvent(index){
+ if(!trail||index!==null&&index>trail.last)return
+ trail.focus=index
+ paintTrail(true)
+}
+function paintTrail(force=false){
+ if(!trail||view!=='core'||!$('runTrail'))return
+ const second=playback?Math.min(19,Math.floor(playback.elapsed/1000)):20
+ const box=$('runTrail'),list=$('eventList')
+ const state=!playback?'done':playback.paused?'paused':'live'
+ if(!force&&box.dataset.second===String(second)&&box.dataset.state===state)return
+ const fresh=!box.dataset.state,changed=box.dataset.state!==state
+ box.dataset.state=state;box.dataset.second=second
+ $('trailClock').textContent=clockLabel(second)+' / 00:20'
+ if(trail.record.id)box.querySelector('.trailBar .pill').textContent='运行 #'+trail.record.id
+ const {events,focus}=trail
+ const latest=events.findLastIndex(e=>e.at<=second)
+ const selected=focus??latest
+ if(!force&&!changed&&latest===trail.last)return
+ const old=trail.last
+ trail.last=latest
+ const link=$('follow')
+ link.disabled=focus===null
+ link.innerHTML=focus===null?'<i class="led"></i>'+({live:'跟随运行',paused:'已暂停',done:'已结束'})[state]:
+  (playback?'回到当前步骤':'回到验证结果')+icon('arrow')
+ for(let i=0;i<events.length;i++){
+  const row=list.children[i],future=i>latest,current=playback&&i===latest
+  row.disabled=future
+  row.classList.toggle('currentEvent',!!current)
+  row.setAttribute('aria-pressed',String(i===selected))
+  row.querySelector('time').textContent=future?'--:--':clockLabel(events[i].at)
+  const label=events[i].label
+  row.querySelector('.label').textContent=future?(upcoming[label]||label):label
+  row.querySelector('i').innerHTML=future||current?'':icon('check')
+ }
+ if(fresh||selected!==trail.selected||force||!playback){
+  const ev=events[selected],stage=Math.min(3,Math.floor(ev.at/5))
+  $('eventDetail').innerHTML=`<div class="row eventMeta">${pill('0'+(stage+1)+' · '+phases[stage][0],ev.at===20&&trail.record.verified?'ready':'warn')}
+    <small>${clockLabel(ev.at)}</small><div class="push">${ev.action}</div></div>
+   <h3>${esc(ev.title)}</h3><p>${esc(ev.detail)}</p>${ev.body}`
+  trail.selected=selected
+ }
+ if(fresh||force||focus===null&&old!==latest){
+  const item=list.children[selected]
+  // Use layout coordinates even while the page is zooming in from the canvas.
+  const end=item.offsetTop+item.offsetHeight
+  list.scrollTop=Math.max(0,end-list.clientHeight+10)
+ }
+}
+function trailHeading(){
+ const r=trail.record
+ return esc(r.source)+' · '+esc(r.name)+' · '+esc(r.bench)
+}
+function showRun(){
+ const actions=playback||!trail.record.id?'':btn('配置实验','setupLab()','back')
+ sheet('core','RSI 进化引擎',trailHeading(),(playback?enginePanel():completePanel())+runPane(),actions)
+ if(playback)updateEngine()
+ else paintTrail(true)
+}
+function setupLab(){
+ if(!playback)trail=null
+ lab()
+}
+function openRecord(index){
+ if(playback){lab();toast('请先停止当前播放，再切换记录');return}
+ const r=runs[index]
+ if(!r)return
+ trail=newTrail(r)
+ showRun()
+}
+function completePanel(){
+ const r=trail.record
+ const action=r.id?primary('验证与交付','gate('+(r.id-1)+')','arrow'):primary('配置实验','setupLab()','arrow')
+ return `<section id="enginePanel" class="panel"><div class="reactor">${motor(true)}</div>
+ <div class="engineInfo"><div class="between"><h2 id="stageName">${r.verified?'验证完成':'预演结束'}</h2>
+ <div class="actions" id="engineControls">${btn('重播','startRun(true,trail.record)','play')+action}</div></div>
+ <p>${r.verified?'诊断通过 8 → 11 题，盲测保持 8 / 8。':'没有评测结果或验证凭证，无法写回。'}</p>
+ <div id="stages" role="group" aria-label="回看阶段">${phases.map(([name],i)=>
+  `<button class="past" onclick="selectStep(${i})"><div class="track"><b></b></div><span>0${i+1}</span>${name}</button>`).join('')}</div>
+ </div></section>`
+}
+function selectStep(step){
+ const index=trail.events.findLastIndex((e,i)=>i<=trail.last&&Math.min(3,Math.floor(e.at/5))===step)
+ if(index>=0)pickEvent(index)
+ else if(!playback?.snapshot)inspectPhase(step)
+}
+function toggleRate(){
+ if(!playback)return
+ playback.rate=playback.rate===1?2:playback.rate===2 ? .5 : 1
+ playback.start=performance.now()-playback.elapsed/playback.rate
+ $('rate').textContent=playback.rate+'×'
+}
+let playback=null, frame=0
+function enginePanel(){
+ const ready=activeTarget()&&activeSuite()
+ const controls=playback?
+  `<button id="rate" class="btn speed" onclick="toggleRate()" title="切换播放速度" aria-label="切换播放速度">${playback.rate}×</button>`+btn('停止','stopRun()')+primary(playback.paused?'继续':'暂停','pauseRun()',playback.paused?'play':'pause'):
+  (ready?btn('回放示例','startRun(true)','play')+primary(knownScenario()?'运行示例':'预演流程','startRun()','arrow'):
+   primary('回放示例','startRun(true)','play'))
+ const prompt=ready?(knownScenario()?'运行固定示例，查看对照成绩和模拟交付。':'自定义实验仅预演流程，无真实成绩和验证凭证。'):
+  '回放补丁校验示例，查看从失败会话到盲测验证的完整轨迹。'
+ return `<section id="enginePanel" class="panel">
+  <div class="reactor">${motor(true)}</div>
+  <div class="engineInfo">
+   <div class="between"><h2 id="stageName" aria-live="polite">${ready?'准备就绪':'实验流程'}</h2>
+    <div class="actions" id="engineControls">${controls}</div>
+   </div>
+   <p id="stageDetail">${prompt}</p>
+   <div id="stages" role="group" aria-label="实验阶段">${phases.map(([name],i)=>
+    `<button onclick="${playback?'selectStep':'inspectPhase'}(${i})" title="查看${name}"><div class="track"><b></b></div><span>0${i+1}</span>${name}</button>`
+   ).join('')}</div>
+  </div>
+ </section>`
+}
+function lab(){
+ if(trail)return showRun()
+ const t=activeTarget(),s=activeSuite()
+ const choose=(id,title,content,action)=>`<div class="panel stack"><div class="between"><div class="row">${art(id)}<h2>${title}</h2></div>${btn(content?'更换':'选择',`binder('${id}')`,content?'':'plus')}</div>${content||'<p>尚未绑定</p>'}${action}</div>`
+ let body=enginePanel()+`<div class="split">${choose('target','实验目标',t?'<div><h3>'+esc(t.name)+'</h3><p>'+esc(sources[t.src].name)+' · '+t.kind+' · v'+t.version+'</p></div>':'',t?btn('编辑候选',`editor(${selected})`,'doc'):'')}
+ ${choose('bench','冻结题库',s?'<div><h3>'+esc(s.name)+'</h3><p>'+esc(s.detail)+'</p></div>':'',s?btn('题库详情',`suiteDetail(${suite})`,'lock'):'')}</div>`
+ if(run)body+='<h3 class="space">最近一次运行</h3><div class="list space">'+runLine(run)+'</div>'
+ sheet('core','RSI 进化引擎','配置实验，在隔离副本中比较基线与候选版本。',body,btn('运行记录','historyPage()','history'))
+ updateEngine()
+}
+// A single clock drives the visible engine, its labels and all four progress segments.
+const smooth=x=>{const t=Math.max(0,Math.min(1,x));return t*t*(3-2*t)}
+// Meter the two inputs independently. Only send a candidate after assembly.
+function animateChannels(svg,time){
+ const windows=[[[.04,.69],[1.94,2.57]],[[.27,.9],[2.98,3.54]],[[2.57,3.09]]]
+ svg.querySelectorAll('.channel').forEach((group,index)=>{
+  const [begin,end]=windows[index].find(([,b])=>time<=b) || windows[index].at(-1)
+  const progress=smooth((time-begin)/(end-begin))
+  const pulse=Math.sin(progress*Math.PI)
+  const glow=index===2?smooth((time-2.82)*4.5):pulse
+  group.querySelector('.portHalo').style.opacity=glow*.18
+  const face=group.querySelector('.object')
+  if(index===2)face.style.opacity=.48+.52*glow
+  const scale=index===2?1+.17*Math.exp(-(((time-3)/.12)**2)):1+.08*pulse
+  face.style.transform='scale('+scale+')'
+  const line=group.querySelector('.feed'),dot=group.querySelector('.spark')
+  line.style.strokeDashoffset=23-progress*123
+  dot.style.strokeDashoffset=-progress*123
+  line.style.opacity=pulse
+  dot.style.opacity=Math.min(1,pulse*2)
+ })
+}
+function animateMotor(svg,step,progress){
+ const el=selector=>svg.querySelector(selector)
+ const translate=(part,x,y)=>part.style.transform='translate('+x+'px,'+y+'px)'
+ const still=reduced.matches
+ const f=still ? .7 : progress,time=step+f
+ const lift=still?1:smooth(time*3.5)*smooth((4-time)*4.1)
+ const wave=Math.sin(time*Math.PI*2)
+ const y=lift*(37+3.8*wave+4.5*Math.exp(-(((time-.33)/.11)**2)))
+ translate(el('.cover'),0,-52-y)
+ translate(el('.deck'),0,-21-lift*(12+2*wave))
+ el('.wake').style.opacity=lift
+ el('.standoffs').style.opacity=lift
+ el('.charge').style.opacity=.28+lift*(.44+.17*wave)
+ el('.capMarks').style.opacity=lift*.76
+ el('.capMarks').style.strokeDashoffset=-time*45
+ const current=el('.current')
+ current.style.opacity=lift
+ current.style.strokeDashoffset=15-time*129
+ const ring=el('.wavefront')
+ const rise=time*1.5%1
+ ring.style.transform='translateY('+(-rise*31)+'px) scale('+(rise*.09+.47)+')'
+ ring.style.opacity=Math.sin(rise*Math.PI)*.96
+ animateChannels(svg,time)
+ svg.querySelectorAll('.photon').forEach((dot,i)=>{
+  const phase=(time*1.6+i*.24)%1
+  dot.style.opacity=Math.sin(phase*Math.PI)
+  translate(dot,0,-phase*(14+lift*17))
+ })
+ // Fade through the same projected surface so marks never pop on a stage boundary.
+ const intro=smooth(time*6)*smooth((4-time)*6)
+ el('.logo').style.opacity=1-intro
+ const glyphs=svg.querySelectorAll('.phase')
+ glyphs.forEach((glyph,i)=>{
+  const local=time-i
+  const opacity=still?Number(i===step):smooth((local+.085)*5.88)*smooth((1.085-local)*5.88)*intro
+  glyph.style.opacity=opacity
+  glyph.style.scale=.84+.16*opacity
+ })
+ const [bars,lens,tiles,shield]=glyphs
+ bars.querySelectorAll('rect').forEach((bar,i)=>{
+  const height=10+22*(.5+.5*Math.sin(time*12+i*1.8))
+  bar.setAttribute('height',height);bar.setAttribute('y',15-height)
+ })
+ const scan=smooth(time-1)
+ translate(lens,7*Math.sin(scan*6.28),4*Math.cos(scan*6.28))
+ const diagnostic=el('.diagnostic')
+ diagnostic.style.opacity=Math.sin(scan*Math.PI)
+ translate(diagnostic,-66+132*scan,0)
+ tiles.querySelectorAll('rect').forEach((tile,i)=>{
+  const free=1-smooth((time-1.93-i*.09)*2.8)
+  translate(tile,(i%2?1:-1)*12*free,(i<2?-1:1)*12*free)
+  tile.style.opacity=1-.82*free
+ })
+ // Only a verified recording may draw a check mark.
+ const seal=shield.querySelector('.seal')
+ if(!seal.dataset.initialized){
+  seal.setAttribute('d',trail.record.verified?'m-8 0 6 6 10-12':'M0 -9V-1L7 2')
+  seal.dataset.initialized='true'
+ }
+ seal.style.strokeDashoffset=1-smooth((time-3.17)*3)
+}
+function updateEngine(){
+ if(!playback)return
+ const {elapsed,period,paused,snapshot}=playback
+ const time=Math.min(4,elapsed/period),step=Math.min(3,Math.floor(time)),p=time-step
+ if(view!=='map'&&view!=='core')return
+ if(view==='core')paintTrail()
+ const motorEl=document.querySelector(view==='map'?'#board .motor':'#enginePanel .motor')
+ if(!motorEl)return
+ if(reduced.matches&&motorEl.dataset.step===String(step+1))return
+ if(motorEl.dataset.step!==String(step+1)){
+  motorEl.dataset.step=step+1
+  const [name,description]=phases[step]
+  const mode=paused?'已暂停':!snapshot?'轨迹回放':snapshot.verified?'示例运行':'流程预演'
+  if(view==='map'){
+   const node=motorEl.closest('.node')
+   node.classList.add('working')
+   node.querySelector('small').textContent=paused?'已暂停':(step+1)+' / 4 · '+name
+   node.title=mode+' · '+name
+  }else{
+   $('stageName').innerHTML=name+'<small>0'+(step+1)+' / 04</small>'+pill(mode,'warn')
+   $('stageDetail').textContent=description
+   Array.from($('stages').children).forEach((part,i)=>{
+    part.className=i===step?'now':i<step?'past':''
+    part.disabled=!!snapshot&&i>step
+    if(i===step)part.setAttribute('aria-current','step')
+    else part.removeAttribute('aria-current')
+    part.querySelector('b').style.removeProperty('transform')
+   })
+  }
+ }
+ if(view==='core'){
+  const segment=$('stages').children[step]
+  const amount=reduced.matches?1:p
+  segment.style.setProperty('--cursor',100*amount+'%')
+  segment.querySelector('b').style.transform='scaleX('+amount+')'
+ }
+ animateMotor(motorEl,step,p)
+}
+// Selecting an earlier event leaves the clock running. Only demo playback can seek ahead.
+function inspectPhase(i){
+ if(playback?.snapshot)return
+ if(!playback)startRun(true)
+ if(!playback.paused)pauseRun()
+ trail.focus=null
+ playback.elapsed=(i+.57)*playback.period
+ updateEngine()
+ $('stages').children[i].focus({preventScroll:true})
+}
+function startRun(preview=false,replay=null){
+ if(playback||(!preview&&(!activeTarget()||!activeSuite()||!valid(activeTarget()))))return
+ const snapshot=preview?null:captureRun()
+ trail=newTrail(snapshot||replay||demoSnapshot())
+ playback={snapshot,elapsed:0,period:5000,rate:1,paused:false}
+ showRun()
+ playback.start=performance.now()
+ frame=requestAnimationFrame(tickEngine)
+}
+function tickEngine(now){
+ if(!playback||playback.paused)return
+ playback.elapsed=Math.max(0,(now-playback.start)*playback.rate)
+ if(playback.elapsed<4*playback.period){
+  updateEngine();frame=requestAnimationFrame(tickEngine);return
+ }
+ const {snapshot}=playback
+ playback=null
+ if(snapshot){
+  finish(snapshot)
+  trail.record=run
+ }
+ if(view==='core'){
+  $('enginePanel').outerHTML=completePanel()
+  if(trail.record.id)$('page').querySelector('.title .actions').innerHTML=btn('配置实验','setupLab()','back')
+  paintTrail()
+ }else{
+  if(view==='map'){draw();if(snapshot)transport(['candidate'])}
+  else if(view==='history'&&!$('modal').open)historyPage()
+  toast('运行结束 · 进入 RSI 引擎回看轨迹')
+ }
+}
+function pauseRun(){
+ if(!playback)return
+ playback.paused=!playback.paused
+ cancelAnimationFrame(frame)
+ if(!playback.paused){
+  playback.start=performance.now()-playback.elapsed/playback.rate
+  frame=requestAnimationFrame(tickEngine)
+ }
+ const toggle=$('engineControls').lastElementChild
+ toggle.innerHTML=playback.paused?icon('play')+'继续':icon('pause')+'暂停'
+ $('enginePanel').querySelector('.motor').removeAttribute('data-step')
+ updateEngine()
+}
+function stopRun(){
+ cancelAnimationFrame(frame)
+ playback=null
+ setupLab()
+ toast('已停止，没有新增运行记录')
+}
+function captureRun(){
+ const t=activeTarget()
+ return {name:t.name,source:sources[t.src].name,count:activeSuite().count,target:selected,src:t.src,base:t.base,version:t.version,candidate:t.draft,bench:activeSuite().name,verified:!!knownScenario()}
+}
+function finish(snapshot=captureRun()){
+ run={...snapshot,id:runs.length+1}
+ runs.push(run)
+}
+function outcome(r){return r.rolled?'已回滚':r.published?'已写回':r.verified?'待审核':'无验证凭证'}
+function runLine(r){
+ return line(art('core'),'#'+String(r.id).padStart(2,'0')+'　'+targets[r.target].name,sources[r.src].name+' · '+r.bench,pill(outcome(r),r.published?'ready':'warn'),'openRecord('+(r.id-1)+')')
+}
+function historyPage(){
+ const live=playback?'<div class="list">'+line(art('core'),trail.record.name,'当前运行 · '+trail.record.bench,pill(playback.paused?'已暂停':'进行中','warn'),'lab()')+'</div>':''
+ sheet('history','运行记录','选择记录回看轨迹和验证结果。',live+(runs.length?'<div class="list space">'+runs.slice().reverse().map(runLine).join('')+'</div>':live?'':empty('core','暂无运行记录','先绑定目标和题库，或回放一轮示例。',primary('进入实验','lab()','arrow')+btn('回放示例','startRun(true)','play'))))
+}
+function canPublish(r){
+ const t=targets[r.target]
+ return r.verified&&!r.published&&!r.rolled&&sources[r.src].mode==='full'&&t.version===r.version&&t.base===r.base
+}
+function gate(i=runs.length-1){
+ const r=runs[i]
+ if(!r)return sheet('gate','验证与交付','在这里检查评测结果、审核变更和查看交付记录。',empty('gate','等待候选版本','完成一次实验后，候选版本会沿连线进入这里。',primary('进入实验','lab()','arrow')))
+ const t=targets[r.target],s=sources[r.src]
+ const score=(label,n,good=false)=>`<div class="panel stack"><div class="between"><h3>${label}</h3>${good?pill('提高 15 个百分点','ready'):pill('示例')}</div><div class="score">${n*5}% <small>${n} / 20</small></div><progress value="${n}" max="20"></progress><p>诊断 ${n-8} / 12　·　盲测 8 / 8</p></div>`
+ const action=canPublish(r)?primary('审核写回',`review(${i})`,'check'):r.published&&t.version===r.writtenVersion?btn('回滚版本',`review(${i},true)`,'history'):''
+ const info=r.rolled?'已从备份恢复原有内容。':r.published?'模拟写回已完成，保留原版备份。':!r.verified?'自定义预演没有真实评测成绩和凭证，无法写回。':!canPublish(r)?'来源版本已变化，请重新评测。':'示例盲测通过。仍有 1 道诊断题未通过，请审核候选内容。'
+ sheet('gate','验证与交付','运行 #'+r.id+' · '+esc(t.name)+' · '+esc(r.bench),`
+ <div class="stack">${r.verified?'<div class="split">'+score('基线 v'+r.version,baseTotal)+score('候选版本',candidateTotal,true)+'</div>':''}
+ <div class="notice between">${info}${r.verified?btn('诊断明细','caseReport()','out','link'):''}</div>
+ <div class="split editor">${diff(r.base,r.candidate)}
+ <div class="panel stack"><h3>交付路径</h3><div class="row">${icon('check')} 验证与交付 ${pill(outcome(r),'warn')}</div>
+ <p>↓　Adapter · ${esc(s.addr||'本地副本')}</p><h3>${esc(s.name)} · v${t.version}</h3>
+ <p>${r.verified?'已加载示例验证凭证':'无验证凭证'}<br>评测基线 v${r.version}</p></div></div></div>`,btn('运行轨迹',`openRecord(${i})`,'history')+btn('配置实验','setupLab()')+action)
+}
+function review(i,rollback=false){
+ const r=runs[i],action=rollback?'回滚':'写回'
+ modal('确认模拟'+action,`<div class="stack"><p>${rollback?'将恢复写回前的内容。':'将检查示例凭证、比对来源版本，并保留原始备份。'}</p>
+ <div class="notice">${esc(sources[r.src].name)} / ${esc(targets[r.target].name)}<br>仅更新页面内的示例数据。</div></div>`,btn('取消','dismiss()')+primary('确认'+action,`deliver(${i},${rollback})`,'check'))
+}
+function deliver(i,rollback){
+ const r=runs[i],t=targets[r.target]
+ if(rollback?(!r.published||r.writtenVersion!==t.version):!canPublish(r)){dismiss();toast('版本状态已变更，无法操作');return}
+ const last=t.base
+ t.base=rollback?r.base:r.candidate;t.version++
+ if(t.draft===last||t.draft===r.candidate)t.draft=t.saved=t.base
+ r.published=!rollback;r.rolled=rollback
+ if(!rollback)r.writtenVersion=t.version
+ run=r;home();fit();transport(['deliver','receipt'])
+ toast(rollback?'已模拟回滚 · 原始内容已恢复':'已模拟写回 '+sources[r.src].name+' · v'+t.version)
+}
+
+// A single floating composer operates the same pages and dialogs as the canvas.
+const jelly=[
+ {opacity:0,transform:'scale(.16,.13)',borderRadius:'48%'},
+ {opacity:1,transform:'scale(.48,.25)',borderRadius:'38%',offset:.21},
+ {transform:'scale(.91,1.03)',borderRadius:'32px',offset:.62},
+ {transform:'scale(1.026,.981)',borderRadius:'21px',offset:.81},
+ {opacity:1,transform:'scale(1)',borderRadius:'24px'}
+]
+// Keep the bubble and its expanded window inside the viewport when moved.
+let moving=null,skipOpen=false,closing=false
+function positionAgent(right,bottom){
+ const el=$('assistant')
+ el.style.right=Math.max(10,Math.min(innerWidth-el.offsetWidth-10,right))+'px'
+ el.style.bottom=Math.max(10,Math.min(innerHeight-el.offsetHeight-10,bottom))+'px'
+}
+function clampAgent(){
+ if(!$('assistant').classList.contains('shifted'))return
+ const r=$('assistant').getBoundingClientRect()
+ positionAgent(innerWidth-r.right,innerHeight-r.bottom)
+}
+for(const handle of [$('chatTop'),$('orb')]){
+ handle.onpointerdown=e=>{
+  if(e.button!==0||e.target.closest('#chatTop button'))return
+  const r=$('assistant').getBoundingClientRect()
+  moving={x:e.clientX,y:e.clientY,right:innerWidth-r.right,bottom:innerHeight-r.bottom}
+  handle.setPointerCapture(e.pointerId)
+ }
+ handle.onpointermove=e=>{
+  if(!moving)return
+  const dx=e.clientX-moving.x,dy=e.clientY-moving.y
+  if(!moving.moved&&Math.hypot(dx,dy)<5)return
+  moving.moved=true;$('assistant').classList.add('shifted')
+  positionAgent(moving.right-dx,moving.bottom-dy)
+ }
+ handle.onlostpointercapture=()=>{
+  if(moving?.moved){skipOpen=true;setTimeout(()=>skipOpen=false,100)}
+  moving=null
+ }
+}
+window.addEventListener('resize',clampAgent)
+function openAgent(){
+ if(skipOpen)return
+ $('orb').hidden=true;$('orb').setAttribute('aria-expanded','true');$('bubble').hidden=true;$('chat').hidden=false
+ clampAgent()
+ if(!reduced.matches)$('chat').animate(jelly,{duration:430,easing:'ease-out'})
+ if(!$('log').childElementCount)message('我能帮你发现 Harness、筛选资源或准备实验。比如，告诉我“只看 Codex 里和审查相关的 Skill”。')
+ agentContext();$('query').focus({preventScroll:true});$('log').scrollTop=$('log').scrollHeight
+}
+async function closeAgent(){
+ if($('chat').hidden||closing)return
+ closing=true
+ if(!reduced.matches)await $('chat').animate(jelly,{duration:285,direction:'reverse',easing:'ease-in'}).finished
+ $('chat').hidden=true;$('orb').hidden=false;$('orb').setAttribute('aria-expanded','false')
+ $('bubble').hidden=connected().length>0||view!=='map';closing=false
+}
+function message(text,me=false){
+ const el=document.createElement('div')
+ el.className=me?'msg me':'msg';el.textContent=text
+ $('log').append(el);clampAgent();$('log').scrollTop=$('log').scrollHeight
+}
+function agentContext(){
+ $('context').textContent='模拟对话 · '+(context||'系统图')
+ let qs=['发现 Harness','获取 Skill','导入题库']
+ if(view==='target')qs=editing<0?['获取 Skill','导入 Skill']:['帮我改写','绑定这个目标']
+ else if(view==='trace'||view==='bench')qs=['获取会话','从会话出题','导入题库']
+ else if(view==='core'||view==='gate')qs=['绑定目标','选择题库','查看结果']
+ else if(connected().length)qs=['找审查 Skill','获取会话','进入实验']
+ $('quick').innerHTML=qs.map(q=>btn(q,`ask('${q}')`)).join('')
+}
+function ask(q){
+ q=q.trim();if(!q)return
+ $('query').value='';message(q,true)
+ const match=sources.findIndex(s=>!s.local&&q.toLowerCase().includes(s.name.split(' ')[0].toLowerCase()))
+ const isTrace=/会话|trace|轨迹/i.test(q)
+ const target=/skill|目标|技能|prompt|loop|审查|评审/i.test(q)
+ if(/改写|修改|优化一下/.test(q)&&view==='target'&&editing>=0){
+  if(!targets[editing].suggestion)return message('本地文件可以直接在编辑器修改，模拟 Agent 没有对应的改写示例。')
+  editor(editing);suggest();return message('已将示例改写放在编辑器里。你可以对照基线，再保存草稿。')
+ }
+ if(/绑定/.test(q)&&target&&view==='target'&&editing>=0){
+  bind('target',editing,true);return message('请在实验工作区检查目标和题库。')
+ }
+ if(/绑定|选择题库/.test(q)){message('在选择页里确认本轮要使用的版本。');return binder(target?'target':'bench')}
+ if(/从会话|出题/.test(q)){message('选择需要冻结的会话快照。');return createSuite()}
+ if(/导入/.test(q)&&target){message('可以导入本地 SKILL.md 文件。');return importSkill()}
+ if(/题库|benchmark/i.test(q)){message('你可以使用示例题库或选择本地 JSON。');return importSuite()}
+ if(/运行轨迹|中间轨迹|进度|跑到哪|回放/.test(q)){
+  message('可以逐条查看运行事件、会话证据和验证结果。')
+  if(trail)return lab()
+  if(run)return openRecord(run.id-1)
+  return startRun(true)
+ }
+ if(/结果|盲测/.test(q)&&trail){
+  message(playback?'当前运行尚未结束，可跟随轨迹查看进度。':'可以在最后一步查看本轮验证结果。')
+  trail.focus=null;return lab()
+ }
+ if(/写回|结果|盲测|回滚|审核/.test(q)){message('我打开了验证与交付页。写回和回滚都需要你确认。');return gate()}
+ if(/实验|引擎|运行/.test(q)){message('可以在实验工作区选择目标、题库和运行方式。');return lab()}
+ if(/手动|地址/.test(q)){message('请填写模拟地址。');return manual()}
+ if(match>=0||isTrace||target||/扫描|查找|发现|接入|连接|环境|harness|adapter|服务/i.test(q)){
+  const readable=connected().filter(s=>s.mode!=='push')
+  const i=match>=0?match:readable.length===1?sources.indexOf(readable[0]):-1
+  if(i>=0&&sources[i].up&&(isTrace||target)){
+   if(sources[i].mode==='push')return message('这个来源只接收推送，无法主动获取资源。')
+   message('已打开 '+sources[i].name+' 的目录，只会获取你勾选的项目。')
+   return catalog(i,isTrace?'trace':'target',q)
+  }
+  message('我会在系统图上查找模拟环境。选择来源后，可以先浏览目录。')
+  return scan(q)
+ }
+ message('这里是交互演示。我能帮你发现环境、筛选 Skill、获取会话或打开实验。试试下方快捷操作。')
+}
+$('compose').onsubmit=e=>{e.preventDefault();ask($('query').value)}
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape'||$('modal').open)return
+ if(!$('chat').hidden)closeAgent()
+ else if(view!=='map')home()
+})
+if(location.hash==='#demo')example()
+else{draw();agentContext()}
+fit()
+if(location.hash==='#engine')lab()
+function openTrailDemo(){
+ if(location.hash==='#trace'&&!playback)startRun(true)
+}
+window.addEventListener('hashchange',openTrailDemo)
+openTrailDemo()
+</script>
+</body>
+</html>

@@ -11,7 +11,7 @@ afterEach(() => { for (const remove of clean.splice(0)) remove(); });
 
 const markdown = (text: string) => `---\nname: demo\ndescription: Example\n---\n${text}\n`;
 function fixture() {
-  const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "uep-project-")));
+  const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "uep-project-")));
   const root = path.join(base, "app");
   const sub = path.join(root, "src");
   const other = root + "-two";
@@ -52,49 +52,51 @@ function fixture() {
     accessLevel: "white_box", defaultVisibility: config.visibility,
     tokens: [controlCredential("all", CONTROL_SCOPES), controlCredential("read", ["control:read"])],
   });
-  const post = (api: string, body: unknown, token = "all") => app.request("/v1/" + api, {
-    method: "POST", body: JSON.stringify(body),
-    headers: { "content-type": "application/json", authorization: "Bearer " + token },
-  });
-  return { root, sub, other, post, add, db, config, project: driver.project! };
+  const get = (api: string, body: Record<string, string> = {}, token = "all") =>
+    app.request("/v1/" + api + "?" + new URLSearchParams(body), {
+      headers: { authorization: "Bearer " + token },
+    });
+  return { root, sub, other, get, add, db, config, project: driver.project! };
 }
 const here = { cwd: "src", range: "directory" };
 
 it("discovers metadata and separate local targets without capturing a trace", async () => {
-  const { root, sub, post, db, config } = fixture();
+  const { root, sub, get, db, config } = fixture();
   expect(locateProject(sub)).toMatchObject({ root, cwd: "src" });
-  const res = await post("project/catalog", here, "read");
+  const res = await get("project/catalog", here, "read");
   const catalog = await res.json() as ProjectCatalog;
   expect(catalog.sessions.map(s => s.session_id)).toEqual(["child"]);
   expect(JSON.stringify(catalog)).not.toContain("change report");
   expect(catalog.targets.map(t => t.path)).toEqual(["src/.agents/skills/demo/SKILL.md", ".agents/skills/demo/SKILL.md"]);
   expect(catalog.targets[0]!.scope).not.toBe(catalog.targets[1]!.scope);
   expect(catalog.targets[0]!.version.digest).not.toBe(catalog.targets[1]!.version.digest);
-  const tree = await (await post("project/catalog", { ...here, range: "tree" })).json() as ProjectCatalog;
+  const tree = await (await get("project/catalog", { ...here, range: "tree" })).json() as ProjectCatalog;
   expect(tree.sessions.map(s => s.session_id).sort()).toEqual(["child", "root"]);
-  for (const op of ["skills/pull", "traces/list", "traces/pull", "eval/run", "hooks", "targets/pull"]) {
-    expect((await post(op, { session_id: "child", target_id: "skill:demo" })).ok).toBe(false);
+  for (const op of ["skills", "traces", "traces/child", "evaluations/job", "hooks", "targets/skill%3Ademo"]) {
+    expect((await get(op)).ok).toBe(false);
   }
+  expect((await get("project/catalog", { ...here, unknown: "x" })).status).toBe(400);
   expect(db.queue.getSession(config.sourceId, "child")).toBeNull();
 });
 
 it("requires separate permission, rechecks the selected session and never stores a preview", async () => {
-  const { post, add, other, config, db } = fixture();
+  const { get, add, other, config, db } = fixture();
   const query = { ...here, session_id: "child" };
-  expect((await post("project/excerpts", query, "read")).status).toBe(403);
-  const text = await (await post("project/excerpts", query)).text();
+  expect((await get("project/excerpts", query, "read")).status).toBe(403);
+  expect((await get("project/excerpts", here)).status).toBe(400);
+  const text = await (await get("project/excerpts", query)).text();
   expect(text).toContain("change report");
   expect(text).not.toMatch(/unwanted|tool output/);
   expect(db.queue.getSession(config.sourceId, "child")).toBeNull();
   appendFileSync(path.join(config.codexHome, "sessions/child.jsonl"),
     JSON.stringify({ type: "turn_context", payload: { cwd: other } }) + "\n");
-  expect((await post("project/excerpts", query)).status).toBe(404);
+  expect((await get("project/excerpts", query)).status).toBe(404);
   add("child", other);
   for (const session_id of ["child", "sibling", "unknown", "root", "nested"]) {
-    expect((await post("project/excerpts", { ...query, session_id })).status).toBe(404);
+    expect((await get("project/excerpts", { ...query, session_id })).status).toBe(404);
   }
   for (const cwd of ["../app-two", "src/other", "src/..", "/"]) {
-    expect((await post("project/catalog", { ...here, cwd })).ok).toBe(false);
+    expect((await get("project/catalog", { ...here, cwd })).ok).toBe(false);
   }
 });
 
@@ -106,13 +108,13 @@ it("excludes multiply linked transcripts from both discovery and preview", async
 });
 
 it("never packages nested repositories or non-Skill folders, including through targets.pull", async () => {
-  const { project, sub, post } = fixture();
+  const { project, sub, get } = fixture();
   const t = (await project.catalog(here)).targets[0]!;
   const skills = path.join(sub, ".agents/skills");
   mkdirSync(path.join(skills, "empty"));
   writeFileSync(path.join(skills, "demo/.git"), "gitdir: ../private");
   expect((await project.catalog(here)).targets).toHaveLength(1);
-  expect((await post("targets/pull", { scope: t.scope, target_id: t.target_id })).ok).toBe(false);
+  expect((await get("targets/" + encodeURIComponent(t.target_id), { scope: t.scope })).ok).toBe(false);
 });
 
 it("rejects junctions and revalidates a registered root after discovery", async () => {

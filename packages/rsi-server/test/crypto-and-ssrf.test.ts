@@ -116,6 +116,11 @@ describe("SSRF guard and AdapterClient", () => {
 
   beforeAll(async () => {
     server = createServer((req, res) => {
+      if (req.method === "GET" && req.url?.startsWith("/adapter/v1/")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ url: req.url, auth: req.headers.authorization }));
+        return;
+      }
       if (req.url === "/v1/info") {
         if (req.headers.authorization !== "Bearer adapter-secret") {
           res.writeHead(401, { "content-type": "application/json" });
@@ -146,12 +151,12 @@ describe("SSRF guard and AdapterClient", () => {
         );
         return;
       }
-      if (req.url === "/v1/skills/pull") {
+      if (req.method === "GET" && req.url === "/v1/skills") {
         res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data" });
         res.end();
         return;
       }
-      if (req.url === "/v1/eval/run") {
+      if (req.url === "/v1/evaluations") {
         evalRunMethod = req.method ?? "";
         evalRunAuth = req.headers.authorization;
         if (req.headers.authorization !== "Bearer adapter-secret") {
@@ -163,7 +168,7 @@ describe("SSRF guard and AdapterClient", () => {
         res.end(JSON.stringify({ job_id: "job-1", state: "queued" }));
         return;
       }
-      if (req.url === "/v1/eval/jobs/job-1") {
+      if (req.url === "/v1/evaluations/job-1") {
         evalJobMethod = req.method ?? "";
         evalJobAuth = req.headers.authorization;
         if (req.headers.authorization !== "Bearer adapter-secret") {
@@ -305,6 +310,32 @@ describe("SSRF guard and AdapterClient", () => {
     await expect(client.getInfo(pushOnly)).rejects.toBeInstanceOf(RsiError);
     await expect(client.getInfo(pushOnly)).rejects.toMatchObject({
       code: "unsupported_capability",
+    });
+  });
+
+  it("preserves the endpoint prefix and encodes resource IDs and filters exactly once", async () => {
+    const masterKey = randomBytes(32);
+    const client = new AdapterClient({ masterKey });
+    const src = source("src-pull", "p1", {
+      connectionModes: ["pull"],
+      endpointUrl: `http://127.0.0.1:${port}/adapter`,
+      controlTokenEnc: encryptControlToken(masterKey, "src-pull", "adapter-secret"),
+    });
+    const auth = "Bearer adapter-secret";
+    expect(await client.listTraces(src, { page: 2, page_size: 10, workspace: "a b&c+" }))
+      .toEqual({ auth, url: "/adapter/v1/traces?page=2&page_size=10&workspace=a+b%26c%2B" });
+    expect(await client.pullTrace(src, { session_id: "a/b%2F?", include_raw_path: false }))
+      .toEqual({ auth, url: "/adapter/v1/traces/a%2Fb%252F%3F?include_raw_path=false" });
+    expect(await client.pullSkills(src, { names: ["a,b", "c+d"] }))
+      .toEqual({ auth, url: "/adapter/v1/skills?names=a%2Cb&names=c%2Bd" });
+    expect(await client.pullSkills(src, { names: [] }))
+      .toEqual({ auth, url: "/adapter/v1/skills?names=" });
+    expect(await client.listTargets(src, { cursor: "skill:x#body", limit: 2 }))
+      .toEqual({ auth, url: "/adapter/v1/targets?cursor=skill%3Ax%23body&limit=2" });
+    expect(await client.pullTarget(src, { target_id: "skill:x#body", scope: "default" }))
+      .toEqual({ auth, url: "/adapter/v1/targets/skill%3Ax%23body?scope=default" });
+    await expect(client.pullTrace(src, { session_id: ".." })).rejects.toMatchObject({
+      code: "invalid_request",
     });
   });
 

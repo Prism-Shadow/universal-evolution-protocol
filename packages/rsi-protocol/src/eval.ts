@@ -139,12 +139,17 @@ function validateBindingVersion(value: unknown, label: string): BindingVersion {
 function validateEvalSubject(value: unknown): EvalSubject | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw invalid("subject must be an object.");
+  if (value.scope !== undefined && (typeof value.scope !== "string" || !value.scope.trim())) {
+    throw invalid("subject.scope must be a non-empty string.");
+  }
+  const scoped = value.scope === undefined ? {} : { scope: value.scope };
   if (value.type === "baseline") {
     if (typeof value.target_id !== "string" || value.target_id.trim() === "") {
       throw invalid("subject.target_id must be a non-empty string.");
     }
     return {
       type: "baseline",
+      ...scoped,
       target_id: value.target_id,
       base: validateBindingVersion(value.base, "subject.base"),
     };
@@ -152,6 +157,10 @@ function validateEvalSubject(value: unknown): EvalSubject | undefined {
   if (value.type === "candidate") {
     if (!isRecord(value.candidate)) throw invalid("subject.candidate must be an object.");
     const c = value.candidate;
+    // Older clients sometimes included a redundant default scope on the candidate.
+    if (c.scope !== undefined && c.scope !== (value.scope ?? "default")) {
+      throw invalid("Candidate scope conflicts with subject.scope.");
+    }
     if (typeof c.target_id !== "string" || c.target_id.trim() === "") {
       throw invalid("subject.candidate.target_id must be a non-empty string.");
     }
@@ -186,7 +195,7 @@ function validateEvalSubject(value: unknown): EvalSubject | undefined {
       },
       candidate_digest: c.candidate_digest,
     };
-    return { type: "candidate", candidate };
+    return { type: "candidate", ...scoped, candidate };
   }
   throw invalid('subject.type must be "baseline" or "candidate".');
 }
@@ -226,14 +235,21 @@ export function validateEvalRunRequest(body: unknown): EvalRunRequest & {
   if (async !== undefined && typeof async !== "boolean") {
     throw invalid("async must be a boolean.");
   }
+  if (body.scope !== undefined && body.scope !== "default") {
+    throw invalid("Use subject.scope for scoped evaluation.");
+  }
   const subject = validateEvalSubject(body.subject);
+  const skills = validateCandidateSkills(body.candidate_skills);
+  if (subject !== undefined && skills.length > 0) {
+    throw invalid("subject cannot be combined with non-empty candidate_skills.");
+  }
   return {
     case_id,
     prompt,
     timeout_s: timeout_s ?? EVAL_LIMITS.defaultTimeoutS,
     async: async ?? false,
     workspace_files: validateWorkspaceFiles(body.workspace_files),
-    candidate_skills: validateCandidateSkills(body.candidate_skills),
+    candidate_skills: skills,
     ...(run_id !== undefined ? { run_id } : {}),
     ...(subject !== undefined ? { subject } : {}),
   };

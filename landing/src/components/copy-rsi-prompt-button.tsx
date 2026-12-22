@@ -1,16 +1,17 @@
 /**
- * Copies the coding-agent prompt that reads `rfcs/PRFC-0028-rsi-api.md` and scaffolds a thin
+ * Copies the coding-agent prompt that reads `docs/PRFC-0028-rsi-api.md` and scaffolds a thin
  * `/v1` Adapter for a target harness. Shared by the hero and quickstart sections.
  */
 import { useEffect, useState } from "react";
-import { CheckIcon, TerminalIcon, writeSiteClipboard } from "@prismshadow/penguin-ui/site";
+import { CheckIcon, TerminalIcon, writeSiteClipboard, useSiteLocale } from "@prismshadow/penguin-ui/site";
 import { S } from "../lib/strings";
-import { RSI_API_SPEC_URL } from "../lib/links";
+import { localizedDoc, RSI_API_SPEC_URL } from "../lib/links";
 
 /** How long the button shows its check after a copy. */
 const COPIED_MS = 2000;
 
 export function CopyRsiPromptButton({ compact = false }: { compact?: boolean }) {
+  const { locale } = useSiteLocale();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -20,7 +21,7 @@ export function CopyRsiPromptButton({ compact = false }: { compact?: boolean }) 
   }, [copied]);
 
   const copy = async () => {
-    if (await writeSiteClipboard(S.rsiApi.agentPrompt(RSI_API_SPEC_URL))) {
+    if (await writeSiteClipboard(S.rsiApi.agentPrompt(localizedDoc(RSI_API_SPEC_URL, locale)))) {
       setCopied(true);
     }
   };

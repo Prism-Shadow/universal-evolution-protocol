@@ -1,0 +1,12 @@
+time: "2026-12-14T09:06:20.568Z"
+summary: "Diagnostic candidate (v3) regression on 4 SQL tasks across 3 attempts."
+summary_zh: "SQL 诊断集候选（v3）4 题 × 3 次回归评测。"
+score_mean: 91.67
+score_std: 14.43
+pass@k: 100
+n_attempt: 3
+cost: 0.0
+duration_ms: 1057368
+n_input_tokens: 850619
+n_cache_tokens: 785323
+n_output_tokens: 43424

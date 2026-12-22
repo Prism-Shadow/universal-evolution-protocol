@@ -5,11 +5,13 @@ on:
     branches: ["main"]
     paths:
       - "landing/**"
+      - "packages/rsi-protocol/http-v1.json"
       - ".github/workflows/deploy-pages.yml"
   pull_request:
     branches: ["main"]
     paths:
       - "landing/**"
+      - "packages/rsi-protocol/http-v1.json"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 

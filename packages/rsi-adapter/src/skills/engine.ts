@@ -8,7 +8,6 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   realpath,
@@ -39,6 +38,7 @@ import {
   type SkillsRollbackResponse,
   type VerificationProof,
 } from "@prismshadow/rsi-protocol";
+import { assetSlot, claimCoordinator, withAssetLocks } from "../asset-locks.js";
 import type { AdapterDatabase } from "../db.js";
 import type {
   SkillBackup,
@@ -50,7 +50,6 @@ import type {
 const TRUST_STATE = "active" as const;
 const STAGING = ".rsi-staging";
 const BACKUPS_DIR = "backups";
-const LOCKS_DIR = "locks";
 const LEGACY_BACKUPS_PREFIX = ".rsi-backups/";
 const SKILL_NAME = /^[A-Za-z0-9_-]+$/;
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
@@ -64,6 +63,7 @@ export interface SkillEngineOptions {
   stateDir?: string;
   trustedProofKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   requireProofSignature?: boolean;
+  strictWrites?: boolean;
   now?: () => Date;
 }
 
@@ -89,7 +89,8 @@ export function createSkillEngine(deps: SkillEngineOptions): SkillEngine {
   const stateDir = resolveStateDir(deps);
   const ctx: EngineContext = {
     store: deps.db.skills,
-    targets: deps.db.targets,
+    db: deps.db,
+    strictWrites: deps.strictWrites,
     sourceId: deps.sourceId,
     harnessType: deps.harnessType,
     stateDir,
@@ -249,7 +250,8 @@ export async function readInstalledSkillBundle(
         await visit(abs, relPath);
         continue;
       }
-      if (!stat.isFile() || (project && stat.nlink > 1)) throw bad("skill_invalid_format", "not_a_regular_file", relPath);
+      if (!stat.isFile()) throw bad("skill_invalid_format", "not_a_regular_file", relPath);
+      if (stat.nlink !== 1) throw bad("skill_invalid_format", "hardlink_disallowed", relPath);
       const problem = relPathProblem(relPath);
       if (problem !== null) throw bad("skill_invalid_format", problem, relPath);
       if (!folded.add(relPath.toLowerCase())) {
@@ -359,56 +361,77 @@ async function pullSkills(
   );
   const skills: SkillBundle[] = [];
   const pulledAt = ctx.now().toISOString();
-  const seenNames = new Set<string>();
-  for (const name of names) {
-    let installed: Awaited<ReturnType<typeof readInstalledSkillBundle>>;
-    try {
-      installed = await readInstalledSkillBundle(skillsDir, name, phase);
-    } catch (error) {
-      if (wanted === undefined && error instanceof RsiError) continue;
-      throw error;
-    }
-    if (installed !== null && installed.files.some((file) => file.rel_path === "SKILL.md")) {
-      skills.push(installed.bundle);
-      seenNames.add(name);
-      ctx.targets?.reconcileBinding({
-        sourceId: ctx.sourceId,
-        agentId: effectiveAgentId,
-        scope: "default",
-        bindingId: name,
-        kind: "skill",
-        actualDigest: installed.bundle.content_sha256,
-        nowIso: pulledAt,
-      });
-    }
-  }
-  if (wanted !== undefined) {
-    for (const reqName of wanted as string[]) {
-      if (!seenNames.has(reqName) && SKILL_NAME.test(reqName)) {
-        ctx.targets?.reconcileBinding({
-          sourceId: ctx.sourceId,
-          agentId: effectiveAgentId,
-          scope: "default",
-          bindingId: reqName,
-          kind: "skill",
-          actualDigest: "absent",
-          nowIso: pulledAt,
-        });
+  const selected = new Set([...names, ...((wanted ?? []) as string[]).filter((n) => SKILL_NAME.test(n))]);
+  for (const name of selected) {
+    const root = await resolveSkillRoot(skillsDir, name);
+    await withSkillLocks(ctx.stateDir, root, [name], phase, async () => {
+      let installed: Awaited<ReturnType<typeof readInstalledSkillBundle>>;
+      try {
+        installed = await readInstalledSkillBundle(root, name, phase);
+      } catch (error) {
+        if (wanted === undefined && error instanceof RsiError) return;
+        throw error;
       }
-    }
+      if (installed !== null && !installed.files.some((file) => file.rel_path === "SKILL.md")) return;
+      observeSkill(ctx, root, effectiveAgentId, name, installed?.bundle.content_sha256 ?? "absent", pulledAt);
+      if (installed !== null) skills.push(installed.bundle);
+    });
   }
   return { pulled_at: pulledAt, skills };
 }
 
 interface EngineContext {
   store: AdapterDatabase["skills"];
-  targets?: AdapterDatabase["targets"];
+  db: AdapterDatabase;
   sourceId: string;
   harnessType: HarnessType;
   stateDir: string;
   trustedProofKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   requireProofSignature?: boolean;
+  strictWrites?: boolean;
   now: () => Date;
+}
+
+function observeSkill(
+  ctx: EngineContext,
+  dir: string,
+  agentId: string,
+  name: string,
+  actualDigest: string,
+  nowIso: string,
+  advance = false,
+): void {
+  ctx.db.targets.reconcileBinding({
+    sourceId: ctx.sourceId, agentId, scope: "default", bindingId: name, kind: "skill",
+    assetId: assetSlot("skill", dir, name).id, actualDigest, nowIso, advance,
+  });
+}
+
+function commitPush(
+  ctx: EngineContext,
+  dir: string,
+  ...args: Parameters<EngineContext["store"]["commitPushIntent"]>
+): void {
+  ctx.db.transaction(() => {
+    if (!ctx.store.commitPushIntent(...args)) return;
+    for (const entry of args[1].manifest) {
+      observeSkill(ctx, dir, args[1].agentId, entry.name, entry.appliedHash, args[3], true);
+    }
+  });
+}
+
+function commitRollback(
+  ctx: EngineContext,
+  dir: string,
+  entries: readonly SkillBackupEntry[],
+  ...args: Parameters<EngineContext["store"]["commitRollbackIntent"]>
+): void {
+  ctx.db.transaction(() => {
+    if (ctx.store.commitRollbackIntent(...args) === null) return;
+    for (const entry of entries) {
+      observeSkill(ctx, dir, args[3], entry.name, targetHashOf(entry), args[4], true);
+    }
+  });
 }
 
 async function pushSkills(
@@ -418,6 +441,9 @@ async function pushSkills(
   body: unknown,
 ): Promise<SkillsPushResponse> {
   const phase = "push" as const;
+  if (ctx.strictWrites) {
+    throw new RsiError("target_write_denied", "Strict writes require a Target authorization.", { phase });
+  }
   const record = objectBody(body, phase);
   if (record.mode !== "merge") throw invalidRequest(phase, 'mode must be "merge".');
   if (record.backup_before_write !== true) {
@@ -477,13 +503,20 @@ async function pushSkills(
     base_hashes: baseHashes,
     verification_sha256: (record.verification as VerificationProof).proof_sha256,
     rollout_stage: rolloutStage,
+    // v1 formal receipts never represented a dry run. Preserve their exact hash.
+    ...(record.dry_run === true ? { dry_run: true } : {}),
   });
   await ensureNoPendingRollbacks(ctx, agentId, phase);
 
   const effectiveSkillsDir = await resolveSkillRoot(skillsDir, name);
   const targetDir = path.join(effectiveSkillsDir, name);
 
-  return withSkillLocks(ctx.stateDir, effectiveSkillsDir, [name], phase, async () => {
+  const slot = assetSlot("skill", effectiveSkillsDir, name);
+  const requestSlot = assetSlot("skill", ctx.stateDir, payloadSha256({
+    source_id: ctx.sourceId, agent_id: agentId, request_id: requestId,
+  }));
+  return withAssetLocks(ctx.stateDir, [slot, requestSlot], phase, async () => {
+    ctx.db.targets.assertAvailable(slot.id, name);
     const epoch = ctx.store.epoch(ctx.sourceId, agentId);
     const receipt = ctx.store.receipt(ctx.sourceId, agentId, requestId, epoch);
     if (receipt !== null) {
@@ -492,7 +525,7 @@ async function pushSkills(
           phase,
         });
       }
-      return { ...receipt.response, already_applied: true };
+      return record.dry_run === true ? receipt.response : { ...receipt.response, already_applied: true };
     }
 
     const top = await lstatOrNull(targetDir);
@@ -504,7 +537,15 @@ async function pushSkills(
     }
     const installed = await readInstalledSkillBundle(effectiveSkillsDir, name, phase);
     const currentHash = installed === null ? "absent" : installed.bundle.content_sha256;
+    observeSkill(ctx, effectiveSkillsDir, agentId, name, currentHash, ctx.now().toISOString());
     const bundleHashes = { [name]: candidate };
+    const remember = (response: SkillsPushResponse) => {
+      ctx.store.recordPreview({
+        sourceId: ctx.sourceId, agentId, requestId, epoch, payloadSha256: intent,
+        response, createdAt: ctx.now().toISOString(),
+      });
+      return response;
+    };
     if (currentHash === candidate) {
       // A crash after the rename but before the ledger commit leaves a pending intent whose
       // response (including backup_id) is durable; finalize it instead of reporting a bare
@@ -512,11 +553,11 @@ async function pushSkills(
       const pending = ctx.store.pushIntentFor(ctx.sourceId, agentId, requestId, epoch);
       if (
         pending !== null &&
-        pending.status === "pending" &&
+        pending.status === "pending" && pending.payloadSha256 === intent &&
         pending.manifest.some((entry) => entry.name === name && entry.appliedHash === candidate)
       ) {
         const at = ctx.now().toISOString();
-        ctx.store.commitPushIntent(
+        commitPush(ctx, effectiveSkillsDir,
           pending.intentId,
           {
             backupId: pending.backupId,
@@ -539,7 +580,7 @@ async function pushSkills(
         );
         return { ...pending.response, already_applied: true };
       }
-      return {
+      return remember({
         applied: [],
         skipped: [name],
         conflicts: [],
@@ -547,7 +588,7 @@ async function pushSkills(
         bundle_hashes: bundleHashes,
         trust_state: TRUST_STATE,
         already_applied: true,
-      };
+      });
     }
     if (currentHash !== baseHashes[name]) {
       throw new RsiError("skill_conflict_detected", "The Skill changed since it was pulled.", {
@@ -557,16 +598,17 @@ async function pushSkills(
     }
     const diffs = [diffSkillFiles(name, installed?.files ?? [], decoded.files)];
     if (record.dry_run === true) {
-      return {
+      return remember({
         applied: [name],
         skipped: [],
         conflicts: [],
         diffs,
         bundle_hashes: bundleHashes,
         trust_state: TRUST_STATE,
-      };
+      });
     }
 
+    await claimCoordinator(ctx.stateDir, slot, phase);
     const backupId = `bak_${randomBytes(12).toString("hex")}`;
     const stagingRoot = path.join(effectiveSkillsDir, STAGING, backupId);
     const stagingDir = path.join(stagingRoot, name);
@@ -635,7 +677,10 @@ async function pushSkills(
       await rename(stagingDir, targetDir);
       movedIn = true;
       const at = ctx.now().toISOString();
-      ctx.store.commitPushIntent(
+      if (await currentHashOf(effectiveSkillsDir, name, phase) !== candidate) {
+        throw new RsiError("binding_conflict", "Skill bytes changed before commit.", { phase });
+      }
+      commitPush(ctx, effectiveSkillsDir,
         intentId,
         {
           backupId,
@@ -656,15 +701,6 @@ async function pushSkills(
         },
         at,
       );
-      ctx.targets?.reconcileBinding({
-        sourceId: ctx.sourceId,
-        agentId,
-        scope: "default",
-        bindingId: name,
-        kind: "skill",
-        actualDigest: candidate,
-        nowIso: at,
-      });
     } catch (error) {
       // Abort the intent only when the disk is known to be back at its previous state. If a
       // rename-back fails, leave the intent pending so reconcile owns the remains.
@@ -851,6 +887,9 @@ async function rollbackSkills(
   requestedAgentId: string | null,
 ): Promise<SkillsRollbackResponse> {
   const phase = "rollback" as const;
+  if (ctx.strictWrites) {
+    throw new RsiError("target_write_denied", "Strict writes require a Target authorization.", { phase });
+  }
   const record = objectBody(body, phase);
   const backupId = requireText(record, "backup_id", phase);
   const expected = requireStringMap(record, "expected_current_hashes", phase);
@@ -898,6 +937,11 @@ async function rollbackSkills(
     entries.length === 1
       ? await resolveSkillRoot(baseSkillsDir, entries[0]!.name)
       : baseSkillsDir;
+  for (const entry of entries) {
+    if ((await resolveSkillRoot(skillsDir, entry.name)) !== skillsDir) {
+      throw new RsiError("target_write_denied", "Multi-root rollback is unsafe.", { phase });
+    }
+  }
   return withSkillLocks(
     ctx.stateDir,
     skillsDir,
@@ -907,6 +951,7 @@ async function rollbackSkills(
       const current: Record<string, string> = {};
       for (const entry of entries) {
         current[entry.name] = await currentHashOf(skillsDir, entry.name, phase);
+        observeSkill(ctx, skillsDir, backup.agentId, entry.name, current[entry.name]!, ctx.now().toISOString());
       }
       const answer = (alreadyRestored: boolean): SkillsRollbackResponse => ({
         restored: entries.filter((entry) => entry.existedBefore).map((entry) => entry.name),
@@ -943,6 +988,7 @@ async function rollbackSkills(
       const verified: VerifiedBackup[] = [];
       for (const entry of entries) {
         verified.push(await verifyBackupForEntry(ctx.stateDir, skillsDir, entry, phase));
+        await claimCoordinator(ctx.stateDir, assetSlot("skill", skillsDir, entry.name), phase);
       }
 
       const intentId = `rbi_${randomBytes(12).toString("hex")}`;
@@ -1017,27 +1063,19 @@ async function rollbackSkills(
             });
           }
           applied.push({ entry, hadCurrent });
-          current[entry.name] = targetHashOf(entry);
+          current[entry.name] = await currentHashOf(skillsDir, entry.name, phase);
+          if (current[entry.name] !== targetHashOf(entry)) {
+            throw new RsiError("rollback_failed", "Restored Skill failed readback.", { phase });
+          }
         }
         const rbAt = ctx.now().toISOString();
-        ctx.store.commitRollbackIntent(
+        commitRollback(ctx, skillsDir, entries,
           intentId,
           backupId,
           ctx.sourceId,
           backup.agentId,
           rbAt,
         );
-        for (const { entry } of applied) {
-          ctx.targets?.reconcileBinding({
-            sourceId: ctx.sourceId,
-            agentId: backup.agentId,
-            scope: "default",
-            bindingId: entry.name,
-            kind: "skill",
-            actualDigest: targetHashOf(entry),
-            nowIso: rbAt,
-          });
-        }
       } catch (error) {
         let restored = !restoreFailed;
         for (const { entry, hadCurrent } of applied.reverse()) {
@@ -1087,6 +1125,11 @@ async function reconcileSingleIntent(
   await withSkillLocks(ctx.stateDir, intent.skillsDir, intent.names, "rollback", async () => {
     const latest = ctx.store.rollbackIntent(intent.intentId);
     if (latest === null || latest.status !== "pending") return;
+    for (const name of intent.names) {
+      const slot = assetSlot("skill", intent.skillsDir, name);
+      ctx.db.targets.assertAvailable(slot.id, name);
+      await claimCoordinator(ctx.stateDir, slot, "rollback");
+    }
 
     const backup = ctx.store.backup(latest.backupId);
     if (backup === null) {
@@ -1128,7 +1171,7 @@ async function reconcileSingleIntent(
 
     // Case A: All targets on disk already match post-rollback state; only DB commit was missed.
     if (entries.every((entry) => diskHashes[entry.name] === targetHashOf(entry))) {
-      ctx.store.commitRollbackIntent(
+      commitRollback(ctx, latest.skillsDir, entries,
         latest.intentId,
         latest.backupId,
         latest.sourceId,
@@ -1242,7 +1285,7 @@ async function reconcileSingleIntent(
       return;
     }
 
-    ctx.store.commitRollbackIntent(
+    commitRollback(ctx, latest.skillsDir, entries,
       latest.intentId,
       latest.backupId,
       latest.sourceId,
@@ -1264,6 +1307,11 @@ async function reconcilePushIntent(
   await withSkillLocks(ctx.stateDir, intent.skillsDir, names, "push", async () => {
     const latest = ctx.store.pushIntent(intent.intentId);
     if (latest === null || latest.status !== "pending") return;
+    for (const name of names) {
+      const slot = assetSlot("skill", intent.skillsDir, name);
+      ctx.db.targets.assertAvailable(slot.id, name);
+      await claimCoordinator(ctx.stateDir, slot, "push");
+    }
 
     const diskHashes: Record<string, string> = {};
     for (const entry of latest.manifest) {
@@ -1284,7 +1332,7 @@ async function reconcilePushIntent(
     // backup and the receipt (with backup_id) for every later replay.
     if (latest.manifest.every((entry) => diskHashes[entry.name] === entry.appliedHash)) {
       const at = ctx.now().toISOString();
-      ctx.store.commitPushIntent(
+      commitPush(ctx, latest.skillsDir,
         latest.intentId,
         {
           backupId: latest.backupId,
@@ -1355,7 +1403,7 @@ async function reconcilePushIntent(
           await mkdir(latest.skillsDir, { recursive: true });
           await rename(stagedDir, targetDir);
           const at = ctx.now().toISOString();
-          ctx.store.commitPushIntent(
+          commitPush(ctx, latest.skillsDir,
             latest.intentId,
             {
               backupId: latest.backupId,
@@ -1471,36 +1519,6 @@ function requireStringMap(body: Obj, key: string, phase: RsiErrorPhase): Record<
   return value as Record<string, string>;
 }
 
-const lockTails = new Map<string, Promise<void>>();
-
-async function withInProcessLocks<T>(keys: readonly string[], work: () => Promise<T>): Promise<T> {
-  const releases: (() => void)[] = [];
-  try {
-    for (const key of [...new Set(keys)].sort()) {
-      const previous = lockTails.get(key) ?? Promise.resolve();
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const tail = previous.then(() => held);
-      lockTails.set(key, tail);
-      releases.push(() => {
-        release();
-        if (lockTails.get(key) === tail) lockTails.delete(key);
-      });
-      await previous;
-    }
-    return await work();
-  } finally {
-    for (const release of releases) release();
-  }
-}
-
-function skillLockFilePath(stateDir: string, normalizedSkillsDir: string, name: string): string {
-  const digest = createHash("sha256").update(`${normalizedSkillsDir}\0${name}`).digest("hex");
-  return path.join(stateDir, LOCKS_DIR, `${digest}.lock`);
-}
-
 export async function withSkillLocks<T>(
   stateDir: string,
   skillsDir: string,
@@ -1508,65 +1526,8 @@ export async function withSkillLocks<T>(
   phase: RsiErrorPhase,
   work: () => Promise<T>,
 ): Promise<T> {
-  const normalizedSkillsDir = path.resolve(skillsDir);
-  const ordered = [...new Set(names)].sort();
-  return withInProcessLocks(
-    ordered.map((name) => `${normalizedSkillsDir}\0${name}`),
-    async () => {
-      const releases: (() => Promise<void>)[] = [];
-      try {
-        for (const name of ordered) {
-          releases.push(
-            await acquireLockFile(skillLockFilePath(stateDir, normalizedSkillsDir, name), phase),
-          );
-        }
-        return await work();
-      } finally {
-        for (const release of releases.reverse()) await release();
-      }
-    },
-  );
-}
-
-async function acquireLockFile(
-  lockPath: string,
-  phase: RsiErrorPhase,
-): Promise<() => Promise<void>> {
-  await mkdir(path.dirname(lockPath), { recursive: true });
-  const deadline = Date.now() + 15_000;
-  for (;;) {
-    try {
-      const handle = await open(lockPath, "wx");
-      try {
-        await handle.writeFile(`${process.pid}\n`);
-      } finally {
-        await handle.close();
-      }
-      return async () => {
-        await rm(lockPath, { force: true }).catch(() => undefined);
-      };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (await lockFileIsStale(lockPath)) {
-        await rm(lockPath, { force: true }).catch(() => undefined);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new RsiError("source_unavailable", "This Skill is busy.", { phase, retryable: true });
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-}
-
-async function lockFileIsStale(lockPath: string): Promise<boolean> {
-  const text = await readFile(lockPath, "utf8").catch(() => "");
-  const pid = Number(text.trim());
-  if (!Number.isInteger(pid) || pid <= 0) return true;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
-  }
+  const slots = await Promise.all(names.map(async (name) =>
+    assetSlot("skill", await resolveSkillRoot(skillsDir, name), name),
+  ));
+  return withAssetLocks(stateDir, slots, phase, work);
 }

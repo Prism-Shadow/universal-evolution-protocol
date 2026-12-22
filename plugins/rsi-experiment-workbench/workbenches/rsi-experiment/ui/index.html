@@ -6,17 +6,20 @@
     <title>Penguin RSI 实验工作台</title>
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/workbench-ui.css" />
-    <link rel="stylesheet" href="./astra.css" />
+    <link rel="stylesheet" href="./workbench.css" />
     <link rel="stylesheet" href="./overlays.css" />
     <link rel="stylesheet" href="./conversation.css" />
     <script defer src="./diagram.js"></script>
     <script defer src="./trajectory.js"></script>
-    <script defer src="./astra.js"></script>
+    <script defer src="./targets.js"></script>
+    <script defer src="./workbench.js"></script>
+    <script defer src="./agent.js"></script>
+    <script defer src="./markdown.js"></script>
     <script defer src="./conversation.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
-    <div id="astra">
+    <div id="rsi-workbench">
       <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
       <symbol id="penguin" viewBox="0 0 40 40">
        <path d="M2 29c0-4 2-7 2-11C4 8 10 2 20 2s16 6 16 16c0 4 2 7 2 11l-4-1c-2 6-7 10-14 10S8 34 6 28z" fill="#20242b" stroke="#ffffff77" stroke-width="1.2"/>
@@ -26,9 +29,6 @@
       </symbol>
       <linearGradient id="silver" x2=".18" y2="1"><stop stop-color="#fff"/><stop offset=".52" stop-color="#e9ecf1"/><stop offset="1" stop-color="#adb5c4"/></linearGradient>
       <linearGradient id="dark" x2=".25" y2="1"><stop stop-color="#555f71"/><stop offset="1" stop-color="#202634"/></linearGradient>
-      <linearGradient id="ice" x2=".34" y2="1"><stop stop-color="#eeffff"/><stop offset=".36" stop-color="#99d5fc"/><stop offset="1" stop-color="#3785db"/></linearGradient>
-      <linearGradient id="royal" x2=".4" y2="1"><stop stop-color="#e4dbff"/><stop offset=".48" stop-color="#b49bff"/><stop offset="1" stop-color="#704bde"/></linearGradient>
-      <linearGradient id="jade" x2=".25" y2="1"><stop stop-color="#c0fbe9"/><stop offset=".35" stop-color="#61d7bb"/><stop offset="1" stop-color="#109a82"/></linearGradient>
       <linearGradient id="gold" x2=".35" y2="1"><stop stop-color="#fff4c0"/><stop offset=".45" stop-color="#ffc663"/><stop offset="1" stop-color="#ed8828"/></linearGradient>
       <filter id="shade" x="-.35" width="1.7" y="-.35" height="1.8"><feDropShadow dx="0" dy="3.2" stdDeviation="2.4" flood-color="#1f2636" flood-opacity=".18"/></filter>
       <symbol id="art-harness" viewBox="0 0 96 84">
@@ -37,7 +37,7 @@
        <rect x="12" y="11" width="68" height="58" rx="11" fill="url(#silver)" stroke="#b4bcc9"/>
        <rect x="16" y="15" width="60" height="49" rx="8" fill="url(#dark)" stroke="#222933"/>
        <path d="m28 29 10 10-10 9m15 0h17" stroke="#fff" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-       <circle cx="66" cy="24" r="2.7" fill="#62edbc"/>
+       <circle cx="66" cy="24" r="2.7" fill="#adb6c2"/>
        </g>
       </symbol>
       <g id="server">
@@ -45,26 +45,26 @@
        <path d="M8 9 24-2q2-2 7-2h45q4 0 6 2L66 11Z" fill="url(#silver)" stroke="#b5bbca"/>
        <rect x="6" y="8" width="64" height="23" rx="6" fill="url(#silver)" stroke="#a7afbc"/>
        <rect x="12" y="13" width="52" height="12" rx="3.4" fill="url(#dark)"/>
-       <path d="M18 19h18" stroke="#979eac" stroke-width="2" stroke-linecap="round"/><circle cx="57" cy="19" r="2.6" fill="#67f6bb"/><circle cx="49" cy="19" r="2" fill="#ffb464"/>
+       <path d="M18 19h18" stroke="#979eac" stroke-width="2" stroke-linecap="round"/><circle cx="57" cy="19" r="2.6" fill="#adb6c2"/><circle cx="49" cy="19" r="2" fill="#ffb464"/>
       </g>
       <symbol id="art-adapter" viewBox="0 0 96 84">
        <g filter="url(#shade)" transform="translate(2 11)"><use href="#server" y="27"/><use href="#server"/></g>
       </symbol>
       <symbol id="art-trace" viewBox="0 0 96 84">
        <g filter="url(#shade)" transform="rotate(-8 49 42)">
-       <rect x="34" y="10" width="48" height="62" rx="8" fill="#488fd6"/><rect x="23" y="7" width="48" height="62" rx="8" fill="url(#ice)" stroke="#76adf1"/>
-       <rect x="11" y="12" width="50" height="61" rx="8" fill="#edf7ff" stroke="#8dbaf1"/>
-       <path d="M12 36h48v29q0 7-7 7H19q-7 0-7-7Z" fill="url(#ice)" opacity=".76"/>
-       <path d="M19 48h8l5-11 8 21 5-10h8" stroke="#2573cf" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-       <path d="M20 24h21" stroke="#7bbaff" stroke-width="4" stroke-linecap="round"/>
+       <rect x="34" y="10" width="48" height="62" rx="8" fill="#616b78"/><rect x="23" y="7" width="48" height="62" rx="8" fill="url(#silver)" stroke="#8996a6"/>
+       <rect x="11" y="12" width="50" height="61" rx="8" fill="#f5f5f7" stroke="#8996a6"/>
+       <path d="M12 36h48v29q0 7-7 7H19q-7 0-7-7Z" fill="url(#silver)" opacity=".76"/>
+       <path d="M19 48h8l5-11 8 21 5-10h8" stroke="#616b78" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+       <path d="M20 24h21" stroke="#8996a6" stroke-width="4" stroke-linecap="round"/>
        </g>
       </symbol>
       <symbol id="art-bench" viewBox="0 0 96 84">
        <g filter="url(#shade)" transform="rotate(8 48 44)">
-       <rect x="24" y="10" width="53" height="65" rx="9" fill="#6541c6"/><rect x="18" y="9" width="54" height="65" rx="8" fill="url(#royal)" stroke="#8a72d5"/>
-       <rect x="24" y="16" width="42" height="50" rx="5" fill="#faf8ff"/>
+       <rect x="24" y="10" width="53" height="65" rx="9" fill="#616b78"/><rect x="18" y="9" width="54" height="65" rx="8" fill="url(#silver)" stroke="#8996a6"/>
+       <rect x="24" y="16" width="42" height="50" rx="5" fill="#f5f5f7"/>
        <rect x="34" y="6" width="22" height="14" rx="4" fill="url(#silver)" stroke="#9298aa"/>
-       <path d="M31 33l3 3 5-6m-8 17 3 3 5-6m6-11h13M45 47h13" stroke="#8e6ce5" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+       <path d="M31 33l3 3 5-6m-8 17 3 3 5-6m6-11h13M45 47h13" stroke="#616b78" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
        </g>
       </symbol>
       <symbol id="art-target" viewBox="0 0 96 84">
@@ -78,8 +78,8 @@
       </symbol>
       <symbol id="art-gate" viewBox="0 0 96 84">
        <g filter="url(#shade)">
-       <path d="M51 5Q67 16 80 17v21Q80 61 51 76 20 62 20 37V17Q36 16 51 5Z" fill="#128972"/>
-       <path d="M45 5Q60 16 75 17v20Q75 61 45 76 15 62 15 37V17Q32 16 45 5Z" fill="url(#jade)" stroke="#39ad95"/>
+       <path d="M51 5Q67 16 80 17v21Q80 61 51 76 20 62 20 37V17Q36 16 51 5Z" fill="#616b78"/>
+       <path d="M45 5Q60 16 75 17v20Q75 61 45 76 15 62 15 37V17Q32 16 45 5Z" fill="url(#silver)" stroke="#8996a6"/>
        <path d="M45 12Q58 21 69 22v16Q69 56 45 69 21 56 21 38V22Q33 21 45 12Z" fill="none" stroke="white" stroke-opacity=".72" stroke-width="1.4"/>
        <path d="m32 39 9 9 18-19" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
        </g>
@@ -180,11 +180,11 @@
       </symbol>
       </defs></svg>
       <header>
-       <button id="brand" data-astra="map" aria-label="返回系统图"><svg><use href="#penguin"/></svg><span>Penguin</span></button>
+       <button id="brand" data-workbench-action="map" aria-label="返回系统图"><svg><use href="#penguin"/></svg><span>Penguin</span></button>
        <span class="divider">/</span><span class="app">RSI Workbench</span><span class="sim" id="project"></span>
        <div class="row push">
-        <button id="running" class="pill ready" hidden></button>
-        <button class="flat" data-astra="history" aria-label="运行记录" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
+        <button id="running" class="pill live" hidden></button>
+        <button class="flat" data-workbench-action="history" aria-label="运行记录" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
         <span class="rule"></span>
         <button id="theme" class="tool" title="切换主题" aria-label="切换主题"><i data-icon="moon"></i></button>
        </div>
@@ -192,50 +192,72 @@
       <main id="canvas">
        <div id="canvasHead" class="between">
         <div class="row"><h1>系统图</h1><span class="rule"></span><span id="status" role="status">连接中…</span></div>
-        <button class="btn" id="next" data-astra="next" hidden></button>
+        <button class="btn" id="next" data-workbench-action="next" hidden></button>
        </div>
        <div id="viewport">
         <div id="board"><svg id="wires" aria-label="资源传输路径"></svg><div id="nodes"></div></div>
        </div>
        <div class="row" id="controls">
-        <button class="tool" data-astra="out" aria-label="缩小"><i data-icon="minus"></i></button>
-        <button id="zoom" title="重置视图" data-astra="fit"></button>
-        <button class="tool" data-astra="in" aria-label="放大"><i data-icon="plus"></i></button>
+        <button class="tool" data-workbench-action="out" aria-label="缩小"><i data-icon="minus"></i></button>
+        <button id="zoom" title="重置视图" data-workbench-action="fit"></button>
+        <button class="tool" data-workbench-action="in" aria-label="放大"><i data-icon="plus"></i></button>
         <span class="rule"></span>
-        <button class="tool" title="适应屏幕" aria-label="适应屏幕" data-astra="fit"><i data-icon="fit"></i></button>
+        <button class="tool" title="适应屏幕" aria-label="适应屏幕" data-workbench-action="fit"><i data-icon="fit"></i></button>
        </div>
-       <div id="hint"><i data-icon="pointer"></i>点击组件查看资源，点击或拖动连线进行操作</div>
+       <div id="bottom-dock" role="status" hidden></div>
       </main>
+      <div id="hover-shell" aria-live="polite"></div>
+      <div id="morph-ghost" aria-hidden="true"></div>
       <main id="page" hidden></main>
       <aside id="assistant">
-       <button id="orb" data-astra="assistant" title="Penguin 助手" aria-label="Penguin 助手" aria-expanded="false" aria-controls="shortcuts"><svg><use href="#penguin"/></svg></button>
+       <button id="orb" data-workbench-action="assistant" title="Penguin 助手" aria-label="Penguin 助手" aria-expanded="false" aria-controls="shortcuts"><svg><use href="#penguin"/></svg></button>
        <section id="shortcuts" hidden aria-label="Penguin 助手">
         <div class="between">
           <div class="row"><svg width="26" height="26" aria-hidden="true"><use href="#penguin"/></svg><b>Penguin 助手</b></div>
           <div class="row">
             <button class="flat" id="chat-reset" hidden>新对话</button>
-            <button class="tool" id="chat-expand" data-astra="expand-chat" aria-label="展开对话" title="展开对话" aria-pressed="false"><i data-icon="fit"></i></button>
-            <button class="tool" data-astra="assistant" aria-label="收起助手"><i data-icon="minus"></i></button>
+            <button class="tool" id="chat-expand" data-workbench-action="expand-chat" aria-label="展开对话" title="展开对话" aria-pressed="false"><i data-icon="fit"></i></button>
+            <button class="tool" data-workbench-action="assistant" aria-label="收起助手"><i data-icon="minus"></i></button>
           </div>
         </div>
+        <details id="chat-brief" open>
+          <summary><span id="brief-heading"></span></summary>
+          <div id="brief-content" class="stack">
+            <div class="stack briefEvidence">
+              <div id="brief-progress"></div>
+              <p id="suggestion"></p>
+              <div id="brief-cases" class="stack"></div>
+            </div>
+            <div id="quick" class="row"></div>
+            <div class="between briefTools">
+              <small>仅本地生成</small>
+              <button class="flat push" id="brief-copy">复制简报</button>
+              <button class="flat" id="brief-insert">插入提问</button>
+            </div>
+          </div>
+        </details>
         <div id="chat-start" class="stack">
-          <div id="chat-intro">
-            <h2>想了解哪一步？</h2>
-            <p id="suggestion"></p>
-          </div>
+          <small>建议提问</small>
           <div id="chat-prompts" class="stack">
-            <button class="btn">如何从会话里提取评测题？</button>
-            <button class="btn">诊断分提高了，为什么盲测没通过？</button>
-            <button class="btn">写回候选版本前需要检查什么？</button>
+            <button class="btn" id="brief-prompt"></button>
+            <button class="btn">帮我选择目标和题库，创建一个实验</button>
+            <button class="btn">运行当前实验的完整评测，分析得分和退步题</button>
           </div>
-          <small>工作台快捷操作</small>
-          <div id="quick" class="stack"></div>
+          <small>更多操作</small>
+          <div class="row" id="chat-links">
+            <button class="btn" data-workbench-action="history">运行记录</button>
+            <button class="btn" data-action="open-agent-onboard">生成 Agent 接入提示词</button>
+          </div>
         </div>
         <div id="chat-log" role="log" aria-label="助手对话" tabindex="0" hidden></div>
         <form id="chat-form">
-          <textarea id="chat-input" maxlength="8000" rows="2" aria-label="向助手提问" placeholder="询问如何配置实验、解读分数…"></textarea>
+          <div class="row agentControls">
+            <label><input type="checkbox" id="chat-agent" checked /> Agent</label>
+            <button type="button" class="flat" id="chat-model" aria-label="选择 Penguin 模型" title="选择 Penguin 模型">项目默认模型</button>
+          </div>
+          <textarea id="chat-input" maxlength="8000" rows="2" aria-label="向助手提问" placeholder="创建实验、运行评测或分析结果…"></textarea>
           <div class="between">
-            <small>项目默认模型 · 仅对话，可能产生费用</small>
+            <small id="agent-hint">可读实验、发起评测 · 可能收费 · 写回需确认</small>
             <span class="push" id="chat-keys">Enter 发送 · Shift + Enter 换行</span>
             <button class="primary" id="chat-send" type="submit" aria-label="发送消息" title="发送 (Enter)，换行 (Shift + Enter)" disabled><i data-icon="arrow"></i></button>
           </div>
@@ -243,6 +265,20 @@
        </section>
       </aside>
       <div id="notice" class="notice" role="status" hidden></div>
+
+    <dialog id="trace-dialog" aria-labelledby="trace-title">
+      <div class="drawer-header">
+        <div class="row">
+          <span class="sf-ico"><i data-icon="trace"></i></span>
+          <div>
+            <h2 id="trace-title">会话轨迹</h2>
+            <small id="trace-meta"></small>
+          </div>
+        </div>
+        <form method="dialog"><button class="tool" autofocus aria-label="关闭会话轨迹"><i data-icon="x"></i></button></form>
+      </div>
+      <div id="trace-content"></div>
+    </dialog>
 
     <dialog id="l3-dialog" class="config-dialog" aria-labelledby="l3-title">
       <div class="drawer-header">
@@ -473,6 +509,12 @@
               </select>
             </label>
           </div>
+          <div class="check-row" id="exp-seed-sessions-wrap" hidden>
+            <label
+              ><input type="checkbox" id="exp-seed-sessions-check" checked />将已选会话轨迹注入缺陷诊断
+              (<span id="exp-seed-sessions-summary">0 条</span>)</label
+            >
+          </div>
           <p id="exp-error" class="callout error" role="alert" hidden></p>
           <div class="config-footer">
             <span id="exp-status" class="muted" role="status"></span>
@@ -570,6 +612,22 @@
         </div>
         </details>
       </div>
+    </dialog>
+
+    <dialog id="agent-review" class="config-dialog" aria-labelledby="agent-review-title">
+      <div class="drawer-header"><h2 id="agent-review-title"></h2></div>
+      <form method="dialog" class="config-form">
+        <fieldset>
+          <p id="agent-review-summary" class="callout warn"></p>
+          <label class="label" hidden>覆盖理由（必填，写入审计日志）
+            <textarea id="agent-reason" maxlength="1000"></textarea>
+          </label>
+          <div class="config-footer">
+            <button class="btn" value="cancel" formnovalidate autofocus>取消</button>
+            <button class="btn danger" id="agent-approve" value="approve"></button>
+          </div>
+        </fieldset>
+      </form>
     </dialog>
 
     <dialog id="override-dialog" class="config-dialog" aria-labelledby="override-title">

@@ -26,12 +26,12 @@ function parseDriver(
   if (raw === undefined) return undefined;
   const parsed = parseDriverPreference(raw);
   if (parsed === undefined) {
-    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, or penguin\n`);
+    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, or opencode\n`);
     return null;
   }
   if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
     ctx.stderr.write(
-      `driver ${parsed} is registered but not implemented; use auto, codex, or penguin\n`,
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, or opencode\n`,
     );
     return null;
   }
@@ -100,7 +100,7 @@ function asCommand(program: CliCommandProgram): Command {
 
 function attachStackOptions(cmd: Command): Command {
   return cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, or penguin)")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, or opencode)")
     .option("--project <id>", "RSI project id")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id")

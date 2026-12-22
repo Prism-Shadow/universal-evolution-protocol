@@ -41,23 +41,21 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
-        run: pnpm build
+      - name: Validate GitHub Actions workflows
+        if: runner.os == 'Linux'
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
 
-      - name: Verify generated artifacts are up to date
-        run: git diff --exit-code
+      - name: Install pinned CLI for the offline app-server handshake
+        if: runner.os == 'Linux'
+        run: |
+          version="$(cat docker/rsi-codex-cell/VERSION)"
+          npm install --prefix "$RUNNER_TEMP/codex" --no-audit --no-fund --ignore-scripts "@openai/codex@$version"
+          echo "$RUNNER_TEMP/codex/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Typecheck
-        run: pnpm typecheck
+      - name: Run repository checks
+        env:
+          RSI_CODEX_REAL: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: pnpm check
 
-      - name: Test
-        run: pnpm test
-
-      - name: Pack check
-        run: pnpm pack:check
-
-      - name: Benchmark check
-        run: pnpm bench:check
-
-      - name: Standalone tarball round trip
-        run: pnpm standalone:check
+      - name: Verify tracked files stayed clean
+        run: git diff --exit-code HEAD

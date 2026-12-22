@@ -1,4 +1,6 @@
-import type { BindingVersion } from "@prismshadow/rsi-protocol";
+import { createHash } from "node:crypto";
+import { canonicalize, type BindingVersion } from "@prismshadow/rsi-protocol";
+import { sendTargetWrite } from "../service/target-write.js";
 import type { AdapterClient } from "../client/adapter-client.js";
 import { issuePublishGrant } from "../proof/issuer.js";
 import type { RsiSourceRow } from "../store/types.js";
@@ -10,37 +12,51 @@ export async function rollbackTarget(
   deps: ConsoleDeps, auth: ConsoleAuthContext, source: RsiSourceRow,
   input: {
     scope: string; bindingId: string; restoreRef: string; expectedCurrent: BindingVersion;
-    targetDigest: string; reason: string; requestId: string;
+    targetDigest: string; reason: string; requestId?: string;
   },
 ) {
   const { repo } = deps;
   const { scope, bindingId, restoreRef, expectedCurrent, targetDigest, reason, requestId } = input;
-  const grant = issuePublishGrant(
-    {
-      action: "rollback",
-      source_id: source.sourceId,
-      agent_id: source.agentId ?? "default_agent",
-      scope,
-      binding_id: bindingId,
-      expected_current: expectedCurrent,
-      target_digest: targetDigest,
-      now: deps.now(),
-    },
-    deps.proofKeys,
-  );
-
+  const intent = {
+    ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+    scope,
+    binding_id: bindingId,
+    expected_current: expectedCurrent,
+    restore_ref: restoreRef,
+    reason,
+  };
+  const key = {
+    action: "rollback" as const,
+    sourceId: source.sourceId,
+    agentId: source.agentId ?? "default_agent",
+    scope,
+    bindingId,
+    requestId: requestId ?? "rbk-" + createHash("sha256").update(canonicalize(intent)).digest("hex"),
+  };
   let receipt: Awaited<ReturnType<AdapterClient["rollbackTarget"]>>;
+  let grantId: string;
+  let replay: boolean;
   try {
-    receipt = await deps.adapterClient.rollbackTarget(source, {
-      ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-      request_id: requestId,
-      scope,
-      binding_id: bindingId,
-      expected_current: expectedCurrent,
-      restore_ref: restoreRef,
-      reason,
-      grant_ref: grant,
-    });
+    const write = repo.reserveTargetWrite(key, { ...intent, targetDigest }, () => ({
+      request: {
+        ...intent,
+        request_id: key.requestId,
+        grant_ref: issuePublishGrant({
+          action: "rollback",
+          source_id: source.sourceId,
+          agent_id: key.agentId,
+          scope,
+          binding_id: bindingId,
+          expected_current: expectedCurrent,
+          target_digest: targetDigest,
+          now: deps.now(),
+        }, deps.proofKeys),
+      },
+    }));
+    grantId = write.request.grant_ref.grant_id;
+    receipt = write.receipt ?? await sendTargetWrite(repo, key, write.request,
+      () => deps.adapterClient.rollbackTarget(source, write.request));
+    replay = !!write.receipt || !repo.completeTargetRollback(key, receipt, deps.now().toISOString());
   } catch (err) {
     recordAudit(repo, deps.now, {
       projectId: auth.projectId,
@@ -69,17 +85,9 @@ export async function rollbackTarget(
       binding_id: bindingId,
       scope,
       applied_version: receipt.applied_version,
-      grant_id: grant.grant_id,
+      grant_id: grantId,
+      ...(replay ? { replay: true } : {}),
     },
-  });
-  repo.markTargetRolledBack({
-    sourceId: source.sourceId,
-    scope,
-    bindingId,
-    restoreRef,
-    appliedDigest: receipt.applied_version.digest,
-    harnessGeneration: receipt.applied_version.generation,
-    at: deps.now().toISOString(),
   });
   return receipt;
 }

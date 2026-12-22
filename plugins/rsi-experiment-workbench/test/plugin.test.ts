@@ -153,6 +153,27 @@ describe("HTTP routes", () => {
 
     const downRes = await app.request("/stack/down", { method: "POST", body: "{}" });
     expect(downRes.status).toBe(200);
+
+    const acquireLease = vi.fn();
+    const releaseLease = vi.fn();
+    const leaseApp = createRsiWorkbenchRoutes(
+      mockStack({ acquireLease, releaseLease }),
+    );
+    const hbRes = await leaseApp.request("/stack/heartbeat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: "wb-client-1" }),
+    });
+    expect(hbRes.status).toBe(200);
+    expect(acquireLease).toHaveBeenCalledWith("wb-client-1");
+
+    const relRes = await leaseApp.request("/stack/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: "wb-client-1" }),
+    });
+    expect(relRes.status).toBe(200);
+    expect(releaseLease).toHaveBeenCalledWith("wb-client-1");
   });
 });
 
