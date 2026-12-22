@@ -173,7 +173,12 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     });
     const db = openAdapterDatabase(stateDir);
     let targetsRef: ReturnType<typeof createTargetEngine> | undefined;
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
     const evalRunner = createEvalRunner({
+      onJobSettled: () => resolveSettled(),
       db,
       sourceId: SOURCE_ID,
       stateDir,
@@ -250,8 +255,13 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       default_scope: "default",
     });
 
-    // 2. POST /v1/targets/list discovers skill, prompt, and loop targets
-    const listRes = await postJson("/v1/targets/list", {});
+    // 2. GET /v1/targets discovers skill, prompt, and loop targets
+    const get = (route: string) => app.request(route, {
+      headers: { authorization: "Bearer " + TOKEN },
+    });
+    const getTarget = (id: string) =>
+      get("/v1/targets/" + encodeURIComponent(id) + "?agent_id=" + AGENT_ID + "&scope=default");
+    const listRes = await get("/v1/targets");
     expect(listRes.status).toBe(200);
     const listed = (await listRes.json()) as TargetsListResponse;
     const ids = listed.targets.map((t) => t.target_id);
@@ -260,12 +270,26 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(ids).toContain("prompt:system#guardrails");
     expect(ids).toContain("loop:retry.max_attempts");
 
+    const skills = listed.targets.filter((t) => t.kind === "skill");
+    expect(skills.map((t) => t.target_id)).toEqual([
+      "skill:review-helper", "skill:review-helper#body",
+      "skill:review-helper#style", "skill:review-helper#verify",
+    ]);
+    const query = new URLSearchParams({ kind: "skill", limit: "1" });
+    for (const [index, skill] of skills.entries()) {
+      const res = await get("/v1/targets?" + query);
+      expect(res.status).toBe(200);
+      const page = await res.json() as TargetsListResponse;
+      expect(page.targets).toEqual([skill]);
+      const more = index < skills.length - 1;
+      expect(page.has_more).toBe(more);
+      expect(page.next_cursor).toBe(more ? skill.target_id : undefined);
+      if (page.next_cursor) query.set("cursor", page.next_cursor);
+    }
+    expect((await get("/v1/targets?limit=1.5")).status).toBe(400);
+
     // 3. Pull loop:retry.max_attempts and push set_parameter = 6
-    const pullLoopRes = await postJson("/v1/targets/pull", {
-      agent_id: AGENT_ID,
-      target_id: "loop:retry.max_attempts",
-      scope: "default",
-    });
+    const pullLoopRes = await getTarget("loop:retry.max_attempts");
     expect(pullLoopRes.status).toBe(200);
     const pulledLoop = (await pullLoopRes.json()) as TargetsPullResponse;
     expect(pulledLoop.target_value).toBe(3);
@@ -328,7 +352,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       verification: loopProofRef,
       grant_ref: loopGrant,
     };
-    const pushLoopRes = await postJson("/v1/targets/push", pushLoopBody);
+    const pushLoopRes = await postJson("/v1/target-deployments", pushLoopBody);
     expect(pushLoopRes.status).toBe(200);
     const loopReceipt = (await pushLoopRes.json()) as WriteReceipt;
     expect(loopReceipt.applied_version).toEqual({
@@ -339,10 +363,10 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
 
     // Replaying the same request_id returns the exact receipt; replaying the consumed grant_id
     // with a different request_id is rejected!
-    const replaySameReq = await postJson("/v1/targets/push", pushLoopBody);
+    const replaySameReq = await postJson("/v1/target-deployments", pushLoopBody);
     expect(replaySameReq.status).toBe(200);
 
-    const replayConsumedGrant = await postJson("/v1/targets/push", {
+    const replayConsumedGrant = await postJson("/v1/target-deployments", {
       ...pushLoopBody,
       request_id: "req_loop_push_2",
     });
@@ -363,7 +387,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       },
       now.toISOString(),
     );
-    const receiptWithEvidenceRes = await postJson("/v1/targets/push", pushLoopBody);
+    const receiptWithEvidenceRes = await postJson("/v1/target-deployments", pushLoopBody);
     const receiptWithEvidence = (await receiptWithEvidenceRes.json()) as WriteReceipt;
     expect(receiptWithEvidence.usage_evidence).toHaveLength(1);
     expect(receiptWithEvidence.usage_evidence[0]?.coverage).toBe("acted");
@@ -383,7 +407,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       },
       { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem },
     );
-    const rbRes = await postJson("/v1/targets/rollback", {
+    const rbRes = await postJson("/v1/target-rollbacks", {
       request_id: "req_loop_rb_1",
       agent_id: AGENT_ID,
       scope: "default",
@@ -401,14 +425,10 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       generation: 3,
     });
 
-    // 5. Cross-route monotonic generation: pushing via legacy /v1/skills/push increments generation
-    // visible to /v1/targets/pull
+    // 5. Cross-route monotonic generation: pushing via legacy /v1/skill-deployments increments generation
+    // visible to GET /v1/targets/{target_id}
     const pullSkillBefore = (await (
-      await postJson("/v1/targets/pull", {
-        agent_id: AGENT_ID,
-        target_id: "skill:review-helper#verify",
-        scope: "default",
-      })
+      await getTarget("skill:review-helper#verify")
     ).json()) as TargetsPullResponse;
     expect(pullSkillBefore.binding_version.generation).toBe(1);
     expect(pullSkillBefore.target_value).toBe("Check unit tests.");
@@ -430,7 +450,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       updatedSkillHash,
       verifierKeys,
     );
-    const legacyPushRes = await postJson("/v1/skills/push", {
+    const legacyPushRes = await postJson("/v1/skill-deployments", {
       agent_id: AGENT_ID,
       mode: "merge",
       skills: [updatedSkillBundle],
@@ -443,11 +463,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(legacyPushRes.status).toBe(200);
 
     const pullSkillAfter = (await (
-      await postJson("/v1/targets/pull", {
-        agent_id: AGENT_ID,
-        target_id: "skill:review-helper#verify",
-        scope: "default",
-      })
+      await getTarget("skill:review-helper#verify")
     ).json()) as TargetsPullResponse;
     expect(pullSkillAfter.binding_version.generation).toBe(2);
     expect(pullSkillAfter.target_value).toBe("Run pnpm test.");
@@ -473,7 +489,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
         },
       },
     };
-    const evalRes1 = await postJson("/v1/eval/run", evalReqBody);
+    const evalRes1 = await postJson("/v1/evaluations", evalReqBody);
     expect(evalRes1.status).toBe(200);
     const evalJson1 = (await evalRes1.json()) as {
       run_id: string;
@@ -497,12 +513,22 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     ]);
 
     // Calling again with the same run_id and same parameters returns 200 idempotently
-    const evalRes2 = await postJson("/v1/eval/run", evalReqBody);
+    const evalRes2 = await postJson("/v1/evaluations", evalReqBody);
     expect(evalRes2.status).toBe(200);
     expect(await evalRes2.json()).toEqual(evalJson1);
 
+    const asyncBody = { ...evalReqBody, async: true, run_id: "run-async-retry" };
+    const accepted = await postJson("/v1/evaluations", asyncBody);
+    expect(accepted.status).toBe(202);
+    expect(accepted.headers.has("location")).toBe(true);
+    await settled;
+    const retry = await postJson("/v1/evaluations", asyncBody);
+    expect(retry.status).toBe(200);
+    expect(retry.headers.has("location")).toBe(false);
+    expect(await retry.json()).toMatchObject({ run_id: asyncBody.run_id, status: "completed" });
+
     // Calling with the same run_id but different prompt -> 409 request_id_conflict
-    const evalConflict = await postJson("/v1/eval/run", {
+    const evalConflict = await postJson("/v1/evaluations", {
       ...evalReqBody,
       prompt: "Different prompt",
     });

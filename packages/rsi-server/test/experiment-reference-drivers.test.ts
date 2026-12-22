@@ -15,7 +15,10 @@ import {
 import type { RunEvaluationInput } from "@prismshadow/rsi-eval-cell";
 import { assertDiagnosticProgress, type SideEvalOutput } from "../src/experiments/engine.js";
 import { createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
-import type { ExperimentModelClient } from "../src/experiments/model/client.js";
+import {
+  createExperimentModelClient,
+  type ExperimentModelClient,
+} from "../src/experiments/model/client.js";
 import type { RsiExperimentRow } from "../src/store/types.js";
 import { NOW, source } from "./helpers.js";
 
@@ -605,5 +608,109 @@ describe("reference experiment drivers", () => {
         skillBundle: skillBundle("helper", "candidate"),
       }),
     ).rejects.toMatchObject({ code: "source_unavailable" });
+  });
+
+  it("captures model usage and duration_ms and propagates metrics through diagnoseDefects and proposeCandidate", async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { messages: Array<{ content: string }> };
+      const system = body.messages[0]?.content ?? "";
+      if (system.includes("diagnose benchmark failures")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: "Missing checks",
+                    clusters: [
+                      {
+                        label: "Missing verification",
+                        severity: "high",
+                        case_ids: ["CASE-1"],
+                        evidence_summary: "No final check",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 120, completion_tokens: 45 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  rationale: "Add a final check",
+                  files: [{ rel_path: "SKILL.md", content: "---\nname: helper\n---\ncheck\n" }],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 200, completion_tokens: 80 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const client = createExperimentModelClient(
+      { url: "http://127.0.0.1:4000/v1", model: "test-model", timeoutMs: 5000 },
+      { fetch: fetchMock },
+    );
+
+    const direct = await client.completeJsonDetailed!({
+      system: "diagnose benchmark failures",
+      user: "{}",
+    });
+    expect(direct.metrics?.tokens).toEqual({ input: 120, output: 45 });
+    expect(direct.metrics?.duration_ms).toBeTypeOf("number");
+    expect(direct.metrics!.duration_ms!).toBeGreaterThanOrEqual(0);
+
+    const drivers = createReferenceExperimentDrivers({
+      adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
+      benchmarks: {
+        getCaseDetail: async () => ({
+          benchmark_id: "bench-1",
+          case: { case_id: "CASE-1", statement: "Do", rubric: "100", workspace_files: [] },
+          workspace: [],
+          evaluations: [],
+        }),
+      } as never,
+      model: client,
+    });
+
+    const diagnosis = await drivers.diagnoseDefects!({
+      experiment: experiment(),
+      source: source("src-1", "p1", { connectionModes: ["push", "pull"] }),
+      round: 1,
+      baselineEval: {
+        agent_state_version: "v0",
+        case_scores: [{ case_id: "CASE-1", score: 40, cost: null, duration_ms: 1, runs: [] }],
+        metrics: { score: 40, tokens: { input: 0, output: 0 } },
+        data_coverage: {
+          sessions: 1,
+          excluded_sessions: 0,
+          domains: {} as SideEvalOutput["data_coverage"]["domains"],
+        },
+      },
+    });
+    expect(diagnosis.metrics?.tokens).toEqual({ input: 120, output: 45 });
+    expect(diagnosis.metrics?.duration_ms).toBeTypeOf("number");
+    expect(diagnosis.metrics!.duration_ms!).toBeGreaterThanOrEqual(0);
+
+    const proposal = await drivers.proposeCandidate!({
+      experiment: experiment(),
+      source: source("src-1", "p1", { connectionModes: ["push", "pull"] }),
+      round: 1,
+      baseBundle: skillBundle("helper", "baseline"),
+      clusters: [],
+    });
+    expect(proposal.metrics?.tokens).toEqual({ input: 200, output: 80 });
+    expect(proposal.metrics?.duration_ms).toBeTypeOf("number");
+    expect(proposal.metrics!.duration_ms!).toBeGreaterThanOrEqual(0);
   });
 });

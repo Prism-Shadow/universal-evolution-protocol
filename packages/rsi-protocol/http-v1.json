@@ -11,24 +11,24 @@
     },
     "traces.list": {
       "service": "rsi-adapter",
-      "method": "POST",
-      "path": "/v1/traces/list",
+      "method": "GET",
+      "path": "/v1/traces",
       "any_scope": [
         "control:read"
       ]
     },
     "traces.pull": {
       "service": "rsi-adapter",
-      "method": "POST",
-      "path": "/v1/traces/pull",
+      "method": "GET",
+      "path": "/v1/traces/{session_id}",
       "any_scope": [
         "control:read"
       ]
     },
     "skills.pull": {
       "service": "rsi-adapter",
-      "method": "POST",
-      "path": "/v1/skills/pull",
+      "method": "GET",
+      "path": "/v1/skills",
       "any_scope": [
         "control:read"
       ]
@@ -36,7 +36,7 @@
     "skills.push": {
       "service": "rsi-adapter",
       "method": "POST",
-      "path": "/v1/skills/push",
+      "path": "/v1/skill-deployments",
       "any_scope": [
         "skills:write"
       ]
@@ -44,15 +44,15 @@
     "skills.rollback": {
       "service": "rsi-adapter",
       "method": "POST",
-      "path": "/v1/skills/rollback",
+      "path": "/v1/skill-rollbacks",
       "any_scope": [
         "skills:write"
       ]
     },
     "targets.list": {
       "service": "rsi-adapter",
-      "method": "POST",
-      "path": "/v1/targets/list",
+      "method": "GET",
+      "path": "/v1/targets",
       "any_scope": [
         "targets:read",
         "control:read"
@@ -60,8 +60,8 @@
     },
     "targets.pull": {
       "service": "rsi-adapter",
-      "method": "POST",
-      "path": "/v1/targets/pull",
+      "method": "GET",
+      "path": "/v1/targets/{target_id}",
       "any_scope": [
         "targets:read",
         "control:read"
@@ -70,7 +70,7 @@
     "targets.push": {
       "service": "rsi-adapter",
       "method": "POST",
-      "path": "/v1/targets/push",
+      "path": "/v1/target-deployments",
       "any_scope": [
         "targets:write",
         "skills:write"
@@ -79,7 +79,7 @@
     "targets.rollback": {
       "service": "rsi-adapter",
       "method": "POST",
-      "path": "/v1/targets/rollback",
+      "path": "/v1/target-rollbacks",
       "any_scope": [
         "targets:write",
         "skills:write"
@@ -96,7 +96,7 @@
     "hooks.status": {
       "service": "rsi-adapter",
       "method": "GET",
-      "path": "/v1/hooks/status",
+      "path": "/v1/hooks",
       "any_scope": [
         "hooks:read"
       ]
@@ -112,7 +112,7 @@
     "eval.run": {
       "service": "rsi-adapter",
       "method": "POST",
-      "path": "/v1/eval/run",
+      "path": "/v1/evaluations",
       "any_scope": [
         "eval:run"
       ]
@@ -120,7 +120,7 @@
     "eval.jobs.get": {
       "service": "rsi-adapter",
       "method": "GET",
-      "path": "/v1/eval/jobs/{job_id}",
+      "path": "/v1/evaluations/{job_id}",
       "any_scope": [
         "eval:run"
       ]

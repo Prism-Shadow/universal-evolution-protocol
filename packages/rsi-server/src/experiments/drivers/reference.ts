@@ -634,6 +634,7 @@ export function createReferenceExperimentDrivers(
           ctx.seedSessions?.length ?? 0,
         ),
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
 
@@ -681,6 +682,7 @@ export function createReferenceExperimentDrivers(
           rationale: String(reply.rationale ?? ""),
           input_summary: proposeSummary,
           raw_reply: recorded.raw,
+          ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
         };
       }
 
@@ -715,6 +717,7 @@ export function createReferenceExperimentDrivers(
           rationale: String(reply.rationale ?? ""),
           input_summary: proposeSummary,
           raw_reply: recorded.raw,
+          ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
         };
       }
 
@@ -751,6 +754,7 @@ export function createReferenceExperimentDrivers(
         repairs,
         input_summary: proposeSummary,
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
   };

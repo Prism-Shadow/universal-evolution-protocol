@@ -13,6 +13,8 @@
 
 RSI API (Recursive Self-Improvement API, `/v1`) connects agent harnesses to standalone RSI services. Instead of letting an agent mutate its own Skills blindly, the protocol enforces a four-stage, six-step closed loop: capture real interactions into an isolated `rsi_*` store via dual-path `SessionSnapshot` ingestion (`traces.pull` + `traces.push`) built on AMSP records ([PRFC-0018](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0018-amsp.md)); freeze and pin snapshots into a reproducible Benchmark; iterate candidate Skill bundle `v1` against baseline `v0` in an isolated environment; and allow atomic directory writeback (`skills.push`, plus `skills.rollback`) only when a cryptographic `VerificationProof` clears an eight-step deterministic gate. Across heterogeneous harnesses, the protocol treats incomplete visibility as a first-class contract via five-domain four-state visibility, explicit `gaps`, separate `SyncState` and `DeliveryStatus`, and three-tier `SkillEvidence`.
 
+The L2 resource routes replace the former action routes under the same `/v1` prefix. Upgrade adapters and callers together. Discovery alone cannot detect an old implementation. L3 ingest, admin and console endpoints are unchanged. See [HTTP integration and machine-readable contracts](../examples/trace-adapter/README.md#implement-the-http-contract).
+
 ## Motivation
 [motivation]: #motivation
 
@@ -102,24 +104,35 @@ All `RsiError` responses converge via `code`, `phase`, `retryable`, and redacted
 
 The `/v1` catalog lists 16 HTTP operations. L3 receives `traces.push` and L2 serves the other 15. Paths below are relative to `/v1`. Any one of the listed scopes suffices for the scope check. Fields use `snake_case` and timestamps use UTC ISO 8601.
 
+#### Migrating L2 clients
+
+The action paths are removed. Use the method names below to map SDK calls to resource routes. The wire version stays `v1`. Upgrade callers and adapters together, smoke-test reads, then enable writes. The L3 receiver, Console and Admin routes retain their existing paths.
+
+- Send `GET` and `DELETE` without a JSON body. Encode each `session_id`, `target_id`, `job_id` or deleted `hook_id` once as an individual path segment. For example, `prompt:system#body` becomes `prompt%3Asystem%23body`.
+- Trace lists take `agent_id`, `workspace`, `page` and `page_size`. Trace details take `agent_id` and `include_raw_path`. Target lists take `agent_id`, `scope`, `kind`, `cursor` and `limit`. Target details take `agent_id` and `scope`. Pass `next_cursor` unchanged to the query encoder.
+- `GET /skills?agent_id=demo&names=a&names=b` selects two Skills. Omit `names` to select all or send `names=` to select none. Hook status takes an optional `hook_id`. Only `?purge_buffer=true` clears the buffer on deletion. Boolean values are `true` or `false`. Unknown filters and repeated scalar parameters return `400`.
+- Use the existing JSON payloads to create deployments, rollbacks and evaluations with `POST`. L2 POST routes reject query parameters with `400`. Send options such as `dry_run` in the JSON body where supported. Evaluation jobs return `202` with `Location`. Direct results return `200`. Reads use `Cache-Control: no-store`. Send credentials only in headers.
+
+The [read-only adapter example](../examples/trace-adapter/README.md) explains how to obtain OpenAPI and JSON Schema. Verify discovery, listing and a single-resource read, then test pagination, filters, reserved characters and insufficient permissions.
+
 | Category | Method | Provider | HTTP route (`/v1`) | Idempotency | Required credential | Responsibility |
 |---|---|---|---|---|---|---|
 | Discovery | `harness.info` | Adapter | `GET /info` | Idempotent | `control:read` | Return `source_id`, `harness_type`, modes, `access_level`, `capabilities`, `default_visibility` |
 | Hooks | `hooks.install` | Adapter | `POST /hooks` | By `hook_id` | `hooks:manage` | Back up host config and install non-blocking observation hook |
-| Hooks | `hooks.status` | Adapter | `GET /hooks/status` | Idempotent | `hooks:read` | Return four-state `status`, native `trust_status`, `DeliveryStatus`, `action_required` |
+| Hooks | `hooks.status` | Adapter | `GET /hooks` | Idempotent | `hooks:read` | Return four-state `status`, native `trust_status`, `DeliveryStatus`, `action_required` |
 | Hooks | `hooks.uninstall` | Adapter | `DELETE /hooks/{hook_id}` | Idempotent | `hooks:manage` | Remove `hook_id` and restore config; keep buffer unless `purge_buffer: true` |
-| Traces | `traces.list` | Adapter | `POST /traces/list` | Idempotent | `control:read` | Page-based discovery ordered by `(source_updated_at DESC, source_id ASC, session_id ASC)` |
-| Traces | `traces.pull` | Adapter | `POST /traces/pull` | Idempotent | `control:read` | Pure read returning full `SessionSnapshot` by `{session_id}` |
+| Traces | `traces.list` | Adapter | `GET /traces` | Idempotent | `control:read` | Page-based discovery ordered by `(source_updated_at DESC, source_id ASC, session_id ASC)` |
+| Traces | `traces.pull` | Adapter | `GET /traces/{session_id}` | Idempotent | `control:read` | Pure read returning full `SessionSnapshot` by `{session_id}` |
 | Traces | `traces.push` | **RSI receiver** | `POST /traces/push` | `revision` + dual hashes | `traces:push` | Ingest `delta` or `snapshot`, committing DB transaction before ack |
-| Skills | `skills.pull` | Adapter | `POST /skills/pull` | Idempotent | `control:read` | Pull complete `SkillBundle[]` directories to pin baseline `v0` |
-| Skills | `skills.push` | Adapter | `POST /skills/push` | By `request_id` | `skills:write` | Verify `VerificationProof` + `base_hashes`, back up, and atomically replace |
-| Extension | `skills.rollback` | Adapter | `POST /skills/rollback` | By `backup_id` | `skills:write` | Check `expected_current_hashes` and atomically restore backup |
-| Extension | `eval.run` | Adapter | `POST /eval/run` | `run_id` (optional) | `eval:run` | Run one case synchronously or submit an asynchronous job |
-| Extension | `eval.jobs.get` | Adapter | `GET /eval/jobs/{job_id}` | Idempotent | `eval:run` | Read job state, result or error |
-| Extension | `targets.list` | Adapter | `POST /targets/list` | Idempotent | `targets:read` / `control:read` | Page through targets and capabilities |
-| Extension | `targets.pull` | Adapter | `POST /targets/pull` | Idempotent | `targets:read` / `control:read` | Read a target, asset and binding version |
-| Extension | `targets.push` | Adapter | `POST /targets/push` | `request_id` | `targets:write` / `skills:write` | Verify candidate and proof and return a write receipt |
-| Extension | `targets.rollback` | Adapter | `POST /targets/rollback` | `request_id` | `targets:write` / `skills:write` | Check the current binding and restore a backup |
+| Skills | `skills.pull` | Adapter | `GET /skills` | Idempotent | `control:read` | Pull complete `SkillBundle[]` directories to pin baseline `v0` |
+| Skills | `skills.push` | Adapter | `POST /skill-deployments` | By `request_id` | `skills:write` | Verify `VerificationProof` + `base_hashes`, back up, and atomically replace |
+| Extension | `skills.rollback` | Adapter | `POST /skill-rollbacks` | By `backup_id` | `skills:write` | Check `expected_current_hashes` and atomically restore backup |
+| Extension | `eval.run` | Adapter | `POST /evaluations` | `run_id` (optional) | `eval:run` | Run one case synchronously or submit an asynchronous job |
+| Extension | `eval.jobs.get` | Adapter | `GET /evaluations/{job_id}` | Idempotent | `eval:run` | Read job state, result or error |
+| Extension | `targets.list` | Adapter | `GET /targets` | Idempotent | `targets:read` / `control:read` | Page through targets and capabilities |
+| Extension | `targets.pull` | Adapter | `GET /targets/{target_id}` | Idempotent | `targets:read` / `control:read` | Read a target, asset and binding version |
+| Extension | `targets.push` | Adapter | `POST /target-deployments` | `request_id` | `targets:write` / `skills:write` | Verify candidate and proof and return a write receipt |
+| Extension | `targets.rollback` | Adapter | `POST /target-rollbacks` | `request_id` | `targets:write` / `skills:write` | Check the current binding and restore a backup |
 
 **Authentication and guards.** Server-to-server calls accept `Bearer` tokens and JSON only (no cookies, no wildcard CORS). Missing scopes return `403 permission_denied`; disabled capabilities return `501 unsupported_capability` before any write; `protocol_version !== "v1"` returns `400 protocol_version_unsupported`. Listing already-ingested sessions in the workbench queries the RSI store directly rather than `traces.list`. L3 accepts pushes with a source-bound `ingest` token. L2 checks `control` tokens. Workbench uses a separate `console` token.
 
@@ -282,9 +295,9 @@ When `subject` is present, omit `candidate_skills` or send an empty array. Missi
 
 ### Optional evaluation extension (`eval.run`) and error envelope (`RsiError`)
 
-When `capabilities.eval.run === true`, `POST /eval/run` accepts `{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`.
+When `capabilities.eval.run === true`, `POST /evaluations` accepts `{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`.
 
-Synchronous results include `status`, `session_id`, `duration_ms`, `artifacts` and `candidate_hashes`. Drivers supporting deduplication reuse identical requests by `run_id`. Asynchronous acceptance (`async: true`) returns HTTP 202 with `job_id` and `state`. Poll `GET /eval/jobs/{job_id}` until `completed`, `failed` or `timeout` and inspect `result` or `error`.
+Synchronous results include `status`, `session_id`, `duration_ms`, `artifacts` and `candidate_hashes`. Drivers supporting deduplication reuse identical requests by `run_id`. For `async: true`, queued or running jobs return HTTP 202 with `job_id` and `state`. Resolve the relative `Location` against the POST URL to preserve any proxy prefix. A retry of the same completed request with the same `run_id` may return the stored result directly with HTTP 200 and no `Location`. Poll `GET /evaluations/{job_id}` until `completed`, `failed` or `timeout` and inspect `result` or `error`.
 
 All error responses use `{error: {code, message, phase, retryable, repair_hint, details}}` with closed `phase` values (`discovery`, `pull_traces`, `push_traces`, `hook`, `skills`, `push`, `rollback`, `eval`, `internal`). `details` and `repair_hint` must never expose private Benchmark rubrics:
 

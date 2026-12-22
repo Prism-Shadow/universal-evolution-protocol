@@ -1064,6 +1064,7 @@ export function createHarborExperimentDrivers(
           ctx.seedSessions?.length ?? 0,
         ),
         raw_reply: recorded.raw,
+        ...(recorded.metrics !== undefined ? { metrics: recorded.metrics } : {}),
       };
     },
 

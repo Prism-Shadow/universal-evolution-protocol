@@ -130,20 +130,12 @@ describe("Penguin mock HTTP pull", () => {
       expect(infoBody.capabilities.hooks.install).toBe(false);
       expect(infoBody.capabilities.eval.run).toBe(false);
 
-      const listed = await fetch(`${started.url}/v1/traces/list`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ page: 1, page_size: 50 }),
-      });
+      const listed = await fetch(`${started.url}/v1/traces?page=1&page_size=50`, { headers });
       expect(listed.status).toBe(200);
       const listBody = (await listed.json()) as { sessions: { session_id: string }[] };
       expect(listBody.sessions.map((item) => item.session_id)).toEqual([SESSION, OTHER]);
 
-      const pulled = await fetch(`${started.url}/v1/traces/pull`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ session_id: SESSION }),
-      });
+      const pulled = await fetch(`${started.url}/v1/traces/${encodeURIComponent(SESSION)}`, { headers });
       expect(pulled.status).toBe(200);
       const pullBody = (await pulled.json()) as {
         snapshot: { session_id: string; records: { payload?: { text?: string } }[] };
@@ -153,11 +145,7 @@ describe("Penguin mock HTTP pull", () => {
         "mock-target-hello",
       );
 
-      const skills = await fetch(`${started.url}/v1/skills/pull`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ names: ["mock-skill"] }),
-      });
+      const skills = await fetch(`${started.url}/v1/skills?names=mock-skill`, { headers });
       expect(skills.status).toBe(200);
       const skillsBody = (await skills.json()) as {
         skills: { name: string; files: { rel_path: string; content: string }[] }[];
@@ -167,7 +155,9 @@ describe("Penguin mock HTTP pull", () => {
         "mock-skill-marker",
       );
 
-      const evalRun = await fetch(`${started.url}/v1/eval/run`, {
+      const empty = await fetch(`${started.url}/v1/skills?names=`, { headers });
+      expect(await empty.json()).toMatchObject({ skills: [] });
+      const evalRun = await fetch(`${started.url}/v1/evaluations`, {
         method: "POST",
         headers,
         body: JSON.stringify({ case_id: "case-1", prompt: "hi" }),

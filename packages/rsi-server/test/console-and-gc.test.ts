@@ -240,7 +240,7 @@ describe("console tokens, multi-tenant isolation, and audit logs", () => {
         );
         return;
       }
-      if (req.url === "/v1/skills/pull" && req.headers.authorization === "Bearer ctl-live-secret") {
+      if (req.method === "GET" && req.url === "/v1/skills" && req.headers.authorization === "Bearer ctl-live-secret") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ pulled_at: NOW.toISOString(), skills: [] }));
         return;

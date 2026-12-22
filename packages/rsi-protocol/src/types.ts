@@ -227,6 +227,10 @@ export interface HookInstallResponse {
   changes: string[];
 }
 
+export interface HookStatusRequest {
+  hook_id?: string;
+}
+
 export interface HookStatusResponse {
   hooks: HookStatus[];
 }
@@ -420,6 +424,7 @@ export interface SessionSnapshot extends SnapshotHeader {
 // ---------------------------------------------------------------------------
 
 export interface TracesListRequest {
+  agent_id?: string;
   page?: number;
   page_size?: number;
   workspace?: string;
@@ -444,6 +449,7 @@ export interface TracesListResponse {
 }
 
 export interface TracesPullRequest {
+  agent_id?: string;
   session_id: string;
   include_raw_path?: boolean;
 }
