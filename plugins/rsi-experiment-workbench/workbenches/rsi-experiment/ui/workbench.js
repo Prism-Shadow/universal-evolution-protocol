@@ -332,6 +332,296 @@ function createWorkbench() {
     return r?.candidate_hash ? "等待验证" : "等待候选";
   }
 
+  function formatRuntimeModel(runtime) {
+    const id = runtime?.model_id || "默认模型";
+    return runtime?.model_id && runtime?.thinking ? `${id} (${runtime.thinking})` : id;
+  }
+
+  function formatEvalEnv(env, detailed = false) {
+    if (env === "platform_mirror") {
+      return detailed ? "服务端隔离容器 · platform_mirror" : "服务端隔离容器";
+    }
+    if (env === "target_harness") {
+      return detailed ? "本机被测环境 · target_harness" : "本机被测环境";
+    }
+    return env || "服务默认";
+  }
+
+  function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "—";
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function summarizeRoundCost(r) {
+    if (!r) return { hasAny: false, durationText: "—", tokenText: "—", modelOverheadText: "—", compactText: "—", stageBreakdown: "" };
+    const slots = [
+      ["基准评测", [r.diagnostic_baseline_metrics]],
+      ["缺陷诊断", [r.diagnose_metrics]],
+      ["生成与复测", [r.propose_metrics, r.diagnostic_candidate_metrics]],
+      ["盲测与门禁", [r.holdout_baseline_metrics, r.holdout_candidate_metrics]],
+    ];
+    let totalMs = 0;
+    let hasMs = false;
+    let totalIn = 0;
+    let totalOut = 0;
+    let hasTok = false;
+    const parts = [];
+    for (const [label, list] of slots) {
+      let slotMs = 0;
+      let slotHasMs = false;
+      let slotTok = 0;
+      let slotHasTok = false;
+      for (const m of list) {
+        if (!m) continue;
+        if (Number.isFinite(m.duration_ms)) {
+          slotMs += m.duration_ms;
+          totalMs += m.duration_ms;
+          slotHasMs = true;
+          hasMs = true;
+        }
+        if (m.tokens && Number.isFinite(m.tokens.input) && Number.isFinite(m.tokens.output)) {
+          const t = m.tokens.input + m.tokens.output;
+          slotTok += t;
+          totalIn += m.tokens.input;
+          totalOut += m.tokens.output;
+          slotHasTok = true;
+          hasTok = true;
+        }
+      }
+      if (slotHasMs || slotHasTok) {
+        const segs = [];
+        if (slotHasMs) segs.push(formatDuration(slotMs));
+        if (slotHasTok && slotTok > 0) segs.push(`${slotTok} tok`);
+        if (segs.length) parts.push(`${label} ${segs.join(" / ")}`);
+      }
+    }
+    let modelMs = 0;
+    let modelHasMs = false;
+    let modelTok = 0;
+    let modelHasTok = false;
+    for (const m of [r.diagnose_metrics, r.propose_metrics]) {
+      if (!m) continue;
+      if (Number.isFinite(m.duration_ms)) {
+        modelMs += m.duration_ms;
+        modelHasMs = true;
+      }
+      if (m.tokens && Number.isFinite(m.tokens.input) && Number.isFinite(m.tokens.output)) {
+        modelTok += m.tokens.input + m.tokens.output;
+        modelHasTok = true;
+      }
+    }
+    const modelSegs = [];
+    if (modelHasMs) modelSegs.push(formatDuration(modelMs));
+    if (modelHasTok && modelTok > 0) modelSegs.push(`${modelTok} tok`);
+    const totalTok = totalIn + totalOut;
+    const durationText = hasMs ? formatDuration(totalMs) : "—";
+    const tokenText = hasTok && totalTok > 0 ? `${totalTok} (输入 ${totalIn} / 输出 ${totalOut})` : "—";
+    const compactSegs = [];
+    if (hasMs) compactSegs.push(durationText);
+    if (hasTok && totalTok > 0) compactSegs.push(`${totalTok} tok`);
+    return {
+      hasAny: hasMs || (hasTok && totalTok > 0),
+      durationText,
+      tokenText,
+      modelOverheadText: modelSegs.join(" / ") || "—",
+      compactText: compactSegs.join(" · ") || "—",
+      stageBreakdown: parts.join(" · "),
+    };
+  }
+
+  function gateReasonSummary(r) {
+    if (!r) return "";
+    if (r.regressions?.length) return `${r.regressions.length} 道盲测题退步`;
+    const reasons = new Set(r.gate_reasons || []);
+    if (reasons.has("score_not_improved")) return "分数未提升";
+    if (reasons.has("pareto_not_improved")) return "未达帕累托改进";
+    if ([...reasons].some((x) => String(x).startsWith("regressions_present"))) return "存在单题退步";
+    if (reasons.size) return [...reasons].join("、");
+    if (r.gate_status === "rejected") {
+      const [hBase, hCand] = trajectory.scores(r, true);
+      const [dBase, dCand] = trajectory.scores(r, false);
+      const base = Number.isFinite(hBase) && Number.isFinite(hCand) ? hBase : dBase;
+      const cand = Number.isFinite(hBase) && Number.isFinite(hCand) ? hCand : dCand;
+      if (Number.isFinite(base) && Number.isFinite(cand)) {
+        return cand < base ? "分数下降" : "分数未提升";
+      }
+      return "未达门禁条件";
+    }
+    return "";
+  }
+
+  function deliveryStatusNotes(r) {
+    const proofText = r?.proof_sha256 ? "Proof ✓" : r?.gate_status === "rejected" ? "未签发凭证" : r?.status === "no_change" ? "跳过盲测" : "待签发";
+    if (r?.status === "no_change") {
+      return { footLeft: "本轮无需写回", footRight: proofText, footTone: "", hoverWrite: "本轮无需写回", hoverTone: "" };
+    }
+    if (r?.deployed) {
+      return {
+        footLeft: "已写回生效",
+        footRight: r.proof_sha256 ? "Proof ✓" : "已覆盖写回",
+        footTone: "ok",
+        hoverWrite: `已写回 (${r.deployed.request_id || "OK"})`,
+        hoverTone: "good",
+      };
+    }
+    if (r?.gate_status === "rejected") {
+      const reason = gateReasonSummary(r) || "未达门禁条件";
+      return {
+        footLeft: `原因 · ${reason}`,
+        footRight: proofText,
+        footTone: "bad",
+        hoverWrite: "门禁已拦截",
+        hoverTone: "bad",
+      };
+    }
+    if (r?.gate_status === "approved" || r?.gate_status === "overridden") {
+      return {
+        footLeft: "需人工确认写回",
+        footRight: proofText,
+        footTone: "",
+        hoverWrite: "需人工确认写回",
+        hoverTone: "",
+      };
+    }
+    return {
+      footLeft: "验证通过后可写回",
+      footRight: proofText,
+      footTone: "",
+      hoverWrite: "等待盲测验证",
+      hoverTone: "",
+    };
+  }
+
+  function computeLineDiff(baseStr, candStr) {
+    const a = String(baseStr ?? "").split(/\r?\n/);
+    const b = String(candStr ?? "").split(/\r?\n/);
+    let prefix = 0;
+    const minLen = Math.min(a.length, b.length);
+    while (prefix < minLen && a[prefix] === b[prefix]) prefix += 1;
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+    const ops = [];
+    for (let i = 0; i < prefix; i += 1) {
+      ops.push({ type: "ctx", oldLine: i + 1, newLine: i + 1, text: a[i] });
+    }
+    const midA = a.slice(prefix, a.length - suffix);
+    const midB = b.slice(prefix, b.length - suffix);
+    const m = midA.length;
+    const n = midB.length;
+    if (m === 0) {
+      for (let j = 0; j < n; j += 1) {
+        ops.push({ type: "add", newLine: prefix + j + 1, text: midB[j] });
+      }
+    } else if (n === 0) {
+      for (let i = 0; i < m; i += 1) {
+        ops.push({ type: "del", oldLine: prefix + i + 1, text: midA[i] });
+      }
+    } else if (m * n <= 250000) {
+      const cols = n + 1;
+      const dp = new Int32Array((m + 1) * cols);
+      for (let i = m - 1; i >= 0; i -= 1) {
+        const rowOffset = i * cols;
+        const nextRowOffset = (i + 1) * cols;
+        for (let j = n - 1; j >= 0; j -= 1) {
+          dp[rowOffset + j] =
+            midA[i] === midB[j]
+              ? dp[nextRowOffset + j + 1] + 1
+              : Math.max(dp[nextRowOffset + j], dp[rowOffset + j + 1]);
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        if (midA[i] === midB[j]) {
+          ops.push({ type: "ctx", oldLine: prefix + i + 1, newLine: prefix + j + 1, text: midA[i] });
+          i += 1;
+          j += 1;
+        } else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) {
+          ops.push({ type: "del", oldLine: prefix + i + 1, text: midA[i] });
+          i += 1;
+        } else {
+          ops.push({ type: "add", newLine: prefix + j + 1, text: midB[j] });
+          j += 1;
+        }
+      }
+      while (i < m) {
+        ops.push({ type: "del", oldLine: prefix + i + 1, text: midA[i] });
+        i += 1;
+      }
+      while (j < n) {
+        ops.push({ type: "add", newLine: prefix + j + 1, text: midB[j] });
+        j += 1;
+      }
+    } else {
+      for (let i = 0; i < m; i += 1) {
+        ops.push({ type: "del", oldLine: prefix + i + 1, text: midA[i] });
+      }
+      for (let j = 0; j < n; j += 1) {
+        ops.push({ type: "add", newLine: prefix + j + 1, text: midB[j] });
+      }
+    }
+    for (let k = 0; k < suffix; k += 1) {
+      const oldIdx = a.length - suffix + k;
+      const newIdx = b.length - suffix + k;
+      ops.push({ type: "ctx", oldLine: oldIdx + 1, newLine: newIdx + 1, text: a[oldIdx] });
+    }
+    return ops;
+  }
+
+  function renderContentDiff(baseVal, candVal, round) {
+    if (baseVal === undefined || baseVal === null || candVal === undefined || candVal === null) {
+      return "";
+    }
+    const formatVal = (v) => (typeof v === "string" ? v : pretty(v));
+    const baseStr = formatVal(baseVal);
+    const candStr = formatVal(candVal);
+    if (baseStr === candStr) return "";
+    const ops = computeLineDiff(baseStr, candStr);
+    let added = 0;
+    let removed = 0;
+    for (const op of ops) {
+      if (op.type === "add") added += 1;
+      else if (op.type === "del") removed += 1;
+    }
+    const renderOp = (op) =>
+      `<div class="diff-line ${op.type}"><span class="diff-num">${op.oldLine ?? ""}</span><span class="diff-num">${op.newLine ?? ""}</span><span class="diff-sign">${op.type === "add" ? "+" : op.type === "del" ? "-" : " "}</span><span class="diff-code">${esc(op.text)}</span></div>`;
+    const chunks = [];
+    let idx = 0;
+    while (idx < ops.length) {
+      if (ops[idx].type !== "ctx") {
+        chunks.push(renderOp(ops[idx]));
+        idx += 1;
+        continue;
+      }
+      const start = idx;
+      while (idx < ops.length && ops[idx].type === "ctx") idx += 1;
+      const len = idx - start;
+      if (len <= 6) {
+        for (let k = start; k < idx; k += 1) chunks.push(renderOp(ops[k]));
+      } else if (start === 0) {
+        const hidden = len - 3;
+        chunks.push(`<div class="diff-fold">⋯ 省略 ${hidden} 行未改动内容 ⋯</div>`);
+        for (let k = idx - 3; k < idx; k += 1) chunks.push(renderOp(ops[k]));
+      } else if (idx === ops.length) {
+        const hidden = len - 3;
+        for (let k = start; k < start + 3; k += 1) chunks.push(renderOp(ops[k]));
+        chunks.push(`<div class="diff-fold">⋯ 省略 ${hidden} 行未改动内容 ⋯</div>`);
+      } else {
+        const hidden = len - 6;
+        for (let k = start; k < start + 3; k += 1) chunks.push(renderOp(ops[k]));
+        chunks.push(`<div class="diff-fold">⋯ 省略 ${hidden} 行未改动内容 ⋯</div>`);
+        for (let k = idx - 3; k < idx; k += 1) chunks.push(renderOp(ops[k]));
+      }
+    }
+    return `<details open class="diff-details" data-detail-id="diff-val-${esc(round)}"><summary>修改前后对比 (Diff) · +${added} / -${removed} 行</summary><div class="diff-view">${chunks.join("")}</div></details>`;
+  }
+
   function next() {
     if (!state.session || !source()) return ["连接环境", "harness"];
     if (state.active_experiment) return ["查看实验", "core"];
@@ -395,8 +685,8 @@ function createWorkbench() {
     const sha = exp.benchmark_content_sha256 ? exp.benchmark_content_sha256.slice(0, 8) : "—";
     const regCount = r?.regressions?.length ?? 0;
     return `<div class="split-prog">
-      <div class="sp-row"><span>诊断</span><div class="sp-dots">${dRes.html}</div><span>${dRes.done}/${dRes.total}</span></div>
-      <div class="sp-row"><span>盲测</span><div class="sp-dots">${hRes.html}</div><span${regCount ? ' class="bad"' : ""}>${regCount ? "-" + regCount : hRes.done + "/" + hRes.total}</span></div>
+      <div class="sp-row"><span>诊断</span><div class="sp-dots">${dRes.html}</div><span>已测 ${dRes.done}/${dRes.total}</span></div>
+      <div class="sp-row"><span>盲测</span><div class="sp-dots">${hRes.html}</div><span${regCount ? ' class="bad"' : ""}>已测 ${hRes.done}/${hRes.total}</span></div>
     </div>
     <div class="n-foot-note"><span>${esc(exp.runs_per_case ?? 2)} runs/题 · ${regCount ? regCount + " 退步" : "0 退步"}</span><span class="hi">${esc(sha)}</span></div>`;
   }
@@ -592,8 +882,8 @@ function createWorkbench() {
         ],
         kv: [
           ["实验 ID", exp.exp_id, true],
-          ["执行模型", exp.runtime?.model_id || "默认模型"],
-          ["评测环境", exp.eval_environment || "服务默认"],
+          ["执行模型", formatRuntimeModel(exp.runtime)],
+          ["评测环境", formatEvalEnv(exp.eval_environment, true)],
         ],
         rows: STAGES.map((st, idx) => {
           const [txt, cls] = stLabel(st);
@@ -626,6 +916,9 @@ function createWorkbench() {
       !round.deployed &&
       hasScope("skills:deploy_approved") &&
       (!Array.isArray(exp.connection_modes) || exp.connection_modes.includes("pull"));
+    const gNotes = deliveryStatusNotes(round);
+    const gReason = gateReasonSummary(round);
+    const rCost = summarizeRoundCost(round);
     return {
       title: "验证与交付",
       sub: exp ? `${exp.gate_policy || "score_strict"} 门禁` : "等待实验结果",
@@ -639,6 +932,8 @@ function createWorkbench() {
           "盲测均分",
           Number.isFinite(hBase) ? `${scoreText(hBase)} → ${scoreText(hCand)}${hDelta != null ? ` (${hDelta > 0 ? "+" : ""}${scoreText(hDelta)})` : ""}` : "尚未完成",
         ],
+        ...(round?.gate_status === "rejected" && gReason ? [["未通过原因", gReason]] : []),
+        ...(rCost.hasAny ? [["本轮开销", rCost.compactText]] : []),
         ...(round?.proof_sha256 ? [["验证凭证", round.proof_sha256.slice(0, 12), true]] : []),
       ],
       rows: [
@@ -649,8 +944,8 @@ function createWorkbench() {
         ],
         [
           "写回状态",
-          round?.deployed ? `已写回 (${round.deployed.request_id || "OK"})` : "需人工确认写回",
-          round?.deployed ? "good" : "",
+          gNotes.hoverWrite,
+          gNotes.hoverTone,
         ],
       ],
       action: canQuickDeploy
@@ -924,6 +1219,7 @@ function createWorkbench() {
     const gCand = hasHoldout ? hCand : dCand;
     const gDelta = Number.isFinite(gBase) && Number.isFinite(gCand) ? gCand - gBase : null;
     const gBad = round?.gate_status === "rejected" || (gDelta != null && gDelta < 0);
+    const gNotes = deliveryStatusNotes(round);
 
     const targetGen = activeTargetObj?.current_version?.generation;
     const diffCount = round?.candidate_diff
@@ -987,10 +1283,10 @@ function createWorkbench() {
         bodyHtml: exp
           ? `<div class="kv-list">
               <div class="kv-row"><span class="k">阶段</span><span class="v ${progress?.run ? "live" : progress?.failed ? "bad" : progress?.done ? "ok" : ""}">${esc(phase)}${progress?.run && progress.total ? ` (${progress.count}/${progress.total})` : ""}</span></div>
-              <div class="kv-row"><span class="k">模型</span><span class="v mono sub">${esc(exp.runtime?.model_id || "默认模型")}</span></div>
+              <div class="kv-row"><span class="k">模型</span><span class="v mono sub">${esc(formatRuntimeModel(exp.runtime))}</span></div>
             </div>
             ${buildStageMiniBar(round, progress)}
-            <div class="n-foot-note"><span>${esc(exp.exp_id)}</span><span class="hi">${esc(exp.eval_environment || "default")}</span></div>`
+            <div class="n-foot-note"><span>${esc(exp.exp_id)}</span><span class="hi">${esc(formatEvalEnv(exp.eval_environment, false))}</span></div>`
           : `<div class="kv-list">
               <div class="kv-row"><span class="k">状态</span><span class="v sub">${esc(phase)}</span></div>
               <div class="kv-row"><span class="k">历史实验</span><span class="v mono">${state.experiments?.length ?? 0} 个</span></div>
@@ -1018,7 +1314,7 @@ function createWorkbench() {
         <div class="kv-list">
           <div class="kv-row"><span class="k">${hasHoldout ? "盲测变化" : "诊断变化"}</span><span class="v mono ${gDelta != null ? (gDelta > 0 ? "ok" : gDelta < 0 ? "bad" : "sub") : "sub"}">${gDelta != null ? (gDelta > 0 ? "+" : "") + scoreText(gDelta) : "—"}</span></div>
         </div>
-        <div class="n-foot-note"><span>${round?.deployed ? "已写回生效" : "需人工确认写回"}</span><span>${round?.proof_sha256 ? "Proof ✓" : "待签发"}</span></div>`,
+        <div class="n-foot-note"><span class="${gNotes.footTone}">${esc(gNotes.footLeft)}</span><span>${esc(gNotes.footRight)}</span></div>`,
       },
     };
 
@@ -1609,8 +1905,20 @@ function createWorkbench() {
       return w;
     });
     const receipt = r.write_receipt;
+    const cost = summarizeRoundCost(r);
+    const costHtml = cost.hasAny
+      ? facts(
+          ["本轮总耗时", cost.durationText],
+          ["本轮总 Token", cost.tokenText],
+          ["诊断与改写开销", cost.modelOverheadText],
+        ) +
+        (cost.stageBreakdown
+          ? `<p class="muted">阶段开销明细：${esc(cost.stageBreakdown)}</p>`
+          : "")
+      : "";
     return (
       comparison(r, true) +
+      costHtml +
       (r.regressions?.length ? `<p class="hot">有 ${r.regressions.length} 道盲测题退步。</p>` : "") +
       messages.map((w) => `<p class="hot">${esc(w)}</p>`).join("") +
       holdoutCasesOverview(r, exp) +
@@ -1638,6 +1946,7 @@ function createWorkbench() {
     return (
       `<p>${esc(r.propose_rationale || "本轮尚未返回改写说明。")}</p>` +
       (paths.length ? "<pre>" + esc(paths.join("\n")) + "</pre>" : "") +
+      (r.base_value != null && r.candidate_value != null ? renderContentDiff(r.base_value, r.candidate_value, r.round) : "") +
       (r.base_value != null
         ? `<details data-detail-id="base-val-${esc(r.round)}"><summary>基线内容预览</summary><pre>${esc(formatVal(r.base_value))}</pre></details>`
         : "") +
@@ -1725,7 +2034,7 @@ function createWorkbench() {
       return facts(
         ["来源", exp.source_id],
         ["每题运行", exp.runs_per_case],
-        ["执行模型", exp.runtime?.model_id],
+        ["执行模型", formatRuntimeModel(exp.runtime)],
       );
     if (e.event === "case.completed") {
       const holdout = e.index === 3;
@@ -2028,7 +2337,7 @@ function createWorkbench() {
       : "";
     const config = `<div class="split"><article class="panel stack">
       <div class="between"><div class="row">${art("target")}<h2>实验目标</h2></div>${pill(exp.target_kind || "skill")}${exp.seeded_skill ? pill("内置 Skill 包", "ready") : ""}</div>
-      <div><h3>${esc(targetName(exp))}</h3><p>${esc(exp.source_id)} · ${esc(exp.runtime?.model_id)} · ${esc(exp.eval_environment)}</p></div>
+      <div><h3>${esc(targetName(exp))}</h3><p>${esc(exp.source_id)} · ${esc(formatRuntimeModel(exp.runtime))} · ${esc(formatEvalEnv(exp.eval_environment, true))}</p></div>
       ${seedInfo}
       <p>启动后会调用已配置的评测和改写驱动，可能产生模型费用。写回需单独审核。</p>
       ${inspectTargetBtn}

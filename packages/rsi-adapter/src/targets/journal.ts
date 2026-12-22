@@ -250,11 +250,27 @@ export function createTargetJournal(
     // Re-read after waiting for another writer's lock.
     const row = db.targets.getReceipt(sourceId, pending.agentId, pending.scope, pending.requestId);
     if (row === null || row.status !== "pending") return null;
-    if (row.assetId !== slot.id || row.intentJson === null || receiptKind(row) !== slot.kind) throw blocked();
+    const unboundLegacy = row.payloadVersion === 1 && row.assetId === null;
+    if ((!unboundLegacy && row.assetId !== slot.id) || row.intentJson === null || receiptKind(row) !== slot.kind) {
+      throw blocked();
+    }
     const intent = JSON.parse(row.intentJson) as WriteIntent;
-    if (!/^tgt-[a-f0-9]{24}$/.test(intent.stageId)) throw blocked();
+    if (row.payloadVersion !== 1 && !/^tgt-[a-f0-9]{24}$/.test(intent.stageId)) throw blocked();
     assertNoPendingSkill(slot);
     await claimCoordinator(stateDir, slot, row.action);
+    // v1 had no staging journal. A crash or disk drift can leave the receipt
+    // bound but still pending, so retry by payload version after backfilling.
+    if (row.payloadVersion === 1) {
+      const legacy = unboundLegacy ? db.targets.bindLegacyReceipt(row, slot.id, slot.kind) : row;
+      const disk = await readDigest(slot);
+      if (disk === legacy.appliedVersion.digest) {
+        commit(legacy, slot);
+        return "completed";
+      }
+      if (disk !== legacy.previousVersion.digest) throw blocked();
+      db.targets.abortWriteReceipt(sourceId, row.agentId, row.scope, row.requestId, now().toISOString());
+      return "aborted";
+    }
     const stage = stageDir(slot, intent.stageId);
     const parked = path.join(stage, "previous", slot.name);
     const staged = path.join(stage, "next", slot.name);
@@ -289,7 +305,10 @@ export function createTargetJournal(
   async function recoverSlot(slot: AssetSlot, bindingId: string): Promise<void> {
     assertNoPendingSkill(slot);
     for (const row of db.targets.listPendingReceipts({ sourceId })) {
-      if (row.assetId === slot.id) await recover(slot, row);
+      if (row.assetId === slot.id ||
+          (row.assetId === null && row.bindingId === bindingId && receiptKind(row) === slot.kind)) {
+        await recover(slot, row);
+      }
     }
     db.targets.assertAvailable(slot.id, bindingId);
   }

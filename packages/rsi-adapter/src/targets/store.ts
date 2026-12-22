@@ -102,6 +102,7 @@ export interface TargetStore {
   listPendingReceipts(filter: { sourceId: string; agentId?: string }): TargetWriteReceiptRow[];
   receiptForRestore(sourceId: string, restoreRef: string): TargetWriteReceiptRow | null;
   assertAvailable(assetId: string, bindingId: string): void;
+  bindLegacyReceipt(row: TargetWriteReceiptRow, assetId: string, kind: TargetKind): TargetWriteReceiptRow;
   beginWriteReceipt(input: Omit<TargetWriteReceiptRow, "status" | "payloadVersion" | "completedAt" | "assetId"> & {
     assetId: string;
   }): void;
@@ -314,6 +315,34 @@ export function createTargetStore(
       return rows.map(toReceiptRow);
     },
 
+    bindLegacyReceipt(row, assetId, kind) {
+      return transaction(() => {
+        const { sourceId, agentId, scope, requestId, bindingId, previousVersion } = row;
+        const intent = JSON.parse(row.intentJson!) as { grantId?: string };
+        const grantId = row.grantId ?? intent.grantId ?? null;
+        const bound = db.prepare(
+          `UPDATE target_write_receipts SET asset_id = ?, grant_id = ?
+            WHERE source_id = ? AND agent_id = ? AND scope = ? AND request_id = ?
+              AND status = 'pending' AND payload_version = 1 AND asset_id IS NULL`,
+        ).run(assetId, grantId, sourceId, agentId, scope, requestId);
+        if (bound.changes !== 1) {
+          throw new RsiError("binding_conflict", "Legacy receipt changed during recovery.", { phase: row.action });
+        }
+        // A pending receipt blocks normal lazy migration. Seed its baseline
+        // without overwriting a version already observed through another alias.
+        db.prepare(`INSERT INTO target_asset_versions VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(asset_id) DO NOTHING`)
+          .run(assetId, kind, previousVersion.digest, previousVersion.generation, row.updatedAt);
+        const alias = db.prepare(`INSERT INTO target_asset_aliases VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT DO UPDATE SET asset_id = excluded.asset_id WHERE asset_id = excluded.asset_id`)
+          .run(sourceId, agentId, scope, kind, bindingId, assetId);
+        if (alias.changes !== 1) {
+          throw new RsiError("binding_conflict", "This binding now resolves to a different asset.", { phase: row.action });
+        }
+        return { ...row, assetId, grantId };
+      });
+    },
+
     beginWriteReceipt(input) {
       transaction(() => {
         const { sourceId, agentId, scope, requestId, action, assetId, bindingId, grantId } = input;
@@ -361,11 +390,14 @@ export function createTargetStore(
       transaction(() => {
         const { sourceId, agentId, scope, requestId, appliedVersion, updatedAt } = input;
         const row = this.getReceipt(sourceId, agentId, scope, requestId);
+        // v1 preserved the generation for writes with identical content.
+        const legacyNoOp = row?.payloadVersion === 1 && appliedVersion.digest === row.previousVersion.digest &&
+          appliedVersion.generation === row.previousVersion.generation;
         if (row === null || row.status !== "pending" || row.assetId === null ||
           row.grantId !== (input.grantId ?? null) || row.bindingId !== appliedVersion.binding_id ||
           row.appliedVersion.digest !== appliedVersion.digest ||
           row.appliedVersion.generation !== appliedVersion.generation ||
-          appliedVersion.generation !== row.previousVersion.generation + 1) {
+          (!legacyNoOp && appliedVersion.generation !== row.previousVersion.generation + 1)) {
           throw new RsiError("binding_conflict", "Pending target write does not match.", {
             phase: row?.action ?? "push",
           });

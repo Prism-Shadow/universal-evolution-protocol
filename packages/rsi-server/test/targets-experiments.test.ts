@@ -7,7 +7,7 @@
  * - Full 4-stage experiment lifecycle (diagnose_eval -> diagnose -> propose -> holdout_eval -> deploy)
  *   for prompt replace_text ("prompt:system#rules") and loop set_parameter ("loop:max_steps")
  *   synthesizes CandidateBinding, issues ProofRef (target-proof/1) and PublishGrant, calls L2
- *   /v1/targets/push, and records WriteReceipt.
+ *   /v1/target-deployments, and records WriteReceipt.
  * - Console routes POST /console/v1/sources/:sourceId/targets/{list,pull,rollback} forward to L2,
  *   automatically discover previous_version.digest from the experiment's WriteReceipt on rollback,
  *   and mint a publisher-signed PublishGrant (action: "rollback").
@@ -808,6 +808,11 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
         }),
       },
     );
+    const mismatch = await rollback({ request_id: "mismatch", target_digest: candidateHash });
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ error: { code: "invalid_request" } });
+    expect(lostRollback).toBeUndefined();
+    expect(stack.db.prepare("SELECT 1 FROM rsi_target_writes WHERE request_id = 'mismatch'").get()).toBeUndefined();
     expect((await rollback()).status).toBe(503);
     expect((await deploy()).status).toBe(200);
     expect(refreshed).toHaveLength(2);

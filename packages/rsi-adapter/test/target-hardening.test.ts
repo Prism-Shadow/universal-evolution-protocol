@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -10,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  applyTargetChange, generateProofKeyPair, signPublishGrant, signTargetProof,
+  applyTargetChange, computePromptAssetSha256, generateProofKeyPair, signPublishGrant, signTargetProof,
   type BindingVersion, type TargetChange, type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import {
@@ -302,6 +303,26 @@ describe("physical asset arbitration", () => {
     }
   }, 20_000);
 
+  it("upgrades a hostname owner to the persistent coordinator and still denies other state directories", async () => {
+    const f = setup();
+    const slot = assetSlot("skill", f.skills, "review");
+    const staging = path.join(slot.root, ".rsi-staging");
+    mkdirSync(staging);
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const marker = path.join(staging, ".owner-" + hash("skill\0review"));
+    const owner = (id: string) => hash([id, realpathSync.native(f.stateDir), slot.id].join("\0"));
+    writeFileSync(marker, owner(os.hostname()));
+    const other = assetSlot("skill", f.skills, "other");
+    await Promise.all([slot, other].map((asset) => claimCoordinator(f.stateDir, asset, "push")));
+    const id = readFileSync(path.join(f.stateDir, ".coordinator-id"), "utf8");
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    expect(readFileSync(marker, "utf8")).toBe(owner(id));
+    await claimCoordinator(f.stateDir, slot, "rollback");
+    await claimCoordinator(f.stateDir, other, "rollback");
+    await expect(claimCoordinator(path.join(f.root, "other-state"), slot, "push"))
+      .rejects.toMatchObject({ code: "target_write_denied" });
+  });
+
   it("denies a second state directory claiming the same asset", async () => {
     const f = setup();
     await f.targets.push(await request(f, "one"));
@@ -378,6 +399,53 @@ describe("physical asset arbitration", () => {
 });
 
 describe("target backup integrity and crash reconciliation", () => {
+  it.each(["applied", "previous", "unchanged", "drift"])("reconciles a v1 pending receipt with %s bytes", async (disk) => {
+    const f = setup();
+    const dir = path.join(f.root, "home", "prompts");
+    const file = path.join(dir, "review.md");
+    const original = readFileSync(file, "utf8");
+    const next = disk === "unchanged" ? original : "## Verify\nNew prompt.\n";
+    const previous = { binding_id: "review", digest: computePromptAssetSha256(original), generation: 7 };
+    const applied = { ...previous, digest: computePromptAssetSha256(next), generation: next === original ? 7 : 8 };
+    const intent = { synthesizedAsset: { kind: "prompt" }, grantId: "legacy-grant" };
+    const competing = disk === "unchanged" ? await request(f, "competing", prompt) : undefined;
+    const state = path.join(f.root, "legacy-state");
+    f.open(state).db.close();
+    const sql = new DatabaseSync(path.join(state, "state.db"));
+    try {
+      sql.prepare("INSERT INTO target_bindings VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(sourceId, agentId, scope, "review", "prompt", previous.digest, previous.generation, expires);
+      sql.prepare(`INSERT INTO target_write_receipts
+        (source_id, agent_id, scope, request_id, action, status, payload_sha256, binding_id,
+         previous_version_json, applied_version_json, restore_ref, intent_json, created_at, updated_at)
+        VALUES (?, ?, ?, 'legacy', 'push', 'pending', 'hash', 'review', ?, ?, 'saved', ?, ?, ?)`)
+        .run(sourceId, agentId, scope, JSON.stringify(previous), JSON.stringify(applied), JSON.stringify(intent), expires, expires);
+    } finally {
+      sql.close();
+    }
+    writeFileSync(file, disk === "drift" ? "## Verify\nThird state.\n" : disk === "previous" ? original : next);
+    const { targets, db } = f.open(state);
+    const receipt = () => db.targets.getReceipt(sourceId, agentId, scope, "legacy");
+    expect(receipt()).toMatchObject({ assetId: null, payloadVersion: 1 });
+    if (disk === "drift") {
+      expect((await targets.reconcile()).unresolved).toEqual(["legacy"]);
+      await expect(targets.pull({ target_id: prompt })).rejects.toMatchObject({ code: "source_unavailable" });
+      writeFileSync(file, next);
+    }
+    const aborted = disk === "previous";
+    const status = aborted ? "aborted" : "completed";
+    if (competing) {
+      // The writer must recover the pending intent before checking its own stale base.
+      await expect(targets.push(competing)).rejects.toMatchObject({ code: "binding_conflict" });
+    } else {
+      expect((await targets.reconcile())[status]).toEqual(["legacy"]);
+    }
+    expect(receipt()).toMatchObject({ status, assetId: assetSlot("prompt", dir, "review.md").id });
+    expect(db.targets.getConsumedGrant(sourceId, intent.grantId)?.requestId).toBe(aborted ? undefined : "legacy");
+    expect((await targets.pull({ target_id: prompt })).binding_version).toEqual(aborted ? previous : applied);
+    expect(db.targets.listPendingReceipts({ sourceId })).toEqual([]);
+  });
+
   it.each([skill, prompt, loop])("verifies the complete backup before restoring %s", async (target) => {
     const f = setup();
     const body = await request(f, "deploy", target);

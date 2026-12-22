@@ -1400,6 +1400,119 @@ describe("UI assets contract", () => {
     expect(drawerHtml).toContain("+50 分");
     expect(drawerHtml).toContain("Holdout 隔离策略隐藏");
   });
+
+  it("surfaces gate rejection reason, bench completion, model/env labels, round cost, and content diff (Issue #37 items 02-08)", async () => {
+    const { elements, makeEl, makeState, reply, click } = openWorkbench("", {
+      matchMedia: (query: string) => ({ matches: query.includes("prefers-reduced-motion") }),
+      window: { innerHeight: 800, addEventListener: () => {} },
+      setTimeout: (fn: () => void) => queueMicrotask(fn),
+    });
+    const gateNode = makeEl();
+    gateNode.dataset.node = "gate";
+    gateNode.getBoundingClientRect = () => ({ x: 900, y: 180, left: 900, top: 180, right: 1160, bottom: 320, width: 260, height: 140 });
+    const coreNode = makeEl();
+    coreNode.dataset.node = "core";
+    coreNode.getBoundingClientRect = () => ({ x: 500, y: 180, left: 500, top: 180, right: 760, bottom: 320, width: 260, height: 140 });
+    Object.assign(elements.get("nodes")!, { querySelectorAll: () => [coreNode, gateNode] });
+    const shell = makeEl();
+    shell.offsetHeight = 300;
+    Object.assign(shell, { firstElementChild: { getBoundingClientRect: () => ({ height: 280 }) } });
+    elements.set("hover-shell", shell);
+
+    const stages = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const round = {
+      round: 1,
+      stages,
+      gate_status: "rejected",
+      gate_reasons: ["score_not_improved"],
+      diagnostic_baseline_score: 70,
+      diagnostic_candidate_score: 85,
+      holdout_baseline_score: 80,
+      holdout_candidate_score: 80,
+      diagnostic_case_scores: {
+        baseline: [{ case_id: "d1", score: 70 }, { case_id: "d2", score: 70 }],
+        candidate: [{ case_id: "d1", score: 85 }, { case_id: "d2", score: 85 }],
+      },
+      holdout_case_scores: {
+        baseline: [{ case_id: "h1", score: 80 }, { case_id: "h2", score: 80 }],
+        candidate: [{ case_id: "h1", score: 80 }, { case_id: "h2", score: 80 }],
+      },
+      case_comparisons: [
+        { case_id: "h1", baseline_score: 80, candidate_score: 80, delta: 0, regression: false },
+        { case_id: "h2", baseline_score: 80, candidate_score: 80, delta: 0, regression: false },
+      ],
+      diagnostic_baseline_metrics: { duration_ms: 1200, tokens: { input: 100, output: 50 } },
+      diagnose_metrics: { duration_ms: 800, tokens: { input: 200, output: 100 } },
+      propose_metrics: { duration_ms: 1500, tokens: { input: 300, output: 150 } },
+      diagnostic_candidate_metrics: { duration_ms: 1100, tokens: { input: 120, output: 60 } },
+      holdout_baseline_metrics: { duration_ms: 900, tokens: { input: 80, output: 40 } },
+      holdout_candidate_metrics: { duration_ms: 1000, tokens: { input: 90, output: 50 } },
+      base_value: "line 1\nold line 2\nline 3",
+      candidate_value: "line 1\nnew line 2\nline 3",
+      candidate_hash: "cand-sha",
+      proof_sha256: null,
+    };
+    const exp = {
+      exp_id: "exp-37",
+      source_id: "src-1",
+      target_id: "skill:demo",
+      benchmark_id: "bench-37",
+      current_round: 1,
+      runs_per_case: 2,
+      runtime: { model_id: "deepseek-flash", thinking: "medium" },
+      eval_environment: "platform_mirror",
+      split: { diagnostic: ["d1", "d2"], holdout: ["h1", "h2"] },
+      rounds: [round],
+    };
+
+    await reply({ ...makeState("s37"), active_experiment: exp });
+
+    const nodesHtml = elements.get("nodes")!.innerHTML;
+    expect(nodesHtml).toContain("原因 · 分数未提升");
+    expect(nodesHtml).toContain("未签发凭证");
+    expect(nodesHtml).not.toContain("需人工确认写回");
+    expect(nodesHtml).not.toContain("待签发");
+    expect(nodesHtml.match(/已测 2\/2/g)).toHaveLength(2);
+    expect(nodesHtml).toContain("deepseek-flash (medium)");
+    expect(nodesHtml).toContain("服务端隔离容器");
+
+    gateNode.dispatchEvent({ type: "pointerenter" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(shell.innerHTML).toContain("未通过原因");
+    expect(shell.innerHTML).toContain("分数未提升");
+    expect(shell.innerHTML).toContain("门禁已拦截");
+    expect(shell.innerHTML).toContain("6.5s · 1340 tok");
+
+    coreNode.dispatchEvent({ type: "pointerenter" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(shell.innerHTML).toContain("deepseek-flash (medium)");
+    expect(shell.innerHTML).toContain("服务端隔离容器 · platform_mirror");
+
+    click("core");
+    await reply({
+      exp_id: "exp-37",
+      round: 1,
+      events: [{ run_id: "r1", seq: 1, event: "run.started", stage: "auto" }],
+    });
+    await reply({ attempts: [] });
+    const coreHtml = elements.get("page")!.innerHTML;
+    expect(coreHtml).toContain("deepseek-flash (medium)");
+    expect(coreHtml).toContain("服务端隔离容器 · platform_mirror");
+
+    click("gate");
+    const gateHtml = elements.get("page")!.innerHTML;
+    expect(gateHtml).toContain("本轮总耗时");
+    expect(gateHtml).toContain("6.5s");
+    expect(gateHtml).toContain("本轮总 Token");
+    expect(gateHtml).toContain("1340 (输入 890 / 输出 450)");
+    expect(gateHtml).toContain("诊断与改写开销");
+    expect(gateHtml).toContain("2.3s / 750 tok");
+    expect(gateHtml).toContain("缺陷诊断 800ms / 300 tok");
+    expect(gateHtml).toContain("生成与复测 2.6s / 630 tok");
+    expect(gateHtml).toContain("修改前后对比 (Diff)");
+    expect(gateHtml).toContain('class="diff-line add"');
+    expect(gateHtml).toContain('class="diff-line del"');
+  });
 });
 
 describe("Desktop workbench viewport", () => {

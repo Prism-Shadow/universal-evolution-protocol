@@ -45,7 +45,7 @@ describe("console source health and write bounds", () => {
         }));
         return;
       }
-      if (req.url === "/v1/skills/pull") {
+      if (req.method === "GET" && req.url === "/v1/skills") {
         skillProbes += 1;
         if (mode === "skills-fail") {
           res.writeHead(401, { "content-type": "application/json" });

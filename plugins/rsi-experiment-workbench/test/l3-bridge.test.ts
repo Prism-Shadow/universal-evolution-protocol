@@ -1305,7 +1305,7 @@ describe("L3 bridge resilience and null-safety", () => {
       synced_sessions: 0,
       session_ids: [],
     });
-    expect(fetchCalls.some((u) => u.includes("/v1/traces/list"))).toBe(false);
+    expect(fetchCalls.some((u) => u.includes("/v1/traces?"))).toBe(false);
 
     fetchCalls = [];
     const offlineRes = await main.handle(
@@ -1316,6 +1316,7 @@ describe("L3 bridge resilience and null-safety", () => {
       }),
     );
     expect(offlineRes.status).toBe(200);
+    expect(fetchCalls).toContain("http://127.0.0.1:7399/v1/traces?page=1&page_size=20");
     expect(offlineRes.body).toMatchObject({
       ok: false,
       unreachable: true,
@@ -1324,6 +1325,32 @@ describe("L3 bridge resilience and null-safety", () => {
       synced_sessions: 0,
       session_ids: [],
     });
+
+    // Once L2 recovers, the bridge reads with control credentials and pushes with ingest only.
+    const snapshot = { session_id: "a/b#c" };
+    const requests: Array<[string, string | undefined, string | null, unknown]> = [];
+    vi.stubGlobal("fetch", async (url: URL, init?: RequestInit) => {
+      if (url.pathname === "/console/v1/sources") {
+        return Response.json({ sources: [{
+          source_id: "offline-local", harness_type: "codex", connection_modes: ["push", "pull"],
+          endpoint_url: "http://127.0.0.1:7399",
+        }] });
+      }
+      requests.push([String(url), init?.method, new Headers(init?.headers).get("authorization"),
+        init?.body ? JSON.parse(String(init.body)) : null]);
+      if (url.pathname === "/v1/traces") return Response.json({ sessions: [snapshot] });
+      return Response.json({ snapshot });
+    });
+    const recovered = await main.handle(req({
+      method: "POST", path: "/workbench/sync", body: { source_id: "offline-local" },
+    }));
+    expect(recovered.body).toMatchObject({ ok: true, synced_sessions: 1, session_ids: ["a/b#c"] });
+    expect(requests).toEqual([
+      ["http://127.0.0.1:7399/v1/traces?page=1&page_size=20", "GET", "Bearer ctrl_tok", null],
+      ["http://127.0.0.1:7399/v1/traces/a%2Fb%23c", "GET", "Bearer ctrl_tok", null],
+      ["http://127.0.0.1:7373/v1/traces/push", "POST", "Bearer ing_tok",
+        { mode: "snapshot", source_id: "offline-local", snapshot }],
+    ]);
   });
 });
 

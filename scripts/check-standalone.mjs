@@ -65,7 +65,37 @@ try {
   const require = createRequire(path.join(cwd, "package.json"));
   const bin = require.resolve("@prismshadow/rsi-stack/bin");
   const server = createRequire(bin).resolve("@prismshadow/rsi-server/bin");
-  const { operations } = createRequire(server)("@prismshadow/rsi-protocol/http-v1.json");
+  const fromServer = createRequire(server);
+  const { operations } = fromServer("@prismshadow/rsi-protocol/http-v1.json");
+  const api = fromServer("@prismshadow/rsi-protocol/l2.openapi.json");
+  const { $defs } = fromServer("@prismshadow/rsi-protocol/l2.schema.json");
+  assert.equal(api.openapi, "3.1.0");
+  assert.deepEqual($defs, JSON.parse(JSON.stringify(api.components.schemas)
+    .replaceAll("#/components/schemas/", "#/$defs/")));
+  JSON.stringify($defs, (key, value) => {
+    if (key === "$ref") assert(Object.hasOwn($defs, value.slice("#/$defs/".length)), value);
+    return value;
+  });
+  const adapterOps = Object.entries(operations).filter(([, op]) => op.service === "rsi-adapter");
+  assert.equal(adapterOps.length, 15);
+  assert.equal(Object.values(api.paths).flatMap(Object.keys).length, adapterOps.length);
+  for (const [name, { path, method, any_scope }] of adapterOps) {
+    const route = api.paths[path][method.toLowerCase()];
+    assert.equal(route.operationId, name);
+    assert.deepEqual(route["x-any-scope"], any_scope);
+    assert.equal(Boolean(route.requestBody?.required), method === "POST", name);
+    assert.deepEqual((route.parameters ?? []).filter(p => p.in === "path" && p.required)
+      .map(p => p.name), [...path.matchAll(/\{(\w+)\}/g)].map(m => m[1]));
+    assert(route.responses[200].content["application/json"].schema.$ref);
+    assert.equal(route.responses.default.content["application/json"].schema.$ref,
+      "#/components/schemas/RsiErrorEnvelope");
+  }
+  assert(api.paths["/v1/evaluations"].post.responses[202].headers.Location.required);
+  assert.deepEqual($defs.TracesPullRequest.required, ["session_id"]);
+  assert.equal($defs.TracesListRequest.properties.page_size.maximum, 200);
+  assert.equal($defs.HarnessInfo.properties.extensions.properties.adapter.$ref,
+    "#/$defs/AdapterExtensionInfo");
+  assert.equal($defs.SessionSnapshot.properties.records.type, "array");
 
   const env = { ...process.env, HOME: cwd, USERPROFILE: cwd };
   for (const key of Object.keys(env)) {

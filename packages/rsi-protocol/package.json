@@ -17,6 +17,8 @@
   },
   "exports": {
     "./http-v1.json": "./http-v1.json",
+    "./l2.openapi.json": "./dist/l2.openapi.json",
+    "./l2.schema.json": "./dist/l2.schema.json",
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -32,7 +34,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "build": "tsup"
+    "build": "tsup && node build-contract.mjs"
   },
   "dependencies": {
     "@prismshadow/amsp": "^0.2.21"

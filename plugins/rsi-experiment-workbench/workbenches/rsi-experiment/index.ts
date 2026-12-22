@@ -1761,14 +1761,12 @@ export default {
                     }
                     let listRes: Response;
                     try {
-                      listRes = await fetch(new URL(`${l2Url}/v1/traces/list`), {
-                        method: "POST",
+                      listRes = await fetch(new URL(`${l2Url}/v1/traces?page=1&page_size=20`), {
+                        method: "GET",
                         headers: {
                           authorization: `Bearer ${controlToken}`,
-                          "content-type": "application/json",
                           accept: "application/json",
                         },
-                        body: JSON.stringify({ page: 1, page_size: 20 }),
                         redirect: "error",
                         signal: AbortSignal.timeout(15_000),
                       });
@@ -1795,7 +1793,7 @@ export default {
                           source_id: targetSourceId,
                           synced_sessions: 0,
                           session_ids: [],
-                          detail: `L2 /v1/traces/list returned HTTP ${listRes.status}.`,
+                          detail: `L2 /v1/traces returned HTTP ${listRes.status}.`,
                         },
                       };
                     }
@@ -1806,15 +1804,13 @@ export default {
                     const syncedIds: string[] = [];
                     for (const item of items.slice(0, 20)) {
                       const sid = typeof item?.session_id === "string" ? item.session_id : "";
-                      if (!sid) continue;
-                      const pullRes = await fetch(new URL(`${l2Url}/v1/traces/pull`), {
-                        method: "POST",
+                      if (!sid || sid === "." || sid === "..") continue;
+                      const pullRes = await fetch(new URL(`${l2Url}/v1/traces/${encodeURIComponent(sid)}`), {
+                        method: "GET",
                         headers: {
                           authorization: `Bearer ${controlToken}`,
-                          "content-type": "application/json",
                           accept: "application/json",
                         },
-                        body: JSON.stringify({ session_id: sid }),
                         redirect: "error",
                         signal: AbortSignal.timeout(15_000),
                       }).catch(() => null);

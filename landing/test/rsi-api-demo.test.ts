@@ -112,9 +112,9 @@ describe("RSI API scripted scenarios", () => {
     expect(verified.steps.map((s) => s.route)).toEqual([
       "/v1/info",
       "/v1/traces/push",
-      "/v1/skills/pull",
+      "/v1/skills",
       "Proof 8-step check",
-      "/v1/skills/push",
+      "/v1/skill-deployments",
     ]);
     const proofStep = verified.steps[3]!;
     expect(proofStep.kind).toBe("proof_check");
@@ -140,7 +140,7 @@ describe("RSI API scripted scenarios", () => {
     expect(partial.steps.map((s) => s.route)).toEqual([
       "/v1/info",
       "/v1/traces/push",
-      "/v1/hooks/status",
+      "/v1/hooks",
     ]);
     const traceStep = partial.steps[1]!;
     if (traceStep.kind === "http" && traceStep.payload.type === "traces_push") {
@@ -168,10 +168,10 @@ describe("RSI API scripted scenarios", () => {
 
     const conflict = RSI_SCENARIOS.find((s) => s.id === "conflict_rollback")!;
     expect(conflict.steps.map((s) => s.route)).toEqual([
-      "/v1/skills/push",
-      "/v1/skills/pull",
-      "/v1/skills/push",
-      "/v1/skills/rollback",
+      "/v1/skill-deployments",
+      "/v1/skills",
+      "/v1/skill-deployments",
+      "/v1/skill-rollbacks",
     ]);
     expect(conflict.steps[0]).toMatchObject({
       status: 409,
@@ -479,13 +479,13 @@ describe("tones and quickstart snippets", () => {
     expect(RSI_ADAPTER_URL).toBe("http://127.0.0.1:7374/v1");
     expect(RSI_CURL_FLOW).toContain(`${RSI_ADAPTER_URL}/info`);
     expect(RSI_CURL_FLOW).toContain(`${RSI_SERVER_URL}/traces/push`);
-    expect(RSI_CURL_FLOW).toContain(`${RSI_ADAPTER_URL}/skills/push`);
+    expect(RSI_CURL_FLOW).toContain(`${RSI_ADAPTER_URL}/skill-deployments`);
     expect(RSI_CURL_FLOW).not.toContain("7364");
     expect(RSI_CURL_FLOW).not.toContain("/api/rsi/v1");
     expect(RSI_TS_ADAPTER).toContain('const BASE = "/v1"');
     expect(RSI_TS_ADAPTER).toContain("startRsiAdapter(port = 7374)");
     expect(RSI_TS_ADAPTER).toContain("@prismshadow/rsi-adapter/sdk");
-    expect(RSI_TS_ADAPTER).not.toContain("skills/push");
+    expect(RSI_TS_ADAPTER).not.toContain("skill-deployments");
     expect(RSI_CURL_FLOW.split("\n").filter(line => line.startsWith("curl "))).toHaveLength(1);
     expect(RSI_TS_ADAPTER).not.toContain("7364");
     expect(RSI_TS_ADAPTER).not.toContain("/api/rsi/v1");

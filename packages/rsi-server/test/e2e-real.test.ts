@@ -551,7 +551,7 @@ describe("real-process adapter → server delivery", () => {
         },
       });
 
-      // 3. Direct L2 /v1/eval/run invoking the real local codex-cli 0.174.0 binary
+      // 3. Direct L2 /v1/evaluations invoking the real local codex-cli 0.174.0 binary
       const basePromptDigest = computePromptAssetSha256(initialPrompt);
       const basePromptAsset = {
         kind: "prompt" as const,
@@ -593,7 +593,7 @@ describe("real-process adapter → server delivery", () => {
         },
       };
 
-      const evalRes1 = await fetch(`${adapter.url}/v1/eval/run`, {
+      const evalRes1 = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -612,7 +612,7 @@ describe("real-process adapter → server delivery", () => {
       ]);
 
       // Idempotent replay with same run_id + identical request returns cached result without re-running Codex
-      const evalRes2 = await fetch(`${adapter.url}/v1/eval/run`, {
+      const evalRes2 = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -629,7 +629,7 @@ describe("real-process adapter → server delivery", () => {
       }
 
       // Conflicting payload with same run_id returns 409 request_id_conflict
-      const evalResConflict = await fetch(`${adapter.url}/v1/eval/run`, {
+      const evalResConflict = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,

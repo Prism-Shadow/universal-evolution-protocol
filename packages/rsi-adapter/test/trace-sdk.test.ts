@@ -123,7 +123,7 @@ it("serves a read-only external source and persists revisions across restarts", 
     expect(res.status, route).toBe(status);
     return res.json();
   }
-  const pull = () => request("traces/pull", 200, { session_id: "s1" }) as Promise<TracesPullResponse>;
+  const pull = () => request("traces/s1", 200) as Promise<TracesPullResponse>;
   try {
     const retry = { ...options, stateDir: path.join(stateDir, "other") };
     const port = Number(new URL(server.url).port);
@@ -142,26 +142,29 @@ it("serves a read-only external source and persists revisions across restarts", 
       extensions: { adapter: { version: "1", id: "example.test", implementation_version: "0.1" } },
       capabilities: { skills: { pull: false, push: false }, eval: { run: false } },
     });
-    await request("traces/list", 400, { page_size: 201 });
-    expect(await request("traces/list", 200, {})).toMatchObject({
+    await request("traces?page_size=201", 400);
+    await request("traces/list", 404, {});
+    await request("traces/pull", 404, { session_id: "s1" });
+    await request("traces?page=1&page_size=50", 200);
+    expect(await request("traces", 200)).toMatchObject({
       sessions: [{ source_id: "test-local", harness_type: "custom", session_id: "s1" }],
     });
     adapter.status = "failed" as TraceData["status"]; // Invalid JS callback output.
-    await request("traces/list", 503, {});
-    await request("traces/pull", 503, { session_id: "s1" });
+    await request("traces", 503);
+    await request("traces/s1", 503);
     adapter.status = "completed";
     adapter.updated = "";
-    await request("traces/list", 503, {});
-    await request("traces/pull", 503, { session_id: "s1" });
+    await request("traces", 503);
+    await request("traces/s1", 503);
     adapter.updated = timestamp;
     listed = "../bad";
-    await request("traces/list", 503, {});
-    await request("traces/pull", 400, { session_id: "../oops" });
-    await request("traces/pull", 404, { session_id: "missing" });
-    for (const route of ["skills/push", "targets/push", "skills/rollback", "eval/run", "hooks"]) {
+    await request("traces", 503);
+    await request("traces/..%2Foops", 400);
+    await request("traces/missing", 404);
+    for (const route of ["skill-deployments", "target-deployments", "skill-rollbacks", "evaluations", "hooks"]) {
       await request(route, 403, {});
     }
-    await request("skills/pull", 501, {});
+    await request("skills", 501);
     const first = await pull();
     expect(first.snapshot.revision).toBe(1);
     expect(first.snapshot.records).toEqual([expect.objectContaining({

@@ -47,10 +47,18 @@ Workbench 未固定实验时会跟随唯一正在运行的实验。有多个运�
 
 第三方只读 Adapter 需要单独启动和注册。当前 CLI 不支持 `--driver custom`。
 
+## 第三方 HTTP 接入
+
+在仓库根目录执行 `pnpm --filter @prismshadow/rsi-protocol build`，从 `packages/rsi-protocol/dist/` 取出 `l2.openapi.json` 和 `l2.schema.json`。使用包含这两个文件的协议包时，也可直接通过 `@prismshadow/rsi-protocol/l2.openapi.json` 和 `@prismshadow/rsi-protocol/l2.schema.json` 读取。前者为独立的 OpenAPI 3.1 文档，覆盖 15 个 L2 操作。后者为 JSON Schema 2020-12 定义集，校验时按消息名引用，例如 `l2.schema.json#/$defs/TracesPullResponse`。
+
+请求使用 control Bearer，满足操作的 `x-any-scope` 中任一权限。通过 `GET /v1/info` 确认能力，只读来源可从[示例](../../examples/trace-adapter/README.md)的三个 GET 接口开始。路径 ID 只编码一次，尤其要编码目标中的 `#`。GET 和 DELETE 不带请求体。除了 `names`，查询参数不能重复。布尔值使用 `true` 或 `false`。读取 Skill 时省略 `names` 获取全部，`names=` 获取空集。未绑定 Agent 时读取和部署 Skill 需传 `agent_id`。异步评测收到 202 后按 `Location` 轮询。错误响应使用 `RsiErrorEnvelope`。
+
+旧动作路由已移除。切换时同步升级适配器与调用方，并实际执行一次列表和会话读取。仅验证 `protocol_version: "v1"` 无法区分新旧接口。
+
 ## 从第三方会话到演化
 
 1. **发现**。为一个稳定来源分配 `source_id`。内置 Driver 沿用原有类型，外部实现使用 `harness_type: "custom"`。[只读示例](../../examples/trace-adapter/README.md)在 `GET /v1/info` 的可选 `extensions.adapter` 中声明 `version: "1"`、实现标识 `id` 与版本 `implementation_version`。同一实现可以服务多个不同来源。实现标识不用于授权。
-2. **回填**。经授权的导入方按页调用 L2 的 `POST /v1/traces/list` 和 `POST /v1/traces/pull`，再通过 L3 的 `POST /admin/v1/sessions/import` 导入快照。注册来源只建立连接，不自动导入。仅出站来源使用 `POST /v1/traces/push` 和独立的 ingest token。两条路径与 Harbor 轨迹都复用 L3 的 `ingestPush`，相同来源、会话、revision 和摘要的重试不会重复入库。
+2. **回填**。经授权的导入方按页调用 L2 的 `GET /v1/traces` 和 `GET /v1/traces/{session_id}`，再通过 L3 的 `POST /admin/v1/sessions/import` 导入快照。注册来源只建立连接，不自动导入。仅出站来源使用 `POST /v1/traces/push` 和独立的 ingest token。两条路径与 Harbor 轨迹都复用 L3 的 `ingestPush`，相同来源、会话、revision 和摘要的重试不会重复入库。
 3. **评测**。独立检查目标读取、候选注入、执行环境和评分器支持。只读会话接入本身不提供评测。当前 Harbor 路径只支持 Codex Skill 的 `bind_artifact`，由 L3 调度 Docker。L2 的 `eval.run` 是另一条路径。明确标为 `reward_valid: false` 的试次会阻止本轮计分，即使有数值奖励文件。有效的零分仍是零分。
 4. **写回**。实验先冻结基线和题目划分，随后在诊断集生成并测试候选，用保留集决定门禁。通过门禁后仍须单独发起部署，由来源端校验证明、当前基线和写入范围。回滚使用备份和期望的当前版本。
 

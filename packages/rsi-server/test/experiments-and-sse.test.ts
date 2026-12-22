@@ -12,7 +12,7 @@
  *   benchmark_in_use while an unreferenced Benchmark may be overwritten.
  * - Given a Benchmark changed on disk after experiment creation, stage runs, deploy, and
  *   proof-bundle export return 409 benchmark_drift, and an auto run stops between stages.
- * - Given an approved round, POST /deploy validates candidate_hash, calls L2 /v1/skills/push with
+ * - Given an approved round, POST /deploy validates candidate_hash, calls L2 /v1/skill-deployments with
  *   an Ed25519-signed VerificationProof verified using GET /admin/v1/proof-keys, records audit log,
  *   and POST /sources/:id/skills/rollback restores via L2 and audits.
  * - Given regressions on holdout evaluation, deploy with skills:deploy_approved is refused (422)
@@ -199,12 +199,12 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
           res.end(JSON.stringify({ source_id: "src-bi" }));
           return;
         }
-        if (req.url === "/v1/skills/pull") {
+        if (req.method === "GET" && req.url === "/v1/skills?agent_id=agent-1&names=review-helper") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ pulled_at: NOW.toISOString(), skills: [baseBundle] }));
           return;
         }
-        if (req.url === "/v1/skills/push") {
+        if (req.url === "/v1/skill-deployments") {
           const skills = body.skills as SkillBundle[];
           const verification = body.verification as VerificationProof;
           const verdict = verifyVerificationProof(verification, {
@@ -247,7 +247,7 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
           );
           return;
         }
-        if (req.url === "/v1/skills/rollback") {
+        if (req.url === "/v1/skill-rollbacks") {
           if (body.backup_id === "missing-backup") {
             res.writeHead(404, { "content-type": "application/json" });
             res.end(

@@ -178,7 +178,7 @@ describe("rsiStepDelays and rsiStepLine", () => {
     expect(lines[0]).toMatchObject({
       family: "error",
       methodLabel: "POST",
-      route: "/v1/skills/push",
+      route: "/v1/skill-deployments",
       statusLabel: "409",
       isError: true,
       summary: "skill_conflict_detected",
@@ -186,7 +186,7 @@ describe("rsiStepDelays and rsiStepLine", () => {
     expect(lines[3]).toMatchObject({
       family: "skills",
       methodLabel: "POST",
-      route: "/v1/skills/rollback",
+      route: "/v1/skill-rollbacks",
       statusLabel: "200",
       isError: false,
     });

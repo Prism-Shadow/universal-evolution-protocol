@@ -822,6 +822,14 @@
     color: var(--ink);
     font-weight: 540;
   }
+  .n-foot-note .bad {
+    color: var(--danger);
+    font-weight: 560;
+  }
+  .n-foot-note .ok {
+    color: var(--graphite);
+    font-weight: 540;
+  }
   .n-foot-note [data-action="new-source"],
   .node[data-node="trace"]:not(.empty) .n-foot-note .hi {
     color: var(--hot);
@@ -833,7 +841,7 @@
   }
   .sp-row {
     display: grid;
-    grid-template-columns: 28px 1fr 28px;
+    grid-template-columns: 28px 1fr auto;
     align-items: center;
     gap: 6px;
     font: 10.5px/1 var(--mono);
@@ -2790,6 +2798,61 @@
   }
   .list > div .actions button {
     font-size: 13px;
+  }
+  .diff-details {
+    margin-top: 10px;
+  }
+  .diff-view {
+    font: 12px/1.55 var(--mono);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    overflow: auto;
+    max-height: 340px;
+  }
+  .diff-line {
+    display: grid;
+    grid-template-columns: 32px 32px 18px minmax(0, 1fr);
+    padding: 1px 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .diff-line.add {
+    background: var(--graphite-soft);
+    color: var(--ink);
+    border-left: 2.5px solid var(--graphite);
+  }
+  .diff-line.del {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-left: 2.5px solid var(--danger);
+  }
+  .diff-line.ctx {
+    color: var(--sub);
+    border-left: 2.5px solid transparent;
+  }
+  .diff-num {
+    color: var(--light);
+    font-size: 10.5px;
+    text-align: right;
+    padding-right: 6px;
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .diff-sign {
+    font-weight: 600;
+    user-select: none;
+  }
+  .diff-code {
+    min-width: 0;
+  }
+  .diff-fold {
+    padding: 3px 12px;
+    font-size: 11px;
+    color: var(--sub);
+    background: var(--tint);
+    border-block: 1px dashed var(--line);
+    text-align: center;
   }
   @media (max-width: 840px) {
     .split {

@@ -55,7 +55,10 @@ function commit(
 }
 
 describe("schema", () => {
-  it("commits the signed request before dispatch, reopens it and releases only known refusals", async () => {
+  it.each([
+    { code: "binding_conflict", status: 409 },
+    { code: "ref_expired", status: 410 },
+  ] as const)("reopens the signed request and releases the reservation on $code", async ({ code, status }) => {
     const dir = await mkdtemp(path.join(tmpdir(), "rsi-write-"));
     const file = path.join(dir, "rsi.db");
     const key = {
@@ -120,8 +123,10 @@ describe("schema", () => {
       })).rejects.toMatchObject({ status: 401 });
       expect(next).toThrow(/unresolved/);
       await expect(sendTargetWrite(reopened, key, first.request, async () => {
-        throw new RsiError("binding_conflict", "Stale base", { phase: "rollback" });
-      })).rejects.toMatchObject({ status: 409 });
+        throw new RsiError(code, "Write refused", { phase: "rollback" });
+      })).rejects.toMatchObject({ code, status });
+      expect(db.prepare("SELECT status FROM rsi_target_writes WHERE request_id = ?").get(key.requestId))
+        .toEqual({ status: "rejected" });
       expect(next().request.request_id).toBe("second");
     } finally {
       db.close();

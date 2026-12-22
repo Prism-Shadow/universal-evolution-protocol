@@ -27,13 +27,8 @@ export type RevisionAssigner = (
   metadataSha256: string,
 ) => number;
 
-export interface ListTracesArgs extends TracesListRequest {
-  agent_id?: string;
-}
-
-export interface PullTraceArgs extends TracesPullRequest {
-  agent_id?: string;
-}
+export type ListTracesArgs = TracesListRequest;
+export type PullTraceArgs = TracesPullRequest;
 
 export interface HarnessHookControl {
   install(body: unknown): Promise<HookInstallResponse>;
