@@ -324,6 +324,57 @@ describe("rsiUp", () => {
     expect((await rsiStatus(opts, fx)).l3.healthy).toBe(false);
   });
 
+  it("reuses an existing isolated Harbor L3 when caller env has no RSI model overrides even if Penguin project config has a default model", async () => {
+    const file = path.join(root, "provider");
+    fs.writeFileSync(file, "local fixture");
+    const penguinHome = path.join(root, "penguin-home");
+    const projectDir = path.join(penguinHome, "projects", "default_project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, ".project_config.toml"),
+      [
+        'default_model = { provider = "demo", model_id = "demo-model" }',
+        "[providers.demo]",
+        'base_url = "https://example.invalid/v1"',
+        'api_key = "demo-key"',
+        'client_type = "openai-chat"',
+      ].join("\n"),
+    );
+    const revision = harborProfileRevision(file, "demo");
+    const inner = baseEffects(root, {});
+    const spawnDetached = vi.fn(inner.spawnDetached);
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const response = await inner.fetch(url, init);
+      if (!String(url).endsWith("/healthz")) return response;
+      const body = healthzBodyForUrl(String(url));
+      return Response.json(
+        body?.service === "rsi-server" ? { ...body, harbor_profile_revision: revision } : body,
+      );
+    });
+    const opts = {
+      driver: "codex" as const,
+      l3DataDir: path.join(root, "l3"),
+      l2StateDir: path.join(root, "l2"),
+      handoffFile: path.join(root, "l3", "workbench-handoff.json"),
+    };
+    const reused = await rsiUp(opts, { ...inner, env: { PENGUIN_HOME: penguinHome }, fetch, spawnDetached });
+    expect(reused.ok).toBe(true);
+    expect(reused.l3.status).toBe("already_running");
+    expect(spawnDetached).not.toHaveBeenCalled();
+
+    const explicitConflict = await rsiUp(opts, {
+      ...inner,
+      env: {
+        PENGUIN_HOME: penguinHome,
+        RSI_EXPERIMENT_MODEL: "demo",
+        RSI_EXPERIMENT_MODEL_URL: "https://legacy.invalid",
+      },
+      fetch,
+      spawnDetached,
+    });
+    expect(explicitConflict.ok).toBe(false);
+  });
+
   it("converges when L3 and L2 are already healthy", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");

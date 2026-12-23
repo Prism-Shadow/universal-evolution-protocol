@@ -524,6 +524,7 @@ async function ensureL3Running(
   l3DataDir: string,
   fx: RsiStackEffects,
   watchParentPid?: number,
+  expectedEnv: NodeJS.ProcessEnv = fx.env,
 ): Promise<{
   ok: boolean;
   status: "already_running" | "started" | "not_started";
@@ -532,7 +533,7 @@ async function ensureL3Running(
   const healthUrl = `${l3Url}/healthz`;
   let expected: ExpectedServiceHealth;
   try {
-    expected = expectedServer(fx.env);
+    expected = expectedServer(expectedEnv);
   } catch (err) {
     return {
       ok: false,
@@ -1600,6 +1601,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     serverEnv.RSI_MANAGED_STACK = "1";
   }
   if (
+    !serverEnv.RSI_EXPERIMENT_ENV_FILE &&
     !serverEnv.RSI_EXPERIMENT_MODEL &&
     !serverEnv.RSI_EXPERIMENT_MODEL_URL &&
     !serverEnv.RSI_EXPERIMENT_DRIVERS_MODULE &&
@@ -1622,6 +1624,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     resolved.l3DataDir,
     serverEffects,
     resolved.watchParentPid,
+    effects.env,
   );
   if (!l3.ok) {
     return {
@@ -1705,6 +1708,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
           resolved.l3DataDir,
           serverEffects,
           options.watchParentPid,
+          effects.env,
         );
         if (restarted.ok) {
           l3 = restarted;
