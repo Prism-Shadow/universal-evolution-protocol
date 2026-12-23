@@ -3,6 +3,8 @@ import path from "node:path";
 import { parseCidrList } from "./client/ssrf.js";
 import { readHarborProfile, type HarborProfile } from "./experiments/drivers/harbor-profile.js";
 
+export type DiagnosticPolicy = "auto" | "require_improvement" | "observe";
+
 export interface RsiServerConfig {
   host: string;
   port: number;
@@ -20,7 +22,7 @@ export interface RsiServerConfig {
   gcIntervalMs: number;
   experimentDriversModule?: string;
   harborProfile?: HarborProfile;
-  diagnosticPolicy?: "auto" | "require_improvement";
+  diagnosticPolicy?: DiagnosticPolicy;
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
@@ -48,7 +50,7 @@ export interface RsiServerOptions {
   experimentDriversModule?: string;
   experimentEnvFile?: string;
   harborCodexVersion?: string;
-  diagnosticPolicy?: "auto" | "require_improvement";
+  diagnosticPolicy?: DiagnosticPolicy;
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
@@ -150,8 +152,8 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
   const experimentDriversModule =
     rawDriversModule === undefined ? undefined : path.resolve(rawDriversModule);
   const diagnosticPolicy = opts.diagnosticPolicy ?? envString("RSI_DIAGNOSTIC_POLICY") ?? "auto";
-  if (diagnosticPolicy !== "auto" && diagnosticPolicy !== "require_improvement") {
-    throw new Error("RSI_DIAGNOSTIC_POLICY must be auto or require_improvement.");
+  if (diagnosticPolicy !== "auto" && diagnosticPolicy !== "require_improvement" && diagnosticPolicy !== "observe") {
+    throw new Error("RSI_DIAGNOSTIC_POLICY must be auto, require_improvement or observe.");
   }
   const envFile = opts.experimentEnvFile ?? envString("RSI_EXPERIMENT_ENV_FILE");
   let experimentModelUrl = opts.experimentModelUrl ?? envString("RSI_EXPERIMENT_MODEL_URL");

@@ -16,6 +16,7 @@ import type { AdapterClient } from "../src/client/adapter-client.js";
 import { openRsiDatabase } from "../src/db.js";
 import { createHarborExperimentDrivers, type HarborJobRunInput } from "../src/experiments/drivers/harbor.js";
 import { ExperimentEngine } from "../src/experiments/engine.js";
+import { createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
 import { projectOperation } from "../src/project/operations.js";
 import type { ConsoleDeps } from "../src/http/console-routes.js";
 import { RunEventBus } from "../src/experiments/events.js";
@@ -246,10 +247,20 @@ describe("harbor compatibility layer", () => {
     ).rejects.toMatchObject({ name: "BenchmarkError" });
   });
 
-  it.each(["legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project", "unconfirmed_project"])("enforces Harbor gates in %s mode", async (mode) => {
+  it.each([
+    "legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project", "unconfirmed_project",
+    "recovered_project", "rejected_project", "observe_project", "duplicate_project", "invalid_project",
+    "uncertain_project", "incomplete_project", "env_observe_project", "partial_project", "invalid_rediagnosis_project",
+    "insufficient_project", "uncertain_revision_project", "mixed_attribution_project",
+    "setup_timeout_project", "bad_grading_project", "exec_failure_project", "interrupted_project", "missing_session_project",
+    "recorded_read_project", "altered_read_project", "rewritten_trace_project", "rewritten_log_project",
+  ])("enforces Harbor gates in %s mode", async (mode) => {
     const isolated = mode !== "legacy";
     const local = mode.endsWith("project");
     const comparison = mode === "fixed_project";
+    const observe = ["observe_project", "uncertain_revision_project", "duplicate_project", "invalid_rediagnosis_project"].includes(mode);
+    const repair = observe || mode === "recovered_project" || mode === "rejected_project";
+    const regression = mode === "observe_project" || mode === "rejected_project";
     const dataDir = mkTemp("rsi-harbor-e2e-");
     const harborRoot = mkTemp("rsi-harbor-bench-");
     const taskDirs = writeFakeHarborTasks(harborRoot);
@@ -332,11 +343,28 @@ describe("harbor compatibility layer", () => {
     };
 
     const diagnosePrompts: string[] = [];
+    const proposePrompts: string[] = [];
     let proposalCount = 0;
     const model: ExperimentModelClient = {
       completeJson: vi.fn(async (args) => {
-        if (args.system.includes("diagnose")) {
+        if (Array.isArray(JSON.parse(args.user).cases)) {
           diagnosePrompts.push(args.user);
+          if (mode === "insufficient_project" || (mode === "uncertain_revision_project" && diagnosePrompts.length === 2)) {
+            const trial = JSON.parse(args.user).cases.find((c: { score: number }) => c.score < 100)?.trials?.[0];
+            return {
+              summary: "No confirmed rule defect",
+              clusters: [{
+                label: "Ambiguous feedback", severity: "low", case_ids: ["CASE-001-sql-diag-fail"],
+                evidence_summary: "No independent reason to edit the instructions.",
+                attribution: { kind: "insufficient_evidence", evidence_refs: [trial?.ref],
+                  hypothesis: "The evaluator might be underspecified.", preserve: ["Preserve valid outputs."] },
+              }],
+            } as never;
+          }
+          if ((mode === "partial_project" && diagnosePrompts.length === 1) ||
+              (mode === "invalid_rediagnosis_project" && diagnosePrompts.length > 1)) {
+            return { clusters: [], summary: "Not classified" } as never;
+          }
           return {
             summary: "SQL tasks fail on integer division and schema mismatch.",
             clusters: [
@@ -346,23 +374,49 @@ describe("harbor compatibility layer", () => {
                 case_ids: ["CASE-001-sql-diag-fail"],
                 evidence_summary: "Expected 12.5 got 12",
               },
+              ...(mode === "mixed_attribution_project" ? [{
+                label: "Audit", severity: "low", case_ids: ["CASE-002-sql-diag-pass"], evidence_summary: "Prior success.",
+                attribution: { kind: "execution_lapse", evidence_refs: ["baseline:CASE-002-sql-diag-pass:1"],
+                  hypothesis: "No missing instruction.", preserve: ["Keep successful verification."] },
+              }] : []),
+              ...(mode === "partial_project" ? [{
+                label: "Checks", severity: "medium", case_ids: ["CASE-002-sql-diag-pass"], evidence_summary: "Missing check",
+              }] : []),
             ],
           } as never;
         }
+        proposePrompts.push(args.user);
         proposalCount += 1;
-        const picked = proposalCount === 1 ? v1 : v2;
+        const picked = proposalCount === 1 || mode === "duplicate_project" ? v1 : v2;
         return {
           rationale: proposalCount === 1 ? "Round 1 attempt" : "Round 2 verified fix",
+          repairs: [{ cluster_id: mode === "invalid_project" ? "unknown" : "cluster-r1-1",
+            change: "Review the calculation", expected_behavior: "Consistent totals" }],
           files: picked.files,
         } as never;
       }),
     };
+
+    if (mode === "invalid_project") {
+      model.completeJsonDetailed = async <T>(args: Parameters<ExperimentModelClient["completeJson"]>[0]) => ({
+        value: await model.completeJson<T>(args), raw: "sensitive model content",
+        metrics: { tokens: { input: 100, output: 5, cached_input: 70 } },
+      });
+    }
 
     let trialSeq = 0;
     const profile = isolated ? {
       model: "deepseek-flash", codexVersion: "0.178.0", apiKey: "test-only-key",
       url: "https://provider.invalid/openai", revision: "test",
     } : undefined;
+    const broken = ({
+      setup_timeout_project: "agent_setup_timeout", bad_grading_project: "grading_failed",
+      missing_session_project: "missing_trajectory",
+      exec_failure_project: "execution_failed", interrupted_project: "execution_failed",
+    } as Record<string, string>)[mode];
+    const rewritten = mode === "rewritten_trace_project" || mode === "rewritten_log_project";
+    const hostReads = mode === "recorded_read_project" || mode === "altered_read_project" || rewritten;
+    let recordedLog = "";
     const runHarborJob = vi.fn(async (input: HarborJobRunInput) => {
       expect(input.config.agents[0]?.kwargs.version).toBe(profile?.codexVersion);
       expect(JSON.stringify(input.config)).not.toMatch(/test-only-key|provider\.invalid/);
@@ -378,23 +432,78 @@ describe("harbor compatibility layer", () => {
         for (let a = 0; a < input.config.n_attempts; a += 1) {
           trialSeq += 1;
           let reward = 0;
-          if (taskId === "sql-diag-pass") reward = 1;
-          else if (taskId === "sql-hold-pass") reward = isV1 ? 0 : 1;
-          else if (taskId === "sql-diag-fail") reward = isV2 ? 1 : 0;
+          if (taskId === "sql-diag-pass") reward = mode === "partial_project" || (regression && isV2) ? 0 : 1;
+          else if (taskId === "sql-hold-pass") reward = isV1 && !observe ? 0 : 1;
+          else if (taskId === "sql-diag-fail") reward = isV2 && !regression ? 1 : 0;
           else if (taskId === "sql-hold-fail") reward = isV1 || isV2 ? 1 : 0;
 
           writeHarborTrial({
             jobDir: input.jobDir,
             taskDir: t.path,
             trialName: `${taskId}__attempt${a + 1}`,
-            sessionId: `harbor-sess-${trialSeq}`,
-            reward,
+            sessionId: (mode === "legacy" || mode === "missing_session_project") && trialSeq === 1 ? "" : `harbor-sess-${trialSeq}`,
+            reward: mode === "fixed_project" && reward === 1 && a === 0 ? 0.99996 : reward,
             verifierOutput: reward === 1 ? "PASS: exact match" : "FAIL: Expected 12.5 got 12",
             modelName: input.config.agents[0]!.model_name,
           });
+          const trial = path.join(input.jobDir, taskId + "__attempt" + (a + 1));
+          if (broken && broken !== "missing_trajectory" && a === 0) {
+            const file = path.join(trial, "result.json");
+            const result = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (broken === "grading_failed") result.reward_valid = false;
+            else {
+              result.exception_info = { exception_type: broken === "agent_setup_timeout" ? "AgentSetupTimeoutError" : "RuntimeError",
+                exception_message: "do-not-persist" };
+              fs.unlinkSync(path.join(trial, "agent", "trajectory.json"));
+            }
+            fs.writeFileSync(file, JSON.stringify(result));
+          }
+          if (hostReads) {
+            const file = path.join(trial, "agent", "trajectory.json");
+            const trace = JSON.parse(fs.readFileSync(file, "utf8"));
+            const args = { cmd: "cat /root/.agents/skills/" + v0.name + "/SKILL.md" + (a === 1 ? " && printf '\\n---\\n' && ls" : "") };
+            const output = "Chunk ID: 5\nWall time: 0.1 seconds\nProcess exited with code 0\nOriginal token count: 30\nOutput:\n" +
+              (mode === "altered_read_project" && isV2 && taskId === "sql-hold-fail" && a === 1 ? "wrong version\n" : skillMd) +
+              (a === 1 ? "\n---\nworkspace\n" : "");
+            trace.steps[1].tool_calls[0].arguments = args;
+            trace.steps[1].observation.results[0].content = output;
+            fs.writeFileSync(file, JSON.stringify(trace));
+            const log = path.join(trial, "agent", "sessions", "2026", "12", "rollout-" + trace.session_id + ".jsonl");
+            recordedLog = log;
+            fs.writeFileSync(log, [
+              { type: "session_meta", payload: { id: trace.session_id } },
+              { type: "response_item", payload: { type: "function_call", name: "exec_command", status: "completed",
+                call_id: "call_1", arguments: JSON.stringify(args) } },
+              { type: "response_item", payload: { type: "function_call_output", call_id: "call_1", output } },
+            ].map(item => JSON.stringify(item)).join("\n") + "\n");
+          }
+          if (mode === "recovered_project") {
+            const dir = path.join(input.jobDir, taskId + "__attempt" + (a + 1), "verifier");
+            fs.writeFileSync(path.join(dir, "breakdown.json"), JSON.stringify([
+              { name: "grade_checkpoint4", result: reward * 2, total: 2, reference: "never-forward-this" },
+            ]));
+          }
         }
       }
+      if (mode === "interrupted_project") {
+        await engine.controlProject(auth, path.basename(path.dirname(input.jobDir)), "pause");
+        return { exitCode: 130, stdout: "", stderr: "not-for-review" };
+      }
       await input.onPoll?.();
+      if (mode === "rewritten_log_project") fs.writeFileSync(recordedLog, "{}\n");
+      if (mode === "rewritten_trace_project") {
+        const file = path.resolve(path.dirname(recordedLog), "../../../trajectory.json");
+        const trace = JSON.parse(fs.readFileSync(file, "utf8"));
+        trace.steps[1].tool_calls[0].arguments = { cmd: "pwd" };
+        fs.writeFileSync(file, JSON.stringify(trace));
+      }
+      if (broken) {
+        await input.onPoll?.();
+        const current = repo.getExperiment(path.basename(path.dirname(input.jobDir)))!;
+        expect(current.state.project).toMatchObject({
+          trials: broken === "missing_trajectory" ? [expect.objectContaining({ status: "scored" })] : [expect.anything(), expect.anything()],
+        });
+      }
       return { exitCode: 0, stdout: "", stderr: "" };
     });
 
@@ -410,7 +519,9 @@ describe("harbor compatibility layer", () => {
       profile,
       fallback: {
         evaluateSide: fallbackEvaluate,
-        proposeCandidate: async () => {
+        proposeCandidate: local ? createReferenceExperimentDrivers({
+          adapterClient, benchmarks, model,
+        }).proposeCandidate : async () => {
           const reply = await model.completeJson<{
             rationale: string;
             files: SkillBundle["files"];
@@ -445,20 +556,30 @@ describe("harbor compatibility layer", () => {
     };
     const engine = new ExperimentEngine({
       ...deps, isolatedHarbor: profile,
-      diagnosticPolicy: mode === "require_improvement" ? mode : "auto",
+      diagnosticPolicy: mode === "env_observe_project" ? "observe" : mode === "require_improvement" ? mode : "auto",
     });
 
     if (local) {
+      auth.scopes = [...auth.scopes, "project:publish", "project:preview"];
       const scope = "project_" + "a".repeat(64);
       const target_id = "skill:" + v0.name;
       const version = { digest: v0.content_sha256, binding_id: v0.name, generation: 1 };
       const target = { scope, target_id, path: ".agents/skills/" + v0.name + "/SKILL.md", version };
-      // Harbor scores alone cannot prove Skill usage. Only this synthetic runner supplies
-      // action records. The unmodified runner must keep the project read-only.
-      if (mode === "project") {
+      // The host-read fixtures use actual parser output without injecting target evidence. The original
+      // unconfirmed fixture still proves a score and ordinary tool use are insufficient.
+      if (!comparison && !hostReads && !broken && mode !== "unconfirmed_project") {
         const evaluate = drivers.evaluateSide!;
         drivers.evaluateSide = async ctx => {
+          if (ctx.side === "candidate" && mode === "uncertain_project") {
+            throw new DOMException("No response", "TimeoutError");
+          }
           const output = await evaluate(ctx);
+          if (mode === "recovered_project" && trialSeq === 10) {
+            await engine.controlProject(auth, ctx.experiment.expId, "pause");
+          }
+          if (ctx.side === "candidate" && mode === "incomplete_project") {
+            output.case_scores[0]!.runs[1]!.session_id = output.case_scores[0]!.runs[0]!.session_id;
+          }
           const digest = output.agent_state_version;
           for (const item of output.case_scores) for (const run of item.runs) {
             const run_id = run.session_id;
@@ -496,13 +617,14 @@ describe("harbor compatibility layer", () => {
         auth, source: repo.getSource("codex-local")!, query: { cwd: ".", range: "directory" as const },
         runtime: { runner: "harbor", provider: "openai", model_id: "deepseek-flash", revision: "test" },
       };
-      const selection = { scope, target_id, benchmark_id: "office-sql-smoke" };
+      const selection = { scope, target_id, benchmark_id: "office-sql-smoke",
+        ...(observe ? { diagnostic_policy: "observe" } : {}) };
       if (comparison) {
         expect(await projectOperation(ctx, "plan", selection)).toMatchObject({ can_start: false, reason: "comparison_only" });
         await expect(engine.createExperiment(auth, {
           source_id: "codex-local", benchmark_id: selection.benchmark_id, skill_name: v0.name,
         })).rejects.toMatchObject({ code: "comparison_only" });
-      } else proposalCount = 1;
+      } else if (!repair) proposalCount = 1;
       const input = comparison ? { ...selection, candidate: v1.files[0]!.content } : selection;
       const instruction = path.join(taskDirs["sql-hold-pass"]!, "instruction.md");
       const original = fs.readFileSync(instruction);
@@ -511,18 +633,270 @@ describe("harbor compatibility layer", () => {
       fs.writeFileSync(instruction, original);
       expect(await projectOperation({ ...ctx, runtime: { ...ctx.runtime, ready: false } }, "plan", input))
         .toMatchObject({ can_start: false, reason: "missing_runner" });
+      if (mode === "project") {
+        const locked = new ExperimentEngine({ ...deps, isolatedHarbor: profile, diagnosticPolicy: "require_improvement" });
+        await expect(projectOperation({ ...ctx, deps: { ...ctx.deps, experiments: locked } }, "plan",
+          { ...input, diagnostic_policy: "observe" })).rejects.toMatchObject({ code: "invalid_request" });
+      }
       const preview = await projectOperation(ctx, "plan", input);
       expect(preview).toMatchObject({ diagnostic: comparison ? 3 : 2, holdout: comparison ? 1 : 2,
-        can_start: true, max_trials: 16 });
-      const request = { ...input, max_trials: 16, plan_id: preview.plan_id };
+        can_start: true, max_trials: comparison ? 16 : 20, retry_trials: comparison ? 0 : 4 });
+      const request = { ...input, max_trials: preview.max_trials, plan_id: preview.plan_id };
+      if (!comparison) {
+        await expect(projectOperation(ctx, "start", { ...request, max_trials: 16 }))
+          .rejects.toMatchObject({ code: "project_changed" });
+        if (mode !== "env_observe_project") {
+          await expect(projectOperation(ctx, "start", { ...request, diagnostic_policy: observe ? "auto" : "observe" }))
+            .rejects.toMatchObject({ code: "project_changed" });
+        }
+      }
       const grader = path.join(taskDirs["sql-hold-pass"]!, "verifier.py");
       fs.writeFileSync(grader, "# changed after planning");
       await expect(projectOperation(ctx, "start", request)).rejects.toMatchObject({ code: "project_changed" });
       fs.unlinkSync(grader);
       const { exp_id } = await projectOperation(ctx, "start", request);
       await engine.flushActiveRuns();
+      if (mode === "recovered_project") {
+        const paused = await projectOperation(ctx, "show", { exp_id });
+        expect(paused).toMatchObject({ status: "paused", stage: "propose", attempt: 2, completed: 10 });
+        expect(paused.attempts).toHaveLength(1);
+        expect(paused.statistics).toMatchObject({ diagnostic: { comparisons: [
+          { attempt: 1, paired_cases: 2 }, { attempt: 2, paired_cases: 1 },
+        ] }, holdout: null });
+        expect(JSON.stringify(paused)).not.toContain("Overfitted");
+        const restarted = new ExperimentEngine({ ...deps, isolatedHarbor: profile });
+        const resumed = await restarted.controlProject(auth, String(exp_id), "resume");
+        expect(resumed.run_id).toBe(paused.run_id);
+        await restarted.flushActiveRuns();
+      }
       const result = await projectOperation(ctx, "review", { exp_id });
+      const summary = await projectOperation(ctx, "show", { exp_id });
+      expect(JSON.stringify(summary)).not.toMatch(/Overfitted|Inspect sqlite_master|Expected 12.5|test-only-key/);
+      expect(summary).not.toHaveProperty("findings");
+      expect(summary).not.toHaveProperty("model_calls");
+      expect(summary).not.toHaveProperty("trials");
+      expect(summary).not.toHaveProperty("baseline_evidence");
+      expect(summary.statistics).toHaveProperty("diagnostic.planned_cases", preview.diagnostic);
+      if (comparison) {
+        expect(result.trials).toContainEqual(expect.objectContaining({ score: 100, unrounded_score: 99.996 }));
+        expect(result.statistics).toMatchObject({
+          diagnostic: { comparisons: [{ attempt: 1, paired_cases: 3, baseline: { perfect_trials: 1 } }] },
+          holdout: { comparisons: [{ attempt: 1, paired_cases: 1 }] },
+        });
+      }
+      expect(summary.statistics).not.toHaveProperty("diagnostic.cases");
+      expect(summary.statistics).not.toHaveProperty("holdout.cases");
+      expect(JSON.stringify(summary.statistics)).not.toMatch(/sql-diag|sql-hold|harbor-sess|never-forward-this/);
+      expect(JSON.stringify(result.baseline_evidence ?? [])).not.toMatch(/verifier_tail|tool_calls|exec_command|never-forward-this/);
+      if (broken) {
+        expect(result.statistics).toMatchObject({ diagnostic: {
+          versions: [{ attempt: 0, scored_trials: 1, complete_cases: 0 }], comparisons: [],
+          cases: expect.arrayContaining([expect.objectContaining({ versions: [
+            expect.objectContaining({ scores: [0], failures: [broken], statistics: null }),
+          ] })]),
+        }, holdout: null });
+        expect(result).toMatchObject({ completed: 0, proof_issued: false, can_apply: false,
+          trial_counts: { recorded: 2, scored: 1, invalid: mode === "interrupted_project" ? 0 : 1 },
+          trials: expect.arrayContaining([expect.objectContaining({ failure: broken, score: null }),
+            expect.objectContaining({ status: "scored", score: 0 })]),
+          evaluation_failure: { reason: broken, stop_requested: mode === "interrupted_project" } });
+        expect(summary).not.toHaveProperty("trials");
+        expect(JSON.stringify(result)).not.toMatch(/do-not-persist|not-for-review/);
+        expect(trialSeq).toBe(2);
+        if (mode === "interrupted_project") {
+          expect(result).toMatchObject({ status: "paused", pause_reason: "evaluation_unconfirmed",
+            trial_counts: { interrupted: 1 }, evaluation_failure: { exit_code: 130 } });
+          await expect(projectOperation(ctx, "resume", { exp_id })).rejects.toMatchObject({ code: "project_changed" });
+          expect(await projectOperation(ctx, "cancel", { exp_id })).toMatchObject({ status: "cancelled",
+            trial_counts: { recorded: 2, scored: 1 }, evaluation_failure: { stop_requested: true } });
+        } else expect(result.status).toBe("failed");
+        return;
+      }
+      if (rewritten) {
+        expect(result.statistics).toMatchObject({ diagnostic: {
+          versions: [{ scored_trials: 2, complete_cases: 0 }], comparisons: [],
+        } });
+        expect(result).toMatchObject({ status: "failed", completed: 0, trial_counts: { recorded: 2, scored: 2 },
+          evaluation_failure: { reason: "incomplete_result" }, proof_issued: false, can_apply: false });
+        expect(adapterClient.pushTarget).not.toHaveBeenCalled();
+        return;
+      }
+      if (hostReads) {
+        expect(result).toMatchObject({ trial_counts: { recorded: 16, scored: 16 }, completed: 16 });
+        if (mode === "recorded_read_project") {
+          expect(result).toMatchObject({ gate: "approved", proof_issued: true, can_apply: true });
+          expect(await engine.exportProofBundle(auth, String(exp_id), 1)).toBeTruthy();
+        } else {
+          expect(result).toMatchObject({ gate: "inconclusive", reasons: ["target_execution_unconfirmed"],
+            proof_issued: false, can_apply: false });
+          await expect(engine.exportProofBundle(auth, String(exp_id), 1)).rejects.toMatchObject({ code: "proof_not_available" });
+        }
+        expect(adapterClient.pushTarget).not.toHaveBeenCalled();
+        return;
+      }
+      if (repair) {
+        const archive = engine.getSupersededAttempts(auth, String(exp_id), 1).attempts;
+        expect(archive).toHaveLength(1);
+        expect(archive[0]).toMatchObject({ status: "diagnostic_rejected", stages: { holdout_eval: { status: "skipped" } } });
+        expect(repo.listRoundRuns(String(exp_id), 1)[0]?.events.filter(
+          e => (e as { event: string }).event === "diagnostic.retry")).toHaveLength(1);
+      }
+      if (observe || mode === "env_observe_project") {
+        expect(repo.listRoundRuns(String(exp_id), 1)[0]?.events).not.toContainEqual(expect.objectContaining({ event: "proof.issued" }));
+        await expect(engine.deployRound(auth, String(exp_id), 1, {
+          candidate_hash: (observe ? v1 : v2).content_sha256,
+        })).rejects.toMatchObject({ code: "project_changed" });
+        expect(adapterClient.pushTarget).not.toHaveBeenCalled();
+      }
+      if (mode === "insufficient_project") {
+        expect(result).toMatchObject({ status: "completed", result: "diagnosis_only", completed: 4,
+          gate: null, retries: [], attempts: [], proof_issued: false, can_apply: false,
+          holdout: { baseline: null, candidate: null } });
+        expect(result.findings).toMatchObject([{ attribution: { kind: "insufficient_evidence" } }]);
+        expect(JSON.parse(diagnosePrompts[0]!).current_skill).toEqual(v0.files[0]!.content);
+        expect(result.baseline_evidence).toEqual(expect.arrayContaining([
+          expect.objectContaining({ case_id: "CASE-001-sql-diag-fail", trials: [
+            expect.objectContaining({ score: 0, quality: "text" }),
+            expect.objectContaining({ score: 0, quality: "text" }),
+          ] }),
+        ]));
+        expect(adapterClient.pushTarget).not.toHaveBeenCalled();
+        expect(proposePrompts).toHaveLength(0);
+        expect(trialSeq).toBe(4);
+        return;
+      }
+      if (mode === "uncertain_revision_project") {
+        expect(result).toMatchObject({ status: "completed", selected_attempt: 1, completed: 16,
+          retries: [], proof_issued: false, can_apply: false, holdout: { candidate: { score: 100 } } });
+        expect(proposePrompts).toHaveLength(1);
+        return;
+      }
+      if (mode === "mixed_attribution_project") {
+        expect(result.findings).toHaveLength(2);
+        const proposal = JSON.parse(proposePrompts[0]!);
+        expect(proposal.clusters).toHaveLength(1);
+        expect(proposal.preserve).toContain("Keep successful verification.");
+        expect(result).toMatchObject({ status: "completed", completed: 16, retries: [] });
+        return;
+      }
+      if (mode === "env_observe_project") {
+        expect(result).toMatchObject({ status: "completed", completed: 16, diagnostic_policy: "observe",
+          reasons: ["observation_only"], proof_issued: false, can_apply: false, gate: null, result: "compared" });
+        expect(trialSeq).toBe(16);
+        return;
+      }
+      if (mode === "partial_project") {
+        expect(result).toMatchObject({ status: "completed", completed: 16, proof_issued: true,
+          retries: [{ stage: "diagnose", attempt: 1, reason: "invalid_clusters" }],
+          attempts: [{ score: 50 }], diagnostic: { baseline: { score: 0 } } });
+        expect(diagnosePrompts).toHaveLength(2);
+        expect(proposePrompts).toHaveLength(1);
+        expect(JSON.parse(proposePrompts[0]!).clusters).toHaveLength(2);
+        expect(trialSeq).toBe(16);
+        return;
+      }
+      if (mode === "invalid_rediagnosis_project") {
+        expect(result).toMatchObject({ completed: 16, gate: "rejected", retry_exhausted: "invalid_clusters",
+          proof_issued: false, can_apply: false, candidate: v1.files[0]!.content, selected_attempt: 1 });
+        expect(diagnosePrompts).toHaveLength(4);
+        expect(proposePrompts).toHaveLength(1);
+        return;
+      }
+      if (mode === "uncertain_project") {
+        expect(result).toMatchObject({ status: "paused", pause_reason: "evaluation_unconfirmed", completed: 4 });
+        await expect(projectOperation(ctx, "resume", { exp_id })).rejects.toMatchObject({ code: "project_changed" });
+        expect(await projectOperation(ctx, "cancel", { exp_id })).toMatchObject({ status: "cancelled" });
+        expect(proposePrompts).toHaveLength(1);
+        return;
+      }
+      if (mode === "incomplete_project") {
+        expect(result).toMatchObject({ status: "failed", completed: 8, proof_issued: false });
+        expect(proposePrompts).toHaveLength(1);
+        return;
+      }
       expect(repo.listRoundRuns(String(exp_id), 1)[0]?.error).toBeFalsy();
+      if (mode === "invalid_project") {
+        expect(proposePrompts).toHaveLength(3);
+        expect(proposePrompts[1]).toContain("cluster_id");
+        expect(result).toMatchObject({ status: "completed", result: "gate_rejected", completed: 4,
+          proof_issued: false, can_apply: false, reasons: ["invalid_repairs"],
+          model_calls: [{ stage: "diagnose", outcome: "ok" },
+            ...[0, 1, 2].map(retry => ({ stage: "propose", attempt: 1, retry, outcome: "invalid_repairs" }))] });
+        expect(summary).toMatchObject({ token_usage: { model: { count: 4, input: 400, cached_input: 280,
+          uncached_input: 120, output: 20, missing_usage: 0, missing_cache_split: 0 } } });
+        expect(JSON.stringify(result)).not.toContain("sensitive model content");
+        expect(result.statistics).toMatchObject({
+          diagnostic: { versions: [{ attempt: 0 }], comparisons: [] }, holdout: null,
+          resources: expect.arrayContaining([
+            expect.objectContaining({ stage: "diagnose", attempt: 1, count: 1, input: 100 }),
+            expect.objectContaining({ stage: "propose", attempt: 1, count: 3, cached_input: 210, output: 15 }),
+          ]),
+        });
+        return;
+      }
+      if (repair) {
+        expect(diagnosePrompts).toHaveLength(2);
+        expect(proposePrompts).toHaveLength(mode === "duplicate_project" ? 3 : 2);
+        expect(repo.listRoundRuns(String(exp_id), 1)).toHaveLength(1);
+        for (const prompt of [diagnosePrompts[1]!, proposePrompts[1]!]) {
+          const feedback = JSON.parse(prompt).retry_feedback;
+          if (mode === "recovered_project") {
+            const candidate = feedback.previous.cases.find((c: { candidate: number }) => c.candidate === 0);
+            expect(candidate.trials).toHaveLength(2);
+            expect(candidate.trials[1].feedback.checks[0]).toMatchObject({ id: "grade_checkpoint4", earned: 0, possible: 2 });
+            expect(candidate.statistics.sample_variance).toBe(0);
+            expect(prompt).not.toContain("never-forward-this");
+            expect(JSON.parse(diagnosePrompts[0]!).cases[0].trials[0].feedback.quality).toBe("structured");
+          }
+          expect(feedback.previous.skill).toContain("Overfitted");
+          expect(feedback.previous.cases).toHaveLength(2);
+          expect(feedback.previous.cases).toContainEqual(expect.objectContaining({
+            baseline: 0, candidate: 0, grader_feedback: expect.arrayContaining([expect.stringContaining("Expected 12.5 got 12")]),
+          }));
+          expect(prompt).not.toContain("sql-hold");
+        }
+        expect(result.attempts).toHaveLength(mode === "duplicate_project" ? 1 : 2);
+        expect(result).toMatchObject({ status: "completed", max_trials: 20 });
+        expect((await projectOperation(ctx, "start", request)).run_id).toBe(result.run_id);
+        if (mode === "recovered_project") {
+          expect(result).toMatchObject({ completed: 20, gate: "approved", proof_issued: true, can_apply: true,
+            selected_attempt: 2, candidate: v2.files[0]!.content,
+            attempts: [{ candidate: v1.files[0]!.content, score: 50 }, { score: 100 }] });
+          expect(trialSeq).toBe(20);
+          expect(result.statistics).toMatchObject({
+            diagnostic: { comparisons: [
+              { attempt: 1, paired_cases: 2, unchanged: 2 },
+              { attempt: 2, paired_cases: 2, improved: 1, unchanged: 1, regressed: 0, full_rate_delta_pp: 50 },
+            ] },
+            holdout: { comparisons: [{ attempt: 2, paired_cases: 2, full_rate_delta_pp: 50 }] },
+          });
+          expect(result.trial_counts).toEqual({ recorded: 20, scored: 20, interrupted: 0, invalid: 0, unconfirmed: 0 });
+          expect(new Set((result.trials as Array<{trial_id: string}>).map(t => t.trial_id)).size).toBe(20);
+        } else if (observe) {
+          expect(result).toMatchObject({ gate: "rejected", proof_issued: false, can_apply: false,
+            selected_attempt: 1, candidate: v1.files[0]!.content, holdout: { baseline: { score: 50 }, candidate: { score: 100 } } });
+          expect(trialSeq).toBe(mode === "duplicate_project" ? 16 : 20);
+          if (mode === "observe_project") {
+            expect(result.statistics).toMatchObject({
+              diagnostic: { comparisons: [{ attempt: 1, unchanged: 2 }, { attempt: 2, regressed: 1 }] },
+              holdout: { comparisons: [{ attempt: 1, paired_cases: 2 }] },
+            });
+            expect(result.attempts).toMatchObject([{ score: 50 }, { score: 0, candidate: v2.files[0]!.content }]);
+          } else {
+            expect(result).toMatchObject({ retry_exhausted: "unchanged_skill",
+              retries: [{ stage: "propose", attempt: 2, reason: "unchanged_skill" }] });
+          }
+          expect(repo.listTargetVersions("codex-local", scope, target_id).find(v => v.expId === exp_id)?.assetDigest)
+            .toBe(v1.content_sha256);
+          await expect(engine.exportProofBundle(auth, String(exp_id), 1)).rejects.toMatchObject({ code: "proof_not_available" });
+          await expect(projectOperation(ctx, "apply", { exp_id })).rejects.toMatchObject({ code: "project_changed" });
+        } else {
+          expect(result).toMatchObject({ completed: 12, gate: "rejected", reasons: ["diagnostic_regression"],
+            holdout: { baseline: null, candidate: null }, proof_issued: false, can_apply: false });
+          expect(trialSeq).toBe(12);
+        }
+        return;
+      }
       if (mode === "unconfirmed_project") {
         expect(result).toMatchObject({ status: "completed", completed: 16, gate: "inconclusive",
           proof_issued: false, can_apply: false, reasons: ["target_execution_unconfirmed"] });
@@ -612,6 +986,7 @@ describe("harbor compatibility layer", () => {
     // Trials were persisted into rsi_sessions + blobs + pins
     const sessions = repo.listSessions({ projectId: "p1" });
     expect(sessions.items.length).toBeGreaterThanOrEqual(10);
+    if (mode === "legacy") expect(sessions.items.some(s => s.sessionId.startsWith("harbor-" + expId + "-r1-"))).toBe(true);
     const pins = db.prepare("SELECT COUNT(*) AS c FROM rsi_revision_pins").get() as { c: number };
     expect(pins.c).toBeGreaterThanOrEqual(4);
 

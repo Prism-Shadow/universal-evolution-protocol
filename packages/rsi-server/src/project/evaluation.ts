@@ -1,10 +1,14 @@
 import {
-  DOMAIN_NAMES, DOMAIN_STATES, validateAndDecodeSkillBundle, type ProjectExcerpt, type ProjectCatalog, type SkillBundle,
+  DOMAIN_NAMES, DOMAIN_STATES, RsiError, validateAndDecodeSkillBundle, type ProjectExcerpt, type ProjectCatalog, type SkillBundle,
 } from "@prismshadow/rsi-protocol";
 import type { ExperimentDrivers, ExperimentRoundState, SideEvalOutput, StageSlotName } from "../experiments/engine.js";
 import { buildValidatedSkillBundle } from "../experiments/drivers/reference.js";
 import { ConsoleError } from "../http/console-auth.js";
 import type { RsiExperimentRow } from "../store/types.js";
+import type { ProjectRecovery } from "./recovery.js";
+import {
+  evaluationUnconfirmed, interrupted, trialRecorder, TrialError, type TrialRecord, type EvaluationFailure, type TrialScope,
+} from "./trial-ledger.js";
 
 type Side = "baseline" | "candidate";
 type Evaluate = ExperimentDrivers["evaluateSide"];
@@ -21,6 +25,10 @@ export interface ProjectPlan {
   excerpts: ProjectExcerpt[];
   limit: number;
   completed: number;
+  trials?: TrialRecord[];
+  evaluationFailure?: EvaluationFailure;
+  /** Absent for fixed comparisons and pre-recovery plans. Never expand a confirmed budget. */
+  recovery?: ProjectRecovery;
   /** A supplied proposal is a read-only comparison, never an authorization to publish. */
   comparison?: string;
   partial?: { stage: StageSlotName; baseline: SideEvalOutput[]; candidate: SideEvalOutput[] };
@@ -29,6 +37,19 @@ export interface ProjectPlan {
 
 export function projectPlan(exp: RsiExperimentRow) {
   return exp.state.project as ProjectPlan | undefined;
+}
+
+export function trialBudget(split: ProjectPlan["split"], runs: number, canRetry: boolean) {
+  const retry_trials = canRetry ? split.diagnostic.length * runs : 0;
+  return { retry_trials, max_trials: 2 * (split.diagnostic.length + split.holdout.length) * runs + retry_trials };
+}
+
+/** Every scored attempt counts. Unused retry capacity is not missing evidence. */
+export function projectComplete(plan: ProjectPlan, runs: number) {
+  const attempts = plan.recovery?.attempts.length ?? 1;
+  const { max_trials } = trialBudget(plan.split, runs, !!plan.recovery);
+  const used = trialBudget(plan.split, runs, attempts === 2).max_trials;
+  return (attempts === 1 || attempts === 2) && plan.limit === max_trials && plan.completed === used;
 }
 
 export function markdown(bundle?: SkillBundle | null) {
@@ -115,7 +136,8 @@ export async function evaluateProject(
   const count = partial[sides[0]!].length;
   if (partial.stage !== stage || count > cases.length || sides.some(side => partial[side].length !== count)) conflict();
   const diag = round.diagnostic_baseline?.case_scores.length ?? 0;
-  const previous = stage === "diagnose_eval" ? 0 : stage === "propose" ? diag : 2 * diag;
+  const priorCandidates = plan.recovery?.attempts.length ?? (stage === "holdout_eval" ? 1 : 0);
+  const previous = stage === "diagnose_eval" ? 0 : (1 + priorCandidates) * diag;
   if (plan.completed !== (previous + count * sides.length) * exp.runsPerCase) conflict();
   const check = (bundle: unknown, digest?: string) => {
     const decoded = validateAndDecodeSkillBundle(bundle);
@@ -151,15 +173,52 @@ export async function evaluateProject(
     const jobs = await Promise.allSettled(sides.map(async side => {
       const bundle = side === "baseline" ? round.base_bundle : round.candidate_bundle;
       if (!bundle) conflict();
+      const selected = plan.recovery?.attempts.findIndex(a => a.candidate_hash === bundle.content_sha256) ?? -1;
+      const scope: TrialScope = { case_id: item.case_id, split: splitName, side, version: bundle.content_sha256,
+        attempt: side === "baseline" ? 0 : stage === "propose" ? priorCandidates + 1 : Math.max(1, selected + 1) };
+      const record = trialRecorder(plan, scope, emit);
+      let reported = false;
+      let recordedFailure: TrialRecord["failure"];
       const part = await driver({
         ...ctx, cases: [item], splitName, round: round.round, side, skillBundle: bundle,
         baseBinding: round.base_binding, baseAsset: round.base_asset,
+        onTrial: observation => {
+          reported = true;
+          const trial = record(observation);
+          recordedFailure ??= trial?.failure;
+        },
         ...(side === "candidate" ? { candidateBinding: round.candidate_binding } : {}),
+      }).catch((err: unknown) => {
+        const lost = evaluationUnconfirmed(err);
+        const stop = pause();
+        if (err instanceof TrialError || lost || recordedFailure) {
+          const exit = err instanceof TrialError ? err.exitCode : undefined;
+          const reason = err instanceof TrialError ? err.reason : lost ? "evaluation_unconfirmed" : recordedFailure!;
+          plan.evaluationFailure = { ...scope, reason,
+            stop_requested: stop, ...(exit !== undefined ? { exit_code: exit } : {}) };
+          // Preserve the original error, including when an interrupt followed a user request.
+          if (stop && interrupted(exit)) {
+            for (const row of plan.trials ?? []) {
+              if (row.case_id === scope.case_id && row.version === scope.version && row.side === side &&
+                  row.split === splitName && row.attempt === scope.attempt && row.status === "invalid" &&
+                  (row.failure === "execution_failed" || row.failure === "incomplete_result")) row.status = "interrupted";
+            }
+          }
+          // Never submit an uncertain evaluation again on resume.
+          if (lost || (stop && interrupted(exit))) throw new PauseRequested("evaluation_unconfirmed");
+        }
+        throw err;
       });
       const result = validate(part, side, item.case_id);
+      // Legacy/custom evaluators may only return a complete case.
+      if (!reported) for (const run of result.runs) record({
+        trial_id: run.run_id ?? run.session_id, session_id: run.session_id,
+        score: run.score, duration_ms: run.duration_ms, evidence_digest: run.target_run?.target_evidence_sha256,
+      });
       partial[side].push(part);
       plan.completed += exp.runsPerCase;
-      emit("case.completed", { round: round.round, stage, side, case_id: item.case_id, score: result.score });
+      emit("case.completed", { round: round.round, stage, side, case_id: item.case_id, score: result.score,
+        ...(stage === "propose" && plan.recovery ? { attempt: priorCandidates + 1 } : {}) });
     }));
     for (const job of jobs) if (job.status === "rejected") throw job.reason;
   }

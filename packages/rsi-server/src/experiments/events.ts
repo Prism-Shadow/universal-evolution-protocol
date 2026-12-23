@@ -129,19 +129,21 @@ export function formatSseEvent(ev: RunEventRecord): string {
 }
 
 const PROGRESS_EVENTS = new Set([
-  "run.started", "run.paused", "run.resumed", "run.cancelled", "stage.started", "case.completed", "stage.completed", "run.completed", "run.failed",
+  "run.started", "run.paused", "run.resumed", "run.cancelled", "stage.started", "case.completed", "stage.completed",
+  "model.retry", "diagnostic.retry", "run.completed", "run.failed",
 ]);
 
 /** The observer counts case events without receiving their identities, scores or other payloads. */
 export function formatProgressEvent(ev: RunEventRecord): string {
   if (!PROGRESS_EVENTS.has(ev.event)) return "";
   const { stage, side, gate_status, round_status } = ev.data;
-  const data: Record<string, string> = {};
+  const data: Record<string, string | number> = {};
+  if (ev.data.attempt === 1 || ev.data.attempt === 2) data.attempt = ev.data.attempt;
   if (typeof stage === "string" && ["auto", "diagnose_eval", "diagnose", "propose", "holdout_eval"].includes(stage)) {
     data.stage = stage;
   }
   if (side === "baseline" || side === "candidate") data.side = side;
   if (gate_status === "approved" || gate_status === "rejected") data.gate_status = gate_status;
-  if (round_status === "no_change") data.round_status = round_status;
+  if (round_status === "no_change" || round_status === "diagnosis_only") data.round_status = round_status;
   return formatSseEvent({ ...ev, data });
 }

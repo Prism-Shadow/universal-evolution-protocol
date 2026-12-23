@@ -44,13 +44,49 @@ Pass a JSON object via `--stdin` for structured input. The CLI supplies the actu
 | --- | --- |
 | `open`, `catalog`, `status` | Start or reuse services for open and catalog. Status probes existing services only. Catalog defaults to exact directory, supports `range=tree` and one-based `page`. |
 | `preview` | Supply `session_id` and the same range. Inspect locally before selecting any text. |
-| `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version` to reject changes since selection, up to 12 `excerpts` references, and optional `benchmark_id`, `runs_per_case` (2–50), `candidate` text. A draft cannot start. Candidate text requests comparison only. |
+| `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version` to reject changes since selection, up to 12 `excerpts` references, and optional `benchmark_id`, `runs_per_case` (2–50), `candidate` text. A draft cannot start. Candidate text requests comparison only. For a generated, read-only benchmark run, request `"diagnostic_policy": "observe"` in both plan and start. |
 | `start` | Submit the identical selection plus the approved `plan_id` and `max_trials`. The latter caps scored trials, excluding model calls for diagnosis and generation. Repeating the same confirmed plan returns its existing run. |
 | `show`, `pause`, `resume`, `cancel`, `review` | Supply `exp_id`. Cancel permanently ends only a paused run, preserving all finished scores. Resume checks the frozen inputs and completed trial count before continuing. Unknown outcomes after a crash are never replayed automatically. |
 | `apply`, `rollback` | Submit `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only the selected project's `SKILL.md` can change. |
 | `stop` | Request shutdown when idle or paused. Closing a tab leaves active work running. Idle services normally retire after ten minutes. |
 
-Project writes require trusted execution evidence for both versions on the diagnostic and holdout splits. Scores alone cannot authorize publication. Without action records, including with the current built-in Harbor and mirror runners, expect `target_execution_unconfirmed` and review the diff without applying it.
+### Diagnostic feedback in project review
+
+The default project flow combines diagnostic scores with verifier checks and bounded execution excerpts. Only diagnostic cases are used for initial and corrective inference. A trial reference identifies a version, case and ordinal within that case. Matching ordinals across versions do not imply matching random seeds.
+
+- `review` adds `findings`, optional `other_findings` for an archived attempt, `baseline_evidence` and per-attempt `evidence`. Evidence includes the scores, sample variance and standard deviation, check results and feedback quality. With fewer than two scores the variance and standard deviation are null. These fields are omitted from `show`.
+- A classified finding cites diagnostic trial references and separates the observed mismatch, hypothesized cause and behaviors to preserve. Only `skill_gap` findings request edits. Earlier unclassified clusters keep their existing behavior.
+- `diagnosis_only` means the diagnosis found no supported Skill change. No new proposal or proof is produced. An observation plan may still compare the fully evaluated first candidate when the corrective diagnosis yields no repair. Scores, evaluation limits and eligibility checks are unchanged.
+
+### Project attempts and limits
+
+A new evolution plan reserves one corrective attempt. With D diagnostic cases, H holdout cases and R repeats, the first pass through holdout costs `2 × (D + H) × R` scored trials. The confirmed `max_trials` includes another `retry_trials = D × R`. An early success leaves this allowance unused. Old plans and fixed comparisons retain their original limits.
+
+- Related defects may share a fix. Each repair must cite a known cluster and describe the change and expected behavior. The diagnostic mean must increase without losing ground on any case. When a cluster identifies imperfect cases, at least one of those cases must improve.
+- On a performance miss the engine reuses the frozen baseline, gives the model the earlier proposal and diagnostic feedback, regroups the failures and evaluates one different proposal. A second miss retains the baseline and skips holdout by default. Only one candidate ever reaches holdout.
+- Invalid JSON, invalid groups, invalid repairs and invalid Skill output allow up to two corrections each. An unchanged or repeated Skill gets one correction. Transient model outages allow three retries with backoff. These share `max_model_retries = 4` additional requests across the plan. Diagnosis and proposal calls are separate from scored trials. No scored task is automatically resubmitted.
+- `observe` runs are read-only even if the scores improve. When correction fails, the highest diagnostic mean among valid evaluated candidates wins, with the earlier candidate winning ties. No valid candidate means no holdout. Missing or inconsistent results cannot qualify for observation. Set `RSI_DIAGNOSTIC_POLICY=observe` before launching the project server to use this mode by default. The server setting `require_improvement` disallows an observation request. Fixed comparisons skip generation and correction.
+- `show` and `review` report `attempt`, `attempts`, `selected_attempt`, `retries` and any `retry_exhausted` reason. Only review includes proposed text. If a submitted evaluation times out with an unknown outcome, `pause_reason` is `evaluation_unconfirmed`. Inspect the runner records and end the paused run with `cancel` after reconciliation. Resume cannot safely resend that task.
+
+### Paired project statistics
+
+Both `show` and `review` return a read-only `statistics` object. This projection never enters prompts, candidate selection, score checks or proof issuance.
+
+- `diagnostic.versions` reports coverage by attempt (0 for the baseline). Its whole-version `summary` is null until every planned case is complete. `diagnostic.comparisons` compares each candidate with the baseline on the same completed cases. Check `paired_cases` against `planned_cases`. The paired sets may differ across attempts.
+- `holdout` is null before evaluation. It compares only the frozen candidate with the baseline, even if observation selected the earlier attempt. A partial comparison is descriptive and cannot authorize a write.
+- Rates are fractions. `full_rate` averages per-case full-credit fractions with equal case weights. `full_rate_delta_pp` is the candidate minus baseline in percentage points. `all_perfect_rate` and `all_zero_rate` count cases with every repeat at full credit or zero. `pooled_stddev` combines within-case sample variances weighted by their degrees of freedom. A zero deviation is compatible with repeated failure.
+- The built-in runners record `unrounded_score` on a 0–100 scale before display rounding. When a stored 100 cannot be confirmed as exact, dependent rates are null and `unknown_full_cases` reports the gap. The original score fields retain their precision and gate semantics.
+- Only `review` includes `statistics.*.cases`. Per-version scores, failures, sample variance, standard deviation, delta and pre-proposal findings are grouped by case. An incomplete case can have scores and null statistics. Undispatched holdout case IDs are omitted.
+- `resources` separates answering and grading on each split from diagnosis and proposal calls by attempt. Totals include measured retries and failed calls. Cached input is part of input. Durations are cumulative milliseconds across calls, including concurrent work.
+
+### Trial accounting and execution evidence
+
+- `show` and `review` include `trial_counts` (recorded, scored, invalid, interrupted and unconfirmed). A valid zero is a score. Failed trials have a null score. Only a complete, validated case for one version increments `completed` by the repeat count. Partial observations never stand in for complete scoring or proof data.
+- `evaluation_failure` reports the cause independently of `stop_requested` and any runner `exit_code`. A confirmed setup timeout, execution error or grading failure terminates the evaluation. An uncertain submission stays paused pending reconciliation.
+- `token_usage.trials` covers the evaluated agent, `grader` covers separate grading calls and `model` covers diagnosis and proposal, including invalid and exhausted requests. Input includes cached tokens. Cache splits cover only requests with a valid breakdown. Check `missing_usage` and `missing_cache_split` before comparing totals. Missing amounts are null. Older records are never reconstructed from averages.
+- With preview permission, `review` adds `trials`, `evaluation_failure_scope` and `model_calls` when available. The initial request has `retry: 0`. The request ledger records outcome, duration and usage without copying prompts or raw replies. Scoring and model limits remain independent.
+
+Project writes require trusted execution evidence for both versions on the diagnostic and holdout splits. The isolated Harbor runner can corroborate a successful direct Skill read by matching the Codex session, ATIF command and output, normalized tool record and the bytes of every bundled file. Confirmed observations are rechecked at job completion. Scores, ordinary tool use and deployment of the files alone cannot authorize publication. Missing evidence can yield `target_execution_unconfirmed` even when scores improved.
 
 Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex projects. The legacy stack below retains its own state and synchronization behavior.
 

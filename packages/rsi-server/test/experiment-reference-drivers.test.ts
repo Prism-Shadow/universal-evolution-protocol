@@ -14,7 +14,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import type { RunEvaluationInput } from "@prismshadow/rsi-eval-cell";
 import { assertDiagnosticProgress, type SideEvalOutput } from "../src/experiments/engine.js";
-import { createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
+import { coversClusters, createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
 import {
   createExperimentModelClient,
   type ExperimentModelClient,
@@ -235,6 +235,61 @@ describe("reference experiment drivers", () => {
     expect(onCaseDone).toHaveBeenCalledWith("CASE-1", 80);
   });
 
+  it.each(["grading_failed", "execution_timeout", "execution_failed", "evaluation_unconfirmed"] as const)(
+    "checkpoints the first result before a subsequent %s and never replays the grader", async failure => {
+      const onTrial = vi.fn();
+      const runEval = vi.fn(async () => {
+        if (runEval.mock.calls.length === 1) return { ...completedCell("one"), tokens: { input: 80, output: 2 } };
+        expect(onTrial).toHaveBeenCalledTimes(1);
+        if (failure === "evaluation_unconfirmed") throw new DOMException("uncertain", "TimeoutError");
+        if (failure === "execution_timeout") return { job_id: "two", state: "queued" };
+        return { ...completedCell("two"), status: failure === "execution_failed" ? "failed" : "completed" };
+      });
+      const completeJsonDetailed = vi.fn(async () => ({
+        raw: "private", value: { score: completeJsonDetailed.mock.calls.length === 1 ? 0 : "invalid" },
+        metrics: { tokens: { input: 30, cached_input: 10, output: 5 } },
+      }));
+      const drivers = createReferenceExperimentDrivers({
+        adapterClient: { runEval, getEvalJob: async () => ({ state: "timeout" }), pullSkills: vi.fn() } as never,
+        benchmarks: { getCaseDetail: vi.fn(async () => caseDetail()) } as never,
+        model: model({ completeJsonDetailed: completeJsonDetailed as never }),
+      });
+      const evaluation = drivers.evaluateSide!({
+        experiment: experiment(), source: source("src-1", "p1", { connectionModes: ["pull"] }),
+        round: 1, splitName: "holdout", side: "baseline", skillBundle: null, onTrial,
+        cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+      });
+      await expect(evaluation).rejects.toMatchObject(failure === "evaluation_unconfirmed"
+        ? { name: "TimeoutError" } : { reason: failure, retryable: false });
+      expect(runEval).toHaveBeenCalledTimes(2);
+      expect(onTrial).toHaveBeenCalledTimes(2);
+      const [first, second] = onTrial.mock.calls.map(([row]) => row);
+      expect(first).toMatchObject({ score: 0, session_id: "one", tokens: { input: 80, output: 2 },
+        grader_tokens: { input: 30, cached_input: 10, uncached_input: 20, output: 5 } });
+      expect(second).toMatchObject({ score: null, failure });
+      expect(second.trial_id).not.toBe(first.trial_id);
+      expect(JSON.stringify(onTrial.mock.calls)).not.toMatch(/answer|private/);
+      expect(completeJsonDetailed).toHaveBeenCalledTimes(failure === "grading_failed" ? 2 : 1);
+      if (failure === "grading_failed") expect(second.grader_tokens).toMatchObject({ input: 30, output: 5 });
+    },
+  );
+
+  it("records the original grading precision separately from the frozen score", async () => {
+    const drivers = createReferenceExperimentDrivers({
+      adapterClient: { runEval: vi.fn(async () => completedCell("one")), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
+      benchmarks: { getCaseDetail: vi.fn(async () => caseDetail()) } as never,
+      model: model({ completeJson: async <T>() => ({ score: "99.996" }) as T }),
+    });
+    const onTrial = vi.fn();
+    const result = await drivers.evaluateSide!({
+      experiment: { ...experiment(), runsPerCase: 1 }, source: source("src-1", "p1", { connectionModes: ["pull"] }),
+      round: 1, splitName: "holdout", side: "baseline", skillBundle: null, onTrial,
+      cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+    });
+    expect(result.case_scores[0]?.score).toBe(100);
+    expect(onTrial).toHaveBeenCalledWith(expect.objectContaining({ score: 100, unrounded_score: 99.996 }));
+  });
+
   it("propagates workspace_diff from eval results onto each run", async () => {
     const workspace_diff = {
       changed_paths: ["out.txt"],
@@ -354,7 +409,23 @@ describe("reference experiment drivers", () => {
     expect(systems[0]).not.toMatch(/\b(SQL|CTE|surrogate|timestamp)\b/i);
   });
 
-  it("requires a concrete repair for each diagnosed skill defect", async () => {
+  it("accepts a partial repair list, but validates every entry against a real cluster", () => {
+    const clusters = ["a", "b", "c", "d", "e"].map(cluster_id => ({
+      cluster_id, label: "format", severity: "high" as const, case_ids: ["A"], evidence_summary: "Missing prefix",
+    }));
+    const repairs = clusters.map(({ cluster_id }) => ({ cluster_id, change: "verify", expected_behavior: "valid" }));
+    expect(coversClusters(repairs.slice(0, 4), clusters)).toBe(true);
+    expect(coversClusters(repairs.slice(1, 2), clusters)).toBe(true);
+    expect(coversClusters([], [])).toBe(true);
+    expect(coversClusters([], clusters)).toBe(false);
+    expect(coversClusters(repairs, [])).toBe(false);
+    for (const bad of [{ cluster_id: "unknown" }, { change: " " }, { expected_behavior: "" }]) {
+      expect(coversClusters([repairs[0]!, { ...repairs[1]!, ...bad }], clusters)).toBe(false);
+    }
+    expect(coversClusters([null as never], clusters)).toBe(false);
+  });
+
+  it("requires at least one concrete repair when defects are diagnosed", async () => {
     const drivers = createReferenceExperimentDrivers({
       adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
       benchmarks: { getCaseDetail: vi.fn() } as never,
@@ -386,6 +457,12 @@ describe("reference experiment drivers", () => {
     expect(() => assertDiagnosticProgress(before, side(90, 40), clusters)).toThrow();
     expect(() => assertDiagnosticProgress(before, side(90, 50), clusters)).not.toThrow();
     expect(() => assertDiagnosticProgress(side(100, 100), side(100, 100), clusters, true)).toThrow();
+    const both = [{ ...clusters[0]!, case_ids: ["A", "B"] }];
+    expect(() => assertDiagnosticProgress(side(0, 0), side(0, 100), both, true)).not.toThrow();
+    expect(() => assertDiagnosticProgress(side(0, 0), side(0, 0), both, true)).toThrow();
+    expect(() => assertDiagnosticProgress(before, { ...side(90, 50), case_scores: [] }, both, true)).toThrow();
+    expect(() => assertDiagnosticProgress(before, side(90, 40), both, true)).toThrow();
+    expect(() => assertDiagnosticProgress(side(100, 10), side(100, 30), clusters, true)).not.toThrow();
   });
 
   it("rejects an unmatched target runtime before sending a case to L2", async () => {

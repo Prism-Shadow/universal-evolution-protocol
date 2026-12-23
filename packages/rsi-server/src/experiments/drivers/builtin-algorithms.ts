@@ -9,8 +9,9 @@ import type {
   DiagnosticCluster,
   ExperimentDrivers,
   ProposalRepair,
-  SideEvalOutput,
 } from "../engine.js";
+import { diagnosticCase, type TrialEvidence } from "../diagnostic-feedback.js";
+import { storedHarborFeedback } from "./harbor-feedback.js";
 import { recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 import {
   buildValidatedSkillBundle,
@@ -29,20 +30,8 @@ export interface BuiltinAlgorithmDeps {
   model: ExperimentModelClient;
 }
 
-interface HarborTrialEvidence {
-  case_id: string;
-  session_id: string;
-  score: number;
-  tool_calls: unknown;
-  verifier_tail?: string;
-  last_agent_message?: string;
-}
-
-type DiagnosticCasePayload = SideEvalOutput["case_scores"][number] & {
-  statement?: string;
-  rubric?: string;
-  harbor_evidence?: Array<Omit<HarborTrialEvidence, "case_id">>;
-};
+type HarborTrialEvidence = TrialEvidence & { case_id: string };
+type DiagnosticCasePayload = ReturnType<typeof diagnosticCase> & { statement: string; rubric: string };
 
 const ABSTRACTION_RULES = [
   "Abstraction rules:",
@@ -102,19 +91,20 @@ export async function collectDiagnosticCases(
   benchmarks: BuiltinAlgorithmDeps["benchmarks"],
   ctx: Parameters<ExperimentDrivers["diagnoseDefects"]>[0],
 ): Promise<{ validIds: Set<string>; cases: DiagnosticCasePayload[] }> {
-  const evidenceByCase = new Map<string, Array<Omit<HarborTrialEvidence, "case_id">>>();
+  const evidenceByCase = new Map<string, TrialEvidence[]>();
   if (typeof ctx.baselineEval.summary === "string" && ctx.baselineEval.summary.trim() !== "") {
     try {
       const raw = await readFile(path.join(ctx.baselineEval.summary, "uep-trial-summaries.json"), "utf8");
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
         for (const item of parsed as Array<Partial<HarborTrialEvidence>>) {
-          if (typeof item?.case_id !== "string") continue;
+          if (typeof item?.case_id !== "string" || !item.session_id || typeof item.session_id !== "string" ||
+              typeof item.score !== "number" || !Number.isFinite(item.score) || item.score < 0 || item.score > 100) continue;
           const list = evidenceByCase.get(item.case_id) ?? [];
           list.push({
-            session_id: String(item.session_id ?? ""),
-            score: typeof item.score === "number" ? item.score : 0,
-            tool_calls: item.tool_calls ?? [],
+            session_id: item.session_id, score: item.score, tool_calls: item.tool_calls ?? [],
+            feedback: storedHarborFeedback(item.score, item.feedback, item.verifier_tail),
+            omitted_tools: Number.isSafeInteger(item.omitted_tools) && item.omitted_tools! > 0 ? item.omitted_tools : 0,
             ...(typeof item.verifier_tail === "string" ? { verifier_tail: item.verifier_tail } : {}),
             ...(typeof item.last_agent_message === "string"
               ? { last_agent_message: item.last_agent_message }
@@ -136,12 +126,10 @@ export async function collectDiagnosticCases(
       item.case_id,
     );
     validIds.add(item.case_id);
-    const harborEvidence = evidenceByCase.get(item.case_id);
     cases.push({
-      ...item,
+      ...diagnosticCase(item, "baseline", item.harbor_evidence ?? evidenceByCase.get(item.case_id)),
       statement: detail.case.statement,
       rubric: detail.case.rubric,
-      ...(harborEvidence?.length ? { harbor_evidence: harborEvidence } : {}),
     });
   }
   return { validIds, cases };

@@ -2,13 +2,18 @@ import { createHash } from "node:crypto";
 import type { ProjectExcerpt, ProjectQuery, SkillBundle } from "@prismshadow/rsi-protocol";
 import type { ExperimentState, SideEvalOutput } from "../experiments/engine.js";
 import type { RunEventRecord } from "../experiments/events.js";
+import { diagnosticCase } from "../experiments/diagnostic-feedback.js";
 import { ConsoleError, type ConsoleAuthContext } from "../http/console-auth.js";
 import type { ConsoleDeps } from "../http/console-routes.js";
 import { rollbackTarget } from "../http/rollback.js";
 import type { RsiSourceRow } from "../store/types.js";
-import { conflict, markdown, projectBundle, projectLosses, projectPlan, type ProjectPlan } from "./evaluation.js";
+import { conflict, markdown, projectBundle, projectComplete, projectLosses, projectPlan, trialBudget, type ProjectPlan } from "./evaluation.js";
 import type { ProjectLifetime } from "./lifecycle.js";
 import { overlapsHoldout, taskDigests } from "./checks.js";
+import { MAX_MODEL_RETRIES } from "./recovery.js";
+import { trialCounts } from "./trial-ledger.js";
+import { usageTotals } from "../experiments/usage.js";
+import { projectStatistics } from "./statistics.js";
 
 interface Context {
   deps: ConsoleDeps;
@@ -77,7 +82,13 @@ async function prepare(ctx: Context, action: string, body: Body) {
   const bench = name ? await deps.benchmarks.getBenchmarkDetail(auth.projectId, name) : undefined;
   const diagnostic = bench?.split.diagnostic ?? [];
   const holdout = bench?.split.holdout ?? [];
-  const limit = (diagnostic.length + holdout.length) * runs * 2;
+  const configured = deps.experiments.diagnosticPolicy();
+  const requested = body.diagnostic_policy;
+  if (requested !== undefined && requested !== "observe" && requested !== "auto") invalid();
+  if (requested === "observe" && (candidate || configured === "require_improvement")) invalid();
+  const policy = requested === "observe" ? "observe" : configured;
+  const split = { diagnostic, holdout };
+  const { max_trials: limit, retry_trials } = trialBudget(split, runs, !candidate);
   const harbor = bench && await deps.benchmarks.readHarborConfig(auth.projectId, bench.benchmark_id);
   const reason = action === "draft" ? "draft_only" : !diagnostic.length || !holdout.length ? "missing_checks"
     : !candidate && bench && overlapsHoldout(bench, excerpts.map(e => e.text)) ? "overlapping_checks"
@@ -86,17 +97,21 @@ async function prepare(ctx: Context, action: string, body: Body) {
     : !!harbor !== (runtime.runner === "harbor") ? "runner_mismatch" : null;
   const tasks = !reason && harbor && bench ? await taskDigests(harbor, bench.case_ids, bench.cases) : undefined;
   const id = digest([auth.projectId, source.sourceId, query.cwd, query.range, target, excerpts.map(e => e.digest),
-    name, bench?.content_sha256, tasks, diagnostic, holdout, runs, runtime, candidate]);
+    name, bench?.content_sha256, tasks, diagnostic, holdout, runs, runtime, candidate,
+    ...(!candidate ? [policy, limit] : [])]);
   const plan: ProjectPlan = {
-    id, taskDigests: tasks, benchmarkDigest: bench?.content_sha256 ?? "", split: { diagnostic, holdout }, cwd: query.cwd,
-    target, excerpts, runtime, limit, completed: 0, comparison: candidate,
+    id, taskDigests: tasks, benchmarkDigest: bench?.content_sha256 ?? "", split, cwd: query.cwd,
+    recovery: candidate ? undefined : { policy, attempts: [], retries: [] },
+    target, excerpts, runtime, limit, completed: 0, trials: [], comparison: candidate,
   };
   if (action !== "start") {
     return {
       plan_id: id, mode: reason ? "draft" : candidate ? "comparison" : "evolve",
       target, before, candidate, excerpts, runtime, can_start: !reason, reason,
       benchmark_id: name, diagnostic: diagnostic.length, holdout: holdout.length,
-      runs_per_case: runs, max_trials: reason ? 0 : limit,
+      runs_per_case: runs, max_trials: reason ? 0 : limit, retry_trials: reason ? 0 : retry_trials,
+      diagnostic_policy: plan.recovery?.policy,
+      max_model_retries: !reason && plan.recovery ? MAX_MODEL_RETRIES : 0,
     };
   }
   if (reason || !bench || body.plan_id !== id || body.max_trials !== limit) conflict();
@@ -125,6 +140,16 @@ function scores(side?: SideEvalOutput) {
   };
 }
 
+/** Review exposes scores and opaque checks, never tool arguments, responses or raw verifier messages. */
+function reviewEvidence(side: SideEvalOutput | undefined, version: "baseline" | "candidate") {
+  return side?.case_scores.map(item => {
+    const { case_id, statistics, trials } = diagnosticCase(item, version);
+    return { case_id, statistics, trials: trials.map(({ ref, score, feedback, omitted_tools }) => ({
+      ref, score, quality: feedback.quality, checks: feedback.checks, issues: feedback.issues, omitted_tools,
+    })) };
+  });
+}
+
 function current(ctx: Context, id: unknown) {
   if (typeof id !== "string") invalid();
   const exp = ctx.deps.repo.getExperiment(id);
@@ -150,23 +175,58 @@ function view(ctx: Context, id: string, review = false) {
   const proofValid = !!round.target_proof_ref &&
     Date.parse(round.target_proof_ref.proof.expires_at) > ctx.deps.now().getTime();
   const canApply = write && gate === "approved" && proofValid && !round.deployed &&
-    !plan.rolledBack && run.status === "completed" && completed === plan.limit &&
+    plan.recovery?.policy !== "observe" && !plan.rolledBack && run.status === "completed" &&
+    completed === plan.completed && projectComplete(plan, exp.runsPerCase) &&
     !round.regressions?.length && !blockers.length;
   const action = canApply ? "apply" : canRollback ? "rollback" : null;
+  const stage = events.findLast(e => e.event === "stage.started")?.data;
+  const attempts = plan.recovery?.attempts ?? [];
+  const selected = attempts.findIndex(a => a.candidate_hash === round.candidate_hash);
+  const archived = (exp.state as unknown as ExperimentState).superseded?.[run.runId];
   return {
     exp_id: id, run_id: run.runId, benchmark_id: exp.benchmarkId, target: plan.target,
     runtime: plan.runtime, mode: plan.comparison ? "comparison" : "evolve",
     status: ctx.deps.experiments.isPausing(id) ? "pausing" : run.status,
-    stage: events.findLast(e => e.event === "stage.started")?.data.stage ?? null,
+    stage: stage?.stage ?? null, attempt: stage?.attempt ?? null,
     pause_reason: run.status === "paused" ? events.at(-1)?.data.reason : null,
     result: exp.status, error: run.error?.code ?? null, max_trials: plan.limit, completed,
     runs_per_case: exp.runsPerCase, gate, reasons: round.gate_reasons ?? [],
+    statistics: projectStatistics(plan, round, archived, exp.runsPerCase, review),
+    trial_counts: plan.trials ? trialCounts(plan.trials) : null,
+    token_usage: {
+      trials: plan.trials ? usageTotals(plan.trials) : null,
+      grader: plan.trials ? usageTotals(plan.trials.flatMap(t =>
+        t.grader_tokens === undefined ? [] : [{ tokens: t.grader_tokens }])) : null,
+      model: plan.recovery?.calls ? usageTotals(plan.recovery.calls) : null,
+    },
+    evaluation_failure: plan.evaluationFailure && {
+      reason: plan.evaluationFailure.reason, stop_requested: plan.evaluationFailure.stop_requested,
+      exit_code: plan.evaluationFailure.exit_code,
+    },
+    diagnostic_policy: plan.recovery?.policy,
+    retry_trials: trialBudget(plan.split, exp.runsPerCase, !!plan.recovery).retry_trials,
+    retries: plan.recovery?.retries ?? [], max_model_retries: plan.recovery ? MAX_MODEL_RETRIES : 0,
+    retry_exhausted: plan.recovery?.exhausted, selected_attempt: selected < 0 ? null : selected + 1,
+    attempts: attempts.map((attempt, i) => {
+      const saved = i === selected ? round : archived;
+      return review && saved?.candidate_hash === attempt.candidate_hash
+        ? { ...attempt, diagnosis: saved.diagnosis_summary, rationale: saved.propose_rationale,
+            evidence: reviewEvidence(saved.diagnostic_candidate, "candidate"),
+            ...(i !== selected ? { candidate: markdown(saved.candidate_bundle) } : {}) }
+        : attempt;
+    }),
     diagnostic: { baseline: scores(round.diagnostic_baseline), candidate: scores(round.diagnostic_candidate) },
     holdout: { baseline: scores(round.holdout_baseline), candidate: scores(round.holdout_candidate) },
     regressions: projectLosses(round, plan), blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
     applied, rolled_back: !!plan.rolledBack, can_apply: canApply, can_rollback: canRollback,
     ...(review ? {
       before: markdown(round.base_bundle), candidate: markdown(round.candidate_bundle),
+      trials: plan.trials, evaluation_failure_scope: plan.evaluationFailure,
+      model_calls: plan.recovery?.calls,
+      ...(plan.recovery ? {
+        findings: round.clusters ?? [], other_findings: archived?.clusters,
+        baseline_evidence: reviewEvidence(round.diagnostic_baseline, "baseline"),
+      } : {}),
       confirm: action && digest([action, plan.id, plan.target, round.candidate_hash, round.write_receipt]),
     } : {}),
   };

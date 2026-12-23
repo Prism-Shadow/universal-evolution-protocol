@@ -63,10 +63,21 @@ import type {
   RsiExperimentRow, RsiExperimentRunRow, RsiSessionRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
 } from "../store/types.js";
 import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
-import { conflict, evaluateProject, markdown, PauseRequested, projectBundle, projectLosses, projectPlan, type ProjectPlan } from "../project/evaluation.js";
+import {
+  conflict, evaluateProject, markdown, PauseRequested, projectBundle, projectComplete,
+  projectLosses, projectPlan, trialBudget, type ProjectPlan,
+} from "../project/evaluation.js";
 import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { ModelCallMetrics } from "./model/client.js";
+import type { DiagnosticPolicy } from "../config.js";
+import type { TrialEvidence } from "./diagnostic-feedback.js";
+import type { TrialOutcome } from "../project/trial-ledger.js";
+import { repairable, type Attribution } from "./diagnostic-attribution.js";
+import {
+  chooseCandidate, ModelRetriesExhausted, requestModel, validateClusters,
+  type DiagnosticFailure, type RecoveryContext, type RetryFeedback,
+} from "../project/recovery.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
 export type StageSlotName = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval";
@@ -77,6 +88,7 @@ export interface DiagnosticCluster {
   severity: "high" | "medium" | "low";
   case_ids: string[];
   evidence_summary: string;
+  attribution?: Attribution;
 }
 
 export interface ProposalRepair {
@@ -93,10 +105,8 @@ export interface SideEvalOutput {
     cost: number | null;
     duration_ms: number;
     tool_calls?: number;
-    /** Only the Harbor diagnostic baseline carries this evidence into diagnosis. */
-    harbor_evidence?: Array<{
-      session_id: string; score: number; tool_calls: unknown; verifier_tail?: string; last_agent_message?: string;
-    }>;
+    /** Diagnostic evidence for initial and corrective diagnosis. Never collected on holdout. */
+    harbor_evidence?: TrialEvidence[];
     runs: Array<{
       score: number;
       cost: number | null;
@@ -152,12 +162,17 @@ export interface ExperimentDrivers {
     candidateBinding?: CandidateBinding;
     baseAsset?: TargetAsset;
     onCaseDone?: (caseId: string, score: number) => void;
+    /** One terminal observation. It is never a substitute for the complete side result. */
+    onTrial?: (outcome: TrialOutcome) => void;
   }) => Promise<SideEvalOutput>;
   diagnoseDefects: (ctx: EvaluationContext & {
     round: number;
     baselineEval: SideEvalOutput;
+    currentSkill?: string;
+    onModelMetrics?: (metrics?: ModelCallMetrics) => void;
     seedSessions?: readonly SeedSessionEvidence[];
     projectExcerpts?: string[];
+    retryFeedback?: RetryFeedback;
   }) => Promise<{
     clusters: DiagnosticCluster[];
     summary: string;
@@ -171,7 +186,10 @@ export interface ExperimentDrivers {
     baseAsset?: TargetAsset;
     baseTarget?: TargetDescriptor;
     projectExcerpts?: string[];
+    retryFeedback?: RetryFeedback;
     baseValue?: unknown;
+    preserve?: string[];
+    onModelMetrics?: (metrics?: ModelCallMetrics) => void;
     clusters: readonly DiagnosticCluster[];
   }) => Promise<{
     skill_bundle?: SkillBundle;
@@ -316,7 +334,7 @@ export interface ExperimentEngineDeps {
   algorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   codexModel?: string;
   isolatedHarbor?: { model: string; codexVersion?: string };
-  diagnosticPolicy?: "auto" | "require_improvement";
+  diagnosticPolicy?: DiagnosticPolicy;
 }
 
 const MAX_RUNS_PER_CASE = 50;
@@ -517,7 +535,40 @@ function noChangeNeeded(round: ExperimentRoundState, ids: readonly string[], rep
   return baseline.case_scores.every((item) => item.runs.every((run) => run.score === 100));
 }
 
-/** Keep unresolved diagnostic failures out of the private split. */
+/** A problem with performance is recoverable. Incomplete evidence is not. */
+function diagnosticFailure(
+  baseline: SideEvalOutput,
+  candidate: SideEvalOutput,
+  clusters: readonly DiagnosticCluster[],
+  strict = false,
+  gatePolicy: GatePolicy = "score_strict",
+) {
+  const after = new Map(candidate.case_scores.map((item) => [item.case_id, item.score]));
+  const affected = new Set(clusters.flatMap((cluster) => cluster.case_ids));
+  let diagnosed = false;
+  let improved = false;
+  let regressed = false;
+  for (const { case_id, score } of baseline.case_scores) {
+    const current = after.get(case_id);
+    if (current === undefined || !Number.isFinite(current)) {
+      throw new ConsoleError(409, "stage_precondition_failed", "Incomplete or inconsistent diagnostic evidence.");
+    }
+    if (current < score) regressed = true;
+    if (affected.has(case_id) && score < 100) {
+      diagnosed = true;
+      if (current > score) improved = true;
+    }
+  }
+  if (regressed) return "diagnostic_regression";
+  if (diagnosed && !improved) return "diagnosed_cases_not_improved";
+  const progressed = gatePolicy === "pareto"
+    ? isParetoImproved(baseline.metrics, candidate.metrics)
+    : candidate.metrics.score > baseline.metrics.score;
+  if ((strict || gatePolicy === "pareto" || baseline.metrics.score < 100) && !progressed) {
+    return "diagnostic_not_improved";
+  }
+}
+
 export function assertDiagnosticProgress(
   baseline: SideEvalOutput,
   candidate: SideEvalOutput,
@@ -525,17 +576,7 @@ export function assertDiagnosticProgress(
   strict = false,
   gatePolicy: GatePolicy = "score_strict",
 ): void {
-  const after = new Map(candidate.case_scores.map((item) => [item.case_id, item.score]));
-  const affected = new Set(clusters.flatMap((cluster) => cluster.case_ids));
-  const unresolved = baseline.case_scores.some(({ case_id, score }) => {
-    const current = after.get(case_id);
-    return current === undefined || current < score ||
-      (affected.has(case_id) && score < 100 && current === score);
-  });
-  const progressed = gatePolicy === "pareto"
-    ? isParetoImproved(baseline.metrics, candidate.metrics)
-    : candidate.metrics.score > baseline.metrics.score;
-  if (unresolved || ((strict || gatePolicy === "pareto" || baseline.metrics.score < 100) && !progressed)) {
+  if (diagnosticFailure(baseline, candidate, clusters, strict, gatePolicy)) {
     throw new ConsoleError(
       409,
       "stage_precondition_failed",
@@ -589,8 +630,11 @@ function compareHoldout(
   ids: readonly string[],
   repeats: number,
   round: ExperimentRoundState,
+  previous: ExperimentRoundState[] = [],
 ): CaseScoreComparison[] {
-  const scores = evidenceScores("holdout", ids, repeats, [round.diagnostic_baseline, round.diagnostic_candidate]);
+  const scores = evidenceScores("holdout", ids, repeats, [
+    round.diagnostic_baseline, round.diagnostic_candidate, ...previous.map(r => r.diagnostic_candidate),
+  ]);
   const before = scores(baseline);
   const after = scores(candidate);
   return ids.map((case_id) => ({
@@ -1094,7 +1138,7 @@ export class ExperimentEngine {
 
     const expId = project ? "exp_p_" + project.id : `exp_${randomBytes(10).toString("base64url")}`;
     if (project && (project.benchmarkDigest !== benchmark.content_sha256 ||
-      project.limit !== benchmark.case_ids.length * runsPerCase * 2 ||
+      project.limit !== trialBudget(project.split, runsPerCase, !!project.recovery).max_trials ||
       JSON.stringify(project.split.diagnostic) !== JSON.stringify(benchmark.split.diagnostic) ||
       JSON.stringify(project.split.holdout) !== JSON.stringify(benchmark.split.holdout))) conflict();
     const nowIso = this.deps.now().toISOString();
@@ -1210,7 +1254,7 @@ export class ExperimentEngine {
     return this.availabilityOf(this.drivers);
   }
 
-  diagnosticPolicy(): "auto" | "require_improvement" {
+  diagnosticPolicy(): DiagnosticPolicy {
     return this.deps.diagnosticPolicy ?? "auto";
   }
 
@@ -1508,6 +1552,7 @@ export class ExperimentEngine {
         propose_raw_reply: prior.propose_raw_reply ?? null,
         propose_repairs: prior.propose_repairs ?? [],
         candidate_hash: prior.candidate_hash ?? null,
+        diagnostic_case_scores: (prior.diagnostic_candidate?.case_scores ?? []).map(({ case_id, score }) => ({ case_id, score })),
         holdout_case_scores: {
           baseline: (prior.holdout_baseline?.case_scores ?? []).map((item) => ({
             case_id: item.case_id,
@@ -1728,10 +1773,11 @@ export class ExperimentEngine {
           control.requested = true;
         } else if (run.status !== "paused") conflict();
       } else if (run.status === "paused") {
+        if ((run.events.at(-1) as RunEventRecord | undefined)?.data.reason === "evaluation_unconfirmed") conflict();
         const source = this.experimentSource(auth, exp);
         await this.assertRuntime(exp, source);
         const bench = await this.loadCurrentBenchmark(exp);
-        if (plan.limit !== bench.case_ids.length * exp.runsPerCase * 2 ||
+        if (plan.limit !== trialBudget(plan.split, exp.runsPerCase, !!plan.recovery).max_trials ||
             plan.completed > plan.limit || plan.completed < 0 || plan.benchmarkDigest !== bench.content_sha256 ||
             run.events.filter(e => (e as RunEventRecord).event === "case.completed").length * exp.runsPerCase !== plan.completed) conflict();
         await this.scopedBase(exp, source);
@@ -1790,9 +1836,12 @@ export class ExperimentEngine {
       const plan = projectPlan(other);
       if (!plan || exp.expId === other.expId || target.scope !== plan.target.scope ||
           target.target_id !== plan.target.target_id || target.version.digest !== plan.target.version.digest) return [];
-      const round = this.stateOf(other).rounds["1"];
-      if ((other.activeRunId && target.version.generation === plan.target.version.generation) || (round && round.candidate_hash === original.candidate_hash &&
-          projectLosses(round, plan).length > 0)) {
+      const otherState = this.stateOf(other);
+      const round = otherState.rounds["1"];
+      if ((other.activeRunId && target.version.generation === plan.target.version.generation) ||
+          (round && round.candidate_hash === original.candidate_hash && projectLosses(round, plan).length > 0) ||
+          plan.recovery?.attempts.some(a => a.candidate_hash === original.candidate_hash &&
+            a.cases.some(c => c.candidate < c.baseline))) {
         return [plan.cwd === projectPlan(exp)?.cwd ? other.expId : "another_directory"];
       }
       return [];
@@ -1841,7 +1890,8 @@ export class ExperimentEngine {
     const holdoutIds = split.holdout;
     const roundState = state.rounds[String(round)];
     if (state.project && (body.override || state.project.comparison || state.project.rolledBack ||
-        state.project.completed !== state.project.limit || !auth.scopes.includes("project:publish") ||
+        state.project.recovery?.policy === "observe" || !projectComplete(state.project, row.runsPerCase) ||
+        !auth.scopes.includes("project:publish") ||
         roundState?.gate_status !== "approved" || roundState.regressions?.length || this.projectBlockers(row).length)) conflict();
     const unified = isUnifiedTargetExperiment(row);
     const targetInfo = experimentTargetOf(row);
@@ -2277,7 +2327,7 @@ export class ExperimentEngine {
     const roundState = this.stateOf(row).rounds[String(round)];
     if (
       roundState === undefined ||
-      roundState.status === "failed" ||
+      roundState.status === "failed" || projectPlan(row)?.recovery?.policy === "observe" ||
       !hasTargetEvidence(row, roundState, this.stateOf(row).split ?? benchmark.split) ||
       (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined) ||
       roundState.stages.holdout_eval.status !== "completed" ||
@@ -2357,8 +2407,9 @@ export class ExperimentEngine {
       const rec = this.deps.eventBus.emit(runRow.runId, event, data, ts);
       runRow.events.push(rec);
       runRow.updatedAt = ts;
-      if (project && event === "case.completed") this.deps.repo.checkpointProject(project, runRow);
-      else this.deps.repo.upsertExperimentRun(runRow);
+      if (project && ["case.completed", "trial.recorded", "model.call", "model.retry", "diagnostic.retry"].includes(event)) {
+        this.deps.repo.checkpointProject(project, runRow);
+      } else this.deps.repo.upsertExperimentRun(runRow);
     };
 
     try {
@@ -2375,10 +2426,10 @@ export class ExperimentEngine {
         token_id: auth.token.tokenId,
       });
 
-      const stagesToRun: readonly StageSlotName[] =
-        requestedStage === "auto" ? AUTO_STAGE_ORDER : [requestedStage];
+      const pending: StageSlotName[] = requestedStage === "auto" ? [...AUTO_STAGE_ORDER] : [requestedStage];
 
-      for (const stage of stagesToRun) {
+      while (pending.length) {
+        const stage = pending.shift()!;
         this.assertNotPaused(runRow.expId);
         const exp = this.assertExperimentOwned(auth, runRow.expId);
         const state = this.stateOf(exp);
@@ -2405,18 +2456,85 @@ export class ExperimentEngine {
           if (stage === "diagnose_eval") exp.splitLocked = true;
           exp.status = "running";
           await this.saveExperiment(exp, this.deps.now().toISOString());
-          emit("stage.started", { exp_id: exp.expId, round: runRow.round, stage });
+          const recovery = state.project?.recovery;
+          const previous = state.superseded?.[runRow.runId];
+          const correction = recovery ? {
+            recovery, previous, emit, pausing: () => this.isPausing(exp.expId),
+            recorded: () => emit("model.call", { stage, attempt: recovery.attempts.length + 1 }),
+          } : undefined;
+          emit("stage.started", { exp_id: exp.expId, round: runRow.round, stage,
+            ...(recovery && (stage === "diagnose" || stage === "propose") ? { attempt: recovery.attempts.length + 1 } : {}) });
           if (this.isPausing(exp.expId)) throw new PauseRequested();
           let verification: UpdateTargetVersionVerificationInput | undefined;
           if (stage === "diagnose_eval") {
             await this.runDiagnoseEvalStage(exp, source, benchmark, split, roundState, emit);
-          } else if (stage === "diagnose") {
-            await this.runDiagnoseStage(exp, source, roundState);
-          } else if (stage === "propose") {
-            await this.runProposeStage(exp, source, benchmark, split, roundState, emit);
-            this.checkDiagnostics(exp, roundState, split);
-          } else {
+          } else if (stage === "holdout_eval") {
             verification = await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
+          } else {
+            let issue: DiagnosticFailure | undefined;
+            try {
+              if (stage === "diagnose") {
+                await this.runDiagnoseStage(exp, source, roundState, correction);
+              } else {
+                await this.runProposeStage(exp, source, benchmark, split, roundState, emit, correction);
+                issue = this.checkDiagnostics(exp, roundState, split);
+              }
+            } catch (err) {
+              if (!recovery || !(err instanceof ModelRetriesExhausted)) throw err;
+              recovery.exhausted = err.reason;
+            }
+            // A valid diagnosis can identify only non-Skill issues. Do not invent a proposal or
+            // spend a format retry. Observation may still use the already scored first attempt.
+            const reportOnly = stage === "diagnose" && correction && !correction.recovery.exhausted &&
+              roundState.clusters?.length && !roundState.clusters.some(repairable);
+            const observed = reportOnly && recovery?.policy === "observe" && previous?.diagnostic_candidate
+              ? previous : undefined;
+            if (reportOnly && !observed) {
+              roundState.status = exp.status = "diagnosis_only";
+              roundState.stages.diagnose = { status: "completed", updated_at: this.deps.now().toISOString() };
+              roundState.stages.propose = { status: "skipped" };
+              roundState.stages.holdout_eval = { status: "skipped" };
+              await this.saveExperiment(exp, this.deps.now().toISOString());
+              emit("stage.completed", { exp_id: exp.expId, round: runRow.round, stage, result: "diagnosis_only" });
+              break;
+            }
+            if (correction && (stage === "propose" || correction.recovery.exhausted || observed)) {
+              const choice = observed ? { action: "select" as const, candidate: observed }
+                : chooseCandidate(correction, roundState, issue);
+              if (choice.action !== "select" || choice.candidate !== roundState) {
+                roundState.status = "diagnostic_rejected";
+                roundState.stages[stage] = { status: "completed", updated_at: this.deps.now().toISOString() };
+                if (stage === "diagnose") roundState.stages.propose = { status: "skipped" };
+                roundState.stages.holdout_eval = { status: "skipped" };
+              }
+              if (choice.action === "retry") {
+                // Checkpoint the rewind before calling another model. Reuse the original baseline.
+                prepareStage(state, runRow.round, "diagnose", runRow.runId);
+                emit("diagnostic.retry", { stage, attempt: 2, reason: choice.reason });
+                pending.unshift("diagnose", "propose");
+                continue;
+              }
+              if (choice.action === "reject") {
+                roundState.gate_status = "rejected";
+                roundState.gate_reasons = [choice.reason];
+                roundState.status = exp.status = "gate_rejected";
+                await this.saveExperiment(exp, this.deps.now().toISOString());
+                emit("stage.completed", { exp_id: exp.expId, round: runRow.round, stage, gate_status: "rejected" });
+                break;
+              }
+              if (choice.candidate !== roundState) {
+                state.superseded![runRow.runId] = roundState;
+                roundState = choice.candidate;
+                state.rounds[String(runRow.round)] = roundState;
+                roundState.stages.holdout_eval = { status: "pending" };
+                if (stage === "diagnose") pending.shift(); // already have a scored proposal
+              }
+              const { scope, targetId } = experimentTargetOf(exp);
+              const target = this.deps.repo.getTarget(source.sourceId, scope, targetId);
+              if (!target || target.liveAssetDigest !== roundState.base_hash ||
+                  target.liveGeneration !== roundState.base_binding?.generation) conflict();
+              this.recordUnifiedCandidate(exp, source, roundState, target);
+            }
           }
           this.assertNotPaused(runRow.expId);
           roundState.stages[stage] = {
@@ -2429,7 +2547,8 @@ export class ExperimentEngine {
                 ? "awaiting_deploy"
                 : "gate_rejected"
               : `${stage}_done`;
-          if (stage === "holdout_eval" && state.project?.comparison) roundState.status = "compared";
+          if (stage === "holdout_eval" && (state.project?.comparison ||
+              (recovery?.policy === "observe" && !roundState.gate_status))) roundState.status = "compared";
           exp.status = stage === "holdout_eval" ? roundState.status : "ready";
           if (stage === "diagnose" && !state.project?.comparison && noChangeNeeded(roundState, split.diagnostic, exp.runsPerCase)) {
             roundState.status = exp.status = "no_change";
@@ -2625,6 +2744,7 @@ export class ExperimentEngine {
     if (targetInfo.scope !== "default" && baseEval.agent_state_version !== roundState.base_hash) {
       throw new ConsoleError(409, "binding_conflict", "Diagnostic baseline differs from the scoped Skill.");
     }
+    if (plan?.recovery) evidenceScores("diagnostic", split.diagnostic, exp.runsPerCase)(baseEval);
     roundState.diagnostic_baseline = baseEval;
 
     await this.deps.benchmarks.appendEvaluation(exp.projectId, exp.benchmarkId, {
@@ -2747,6 +2867,7 @@ export class ExperimentEngine {
     exp: RsiExperimentRow,
     source: RsiSourceRow,
     roundState: ExperimentRoundState,
+    correction?: RecoveryContext,
   ): Promise<void> {
     if (roundState.diagnostic_baseline === undefined) {
       throw new ConsoleError(
@@ -2766,13 +2887,17 @@ export class ExperimentEngine {
       roundState.diagnosis_summary = "Fixed version comparison";
       return;
     }
-    const diagnosis = await this.requireDriver(exp, "diagnoseDefects")({
-      projectExcerpts: plan?.excerpts.map(e => e.text),
-      experiment: exp,
-      source,
-      round: roundState.round,
-      baselineEval: roundState.diagnostic_baseline,
-      ...(seedSessions !== undefined && seedSessions.length > 0 ? { seedSessions } : {}),
+    const baselineEval = roundState.diagnostic_baseline;
+    const diagnosis = await requestModel(correction, "diagnose", async (retryFeedback, onModelMetrics) => {
+      const result = await this.requireDriver(exp, "diagnoseDefects")({
+        projectExcerpts: plan?.excerpts.map(e => e.text),
+        experiment: exp, source, round: roundState.round, baselineEval, retryFeedback, onModelMetrics,
+        ...(correction ? { currentSkill: markdown(roundState.base_bundle) } : {}),
+        ...(seedSessions !== undefined && seedSessions.length > 0 ? { seedSessions } : {}),
+      });
+      if (result.metrics) onModelMetrics(result.metrics);
+      if (correction) validateClusters(result.clusters, baselineEval);
+      return result;
     });
     roundState.clusters = diagnosis.clusters;
     roundState.diagnosis_summary = diagnosis.summary;
@@ -2792,6 +2917,7 @@ export class ExperimentEngine {
     split: BenchmarkSplit,
     roundState: ExperimentRoundState,
     emit: (event: string, data: Record<string, unknown>) => void,
+    correction?: RecoveryContext,
   ): Promise<void> {
     if (roundState.clusters === undefined) {
       throw new ConsoleError(409, "stage_precondition_failed", "Run diagnose before propose.");
@@ -2877,23 +3003,32 @@ export class ExperimentEngine {
 
       const proposed: Awaited<ReturnType<ExperimentDrivers["proposeCandidate"]>> = plan?.comparison
         ? { rationale: "Fixed version comparison", skill_bundle: projectBundle(baseBundle!, plan.comparison) }
-        : await this.requireDriver(exp, "proposeCandidate")({
-        projectExcerpts: plan?.excerpts.map(e => e.text),
-        experiment: exp,
-        source,
-        round: roundState.round,
-        baseBundle,
-        baseAsset: effectiveBaseAsset,
-        ...(baseTarget !== undefined ? { baseTarget } : {}),
-        baseValue,
-        clusters: roundState.clusters,
-      });
+        : await requestModel(correction, "propose", async (retryFeedback, onModelMetrics) => {
+          const result = await this.requireDriver(exp, "proposeCandidate")({
+            projectExcerpts: plan?.excerpts.map(e => e.text),
+            experiment: exp, source, round: roundState.round, retryFeedback, onModelMetrics,
+            baseBundle, baseAsset: effectiveBaseAsset,
+            ...(baseTarget !== undefined ? { baseTarget } : {}),
+            baseValue, clusters: correction ? roundState.clusters!.filter(repairable) : roundState.clusters!,
+            ...(correction ? { preserve: [...new Set(roundState.clusters!.flatMap(c => c.attribution?.preserve ?? []))] } : {}),
+          });
+          if (result.metrics) onModelMetrics(result.metrics);
+          if (!plan) return result;
+          if (!baseBundle) conflict();
+          const text = markdown(result.skill_bundle);
+          if (!text?.trim()) throw new RsiError("skill_invalid_format", "No proposed SKILL.md.", { phase: "push" });
+          const bundle = projectBundle(baseBundle, text);
+          if (bundle.content_sha256 === correction?.previous?.candidate_hash) {
+            throw new RsiError("skill_invalid_format", "Repeated failed candidate.", {
+              phase: "push", details: { reason: "unchanged_skill" },
+            });
+          }
+          return { ...result, skill_bundle: bundle };
+        });
 
       let targetChange: TargetChange;
       if (plan) {
-        const text = markdown(proposed.skill_bundle);
-        if (!text || !baseBundle) conflict();
-        targetChange = { operation: "bind_artifact", value: projectBundle(baseBundle, text) };
+        targetChange = { operation: "bind_artifact", value: proposed.skill_bundle! };
       } else if (proposed.target_change !== undefined) {
         targetChange = proposed.target_change;
       } else if (proposed.skill_bundle !== undefined) {
@@ -2932,46 +3067,11 @@ export class ExperimentEngine {
           ? (nextAsset.body as SkillBundle)
           : undefined;
 
-      const fallbackMeta = defaultTargetMeta(targetInfo);
-      const recorded = this.deps.repo.recordExperimentCandidateVersion({
-        sourceId: source.sourceId,
-        projectId: exp.projectId,
-        agentId: source.agentId,
-        scope: targetInfo.scope,
-        targetId: targetInfo.targetId,
-        bindingId: targetInfo.bindingId,
-        kind: targetInfo.targetKind,
-        locator: baseTarget?.locator ?? fallbackMeta.locator,
-        operations: baseTarget?.operations ?? fallbackMeta.operations,
-        capabilities: baseTarget?.capabilities ?? {
-          observe: true,
-          experiment: true,
-          publish: source.connectionModes.includes("pull"),
-          rollback: source.connectionModes.includes("pull"),
-        },
-        baseDigest: baseBinding.digest,
-        baseGeneration: baseBinding.generation,
-        baseAsset: effectiveBaseAsset,
-        baseValue,
-        candidateAsset: nextAsset,
-        candidateValue: nextValue,
-        change: targetChange,
-        rationale: proposed.rationale,
-        expId: exp.expId,
-        round: roundState.round,
-        baselineScore: roundState.diagnostic_baseline?.metrics.score ?? null,
-        at: this.deps.now().toISOString(),
-      });
-
-      roundState.base_version_num = recorded.baseVersion.versionNum;
-      roundState.base_version_tag = recorded.baseVersion.versionTag;
       roundState.base_bundle = baseBundle;
       roundState.base_hash = baseBinding.digest;
       roundState.base_binding = baseBinding;
       roundState.base_asset = effectiveBaseAsset;
       roundState.base_value = baseValue;
-      roundState.candidate_version_num = recorded.candidateVersion.versionNum;
-      roundState.candidate_version_tag = recorded.candidateVersion.versionTag;
       if (candidateBundle !== undefined) {
         roundState.candidate_bundle = candidateBundle;
       }
@@ -2986,6 +3086,8 @@ export class ExperimentEngine {
       roundState.propose_repairs = proposed.repairs;
       roundState.propose_metrics = proposed.metrics;
 
+      // Retries share a single target-version row. Record it only once the candidate is frozen.
+      if (!correction) this.recordUnifiedCandidate(exp, source, roundState, baseTarget);
       if (plan) return evaluateProposal();
       const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
       if (diagCases.length === 0) {
@@ -3175,7 +3277,49 @@ export class ExperimentEngine {
     });
   }
 
-  private checkDiagnostics(exp: RsiExperimentRow, round: ExperimentRoundState, split: BenchmarkSplit): void {
+  private recordUnifiedCandidate(
+    exp: RsiExperimentRow, source: RsiSourceRow, roundState: ExperimentRoundState,
+    baseTarget?: Pick<TargetDescriptor, "locator" | "operations" | "capabilities">,
+  ) {
+    const targetInfo = experimentTargetOf(exp);
+    const fallbackMeta = defaultTargetMeta(targetInfo);
+    const recorded = this.deps.repo.recordExperimentCandidateVersion({
+      sourceId: source.sourceId,
+      projectId: exp.projectId,
+      agentId: source.agentId,
+      scope: targetInfo.scope,
+      targetId: targetInfo.targetId,
+      bindingId: targetInfo.bindingId,
+      kind: targetInfo.targetKind,
+      locator: baseTarget?.locator ?? fallbackMeta.locator,
+      operations: baseTarget?.operations ?? fallbackMeta.operations,
+      capabilities: baseTarget?.capabilities ?? {
+        observe: true,
+        experiment: true,
+        publish: source.connectionModes.includes("pull"),
+        rollback: source.connectionModes.includes("pull"),
+      },
+      baseDigest: roundState.base_binding!.digest,
+      baseGeneration: roundState.base_binding!.generation,
+      baseAsset: roundState.base_asset!,
+      baseValue: roundState.base_value,
+      candidateAsset: roundState.candidate_asset!,
+      candidateValue: roundState.candidate_value,
+      change: roundState.candidate_binding!.change,
+      rationale: roundState.propose_rationale!,
+      expId: exp.expId,
+      round: roundState.round,
+      baselineScore: roundState.diagnostic_baseline?.metrics.score ?? null,
+      at: this.deps.now().toISOString(),
+    });
+
+    roundState.base_version_num = recorded.baseVersion.versionNum;
+    roundState.base_version_tag = recorded.baseVersion.versionTag;
+    roundState.candidate_version_num = recorded.candidateVersion.versionNum;
+    roundState.candidate_version_tag = recorded.candidateVersion.versionTag;
+  }
+
+  private checkDiagnostics(exp: RsiExperimentRow, round: ExperimentRoundState, split: BenchmarkSplit) {
     const before = round.diagnostic_baseline;
     const after = round.diagnostic_candidate;
     const plan = projectPlan(exp);
@@ -3186,10 +3330,13 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "stage_precondition_failed", "Both diagnostic evaluations are required.");
     }
     if (strict) {
-      const scores = evidenceScores("diagnostic", split.diagnostic, exp.runsPerCase);
+      const previous = plan?.recovery ? Object.values(this.stateOf(exp).superseded ?? {}) : [];
+      const scores = evidenceScores("diagnostic", split.diagnostic, exp.runsPerCase,
+        previous.map(attempt => attempt.diagnostic_candidate));
       scores(before);
       scores(after);
     }
+    if (plan?.recovery) return diagnosticFailure(before, after, round.clusters ?? [], true, exp.gatePolicy);
     if (!plan?.comparison) assertDiagnosticProgress(before, after, round.clusters ?? [], strict, exp.gatePolicy);
   }
 
@@ -3209,7 +3356,13 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "stage_precondition_failed", "Run propose before holdout_eval.");
     }
     // Also check saved candidates before a manual holdout or a resumed run.
-    this.checkDiagnostics(exp, roundState, split);
+    const diagnosticRejection = this.checkDiagnostics(exp, roundState, split);
+    const recovery = projectPlan(exp)?.recovery;
+    if (recovery) {
+      const selected = recovery.attempts.find(a => a.candidate_hash === roundState.candidate_hash);
+      if (!selected || selected.reason !== diagnosticRejection ||
+          (diagnosticRejection && recovery.policy !== "observe")) conflict();
+    }
     const holdoutCases = benchmark.cases.filter((c) => split.holdout.includes(c.case_id));
     if (holdoutCases.length === 0) {
       throw new ConsoleError(409, "stage_precondition_failed", "The holdout split has no cases.");
@@ -3256,7 +3409,7 @@ export class ExperimentEngine {
         () => this.isPausing(exp.expId), emit);
       baseOut = result.baseline!;
       candOut = result.candidate!;
-      if (plan.completed !== plan.limit) conflict();
+      if (!projectComplete(plan, exp.runsPerCase)) conflict();
     } else if (this.deps.isolatedHarbor) {
       const [base, candidate] = await Promise.allSettled([evaluate("baseline"), evaluate("candidate")]);
       if (base.status === "rejected") throw base.reason;
@@ -3271,7 +3424,8 @@ export class ExperimentEngine {
     // A failed final comparison must not erase earlier, paired regressions.
     roundState.holdout_baseline = baseOut;
     roundState.holdout_candidate = candOut;
-    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase, roundState);
+    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase, roundState,
+      recovery ? Object.values(this.stateOf(exp).superseded ?? {}) : []);
     roundState.holdout_binding = holdoutBinding(exp, source, roundState, split.holdout);
     roundState.case_comparisons = comparisons;
 
@@ -3298,11 +3452,14 @@ export class ExperimentEngine {
       digest: baseHash,
       generation: 0,
     };
-    if (plan?.comparison) {
+    if (plan?.comparison || recovery?.policy === "observe") {
       roundState.regressions = comparisons.filter(c => c.candidate_score < c.baseline_score);
       roundState.delta = { score: candOut.metrics.score - baseOut.metrics.score };
-      delete roundState.gate_status;
-      roundState.gate_reasons = ["comparison_only"];
+      delete roundState.verification_proof;
+      delete roundState.target_proof_ref;
+      if (diagnosticRejection) roundState.gate_status = "rejected";
+      else delete roundState.gate_status;
+      roundState.gate_reasons = [diagnosticRejection ?? (plan?.comparison ? "comparison_only" : "observation_only")];
       return {
         sourceId: source.sourceId, scope: targetInfo.scope, targetId: targetInfo.targetId,
         expId: exp.expId, round: roundState.round, approved: false, proofSha256: null,
@@ -3615,6 +3772,11 @@ export class ExperimentEngine {
         round: r.round,
         status: r.status,
         stages: r.stages,
+        ...(state.project?.recovery ? {
+          diagnostic_attempts: state.project.recovery.attempts,
+          model_retries: state.project.recovery.retries,
+          diagnostic_policy: state.project.recovery.policy,
+        } : {}),
         diagnostic_baseline_score: r.diagnostic_baseline?.metrics.score ?? null,
         diagnostic_candidate_score: r.diagnostic_candidate?.metrics.score ?? null,
         holdout_baseline_score: r.holdout_baseline?.metrics.score ?? null,
@@ -3632,7 +3794,7 @@ export class ExperimentEngine {
         delta: r.delta ?? null,
         regressions: r.regressions ?? [],
         pareto_improved: r.pareto_improved ?? null,
-        gate_status: r.status === "no_change" ? null : r.gate_status ?? "pending",
+        gate_status: r.status === "no_change" || r.status === "diagnosis_only" ? null : r.gate_status ?? "pending",
         gate_reasons: r.gate_reasons ?? [],
         comparability_warnings: r.comparability_warnings ?? [],
         base_version_tag: r.base_version_tag ?? "v0",

@@ -1,4 +1,5 @@
 import { runEvaluation, type EvalBackend } from "@prismshadow/rsi-eval-cell";
+import { usage, type Usage } from "../usage.js";
 
 export interface ExperimentModelConfig {
   url: string;
@@ -8,9 +9,22 @@ export interface ExperimentModelConfig {
   jsonMode?: boolean;
 }
 
+/** A failed call may still have billed tokens, even when it is unsafe to retry. */
+export class ModelCallError extends Error {
+  constructor(message: string, readonly metrics?: ModelCallMetrics) { super(message); }
+}
+
+/** Only proposal/diagnosis callers may retry these errors. Never replay an evaluation or a grader. */
+export class ModelReplyError extends ModelCallError {
+  constructor(readonly reason: "invalid_json" | "invalid_clusters" | "model_unavailable", message: string,
+    metrics?: ModelCallMetrics) {
+    super(message, metrics);
+  }
+}
+
 export interface ModelCallMetrics {
   duration_ms?: number;
-  tokens?: { input: number; output: number };
+  tokens?: Usage;
 }
 
 export interface ModelJsonResult<T> {
@@ -110,45 +124,42 @@ export function createExperimentModelClient(
         ...(config.jsonMode ? { response_format: { type: "json_object" } } : {}),
       }),
       signal: AbortSignal.timeout(config.timeoutMs),
+    }).catch((error: unknown) => {
+      const code = (error as { cause?: { code?: string } })?.cause?.code;
+      if ((error instanceof Error && error.name === "TimeoutError") ||
+          (code && ["ECONNRESET", "EAI_AGAIN", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(code))) {
+        throw new ModelReplyError("model_unavailable", "Experiment model temporarily unavailable.");
+      }
+      throw error;
     });
     if (!res.ok) {
       // Provider error bodies can echo the prompt or a credential.
       await res.body?.cancel().catch(() => {});
-      throw new Error(`Experiment model responded with HTTP ${res.status}.`);
+      const message = `Experiment model responded with HTTP ${res.status}.`;
+      if ([408, 429, 500, 502, 503, 504].includes(res.status)) {
+        throw new ModelReplyError("model_unavailable", message);
+      }
+      throw new Error(message);
     }
     const text = await res.text();
     let parsed: unknown;
     try {
       parsed = JSON.parse(text) as unknown;
     } catch {
-      throw new Error("Experiment model returned non-JSON HTTP body.");
+      throw new ModelReplyError("invalid_json", "Experiment model returned non-JSON HTTP body.");
     }
+    const provider = (parsed as { usage?: Record<string, unknown> } | null)?.usage;
+    const details = (provider?.prompt_tokens_details ?? provider?.input_tokens_details) as { cached_tokens?: unknown } | undefined;
+    const tokens = usage(provider?.prompt_tokens ?? provider?.input_tokens,
+      provider?.completion_tokens ?? provider?.output_tokens,
+      details?.cached_tokens ?? provider?.prompt_cache_hit_tokens ?? provider?.cached_input_tokens);
+    const metrics = { duration_ms: Math.max(0, Date.now() - startedAt), ...(tokens ? { tokens } : {}) };
     const content = (parsed as { choices?: Array<{ message?: { content?: unknown } }> } | null)
       ?.choices?.[0]?.message?.content;
     if (typeof content !== "string") {
-      throw new Error("Experiment model returned no message content.");
+      throw new ModelReplyError("invalid_json", "Experiment model returned no message content.", metrics);
     }
-    const usage = (parsed as { usage?: Record<string, unknown> } | null)?.usage;
-    const input =
-      typeof usage?.prompt_tokens === "number" && Number.isFinite(usage.prompt_tokens)
-        ? usage.prompt_tokens
-        : typeof usage?.input_tokens === "number" && Number.isFinite(usage.input_tokens)
-          ? usage.input_tokens
-          : undefined;
-    const output =
-      typeof usage?.completion_tokens === "number" && Number.isFinite(usage.completion_tokens)
-        ? usage.completion_tokens
-        : typeof usage?.output_tokens === "number" && Number.isFinite(usage.output_tokens)
-          ? usage.output_tokens
-          : undefined;
-    const tokens = input !== undefined && output !== undefined ? { input, output } : undefined;
-    return {
-      raw: content,
-      metrics: {
-        duration_ms: Math.max(0, Date.now() - startedAt),
-        ...(tokens !== undefined ? { tokens } : {}),
-      },
-    };
+    return { raw: content, metrics };
   }
   return {
     async completeJson<T>(args: ModelPrompt): Promise<T> {
@@ -160,7 +171,7 @@ export function createExperimentModelClient(
       try {
         return { value: parseJsonContent(raw) as T, raw, metrics };
       } catch {
-        throw new Error("Experiment model returned invalid JSON content.");
+        throw new ModelReplyError("invalid_json", "Experiment model returned invalid JSON content.", metrics);
       }
     },
   };
@@ -194,18 +205,14 @@ export function createCodexModelClient(config: {
         ].join("\n"),
       },
     });
-    if (result.status !== "completed" || !result.final_output) {
-      throw new Error(`Isolated Codex returned no model response (${result.status}).`);
-    }
-    return {
-      raw: result.final_output,
-      metrics: {
-        duration_ms: result.duration_ms,
-        ...(result.tokens !== undefined
-          ? { tokens: { input: result.tokens.input, output: result.tokens.output } }
-          : {}),
-      },
+    const metrics: ModelCallMetrics = {
+      duration_ms: result.duration_ms,
+      tokens: usage(result.tokens?.input, result.tokens?.output),
     };
+    if (result.status !== "completed" || !result.final_output) {
+      throw new ModelCallError(`Isolated Codex returned no model response (${result.status}).`, metrics);
+    }
+    return { raw: result.final_output, metrics };
   }
   return {
     async completeJson<T>(args: ModelPrompt): Promise<T> {
@@ -216,7 +223,7 @@ export function createCodexModelClient(config: {
       try {
         return { value: parseJsonContent(raw) as T, raw, metrics };
       } catch {
-        throw new Error("Isolated Codex returned invalid JSON content.");
+        throw new ModelReplyError("invalid_json", "Isolated Codex returned invalid JSON content.", metrics);
       }
     },
   };

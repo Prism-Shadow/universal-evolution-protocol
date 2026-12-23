@@ -149,7 +149,8 @@ try {
   call("import", {}, "--dir", path("../benchmarks/public/demo-codex-skill"));
   const input = { ...selected, benchmark_id: "demo-codex-skill" };
   const plan = call("plan", input);
-  assert.equal(plan.max_trials, 16);
+  assert.equal(plan.max_trials, 20);
+  assert.equal(plan.retry_trials, 4);
   assert.equal(plan.can_start, true);
   const request = { ...input, plan_id: plan.plan_id, max_trials: plan.max_trials };
   assert.throws(() => call("start", { ...request, max_trials: 17 }));
@@ -165,6 +166,9 @@ try {
   const visible = await (await post("show", ref, observer.access)).json();
   assert.equal(visible.run_id, run_id);
   assert(!("before" in visible) && !("candidate" in visible) && !("confirm" in visible));
+  assert.equal(visible.statistics.diagnostic.planned_cases, 2);
+  assert(!("cases" in visible.statistics.diagnostic));
+  assert.equal(visible.statistics.holdout, null);
   assert.deepEqual((await (await post("catalog", {}, observer.access)).json()).permissions, []);
   // Simulate losing only this fixture's L2. Progress remains on L3 and a new client can reconnect.
   async function disconnectAdapter() {
@@ -209,6 +213,15 @@ try {
   });
   const result = await finished(exp_id);
   assert.equal(result.completed, 16);
+  assert.equal(result.attempts.length, 1);
+  assert.equal(result.retries.length, 0);
+  for (const split of [result.statistics.diagnostic, result.statistics.holdout]) {
+    assert.equal(split.cases.length, 2);
+    assert.equal(split.comparisons[0].paired_cases, 2);
+    assert.equal(split.comparisons[0].improved, 2);
+    assert.equal(split.comparisons[0].full_rate_delta_pp, null, "the fixture has no pre-rounding metadata");
+  }
+  assert.equal(call("show", ref).statistics.holdout.cases, undefined);
   assert.equal((await post("show", ref, access)).status, 401, "old project sessions expire on restart");
   assert(result.can_apply && result.proof_issued && result.confirm);
   assert.equal(call("start", request).run_id, run_id);
@@ -238,6 +251,8 @@ try {
   const loss = await finished(check.exp_id);
   assert.equal(loss.mode, "comparison");
   assert(!loss.can_apply && !loss.proof_issued && loss.regressions.length === 2);
+  assert.equal(loss.statistics.holdout.comparisons[0].regressed, 2);
+  assert.equal(loss.statistics.holdout.comparisons[0].mean_delta, -25);
   assert.deepEqual(call("show", ref).blockers, [check.exp_id]);
   assert.throws(() => call("apply", { ...ref, confirm: result.confirm }));
   assert.equal(text(skill), result.before);
@@ -261,6 +276,8 @@ try {
   assert.equal(interrupted.status, "failed");
   assert.equal(interrupted.completed, 18);
   assert.equal(interrupted.regressions.length, 1);
+  assert.equal(interrupted.statistics.holdout.comparisons[0].paired_cases, 1);
+  assert.equal(interrupted.statistics.holdout.comparisons[0].regressed, 1);
   assert.throws(() => call("resume", partial));
   assert(call("show", ref).blockers.includes(partial.exp_id));
 

@@ -107,7 +107,7 @@ export function mountProjectRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps, pro
           id: b.benchmark_id, diagnostic: b.split.diagnostic.length, holdout: b.split.holdout.length,
         }));
         return c.json({ ...status(), ...catalog, benchmarks, runtime: project.runtime,
-          ready: project.runtime.ready });
+          ready: project.runtime.ready, diagnostic_policy: deps.experiments.diagnosticPolicy() });
       }
       if (action === "preview") {
         requirePermission("project:preview");

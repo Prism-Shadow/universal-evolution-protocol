@@ -196,3 +196,22 @@ footer .primary { width:100% }
 .summary .line { align-items:flex-start }
 .lead select { max-width:50% }
 button { padding:6px 9px }}
+.report,.metrics { font-variant-numeric:tabular-nums }
+.report details details { margin-top:8px; padding:9px 0 0; border-top:1px solid var(--stroke) }
+.report summary { line-height:1.8 }
+.comparison { display:grid; gap:7px; margin-top:12px; padding-top:12px; border-top:1px solid var(--stroke) }
+.comparison details { padding-top:2px }
+.rate-row { display:grid; grid-template-columns:3em minmax(0,1fr) 5em; align-items:center; gap:10px; font-size:13px }
+.rate-row b { text-align:right }
+.rate-row meter { appearance:none; width:100%; height:8px; border:none; background:var(--stroke); border-radius:6px; overflow:hidden }
+.rate-row meter::-webkit-meter-bar { background:var(--stroke); border:0; border-radius:6px }
+.rate-row meter::-webkit-meter-optimum-value { background:var(--sub); border-radius:6px }
+.rate-row+.rate-row meter::-webkit-meter-optimum-value { background:var(--hot) }
+.rate-row meter::-moz-meter-bar { background:var(--sub) }
+.rate-row+.rate-row meter::-moz-meter-bar { background:var(--hot) }
+.metrics { table-layout:fixed; text-align:right }
+.metrics th:first-child { text-align:left }
+.usage-line { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:3px 12px }
+@media(max-width:520px){.metrics { font-size:12px }
+.metrics td,.metrics th { padding:7px 2px }
+.rate-row { gap:6px }}
