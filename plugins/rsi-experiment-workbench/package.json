@@ -2,7 +2,7 @@
   "name": "@penguinharness/rsi-experiment-workbench",
   "version": "0.3.1",
   "type": "module",
-  "description": "Self-contained RSI Experiment Workbench plugin for PenguinHarness: bundles the local L3 RSI Server and L2 RSI Adapter, exposes `penguin rsi` commands, HTTP stack controls, Settings status, an Agent Skill, and the four-stage experiment workbench.",
+  "description": "Self-contained UEP Workbench plugin for PenguinHarness: bundles the local L3 RSI Server and L2 RSI Adapter, exposes `penguin rsi` commands, HTTP stack controls, Settings status, an Agent Skill, and the four-stage experiment workbench.",
   "license": "Apache-2.0",
   "author": {
     "name": "Prism-Shadow",
@@ -37,6 +37,7 @@
     "ifaces.json",
     "skills",
     "workbenches",
+    "workbench",
     "design.md",
     "LICENSE",
     "README.md",
@@ -46,7 +47,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "penguin-gen-ifaces --project tsconfig.json --out ifaces.json && tsup",
+    "build": "penguin-gen-ifaces --project tsconfig.json --out ifaces.json && tsup && node build-workbench.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

@@ -22,18 +22,18 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
     "PluginLibraryModule.cards": [
       {
         id: "rsi-experiment-workbench.card",
-        title: "RSI Experiment Workbench",
-        titleZh: "RSI 实验工作台",
+        title: "UEP Workbench",
+        titleZh: "UEP工作台",
         descriptionZh:
-          "连接独立 L3 RSI Server（/console/v1）的 Skill 进化实验工作台：支持本机一键自动连通、已安装 Skill 选择、会话提取 Benchmark、四阶段进化编排、Ed25519 证明校验与 Skill 写回/回滚。",
-        shortDescription: "Run Skill improvement experiments against L3 RSI Server.",
-        shortDescriptionZh: "连接独立 L3 RSI Server 运行四阶段 Skill 进化实验。",
+          "管理本机项目和已连接的实验服务。选择 Skill 与会话，核对预算，查看诊断归因、自动纠错、逐题统计与验证凭证，确认后写回或回滚。",
+        shortDescription: "Diagnose, verify and review Skill improvements across projects.",
+        shortDescriptionZh: "在同一工作台管理 Skill 诊断、纠错、验证与交付。",
         category: "rsi",
         icon: "icon.svg",
         quickStart: {
           prompt:
-            "Set up a Skill improvement experiment in the RSI Experiment Workbench against my local RSI stack, and walk me through the four stages.",
-          promptZh: "在 RSI 实验工作台里针对本机 RSI 栈搭一个 Skill 进化实验，并带我走完四个阶段。",
+            "Set up a Skill improvement experiment in the UEP Workbench against my local RSI stack, and walk me through the four stages.",
+          promptZh: "在 UEP工作台里针对本机 RSI 栈搭一个 Skill 进化实验，并带我走完四个阶段。",
           skills: ["rsi-workbench"],
         },
       },
@@ -55,8 +55,8 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
     "PluginConfigProvider.groups": [
       {
         id: "rsi-workbench",
-        title: "RSI Experiment Workbench",
-        titleZh: "RSI 实验工作台",
+        title: "UEP Workbench",
+        titleZh: "UEP工作台",
         description:
           "Bundled local L3 rsi-server and L2 rsi-adapter controls, plus defaults for `penguin rsi` and the experiment workbench handoff file.",
         descriptionZh:

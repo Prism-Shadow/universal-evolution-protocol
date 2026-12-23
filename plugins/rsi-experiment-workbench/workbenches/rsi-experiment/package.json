@@ -3,11 +3,11 @@
   "version": "1.0.0",
   "type": "module",
   "penguin": {
-    "version": "2026.12.22.1",
+    "version": "2026.12.23.1",
     "appCenter": {
       "show": true,
-      "title": "RSI Experiment Workbench",
-      "titleZh": "RSI 实验工作台",
+      "title": "UEP Workbench",
+      "titleZh": "UEP工作台",
       "icon": "ui/icon.svg"
     },
     "modules": [
@@ -27,8 +27,8 @@
             {
               "id": "rsi-experiment.main",
               "key": "main",
-              "title": "RSI Experiment Workbench",
-              "titleZh": "RSI 实验工作台",
+              "title": "UEP Workbench",
+              "titleZh": "UEP工作台",
               "renderer": {
                 "iframe": {
                   "src": "ui/index.html"

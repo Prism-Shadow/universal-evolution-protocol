@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Penguin RSI 实验工作台</title>
+    <title>UEP工作台</title>
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/workbench-ui.css" />
     <link rel="stylesheet" href="./workbench.css" />
@@ -16,6 +16,9 @@
     <script defer src="./agent.js"></script>
     <script defer src="./markdown.js"></script>
     <script defer src="./conversation.js"></script>
+    <script type="module" src="./uep.js"></script>
+    <script defer src="./projects.js"></script>
+    <script defer src="./verification.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -181,9 +184,10 @@
       </defs></svg>
       <header>
        <button id="brand" data-workbench-action="map" aria-label="返回系统图"><svg><use href="#penguin"/></svg><span>Penguin</span></button>
-       <span class="divider">/</span><span class="app">RSI Workbench</span><span class="sim" id="project"></span>
+       <span class="divider">/</span><span class="app">UEP工作台</span><span class="sim" id="project"></span>
        <div class="row push">
         <button id="running" class="pill live" hidden></button>
+        <button class="flat" data-action="open-projects" aria-label="本机项目" title="本机项目"><i data-icon="terminal"></i><span class="desktop">本机项目</span></button>
         <button class="flat" data-workbench-action="history" aria-label="运行记录" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
         <span class="rule"></span>
         <button id="theme" class="tool" title="切换主题" aria-label="切换主题"><i data-icon="moon"></i></button>
@@ -265,6 +269,64 @@
        </section>
       </aside>
       <div id="notice" class="notice" role="status" hidden></div>
+
+    <template id="uep-style"><link rel="stylesheet" href="./uep.css" /></template>
+    <template id="project-view">
+      <header>
+        <span class="badge" id="connection">正在连接…</span>
+        <div class="tools">
+          <button id="history" class="plain" hidden>运行记录</button>
+          <button id="refresh" hidden>刷新</button>
+        </div>
+      </header>
+      <main>
+        <div id="notice" role="alert" hidden></div>
+        <div id="app" aria-busy="true">正在读取项目…</div>
+      </main>
+      <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+    </template>
+    <dialog id="project-dialog" class="config-dialog" aria-labelledby="projects-title">
+      <div class="drawer-header">
+        <h2 id="projects-title">本机项目</h2>
+        <div class="row">
+          <button id="project-back" class="flat" hidden>切换项目</button>
+          <form method="dialog"><button class="flat">关闭</button></form>
+        </div>
+      </div>
+      <div id="project-picker" class="config-form stack">
+        <div id="project-list" class="stack"></div>
+        <p>在目标目录运行以下命令，或让该目录中的 UEP Skill 获取 Penguin 接入码。</p>
+        <pre id="project-command"></pre>
+        <small class="muted">需 Node.js 24 或更高版本。已安装 UEP CLI 时也可用 <code>uep-rsi project open --penguin</code>。</small>
+        <p class="muted">接入码 90 秒内有效，仅用一次。添加 <code>--read-only</code> 可只读接入。当前页面可在一小时内查看项目，重新加载页面后需重新接入。</p>
+        <form id="project-connect" class="stack">
+          <label class="label">接入码
+            <input id="project-code" type="password" autocomplete="off" spellcheck="false" required maxlength="64" />
+          </label>
+          <div class="config-footer">
+            <button type="button" id="copy-project" class="btn">复制命令</button>
+            <button type="submit" class="primary">接入项目</button>
+          </div>
+        </form>
+      </div>
+      <p id="project-error" class="callout error" role="alert" hidden></p>
+      <div id="project-host" hidden></div>
+    </dialog>
+
+    <dialog id="verification-dialog" class="config-dialog" aria-labelledby="verification-title">
+      <div class="drawer-header">
+        <h2 id="verification-title">核对验证计划</h2>
+        <form method="dialog"><button class="flat">关闭</button></form>
+      </div>
+      <form id="verification-form" class="config-form stack">
+        <label id="verification-fixed" class="label" hidden>固定候选 · 完整 SKILL.md
+          <textarea id="verification-candidate" class="mono" rows="8" spellcheck="false"></textarea>
+        </label>
+        <div id="verification-summary" class="stack" aria-live="polite"></div>
+        <p id="verification-error" class="callout error" role="alert" hidden></p>
+        <div class="config-footer"><button id="verification-submit" class="primary" type="submit">预览计划</button></div>
+      </form>
+    </dialog>
 
     <dialog id="trace-dialog" aria-labelledby="trace-title">
       <div class="drawer-header">
@@ -509,6 +571,10 @@
               </select>
             </label>
           </div>
+          <label class="label" id="exp-verification-wrap" hidden>验证方式
+            <select id="exp-verification"></select>
+            <span id="exp-verification-hint" class="muted"></span>
+          </label>
           <div class="check-row" id="exp-seed-sessions-wrap" hidden>
             <label
               ><input type="checkbox" id="exp-seed-sessions-check" checked />将已选会话轨迹注入缺陷诊断
@@ -567,12 +633,13 @@
         <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <div class="config-form stack">
-        <p class="muted">在目标目录的对话中使用 UEP Skill。首版支持本机 Codex 会话，可在独立看板里逐段选择。</p>
+        <p class="muted">在目标目录中使用 UEP Skill，接入后可在这里选择本机 Codex 会话、确认预算和审阅报告。</p>
         <label class="label">项目指令
-          <textarea id="project-instruction" readonly rows="4" class="mono">$uep 在当前工作目录打开 UEP 项目看板。先列出项目 Skill 和会话范围，等我选定片段、确认预算后再运行。写回前单独向我确认。</textarea>
+          <textarea id="project-instruction" readonly rows="4" class="mono">$uep 请在当前目录执行 project open --penguin，给我一次性接入码。我会在 Penguin 的 UEP工作台里选择 Skill 和会话。先不要运行实验或写回。</textarea>
         </label>
         <div class="config-footer">
-          <button type="button" class="primary" data-action="copy-project-instruction">复制项目指令</button>
+          <button type="button" class="btn" data-action="copy-project-instruction">复制项目指令</button>
+          <button type="button" class="primary" data-action="open-projects">接入本机项目</button>
         </div>
         <details>
         <summary>其他接入方式 · 上传会话和 Skills</summary>

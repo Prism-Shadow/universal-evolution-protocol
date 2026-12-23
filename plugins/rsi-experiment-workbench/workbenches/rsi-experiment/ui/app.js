@@ -130,10 +130,10 @@ function buildAgentOnboardingPrompt({ harnessType, sourceId } = {}) {
   const harness = /^[a-z_]+$/.test(harnessType ?? "") ? harnessType : "custom";
   const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceId ?? "") ? sourceId : `${harness.replace(/_/g, "-")}-local`;
   return [
-    `请检查当前 ${harness} 的 UEP Adapter 和 RSI 工作台连接。目标 Source ID 为 ${id}。`,
+    `请检查当前 ${harness} 的 UEP Adapter 和 UEP工作台连接。目标 Source ID 为 ${id}。`,
     "先告诉我工作台目的地和可以同步的范围，等我确认哪些会话和 Skills 可以发送。",
     "使用已经授权的 Adapter。不要读取管理令牌、复制全局 Skill 或上传其他项目内容。没有合适的连接时请停下并说明。",
-    "以下是完整工作台的命令示例，仅在确认来源、导入范围和创建实验的授权后使用。项目看板无需导入整段会话。",
+    "以下命令用于已连接的服务，仅在确认来源、导入范围和创建实验的授权后使用。本机项目无需导入整段会话。",
     `node skills/uep/scripts/uep.mjs import-session ${id} ./session.json`,
     "node skills/uep/scripts/uep.mjs import-bench mini-bench-v1 ./mini-bench.json",
     `node skills/uep/scripts/uep.mjs create ${id} <SKILL_NAME> mini-bench-v1 --skill-dir <SKILL_DIR> --seed-session <SESSION_ID> --gate pareto`,
@@ -446,14 +446,20 @@ function announce(msg) {
 async function api(route, opts = {}) {
   const res = await fetch(API_BASE + route, {
     signal: opts.signal,
+    keepalive: opts.keepalive,
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-    headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers: {
+      ...(opts.body !== undefined && { "content-type": "application/json" }),
+      ...(route === "/projects" || route.startsWith("/projects/") ? { "x-uep-page": projectPageKey() } : {}),
+    },
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   if (res.status === 204) return null;
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(payload?.error?.message || `HTTP ${res.status}`);
+    throw Object.assign(new Error(payload?.error?.message || `HTTP ${res.status}`), {
+      status: res.status, code: payload?.error?.code,
+    });
   }
   return payload;
 }
@@ -834,7 +840,7 @@ function syncSseSubscription() {
       data = trajectory.liveEvent(run, ev, data);
       canvasView.ingest(run, data);
     }
-    if (ev.type === "run.completed" || ev.type === "run.failed") {
+    if (["run.completed", "run.failed", "run.paused", "run.cancelled"].includes(ev.type)) {
       closeSseSubscription();
       if (!actionPending && !refreshInFlight?.selectionChanged && !isUserEditingMainDom()) void refresh(true);
     }
@@ -843,6 +849,14 @@ function syncSseSubscription() {
     "run.started",
     "stage.started",
     "case.completed",
+    "trial.recorded",
+    "model.call",
+    "model.retry",
+    "diagnostic.retry",
+    "run.pause_requested",
+    "run.paused",
+    "run.resumed",
+    "run.cancelled",
     "proof.issued",
     "stage.completed",
     "run.completed",
@@ -1393,6 +1407,7 @@ function openExpDialog(presetSkill, benchmarkId, seedIds) {
   fillAlgorithmSelect("default");
   field("exp-source").disabled = true;
   syncExpSkillFields(effectivePresetSkill);
+  verificationUI.sync(true);
   field("exp-error").hidden = true;
   expDialog.showModal();
 }
@@ -1558,7 +1573,7 @@ async function rollbackExperiment(exp, round, restoreRef) {
 }
 
 async function createExperiment(body) {
-  const result = await api("/experiments", { body });
+  const result = await api(body.verification_mode ? "/verifications" : "/experiments", { body });
   const expId = result?.experiment?.exp_id;
   if (!expId) throw new Error("没有收到实验 ID，请在运行记录中核对创建结果。");
   await api("/selection", { body: { selected_exp_id: expId } });
@@ -1566,6 +1581,7 @@ async function createExperiment(body) {
 }
 
 function runExperimentStage(exp, stage) {
+  if (exp.verification_mode) throw new Error("自动验证需在工作台核对计划和预算。");
   return api(
     `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stage)}/run`,
     { method: "POST", body: {} },
@@ -1578,12 +1594,13 @@ expForm?.addEventListener("submit", async (ev) => {
   field("exp-error").hidden = true;
   try {
     const targetPayload = resolvedExpTargetPayload();
+    const mode = verificationUI.choice(targetPayload);
     const useSeedSessions =
-      field("exp-seed-sessions-check")?.checked && pendingSeedSessionIds.length > 0;
+      mode.verification_mode !== "comparison" && field("exp-seed-sessions-check")?.checked && pendingSeedSessionIds.length > 0;
     const expId = await createExperiment({
       source_id: field("exp-source").value,
       benchmark_id: field("exp-benchmark").value,
-      ...targetPayload,
+      ...targetPayload, ...mode,
       eval_environment: field("exp-env").value || undefined,
       gate_policy: field("exp-gate").value,
       runs_per_case: Number(field("exp-runs").value || 2),
@@ -1809,6 +1826,7 @@ async function openCaseDrawer(caseId, round, side, split) {
 
 field("exp-target-kind")?.addEventListener("change", () => {
   syncExpSkillFields("");
+  verificationUI.sync(true);
 });
 
 field("exp-skill-select")?.addEventListener("change", () => {
@@ -1824,7 +1842,10 @@ field("exp-skill-select")?.addEventListener("change", () => {
     custom.required = false;
     select.required = true;
   }
+  verificationUI.sync();
 });
+field("exp-skill-custom")?.addEventListener("input", () => verificationUI.sync());
+field("exp-verification")?.addEventListener("change", () => verificationUI.sync());
 
 extractBenchForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -1880,6 +1901,7 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
 });
 
 if (isBrowser) {
+  projectViews.setup();
   setupConversation();
   document.addEventListener("click", (ev) => {
     const caseBtn = ev.target.closest("[data-case]");
@@ -1897,6 +1919,8 @@ if (isBrowser) {
     const act = btn.dataset.action;
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
+    if (act === "open-projects") return void projectViews.open(btn.dataset.project, btn.dataset.experiment);
+    if (act === "disconnect-project") return void projectViews.disconnect(btn.dataset.project);
     if (act === "open-agent-onboard") return openAgentOnboardDialog();
     if (act === "copy-project-instruction") return void copyText(field("project-instruction").value);
     if (act === "copy-onboard-modal-prompt") {
@@ -1983,9 +2007,12 @@ if (isBrowser) {
         announce("已请求暂停当前实验运行，正在保存已完成进度…");
       });
     }
+    if (act === "resume-verification") return void verificationUI.control("resume");
+    if (act === "cancel-verification") return void verificationUI.control("cancel");
     if (act === "run-auto" || act === "run-recommended-stage") {
       const exp = state?.active_experiment;
       if (!exp) return;
+      if (exp.verification_mode) return verificationUI.preview(exp);
       const round = activeRound(exp);
       const avail = stageFeaturesFor(exp);
       let stageKey = "auto";
@@ -2134,6 +2161,7 @@ if (isBrowser) {
 
   void refresh();
   pollTimer = setInterval(() => {
+    projectViews.sync();
     void refresh();
     if (leaseActive && ++pollTickCount % 4 === 0) {
       void sendStackHeartbeat();

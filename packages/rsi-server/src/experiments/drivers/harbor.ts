@@ -26,7 +26,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { assertTaskDigests } from "../../project/checks.js";
-import type { ProjectPlan } from "../../project/evaluation.js";
+import { evaluationPlan } from "../../project/evaluation.js";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -300,7 +300,7 @@ async function resolveSkillForSide(
   deps: HarborDriverDeps,
   ctx: Parameters<ExperimentDrivers["evaluateSide"]>[0],
 ): Promise<{ bundle: SkillBundle | null; version: string }> {
-  if (ctx.experiment.state?.project || ctx.side === "candidate") {
+  if (evaluationPlan(ctx.experiment, ctx.round) || ctx.side === "candidate") {
     const bundle = ctx.skillBundle ?? null;
     return { bundle, version: bundle?.content_sha256 ?? "absent" };
   }
@@ -757,7 +757,7 @@ export function createHarborExperimentDrivers(
     },
     async evaluateSide(ctx) {
       const harborConfig = await harborConfigFor(ctx.experiment);
-      const plan = ctx.experiment.state?.project as ProjectPlan | undefined;
+      const plan = evaluationPlan(ctx.experiment, ctx.round);
       const checkFiles = () => plan && assertTaskDigests(harborConfig, plan.taskDigests, ctx.cases.map(c => c.case_id));
       await checkFiles();
       if (harborConfig === null) {
@@ -1017,7 +1017,7 @@ export function createHarborExperimentDrivers(
           score: avgScore,
           cost: caseCost,
           duration_ms: caseDuration,
-          ...(ctx.experiment.state?.project ? {
+          ...(plan ? {
             tool_calls: toolCounts.get(caseItem.case_id),
             ...(ctx.splitName === "diagnostic" ? {
               harbor_evidence: list.map(({ session_id, score, tool_calls, verifier_tail, last_agent_message, feedback, omitted_tools }) =>

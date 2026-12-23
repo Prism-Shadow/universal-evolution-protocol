@@ -94,6 +94,10 @@ export function mountProjectRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps, pro
         project.requestStop();
         return c.json({ stopping: true });
       }
+      if (action === "disconnect" && session) {
+        sessions.delete(key);
+        return c.json({ disconnected: true });
+      }
       const status = () => ({
         online: true, project: name, cwd, source_id: sourceId, project_id: projectId,
         experiments: deps.experiments.listExperiments(auth, { sourceId, cwd }),

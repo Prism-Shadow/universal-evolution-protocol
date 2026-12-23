@@ -8,7 +8,7 @@ const { trajectory, scoreText } = runInNewContext(
   [read("trajectory.js"), read("app.js"), "({ trajectory, scoreText })"].join("\n"),
 );
 
-describe("RSI Workbench live trajectory", () => {
+describe("UEP Workbench live trajectory", () => {
   const round = {
     round: 2,
     stages: { diagnose_eval: { status: "completed" }, diagnose: { status: "running" } },
@@ -34,6 +34,30 @@ describe("RSI Workbench live trajectory", () => {
       true,
       true,
     ]);
+  });
+
+  it("counts corrective diagnostic attempts separately, even under the same run ID", () => {
+    const first = [
+      { run_id: "r2", event: "stage.started", stage: "propose", attempt: 1 },
+      { run_id: "r2", event: "case.completed", stage: "propose", attempt: 1 },
+    ];
+    const retry = [...first, { run_id: "r2", event: "stage.started", stage: "diagnose", attempt: 2 }];
+    const both = [...retry, { run_id: "r2", event: "stage.started", stage: "propose", attempt: 2 }];
+    const matches = (e: { current: boolean }) => e.current;
+    expect(trajectory.describe(both).map(matches)).toEqual([false, false, true, true]);
+    expect(trajectory.describe(both, 1).map(matches)).toEqual([true, true, false, false]);
+    const stale = { ...round, stages: { propose: { status: "running" } } };
+    expect(trajectory.progress(exp, stale, first)).toMatchObject({ step: 2, count: 1 });
+    expect(trajectory.progress(exp, stale, retry)).toMatchObject({ step: 1, count: 0 });
+    expect(trajectory.progress(exp, stale, [...retry,
+      { run_id: "r2", event: "stage.started", stage: "propose", attempt: 2 },
+    ])).toMatchObject({ step: 2, count: 0 });
+    expect(trajectory.progress({ ...exp, active_run: { ...run, status: "paused" } },
+      { ...round, status: "paused" }, retry)).toMatchObject({ done: false, run: null, failed: false });
+  });
+
+  it.each(["cancelled", "compared", "diagnosis_only", "gate_rejected"])("does not offer skipped stages after %s", status => {
+    expect(trajectory.progress({}, { ...round, status }, [])).toMatchObject({ done: true, step: -1 });
   });
 
   it("ends a no-change round without a candidate or holdout scores", () => {

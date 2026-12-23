@@ -158,6 +158,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         experiment_stages: deps.experiments.stageAvailability(),
         experiment_algorithms: deps.experiments.listAlgorithms(),
         experiment_runtime: deps.experiments.runtimeProfile(),
+        verification: { version: 1, diagnostic_policy: deps.experiments.diagnosticPolicy() },
       },
     });
   });
@@ -1119,8 +1120,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     return c.json({ experiments: deps.experiments.listExperiments(auth) });
   });
 
-  app.post(
-    "/experiments",
+  // Old servers must not silently drop verification settings from a create request.
+  app.on(
+    "POST",
+    ["/experiments", "/verifications"],
     limitJsonBody,
     requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
     async (c) => {
@@ -1195,7 +1198,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               "seed_session_ids",
               (message) => new ConsoleError(400, "invalid_request", message),
             );
+      const managed = c.req.path.endsWith("/verifications");
+      if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
+      const verification_mode = managed
+        ? requireEnum(body, "verification_mode", ["evolve", "observe", "comparison"] as const, fail) : undefined;
       const created = await deps.experiments.createExperiment(auth, {
+        ...(verification_mode ? { verification_mode } : {}),
         source_id: sourceId,
         benchmark_id: benchmarkId,
         ...(skillName !== undefined ? { skill_name: skillName } : {}),
@@ -1284,6 +1292,29 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
+  app.get("/experiments/:expId/rounds/:round/report", requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    async c => {
+      const round = parseNonNegativeInt(c.req.param("round") ?? "");
+      if (!round) fail(400, "invalid_request", "Expected a positive round.");
+      return c.json(await deps.experiments.roundReport(c.get("consoleAuth"), c.req.param("expId"), round));
+    });
+
+  for (const action of ["plan", "verify", "resume", "cancel"] as const) {
+    app.post("/experiments/:expId/rounds/:round/" + action, limitJsonBody,
+      requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
+        const auth = c.get("consoleAuth");
+        const id = c.req.param("expId") ?? "";
+        const round = parseNonNegativeInt(c.req.param("round") ?? "");
+        if (!round) fail(400, "invalid_request", "Expected a positive round.");
+        if (action === "resume" || action === "cancel") {
+          return c.json(await deps.experiments.controlProject(auth, id, action, round));
+        }
+        const input = await readJsonObject(c, fail);
+        if (action === "plan") return c.json(await deps.experiments.previewVerification(auth, id, round, input));
+        return c.json(await deps.experiments.startStageRun(auth, id, round, "auto", "first_start", input), 202);
+      });
+  }
+
   // A distinct path fails closed on older servers that would ignore a new flag.
   app.on(
     "POST",
@@ -1310,11 +1341,15 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
   app.post(
     "/experiments/:expId/rounds/:round/pause",
     requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    (c) => {
+    async (c) => {
       const auth = c.get("consoleAuth");
       const round = parseNonNegativeInt(c.req.param("round") ?? "");
       if (round === null || round < 1) {
         fail(400, "invalid_request", "round must be a positive integer.");
+      }
+      const id = c.req.param("expId") ?? "";
+      if (repo.getExperiment(id)?.state.verification_mode) {
+        return c.json(await deps.experiments.controlProject(auth, id, "pause", round));
       }
       const res = deps.experiments.pauseStageRun(
         auth,

@@ -121,7 +121,10 @@ const NODE_BUILTINS = new Set(
 );
 
 function checkBundledDist() {
-  for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin"]) {
+  const probe = spawnSync(process.execPath, [path.join(pluginDir, "dist/uep-rsi.js"), "project", "--help"],
+    { encoding: "utf8", timeout: 10_000 });
+  if (probe.status !== 0 || !probe.stdout.includes("--penguin")) fail("Bundled UEP project CLI unavailable");
+  for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin", "uep-rsi"]) {
     const filePath = path.join(pluginDir, "dist", `${name}.js`);
     let text;
     try {
@@ -174,12 +177,19 @@ function checkWorkbenchTree() {
     fail("expected only the rsi-experiment workbench");
   }
   const dir = path.join(pluginDir, entries[0].path);
+  for (const [source, asset] of [["app.js", "uep.js"], ["style.css", "uep.css"]]) {
+    const shared = readFileSync(path.join(repoRoot, "packages/rsi-server/workbench", source));
+    if (!readFileSync(path.join(dir, "ui", asset)).equals(shared)) fail("stale UEP workbench asset: " + asset);
+  }
   const manifest = readJson(path.join(dir, "package.json"));
   const tabs = manifest.penguin.modules.flatMap(
     (mod) => mod.contributes?.["WebModule.sessionTabs"] ?? [],
   );
+  if (manifest.penguin.appCenter?.titleZh !== "UEP工作台" || tabs[0]?.titleZh !== "UEP工作台") {
+    fail("The app center and the Penguin tab must both use the UEP workbench name");
+  }
   if (tabs.length !== 1 || tabs[0].renderer?.iframe?.src !== "ui/index.html") {
-    fail("expected a single RSI Workbench UI entry point");
+    fail("expected a single UEP Workbench UI entry point");
   }
   walkWorkbench(dir);
 }
@@ -242,9 +252,14 @@ function checkTarball(tarballPath) {
     "package/dist/index.js",
     "package/dist/rsi-server-bin.js",
     "package/dist/rsi-adapter-bin.js",
+    "package/dist/uep-rsi.js",
+    "package/workbench/index.html",
+    "package/workbench/app.js",
+    "package/workbench/style.css",
     "package/skills/rsi-workbench/SKILL.md",
     "package/workbenches/rsi-experiment/package.json",
     "package/workbenches/rsi-experiment/index.ts",
+    "package/workbenches/rsi-experiment/projects.ts",
     ui + "index.html",
     ...Array.from(html.matchAll(/(?:href|src)="\.\/([^"]+)"/g), (match) => ui + match[1]),
   ];
@@ -267,7 +282,7 @@ function checkDeterministicPack() {
       fail(`tarball sha512 mismatch:\n  ${h1}\n  ${h2}`);
     }
     console.log(`pack-check: tarball sha512 ${h1}`);
-    for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin"]) {
+    for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin", "uep-rsi"]) {
       const p = path.join(pluginDir, "dist", `${name}.js`);
       console.log(`pack-check: dist/${name}.js ${statSync(p).size} bytes`);
     }

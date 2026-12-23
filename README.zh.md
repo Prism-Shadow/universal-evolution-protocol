@@ -72,13 +72,13 @@ pnpm build
 
 ### 从当前项目改进一份 Skill
 
-构建后在仓库根目录运行 `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`。通过返回的一次性本机链接选择项目 Skill 和 Codex 会话片段，再核对执行上限。打开页面不会调用模型或写入项目。只观察进度和分数可加 `--read-only`。详见[项目看板指南](docs/rsi/project-workbench.zh.md)。
+在 Penguin 的 **UEP工作台 → 本机项目** 复制命令，在目标目录执行并输入返回的一次性接入码。插件已内置项目命令。使用已构建的仓库也可运行 `node skills/uep/scripts/uep.mjs project open --penguin --cwd /path/to/project`。省略 `--penguin` 可从浏览器查看同一个项目。只看进度和分数时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
 
-### 1. PenguinHarness（完整实验工作台）
+### 1. PenguinHarness（UEP工作台）
 
-在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。然后：
+在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。
 
-执行 `penguin rsi up`，或打开 RSI Workbench，点击 **启动本机 RSI**。在系统图中选择来源和 Skill，导入题库或从会话提取题目。运行期间可以暂停、继续或回看历史轮次。写回仍需单独审核。
+执行 `penguin rsi up`，或打开 UEP工作台，点击 **启动本机 RSI**。在系统图中选择来源和 Skill，导入题库或从会话提取题目。完整 Skill 可在核对预算后自动验证并纠错一次。按轮查看诊断归因、逐题方差、用量和留出对照。写回仍需单独审核。
 
 详见[工作台操作指南](plugins/rsi-experiment-workbench/README.zh.md)和 [CLI 参数](docs/rsi/cli.md)。
 
@@ -159,7 +159,7 @@ GitHub Pages 由 [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy
 - **M0 · 规范定稿与展示页（已完成）**：PRFC-0028 v1、JCS 测试向量与交互式 landing。
 - **M1 · 独立 L3/L2 运行时（已完成）**：`rsi-protocol`、`rsi-server`、`rsi-adapter`（Penguin 驱动）及一致性测试。
 - **M2 · Codex 驱动与评测 cell（已完成）**：Codex L2 驱动、Docker cell、Hook 与队列路径；历史独立参考见 [examples/codex-cli-adapter/](examples/codex-cli-adapter/)。
-- **M3 · 实验工作台插件（已交付）**：RSI Workbench 提供会话提题、Skill 分块选择、实验控制、实时进度和按轮回放。
+- **M3 · 实验工作台插件（已交付）**：UEP工作台提供会话提题、Skill 分块选择、实验控制、实时进度和按轮回放。
 
 参阅[当前协议栈与兼容性](docs/rsi/protocol-stack.zh.md)及[早期独立进程设计（归档）](docs/rsi/archive/rsi-api-standalone-design.md)。
 

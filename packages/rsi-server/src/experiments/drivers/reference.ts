@@ -426,7 +426,7 @@ async function evaluateCases(
       ctx.experiment.benchmarkId,
       caseInput.case_id,
     );
-    if (ctx.experiment.state?.project && detail.workspace.some(file => file.truncated || file.encoding === null)) {
+    if (ctx.onTrial && detail.workspace.some(file => file.truncated || file.encoding === null)) {
       throw new RsiError("unsupported_data", "A project benchmark input exceeds the execution limit.", { phase: "eval" });
     }
     const runs: SideEvalOutput["case_scores"][number]["runs"] = [];
@@ -457,7 +457,7 @@ async function evaluateCases(
             { phase: "eval" },
           );
         }
-        if (subject === undefined && (ctx.experiment.state?.project || ctx.splitName === "holdout")) {
+        if (subject === undefined && (ctx.onTrial || ctx.splitName === "holdout")) {
           const hashes = result.candidate_hashes;
           const name = ctx.experiment.skillName;
           const matched = hashes && Object.keys(hashes).every((key) => key === name) &&

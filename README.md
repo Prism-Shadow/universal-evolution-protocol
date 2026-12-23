@@ -72,13 +72,13 @@ pnpm build
 
 ### Improve one project Skill
 
-From the built checkout run `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`. Follow the one-time local link to select a project Skill and optional Codex excerpts, confirm a budget and review the diff. Add `--read-only` for metadata and scores only. No model runs or writes occur on open. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
+Choose **本机项目** in Penguin's UEP Workbench. Copy the bundled command, run it in the target directory and enter its one-use code. From a built checkout, `node skills/uep/scripts/uep.mjs project open --penguin --cwd /path/to/project` also works. Omit `--penguin` for the same project in a browser. Add `--read-only` for metadata and scores. Opening and planning never start evaluation. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
 
-### 1. PenguinHarness (full experiment workbench)
+### 1. PenguinHarness (UEP Workbench)
 
-Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing). Then either:
+Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing).
 
-Run `penguin rsi up` or open RSI Workbench and click **启动本机 RSI** (Start local RSI). Select a source and Skill in the system diagram. Import a benchmark or extract cases from sessions. You can pause, resume and review previous rounds. Writeback requires separate approval.
+Run `penguin rsi up` or open UEP Workbench and click **启动本机 RSI** (Start local RSI). Select a source and Skill in the system diagram. Import a benchmark or extract cases from sessions. For whole Skills, review the budget before automatic verification with one optional corrective revision. Inspect attribution, per-case variance, usage and holdout comparisons by round. Writeback requires separate approval.
 
 See the [Workbench guide](plugins/rsi-experiment-workbench/README.md) and [CLI reference](docs/rsi/cli.md).
 
@@ -157,7 +157,7 @@ GitHub Pages deploy runs via [`.github/workflows/deploy-pages.yml`](.github/work
 - **M0 — Specification and showcase (shipped)**: PRFC-0028 v1, JCS hash vectors, and the interactive landing page.
 - **M1 — Standalone L3/L2 runtime (shipped)**: `@prismshadow/rsi-protocol`, `rsi-server`, `rsi-adapter` with the Penguin driver, conformance tests, and merge/pin engine.
 - **M2 — Codex driver and eval cell (shipped)**: Codex L2 driver, Docker eval cell, hooks, and queue paths; see [`examples/codex-cli-adapter/`](examples/codex-cli-adapter/) for the historical standalone reference.
-- **M3 — Experiment workbench plugin (shipped)**: RSI Workbench supports case extraction from sessions, Skill section selection, run controls, live progress and round history.
+- **M3 — Experiment workbench plugin (shipped)**: UEP Workbench supports case extraction from sessions, Skill section selection, run controls, live progress and round history.
 
 See [current architecture and compatibility (中文)](docs/rsi/protocol-stack.zh.md) and the [archived standalone design](docs/rsi/archive/rsi-api-standalone-design.md).
 

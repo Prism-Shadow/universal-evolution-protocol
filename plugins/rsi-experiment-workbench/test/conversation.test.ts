@@ -18,7 +18,7 @@ function model() {
   ].join("\n"));
 }
 
-describe("RSI Workbench conversation review", () => {
+describe("UEP Workbench conversation review", () => {
   it("keeps every turn, excludes private reasoning and tool output, and escapes untrusted text", () => {
     const { extractConversationTurns, starterRubricFromTurn, sessionConversation } = model();
     const text = "long".repeat(500) + "<script>test</script>";

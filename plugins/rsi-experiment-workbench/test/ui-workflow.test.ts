@@ -360,6 +360,8 @@ describe("UI assets contract", () => {
       readFileSync(path.join(uiDir, "conversation.js"), "utf8"),
       readFileSync(path.join(uiDir, "targets.js"), "utf8"),
       readFileSync(path.join(uiDir, "workbench.js"), "utf8"),
+      readFileSync(path.join(uiDir, "projects.js"), "utf8"),
+      readFileSync(path.join(uiDir, "verification.js"), "utf8"),
       readFileSync(path.join(uiDir, "app.js"), "utf8"),
     ].join("\n");
 

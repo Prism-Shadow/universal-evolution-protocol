@@ -93,7 +93,7 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/p
 
 ### 工作台流程与六类异常恢复
 
-[RSI Workbench](../plugins/rsi-experiment-workbench/README.zh.md)（`@penguinharness/rsi-experiment-workbench`）通过 L3 的 `/console/v1` 操作实验。在系统图选择来源和目标，导入题库或从会话提题。实验可暂停、继续和按轮回放。门禁通过后仍需单独批准写回。
+[UEP工作台](../plugins/rsi-experiment-workbench/README.zh.md)（`@penguinharness/rsi-experiment-workbench`）通过 L3 的 `/console/v1` 操作实验。在系统图选择来源和目标，导入题库或从会话提题。实验可暂停、继续和按轮回放。门禁通过后仍需单独批准写回。
 
 所有 `RsiError` 按 `code`、`phase`、`retryable` 与脱敏 `repair_hint` 收敛为**六类确定性恢复动作**：**补拉**（`source_unavailable`、`not_synced_yet`）、**重推/重建**（`revision_gap`）、**重新授权**（`unauthorized`、`permission_denied`）、**人工处置**（`hook_trust_pending`、`verification_gate_failed`、`revision_pinned`、`rollback_failed`）、**接受降级**（`unsupported_capability`、`hook_write_denied`、`target_write_denied`）以及**人工合并**（`revision_conflict`、`skill_conflict_detected`、`request_id_conflict`）。
 

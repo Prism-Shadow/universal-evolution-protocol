@@ -31,12 +31,15 @@ Use Node 24+ and a build containing `uep-rsi project`. Run from the target direc
 ```sh
 uep-rsi project open
 uep-rsi project open --read-only
+uep-rsi project open --penguin
 uep-rsi project catalog
 uep-rsi project import --dir ./suite
 uep-rsi project status
 ```
 
 The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, execution and reviewed publication. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Launches are serialized per real worktree and Codex home. A project adapter has no background capture, legacy Skill push or automatic hook installation.
+
+With `--penguin`, enter the single-use `connection_code` under **UEP Workbench → 本机项目** within 90 seconds. Pair on the same computer and OS account. Combine with `--read-only` for observation. Only the redeeming page sees that connection, for up to an hour. Reloading the page or restarting the service requires a fresh code. Disconnecting leaves the run intact. The project runtime in the installed plugin can be used without a global CLI. Copy the command from the project picker.
 
 Pass a JSON object via `--stdin` for structured input. The CLI supplies the actual working directory. Benchmark paths resolve against that directory.
 
@@ -89,6 +92,16 @@ Both `show` and `review` return a read-only `statistics` object. This projection
 Project writes require trusted execution evidence for both versions on the diagnostic and holdout splits. The isolated Harbor runner can corroborate a successful direct Skill read by matching the Codex session, ATIF command and output, normalized tool record and the bytes of every bundled file. Confirmed observations are rechecked at job completion. Scores, ordinary tool use and deployment of the files alone cannot authorize publication. Missing evidence can yield `target_execution_unconfirmed` even when scores improved.
 
 Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex projects. The legacy stack below retains its own state and synchronization behavior.
+
+## Verification through the portable Skill
+
+The local Console helper `node skills/uep/scripts/uep.mjs` and Penguin use the same experiments and rounds. For a whole Skill, `create SOURCE_ID SKILL_NAME BENCHMARK_ID --verification evolve` selects planned execution. Use `observe` for read-only results or `comparison` for a fixed candidate. Omitting the option retains the existing stage-based API.
+
+- `plan EXP_ID ROUND` previews the exact target and scored-trial budget. Fixed comparison requires `--candidate PATH` to a complete SKILL.md in both calls.
+- Only after approval, `verify EXP_ID ROUND --plan-id ID --max-trials N` dispatches the reviewed plan once. After an uncertain response, use `show EXP_ID` to inspect the existing run.
+- `pause`, `resume` and `cancel` take the experiment ID and round. Cancel only ends a paused run. `report EXP_ID ROUND` returns aggregate paired results without raw trial records. Open the same round in Penguin for detailed review.
+
+The Console advertises `features.verification.version = 1` at `GET /console/v1/session`. Create planned experiments with `POST /console/v1/verifications`. Use `POST` for `plan`, `verify`, `pause`, `resume` and `cancel` below `/console/v1/experiments/:expId/rounds/:round/`. `GET report` also supports saved manual rounds. `experiment:read` gives aggregate access. `experiment:run` enables plan operations and detailed reports. The independent project service continues to use its own directory-scoped permissions.
 
 ## Commands
 
@@ -212,7 +225,7 @@ Override L3 admin token for automation with `RSI_ADMIN_TOKEN` (still prefer owne
 
 ## Workbench handoff
 
-After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. RSI Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
+After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. UEP Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
 
 From an external harness, use [UEP Skill](../../skills/uep/SKILL.md) or run `node skills/uep/scripts/uep.mjs list` in the repository root. Set `PENGUIN_RSI_HANDOFF_FILE` in both clients for a custom handoff path. The helper reads the credential locally and reports only experiment summaries. If a running service or its credentials do not match, check service ports and the project, source, agent and driver settings before retrying.
 

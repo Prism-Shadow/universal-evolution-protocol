@@ -880,7 +880,7 @@ export const en: Strings = {
         },
         cli: { name: "CLI", text: "Start the local stack and import benchmarks or Harbor subsets" },
         sdk: { name: "Adapter SDK", text: "Connect a custom source with a read-only trace adapter" },
-        workbench: { name: "RSI Workbench", text: "Extract cases from sessions, run, pause and replay experiments" },
+        workbench: { name: "UEP Workbench", text: "Extract cases from sessions, run, pause and replay experiments" },
         amsp: {
           name: "AMSP protocol page",
           text: "The underlying session stream and record envelope reused by SessionSnapshot",

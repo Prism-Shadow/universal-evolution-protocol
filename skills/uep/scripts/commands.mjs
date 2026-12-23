@@ -14,8 +14,15 @@ export const commands = {
   "import-bench": command(["BENCHMARK_ID", "PATH"]),
   create: command(["SOURCE_ID", "SKILL_NAME", "BENCHMARK_ID"], {
     algorithm: "NAME", runs: { min: 2, max: 50 }, "skill-dir": "DIR", "seed-session": "ID[,ID...]",
+    verification: ["evolve", "observe", "comparison"],
     gate: ["score_strict", "pareto"], provider: "NAME", model: "ID", thinking: "LEVEL",
   }),
+  plan: command(["EXP_ID", "ROUND"], { candidate: "SKILL.md" }, true),
+  verify: command(["EXP_ID", "ROUND"], { "plan-id": "ID", "max-trials": "N", candidate: "SKILL.md" }),
+  report: command(["EXP_ID", "ROUND"], {}, true),
+  pause: command(["EXP_ID", "ROUND"]),
+  resume: command(["EXP_ID", "ROUND"]),
+  cancel: command(["EXP_ID", "ROUND"]),
   start: command(["EXP_ID", "ROUND"]),
   deploy: command(["EXP_ID", "ROUND"]),
 };

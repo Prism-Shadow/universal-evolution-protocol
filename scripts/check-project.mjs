@@ -1,12 +1,13 @@
 /** Run an installed or workspace CLI against a disposable worktree. No network beyond loopback. */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { copyFileSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, symlinkSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { projectConnections } from "../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/projects.ts";
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const bin = process.argv[2] ?? path("../packages/rsi-stack/dist/bin.js");
@@ -124,6 +125,40 @@ try {
     assert.match(response.headers.get("content-security-policy"), /frame-ancestors 'none'/);
     assert((await response.text()).length > 256);
   }
+  // Use the actual host transport against the same offline fixture as the CLI.
+  const projects = join(home, ".penguin", "rsi-projects");
+  const bridge = projectConnections(projects);
+  const page = "a".repeat(64);
+  const otherPage = "b".repeat(64);
+  const pair = async (...args) => {
+    const invitation = call("open", {}, "--penguin", ...args);
+    assert(!invitation.workbench && !invitation.ticket && !invitation.access);
+    const code = invitation.connection_code;
+    assert.match(code, /^\d{13}-[a-f0-9]{32}$/);
+    const file = join(projects, "pairing", code + ".json");
+    if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+    const connect = () => bridge("/projects/connect", "POST", { code }, page);
+    const response = await connect();
+    assert.equal(response.status, 200);
+    assert(!existsSync(file));
+    assert.deepEqual(Object.keys(response.body), ["id"]);
+    assert.equal((await connect()).status, 400);
+    const base = "/projects/" + response.body.id + "/";
+    assert.equal((await bridge(base + "catalog", "POST", {}, otherPage)).status, 401);
+    return (action, input = {}) => bridge(base + action, "POST", input, page);
+  };
+  assert.equal((await bridge("/projects", "GET", null)).status, 403);
+  const readonly = await pair("--read-only");
+  assert.deepEqual((await readonly("catalog")).body.permissions, []);
+  assert.equal((await readonly("preview", { session_id: "local" })).status, 403);
+  assert.equal((await readonly("start")).status, 403);
+  assert.equal((await readonly("disconnect")).status, 200);
+  assert.equal((await readonly("status")).status, 401);
+  const penguin = await pair();
+  assert.deepEqual((await bridge("/projects", "GET", null, otherPage)).body.projects, []);
+  assert.equal((await penguin("catalog")).body.cwd, "client");
+  assert.equal((await penguin("catalog", { cwd: "." })).status, 400);
+  assert.equal((await penguin("stop")).status, 400);
   const readLink = new URL(call("open", {}, "--read-only").workbench);
   const observer = await (await post("connect", { ticket: readLink.hash.slice(1) })).json();
   assert(observer.access);
@@ -149,6 +184,7 @@ try {
   call("import", {}, "--dir", path("../benchmarks/public/demo-codex-skill"));
   const input = { ...selected, benchmark_id: "demo-codex-skill" };
   const plan = call("plan", input);
+  assert.equal((await penguin("plan", input)).body.plan_id, plan.plan_id);
   assert.equal(plan.max_trials, 20);
   assert.equal(plan.retry_trials, 4);
   assert.equal(plan.can_start, true);
@@ -165,6 +201,10 @@ try {
   assert.throws(() => call("cancel", ref), "only paused work can be ended");
   const visible = await (await post("show", ref, observer.access)).json();
   assert.equal(visible.run_id, run_id);
+  assert.equal((await penguin("show", ref)).body.run_id, run_id);
+  const inventory = (await bridge("/projects", "GET", null, page)).body;
+  assert.equal(inventory.projects[0].experiments[0].exp_id, exp_id);
+  assert(!JSON.stringify(inventory).includes("Private unselected text"));
   assert(!("before" in visible) && !("candidate" in visible) && !("confirm" in visible));
   assert.equal(visible.statistics.diagnostic.planned_cases, 2);
   assert(!("cases" in visible.statistics.diagnostic));
@@ -186,6 +226,7 @@ try {
   env.RSI_EXPERIMENT_ENV_FILE = join(home, "missing.env");
   assert.equal(call("status").online, true);
   assert.equal(call("show", ref).run_id, run_id);
+  assert.equal((await penguin("pause", ref)).body.status, "pausing");
   assert.equal(call("pause", ref).status, "pausing");
   delete env.RSI_EXPERIMENT_ENV_FILE;
   rmSync(wait);
@@ -222,6 +263,9 @@ try {
     assert.equal(split.comparisons[0].full_rate_delta_pp, null, "the fixture has no pre-rounding metadata");
   }
   assert.equal(call("show", ref).statistics.holdout.cases, undefined);
+  assert((await penguin("status")).status >= 400, "restarted services must not honor old grants");
+  const reopened = await pair();
+  assert.deepEqual((await reopened("review", ref)).body.statistics, result.statistics);
   assert.equal((await post("show", ref, access)).status, 401, "old project sessions expire on restart");
   assert(result.can_apply && result.proof_issued && result.confirm);
   assert.equal(call("start", request).run_id, run_id);

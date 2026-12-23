@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { readdir, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { locateProject } from "@prismshadow/rsi-adapter";
@@ -11,6 +12,7 @@ type ProjectOptions = Pick<RsiUpOptions, "adapterBin" | "serverBin"> & {
   action: string;
   input?: Record<string, unknown>;
   benchmarkDir?: string;
+  penguin?: boolean;
 };
 
 async function freePort(): Promise<number> {
@@ -52,6 +54,7 @@ const offline = { online: false, detail: "Open the local project first." };
 /** Both the standalone Skill and host integration use this entry point. */
 export async function runProjectCommand(options: ProjectOptions, fx = realEffects): Promise<unknown> {
   const { cwd, action, input = {} } = options;
+  if (options.penguin && action !== "open") throw new Error("--penguin requires project open.");
   if (!actions.has(action)) throw new Error("Unknown UEP project action.");
   if (action === "import" && !options.benchmarkDir?.trim()) throw new Error("Specify the local benchmark directory with --dir.");
   if (["show", "pause", "resume", "cancel", "review", "apply", "rollback"].includes(action) &&
@@ -153,7 +156,28 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
     if (!result.ok) throw new Error("Cannot import the benchmark. Check its manifest, split and permissions.");
     return result;
   }
-  return request(fx, session, action, input, project.cwd);
+  const result = await request(fx, session, action, input, project.cwd);
+  if (!options.penguin || !result || !("workbench" in result)) return result;
+  // Exchange a single local ticket, never the long-lived Console handoff. Neither
+  // URLs nor arbitrary filesystem paths are accepted from the Penguin webview.
+  const ticket = new URL(result.workbench).hash.slice(1);
+  const links = path.join(home, ".penguin", "rsi-projects", "pairing");
+  mkdirSync(links, { mode: 0o700, recursive: true });
+  const parent = lstatSync(links);
+  if (!parent.isDirectory() || (fx.platform !== "win32" &&
+      (parent.uid !== process.getuid!() || (parent.mode & 0o077)))) {
+    throw new Error("The Penguin pairing directory must be private.");
+  }
+  const now = fx.now().getTime();
+  for (const name of await readdir(links)) {
+    const expired = /^(\d{13})-[a-f0-9]{32}\.json$/.exec(name);
+    if (expired && Number(expired[1]) <= now) await unlink(path.join(links, name)).catch(() => {});
+  }
+  const code = String(now + 90_000) + "-" + randomBytes(16).toString("hex");
+  await writeFile(path.join(links, code + ".json"), JSON.stringify({
+    project_id: project.worktreeId, source_id: sourceId, ticket,
+  }), { mode: 0o600, flag: "wx" });
+  return { connection_code: code, expires_in_seconds: 90, read_only: input.read_only === true };
 }
 
 async function request(

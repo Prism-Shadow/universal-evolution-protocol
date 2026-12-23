@@ -324,6 +324,10 @@ function createWorkbench() {
   }
 
   function gateLabel(r) {
+    if (r?.status === "diagnosis_only") return "仅诊断 · 保留原版";
+    if (r?.status === "compared") return "已完成只读对照";
+    if (r?.status === "cancelled") return "已结束 · 保留进度";
+    if (r?.status === "paused") return "已暂停";
     if (r?.status === "no_change") return "无需改动";
     if (r?.deployed) return "已写回";
     if (r?.gate_status === "rejected") return "未通过验证";
@@ -355,6 +359,14 @@ function createWorkbench() {
 
   function summarizeRoundCost(r) {
     if (!r) return { hasAny: false, durationText: "—", tokenText: "—", modelOverheadText: "—", compactText: "—", stageBreakdown: "" };
+    // The four stage snapshots exclude earlier proposals. For planned runs
+    // only the ledger includes all attempts, grading and model retries.
+    if (r.max_trials != null) {
+      const usage = r.recorded_usage;
+      const hasAny = usage?.input != null && usage.output != null;
+      return { hasAny, compactText: hasAny ? (usage.input + usage.output) + " tok" +
+        (usage.missing_usage ? " · 仅已知用量" : "") : "—" };
+    }
     const slots = [
       ["基准评测", [r.diagnostic_baseline_metrics]],
       ["缺陷诊断", [r.diagnose_metrics]],
@@ -452,6 +464,9 @@ function createWorkbench() {
   }
 
   function deliveryStatusNotes(r) {
+    if (["diagnosis_only", "cancelled", "compared"].includes(r?.status) || r?.diagnostic_policy === "observe") {
+      return { footLeft: gateLabel(r), footRight: "不签发凭证", footTone: "", hoverWrite: "保留原版", hoverTone: "" };
+    }
     const proofText = r?.proof_sha256 ? "Proof ✓" : r?.gate_status === "rejected" ? "未签发凭证" : r?.status === "no_change" ? "跳过盲测" : "待签发";
     if (r?.status === "no_change") {
       return { footLeft: "本轮无需写回", footRight: proofText, footTone: "", hoverWrite: "本轮无需写回", hoverTone: "" };
@@ -870,6 +885,8 @@ function createWorkbench() {
         ? { label: "暂停运行", attr: 'data-action="pause-run"', primary: true }
         : progress?.done
           ? { label: "验证与交付", attr: 'data-workbench-action="gate"', primary: true }
+          : exp.verification_mode
+            ? { label: "查看验证进度", attr: 'data-workbench-action="core"', primary: true }
           : canRun()
             ? { label: "运行下一阶段", attr: 'data-action="run-recommended-stage"', primary: true }
             : { label: "刷新状态", attr: 'data-workbench-action="refresh"' };
@@ -910,6 +927,7 @@ function createWorkbench() {
       exp &&
       round &&
       round.round === exp.current_round &&
+      !["observe", "comparison"].includes(exp.verification_mode) && round.diagnostic_policy !== "observe" &&
       !exp.active_run &&
       round.gate_status === "approved" &&
       round.proof_sha256 &&
@@ -1103,6 +1121,8 @@ function createWorkbench() {
           : "";
     const statusTxt = progress?.run
       ? "运行中"
+      : progress?.done || round.status === "paused"
+        ? gateLabel(round)
       : round.deployed
         ? "已写回"
         : round.gate_status === "approved"
@@ -1700,6 +1720,10 @@ function createWorkbench() {
               created: "已创建",
               ready: "待继续",
               no_change: "无需改动",
+              diagnosis_only: "仅诊断",
+              compared: "只读对照",
+              cancelled: "已结束",
+              paused: "已暂停",
               awaiting_deploy: "待审核",
               gate_rejected: "未通过验证",
               deployed: "已写回",
@@ -1712,12 +1736,14 @@ function createWorkbench() {
       .join("");
     sheet(
       names.history,
-      `共 ${state.experiments?.length ?? 0} 个实验 · 按轮次查看执行过程和验证结果。`,
-      rows
+      `当前服务有 ${state.experiments?.length ?? 0} 个实验 · 按轮次查看执行过程和验证结果。`,
+      `<article class="panel stack"><div class="between"><h2>本机项目</h2>${command("接入项目", "open-projects")}</div>
+        <div id="project-history" class="stack"></div></article><h2>当前服务</h2>` + (rows
         ? '<div class="list">' + rows + "</div>"
-        : empty("core", "还没有实验", "从已连接的环境中选择一个目标。", primary(...next())),
+        : empty("core", "还没有实验", "从已连接的环境中选择一个目标。", primary(...next()))),
       btn("新建实验", "target", "plus"),
     );
+    void projectViews.list(true);
   }
 
   function showRunning(exp, round) {
@@ -1906,7 +1932,7 @@ function createWorkbench() {
     });
     const receipt = r.write_receipt;
     const cost = summarizeRoundCost(r);
-    const costHtml = cost.hasAny
+    const costHtml = r.max_trials == null && cost.hasAny
       ? facts(
           ["本轮总耗时", cost.durationText],
           ["本轮总 Token", cost.tokenText],
@@ -2036,6 +2062,14 @@ function createWorkbench() {
         ["每题运行", exp.runs_per_case],
         ["执行模型", formatRuntimeModel(exp.runtime)],
       );
+    if (e.event === "trial.recorded") return "<p>请在验证报告的资源用量中核对这次执行的计分和用量。</p>";
+    if (e.event === "model.retry" || e.event === "model.call" || e.event === "diagnostic.retry") {
+      return "<p>请在验证报告的诊断与纠错中查看候选、重试原因及依据。</p>";
+    }
+    if (e.attempt && !e.current && (e.index === 1 || e.index === 2)) {
+      return facts(["候选版本", "V" + e.attempt], ["诊断题", e.case_id], ["得分", scoreText(e.score)]) +
+        "<p>这条记录属于另一版候选。请在验证报告中查看该版本的诊断与逐题得分。</p>";
+    }
     if (e.event === "case.completed") {
       const holdout = e.index === 3;
       const sideKey = e.side === "candidate" ? "candidate" : "baseline";
@@ -2107,7 +2141,7 @@ function createWorkbench() {
   }
 
   function runPane(exp, r, p) {
-    const events = trajectory.describe(trail.events);
+    const events = trajectory.describe(trail.events, r.selected_attempt);
     const current = events.find((e) => e.id === trail.pin) || events.at(-1);
     const rows = events
       .map((e, i) => {
@@ -2159,7 +2193,8 @@ function createWorkbench() {
     const isPushOnly =
       Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
     const writable = current && !isPushOnly && !exp.active_run;
-    const canDeploy = writable && r.candidate_hash && !r.deployed && r.status !== "failed" &&
+    const readOnly = ["observe", "comparison"].includes(exp.verification_mode) || r.diagnostic_policy === "observe";
+    const canDeploy = writable && !readOnly && r.candidate_hash && !r.deployed && r.status !== "failed" &&
       r.stages?.holdout_eval?.status === "completed" && hasScope("skills:deploy_approved");
     const canRollback = writable && (r.deployed?.backup_id || r.write_receipt?.restore_ref) &&
       hasScope("skills:rollback");
@@ -2184,18 +2219,19 @@ function createWorkbench() {
         : "");
     const deployStatus = r.deployed
       ? `<p class="good">已写回目标环境 · 请求号 <code>${esc(r.deployed.request_id)}</code>${r.deployed.backup_id ? ` · 备份 <code>${esc(r.deployed.backup_id)}</code>` : ""}</p>`
+      : readOnly ? "<p>本轮为只读对照，不签发写回凭证。</p>"
       : "<p>运行实验不会自动写回目标环境。写回需要单独授权。</p>";
     sheet(
       names.gate,
       [targetName(exp), exp.benchmark_id, "第 " + r.round + " 轮"].join(" · "),
-      r.status === "no_change"
+      verificationUI.panel() + (r.status === "no_change"
         ? `<article class="panel stack"><h2>无需改动</h2><p>诊断基线 ${scoreText(trajectory.scores(r, false)[0])}。未生成候选，已跳过盲测。</p></article>`
         : `<div class="split">
         <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : r.gate_status === "rejected" ? "bad" : "")}</div>
         ${verification(r, exp)}
         ${deployStatus}</article>
         <article class="panel stack"><h2>诊断集复测</h2>${comparison(r, false)}${diagnosticCasesOverview(r, exp, true, "gate-diag")}${changes(r)}${repairBlocks(r.propose_repairs, `gate-r-${r.round}-repair`)}</article>
-      </div>`,
+      </div>`),
       controls,
       r.round,
     );
@@ -2255,11 +2291,20 @@ function createWorkbench() {
     const pending = p.step === 0 && !p.failed;
     const unchanged = r.status === "no_change";
     const isPaused = r.status === "paused";
+    const managed = !!exp.verification_mode;
+    const unconfirmed = isPaused && exp.active_run?.pause_reason === "evaluation_unconfirmed";
     const controls = p.done
       ? (current && canRun() && !exp.active_run ? command("开启下一轮", "next-round") : "") +
         (unchanged ? "" : primary("验证与交付", "gate"))
       : p.run
-        ? command("暂停运行", "pause-run", "btn", !canRun()) + btn("刷新状态", "refresh")
+        ? command("暂停运行", "pause-run", "btn", !canRun() || (managed && p.run.status === "queued")) + btn("刷新状态", "refresh")
+        : managed && current && isPaused
+          ? command("结束本轮", "cancel-verification", "btn", !canRun()) +
+            (unconfirmed ? "" : command("继续验证", "resume-verification", "primary", !canRun()))
+        : managed && current && p.failed
+          ? command("开启下一轮", "next-round", "primary", !canRun())
+        : managed && current
+          ? command("核对验证计划", "run-auto", "primary", disabled || avail.auto === false)
         : current
           ? command(
               (isPaused ? "继续" : p.failed ? "重试" : "运行") + (stage?.title || "当前阶段"),
@@ -2278,11 +2323,18 @@ function createWorkbench() {
           ? "运行失败"
           : "待运行";
     const heading = p.done ? gateLabel(r) : stage?.title || "等待执行";
+    const budget = r.max_trials == null ? "" :
+      ` · 已计分 ${esc(r.completed_trials)} / ${esc(r.max_trials)} 次 · 模型重试 ${esc(r.model_retries?.length ?? 0)} 次`;
     const amount = p.total ? Math.min(1, p.count / p.total) : 0;
     const caption = p.done
       ? unchanged
         ? "诊断集全部通过，未发现需要修复的问题。本轮未生成候选，也未进行盲测。"
+        : r.status === "cancelled" ? "已结束本轮，保留已计分和未完成的记录。"
+        : r.status === "diagnosis_only" ? "本轮只保留诊断归因，没有生成可交付的候选。"
+        : r.stages.holdout_eval?.status === "skipped" ? "本轮在诊断后停止，未执行留出对照。"
         : "盲测已完成，可查看诊断集与盲测集的对照成绩。"
+      : unconfirmed ? "上次派发的评测结果未确认，不能直接重发。请核对已记录用量后结束本轮。"
+      : managed && p.failed ? "本次验证已停止。请先核对失败记录与用量，需要再次验证时开启新一轮。"
       : !p.run && !canRun()
         ? "当前连接只有查看权限。"
         : !p.run && !avail[stage?.key]
@@ -2316,7 +2368,7 @@ function createWorkbench() {
       <div class="reactor">${motor(true)}</div><div class="engineInfo">
       <div class="between"><h2 id="stageName" aria-live="polite">${heading}${p.done ? "" : (stage ? "<small>0" + (p.step + 1) + " / 04</small>" : "") + pill(phase, p.run ? "live" : p.failed ? "bad" : "")}</h2>
       <div class="actions" id="engineControls">${controls}</div></div>
-      <p id="stageDetail">${esc(caption)}</p><div id="stages" role="group" aria-label="实验阶段">${steps}</div>
+      <p id="stageDetail">${esc(caption)}${budget}</p><div id="stages" role="group" aria-label="实验阶段">${steps}</div>
       </div></section>`;
     const caseMap = new Map((state.active_benchmark?.cases ?? []).map((c) => [c.case_id, c]));
     const editableSplit =
@@ -2350,7 +2402,7 @@ function createWorkbench() {
     sheet(
       names.core,
       [exp.source_id, targetName(exp), exp.benchmark_id].join(" · "),
-      panel + (hasTrace ? runPane(exp, r, p) : "") + config,
+      panel + (hasTrace ? verificationUI.panel() + runPane(exp, r, p) : "") + config,
       rounds + btn("运行记录", "history", "history") + btn("新建实验", "target", "plus"),
       r.round,
     );
@@ -2420,6 +2472,7 @@ function createWorkbench() {
     }
     if (view === "gate") gatePage(exp, round, p);
     else engine(exp, round, p);
+    void verificationUI.report(exp, round);
   }
 
   function navigate(to, fromRect) {

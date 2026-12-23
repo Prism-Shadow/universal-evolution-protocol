@@ -1,16 +1,26 @@
-# RSI Experiment Workbench
+# UEP Workbench
 
 [中文](README.zh.md)
 
-Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`) that bundles **L3 `rsi-server`** and **L2 `rsi-adapter`**, exposes `penguin rsi` admin commands, HTTP stack controls, a Settings status card, an Agent Skill, and the four-stage **RSI Experiment Workbench** (`rsi-experiment`).
+Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`) that bundles **L3 `rsi-server`** and **L2 `rsi-adapter`**, exposes `penguin rsi` admin commands, HTTP stack controls, a Settings status card, an Agent Skill, and the four-stage **UEP Workbench** (`rsi-experiment`).
 
 ## What ships in the npm package
 
 - `dist/index.js` — plugin module (library, routes, status, CLI bindings)
 - `dist/rsi-server-bin.js` / `dist/rsi-adapter-bin.js` — bundled stack binaries (`node …/rsi-server-bin.js serve`, etc.)
+- `dist/uep-rsi.js` and `workbench/` — bundled project CLI and optional local browser entry
 - `skills/rsi-workbench/` — Agent Skill for stack + workbench usage
 - `workbenches/rsi-experiment/` — experiment UI (connects to L3 `/console/v1`)
 - `ifaces.json` — generated contribution manifest (zero runtime npm dependencies)
+
+## Open a local project in Penguin
+
+1. Choose **本机项目** in UEP Workbench. Copy the bundled Node 24+ command and run it in the target directory. If a current CLI is already installed, `uep-rsi project open --penguin` also works. Add `--read-only` for progress and scores only.
+2. Enter the one-use code on the same machine within 90 seconds. Keep it private. The connection belongs to the redeeming page for up to one hour. Reconnect after a page reload, disconnect or service restart.
+3. Match the Skill path and select relevant excerpts. Review the benchmark, runtime and budget. Opening a project and previewing a plan do not start evaluation. Pause or resume the same run under **运行记录**. Resume rechecks the inputs and budget. Unconfirmed work is never replayed automatically.
+4. To import an existing benchmark, replace the command suffix with `project import --dir PATH` and refresh. The project service owns the run, history and rollback. The CLI, Penguin and optional local browser page share experiment IDs. Closing a view does not cancel the run.
+
+Project connections are separate from the system diagram's selected Console. The host uses a directory-bound local grant and never forwards project sessions, Skills or grants to the remote Console. A worktree and Codex home identify the shared local instance. See [project mode](../../docs/rsi/cli.md#project-mode).
 
 ## Local stack
 
@@ -23,7 +33,7 @@ penguin rsi benchmark import benchmarks/public/demo-codex-skill
 penguin rsi down        # stop when finished
 ```
 
-Settings → Plugins → **RSI Experiment Workbench** controls the same stack (auto-start, driver, ports, project id) and offers **Start / Stop / Refresh** actions.
+Settings → Plugins → **UEP Workbench** controls the same stack (auto-start, driver, ports, project id) and offers **Start / Stop / Refresh** actions.
 
 HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `POST …/stack/down`.
 
@@ -47,8 +57,10 @@ A Codex adapter can expose `$CODEX_HOME/AGENTS.md` in `global`. To register `rep
 
 1. Select a connected source in **Harness**. Import or select a **Benchmark** with at least two cases for the diagnostic and holdout splits.
 2. Choose a Skill in **Targets**, check the benchmark, repeat count and evaluation environment, then create the experiment. The server chooses the default environment.
-3. Open the **RSI engine** and run the entire round or one stage at a time. Runs can incur model charges. Choose **暂停运行** (Pause) and wait for **已暂停** (Paused). Completed stages retain their results. Choose **继续** (Continue) to resume the current stage. Inspecting an earlier event leaves the experiment running. Return to the current step to resume following it.
+3. Whole Skills on current services default to **自动验证与纠错**. Review the split, repeats, reserved trials and extra model retries in the RSI engine. Only confirmation starts potentially billable work. Diagnosis can stop at attribution or propose V1 and one corrective V2. Fixed comparison uses a supplied SKILL.md. Observation and fixed comparison never publish. Older services, Skill sections and other targets retain the manual stage workflow.
 4. Compare the diagnostic and holdout means on a 100-point scale and review regressions and proof in the verification view. Writeback requires separate approval. Edit unlocked splits in the RSI engine. Export proof bundles and roll back deployed versions in the verification view.
+
+The **验证报告** panel in the trajectory and delivery views compares fully paired results and shows individual repeats, sample variance and standard deviation, attribution, repairs, retries, usage by stage and cache split, version differences and proof state. Missing measurements stay unknown. Historical reports use stored evidence without rerunning anything.
 
 Run history groups events by experiment and round. Live events come from `/console/v1/runs/:runId/events`. History comes from `/console/v1/experiments/:expId/rounds/:round/timeline`. When an older L3 lacks the history route, the workbench flags the missing events and retains available stage and verification results.
 
@@ -58,7 +70,7 @@ Run history groups events by experiment and round. Live events come from `/conso
 - Expand a Skill in **Targets** to browse its `SKILL.md` outline in document order and inspect bundled files. Pick the entire Skill or an available section for an experiment. Reference files are read-only.
 - Open **Penguin 助手** in the lower right to check experiment readiness, review the displayed round’s progress and scores, or inspect up to three holdout cases with the largest drops. Copy the local brief with **复制简报** or append it to your draft with **插入提问**. The brief excludes case IDs, transcripts and service addresses. Reopen it at any time during a conversation.
 - **Agent** is on by default. Click the model name above the composer for Penguin's project model picker. Switching model or mode starts a fresh session and leaves older messages visible. This selects the assistant model only. Evaluations use the experiment environment. Turn Agent off for text-only chat.
-- Try “Create an experiment for skill:review with benchmark demo, run the full evaluation and analyze regressions.” The agent can inspect the displayed round, create and select an experiment, and run a single stage or a full evaluation. Creation defaults to the strict gate, two runs per case and the default algorithm. Keep the page open for tool calls. After two minutes an unfinished evaluation continues in the background. Ask again for its status.
+- The agent can inspect resources and rounds and create an experiment. Only the user can confirm a verification plan in the workbench. In manual mode the agent can run single stages or the whole round. The page waits up to two minutes. Check progress again if the run continues in the background.
 - Tool results can share source, target, experiment and benchmark identifiers, scores and gate summaries with the selected model. The workbench omits credentials, transcripts, case content and raw evaluation output. A question may incur several model calls and evaluation charges. Deploy, override and rollback require a separate confirmation dialog. An override also requires a reason.
 - At workbench widths of 1160 px and above, the assistant docks beside the diagram or trace list. Use the expand button for a full conversation view. Enter sends, Shift + Enter inserts a line break and Escape exits the expanded view or minimizes the panel. Minimizing retains the conversation. Reloading resets the panel while the host retains its session history.
 

@@ -13,11 +13,11 @@ const script = fileURLToPath(new URL("../../skills/uep/scripts/uep.mjs", import.
 const create = ["create", "source", "skill", "bench"];
 const bind = ["bind-source", "source", "http://127.0.0.1:7337"];
 
-test("help needs no stack and lists only the two read-only commands as such", () => {
+test("help needs no stack and lists only read-only commands as such", () => {
   const help = JSON.parse(execFileSync(process.execPath, [script, "--help"], { encoding: "utf8" }));
   assert.deepEqual(help, commands);
-  assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show"]);
-  for (const name of ["import-session", "import-bench", "bind-source", "create", "start", "deploy"]) {
+  assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show", "plan", "report"]);
+  for (const name of ["import-session", "import-bench", "bind-source", "create", "start", "deploy", "verify", "pause", "resume", "cancel"]) {
     assert.equal(help[name].readOnly, false, name);
   }
 });
@@ -31,6 +31,8 @@ test("command options cannot silently carry over to another operation", () => {
   }
   assert.throws(() => parseCommand(["list", "--driver=custom"]), /Unexpected/);
   assert.throws(() => parseCommand([...create, "--gate", "pass"]), /--gate/);
+  assert.throws(() => parseCommand([...create, "--verification", "skip"]), /--verification/);
+  assert.throws(() => parseCommand(["show", "exp_1", "--candidate", "private"]), /Unexpected/);
   assert.throws(() => parseCommand(["constructor"]), /--help/);
   assert.throws(() => parseCommand(["deploy", "exp_1"]), /ROUND/);
   for (const n of ["1", "51", "2.5", "NaN"]) assert.throws(() => parseCommand([...create, "--runs", n]), /2 to 50/);
@@ -46,11 +48,23 @@ test("status never writes or prints credentials and deploy requires an approved 
   const round = { round: 1, stages: {}, regressions: [], gate_status: "rejected", candidate_hash: "hash" };
   const exp = { ...binding, exp_id: "exp_1", rounds: [round], current_round: 1, private_details: token };
   const writes = [];
+  const session = { ...binding, scopes: ["experiment:read", "skills:deploy_approved"] };
+  const plan_id = "f".repeat(64);
+  const plan = { plan_id, max_trials: 20, before: token, target: { target_id: "skill:one", version: { digest: "base" } } };
   const server = createServer(async (req, res) => {
     const route = req.url.replace(/^\/console\/v1/, "");
     const data = {
       "/healthz": { ok: true, service: "rsi-server", protocol_version: "v1" },
-      "/session": { ...binding, scopes: ["experiment:read", "skills:deploy_approved"] },
+      "/session": session,
+      "/sources": { sources: [{ ...binding, harness_type: "codex" }] },
+      "/verifications": { experiment: exp },
+      "/experiments/exp_1/rounds/1/plan": plan,
+      "/experiments/exp_1/rounds/1/verify": { run_id: "run_1", status: "queued" },
+      "/experiments/exp_1/rounds/1/pause": { run_id: "run_1", status: "pausing" },
+      "/experiments/exp_1/rounds/1/report": {
+        exp_id: "exp_1", round: 1, status: "paused", candidate: token, trials: [{ session_id: token }],
+        statistics: { diagnostic: { comparisons: [{ attempt: 1, paired_cases: 2, unchanged: 2, sensitive: token }] } },
+      },
       "/experiments": { experiments: [exp] },
       "/benchmarks": { benchmarks: [] },
       "/experiments/exp_1": { experiment: exp },
@@ -89,4 +103,24 @@ test("status never writes or prints credentials and deploy requires an approved 
   assert.equal((await deploy()).gate_decision, "approved");
   assert.deepEqual(writes, [["POST", "/experiments/exp_1/rounds/1/deploy",
     JSON.stringify({ candidate_hash: "hash", rollout_stage: "canary" })]]);
+
+  session.scopes.push("experiment:run");
+  await assert.rejects(() => run("create", "s", "one", "suite", "--verification", "evolve"), /Update UEP/);
+  assert.equal(writes.length, 1);
+  session.features = { verification: { version: 1 } };
+  exp.verification_mode = "evolve";
+  assert.equal((await run("create", "s", "one", "suite", "--verification", "evolve")).verification_mode, "evolve");
+  assert.equal(writes.at(-1)[1], "/verifications");
+  const args = ["exp_1", "1"];
+  await assert.rejects(() => run("start", ...args), /plan and verify/);
+  await assert.rejects(() => run("verify", ...args), /--max-trials/);
+  assert.equal(writes.length, 2);
+  assert.equal((await run("plan", ...args)).plan_id, plan_id);
+  assert.equal((await run("verify", ...args, "--plan-id", plan_id, "--max-trials", "20")).run_id, "run_1");
+  assert.deepEqual(JSON.parse(writes.at(-1)[2]), { plan_id, max_trials: 20 });
+  assert.equal((await run("pause", ...args)).run_status, "pausing");
+  assert.equal((await run("report", ...args)).diagnostic[0].paired_cases, 2);
+  exp.latest_run = { run_id: "run_1" };
+  await assert.rejects(() => run("verify", ...args, "--plan-id", plan_id, "--max-trials", "20"), /already has a run/);
+  assert.equal(writes.length, 5);
 });

@@ -89,7 +89,8 @@ function agentWriteReview(action, exp, round) {
   const scopes = state.session.scopes ?? [];
   const allowed = !exp.active_run && round.candidate_hash && round.round === exp.current_round &&
     (!Array.isArray(exp.connection_modes) || exp.connection_modes.includes("pull"));
-  const deployable = !round.deployed && round.status !== "failed" && round.stages?.holdout_eval?.status === "completed";
+  const deployable = !["observe", "comparison"].includes(exp.verification_mode) && round.diagnostic_policy !== "observe" &&
+    !round.deployed && round.status !== "failed" && round.stages?.holdout_eval?.status === "completed";
   if (!allowed || !(
     (action === "deploy" && deployable && round.gate_status === "approved" && round.proof_sha256 && scopes.includes("skills:deploy_approved")) ||
     (action === "override" && deployable && round.gate_status === "rejected" &&
@@ -160,6 +161,8 @@ async function executeAgentCall(call, turn, note) {
   if (op !== "review" && !scopes.includes("experiment:run")) throw new Error("当前连接没有运行实验的权限。");
   if (op === "create") {
     const body = agentCreateBody(call);
+    const mode = verificationUI.defaultMode(body);
+    if (mode !== "manual") body.verification_mode = mode;
     const expId = await createExperiment(body);
     note("已创建实验 " + expId);
     await refresh(true, true);
@@ -179,6 +182,9 @@ async function executeAgentCall(call, turn, note) {
     throw new Error("已有任务在运行或实验已变化，请查看最新进度。");
   }
   if (op === "run") {
+    if (exp.verification_mode) {
+      throw new Error("请在运行轨迹中核对验证计划和预算，确认后才能启动。本次未运行。");
+    }
     const stage = call.stage;
     if (!(stage === "auto" || STAGES.some((s) => s.key === stage)) || !stageFeaturesFor(exp)[stage] ||
         round.deployed || round.status === "no_change" || round.stages[stage]?.status === "completed" ||

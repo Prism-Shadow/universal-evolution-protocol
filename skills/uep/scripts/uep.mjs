@@ -102,7 +102,7 @@ function report(exp, run = exp.active_run ?? exp.latest_run) {
   requireValue(round, "The requested round is unavailable.");
   const stage = Object.entries(round.stages).find(([, s]) => s.status === "running" || s.status === "failed");
   return {
-    ...summary(exp), round: round.round, runs_per_case: exp.runs_per_case,
+    ...summary(exp), round: round.round, runs_per_case: exp.runs_per_case, verification_mode: exp.verification_mode,
     run_id: run?.run_id ?? null, run_status: run?.status ?? null, stage: stage?.[0] ?? null,
     diagnostic: { baseline: round.diagnostic_baseline_score, candidate: round.diagnostic_candidate_score },
     holdout: { baseline: round.holdout_baseline_score, candidate: round.holdout_candidate_score },
@@ -129,6 +129,14 @@ function installedRuntime() {
   let tree = realpathSync(process.cwd());
   while (dirname(tree) !== tree && !existsSync(join(tree, ".git"))) tree = dirname(tree);
   if (dirname(tree) === tree) tree = realpathSync(process.cwd());
+  // A local Penguin install already ships the matching project runtime.
+  const penguin = process.env.PENGUIN_HOME || join(homedir(), ".penguin", "data");
+  const plugin = join(penguin, "plugins", "node_modules", "@penguinharness", "rsi-experiment-workbench");
+  const bundled = join(plugin, "dist", "uep-rsi.js");
+  if (isAbsolute(plugin) && packageName(plugin) === "@penguinharness/rsi-experiment-workbench" && existsSync(bundled)) {
+    const rel = relative(tree, realpathSync(bundled));
+    if (isAbsolute(rel) || rel.startsWith(".." + sep)) return bundled;
+  }
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (!isAbsolute(dir)) continue;
     const file = process.platform === "win32"
@@ -162,9 +170,10 @@ async function main() {
   const creating = action === "create";
   const starting = action === "start";
   const deploying = action === "deploy";
+  const verification = ["plan", "verify", "report", "pause", "resume", "cancel"].includes(action);
   const binding = action === "bind-source";
-  if (starting || deploying || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
-  if (starting || deploying) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
+  if (starting || deploying || verification || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
+  if (starting || deploying || verification) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
 
   const home = process.env.RSI_SERVER_HOME || join(homedir(), ".penguin", "rsi-server");
   if (binding) {
@@ -328,7 +337,9 @@ async function main() {
     const seedSessionIds = values["seed-session"]
       ? values["seed-session"].split(",").map((s) => s.trim()).filter(Boolean)
       : undefined;
-    const { experiment } = await request("/experiments", {
+    if (values.verification) requireValue(session.features?.verification?.version === 1, "Update UEP for verification plans.");
+    const { experiment } = await request(values.verification ? "/verifications" : "/experiments", {
+      verification_mode: values.verification,
       source_id: id, skill_name: arg, benchmark_id: benchmark, algorithm: values.algorithm,
       runs_per_case: values.runs, gate_policy: values.gate,
       ...(skillBundle ? { skill_bundle: skillBundle } : {}),
@@ -341,6 +352,57 @@ async function main() {
   const path = "/experiments/" + id;
   const { experiment: exp } = await request(path);
   requireValue(bound(exp) && exp.exp_id === id, "Experiment does not match this source.");
+  if (verification) {
+    requireValue(session.features?.verification?.version === 1, "Update UEP for verification plans.");
+    const route = path + "/rounds/" + arg + "/" + action;
+    const round = Number(arg);
+    const current = exp.rounds.find(r => r.round === round);
+    requireValue(current, "The requested round is unavailable.");
+    if (action === "report") {
+      const data = await request(route);
+      requireValue(data.exp_id === id && data.round === round, "Unexpected report.");
+      const paired = split => split?.comparisons.map(p => ({
+        attempt: p.attempt, paired_cases: p.paired_cases, improved: p.improved,
+        unchanged: p.unchanged, regressed: p.regressed, mean_delta: p.mean_delta,
+        full_rate_delta_pp: p.full_rate_delta_pp, baseline_stddev: p.baseline?.pooled_stddev,
+        candidate_stddev: p.candidate?.pooled_stddev,
+      }));
+      return {
+        exp_id: id, round, status: data.status, result: data.result, completed: data.completed,
+        max_trials: data.max_trials, attempts: data.attempts?.length, selected_attempt: data.selected_attempt,
+        retries: data.retries?.length, gate: data.gate, proof_issued: data.proof_issued,
+        diagnostic: paired(data.statistics?.diagnostic), holdout: paired(data.statistics?.holdout) ?? null,
+      };
+    }
+    requireValue(canRun && exp.verification_mode && exp.current_round === round, "Choose a current verification round with run permission.");
+    const body = {};
+    if (action === "plan" || action === "verify") {
+      requireValue(!exp.active_run && !exp.latest_run, "This round already has a run. Inspect it with show.");
+      requireValue((exp.verification_mode === "comparison") === !!values.candidate,
+        "Only a fixed comparison requires --candidate SKILL.md.");
+      if (values.candidate) {
+        const file = lstatSync(values.candidate);
+        requireValue(file.isFile() && file.size <= 512 * 1024, "Expected a regular candidate file up to 512 KiB.");
+        body.candidate = readFileSync(values.candidate, "utf8");
+      }
+      if (action === "plan") {
+        const plan = await request(route, body);
+        return {
+          exp_id: id, round, mode: plan.mode, diagnostic_policy: plan.diagnostic_policy,
+          plan_id: plan.plan_id, target_id: plan.target.target_id, version: plan.target.version.digest,
+          benchmark_id: plan.benchmark_id, diagnostic: plan.diagnostic, holdout: plan.holdout,
+          runs_per_case: plan.runs_per_case, max_trials: plan.max_trials, retry_trials: plan.retry_trials,
+          max_model_retries: plan.max_model_retries,
+        };
+      }
+      requireValue(/^[a-f0-9]{64}$/.test(values["plan-id"]) && /^[1-9]\d*$/.test(values["max-trials"]) &&
+        Number.isSafeInteger(Number(values["max-trials"])), "Pass --plan-id and --max-trials from the approved plan.");
+      body.plan_id = values["plan-id"];
+      body.max_trials = Number(values["max-trials"]);
+    }
+    const result = await request(route, body);
+    return { exp_id: id, round, run_id: result.run_id, run_status: result.status };
+  }
   if (deploying) {
     const round = exp.rounds.find((r) => r.round === Number(arg));
     requireValue(round && round.gate_status === "approved" && round.candidate_hash, "Round is not approved for deployment.");
@@ -355,6 +417,7 @@ async function main() {
     };
   }
   if (!starting) return report(exp);
+  requireValue(!exp.verification_mode, "Use plan and verify for this round.");
   requireValue(exp.current_round === Number(arg), "Requested round is not current.");
   requireValue("latest_run" in exp, "Update the local server for first-start support.");
   requireValue(!exp.active_run || exp.active_run.round === exp.current_round, "Another round is still running.");

@@ -14,15 +14,15 @@ type Side = "baseline" | "candidate";
 type Evaluate = ExperimentDrivers["evaluateSide"];
 export type ProjectTarget = ProjectCatalog["targets"][number];
 
-export interface ProjectPlan {
+/** The approved trial budget and frozen inputs belong to one run, independent of its UI. */
+export interface EvaluationPlan {
   id: string;
   benchmarkDigest: string;
   taskDigests?: Record<string, string>;
-  runtime: import("./lifecycle.js").ProjectLifetime["runtime"];
+  /** Fingerprint the approved Console evidence. Do not copy sessions into a plan. */
+  evidenceDigest?: string;
   split: { diagnostic: string[]; holdout: string[] };
-  cwd: string;
-  target: ProjectTarget;
-  excerpts: ProjectExcerpt[];
+  target: Pick<ProjectTarget, "scope" | "target_id" | "version">;
   limit: number;
   completed: number;
   trials?: TrialRecord[];
@@ -32,20 +32,32 @@ export interface ProjectPlan {
   /** A supplied proposal is a read-only comparison, never an authorization to publish. */
   comparison?: string;
   partial?: { stage: StageSlotName; baseline: SideEvalOutput[]; candidate: SideEvalOutput[] };
+}
+
+export interface ProjectPlan extends EvaluationPlan {
+  cwd: string;
+  target: ProjectTarget;
+  excerpts: ProjectExcerpt[];
+  runtime: import("./lifecycle.js").ProjectLifetime["runtime"];
   rolledBack?: boolean;
 }
 
 export function projectPlan(exp: RsiExperimentRow) {
-  return exp.state.project as ProjectPlan | undefined;
+  return exp.state?.project as ProjectPlan | undefined;
 }
 
-export function trialBudget(split: ProjectPlan["split"], runs: number, canRetry: boolean) {
+/** A Console plan grants no project access. Only the dedicated project adapter can bind a cwd. */
+export function evaluationPlan(exp: RsiExperimentRow, round = exp.currentRound): EvaluationPlan | undefined {
+  return projectPlan(exp) ?? (exp.state?.verifications as Record<string, EvaluationPlan> | undefined)?.[round];
+}
+
+export function trialBudget(split: EvaluationPlan["split"], runs: number, canRetry: boolean) {
   const retry_trials = canRetry ? split.diagnostic.length * runs : 0;
   return { retry_trials, max_trials: 2 * (split.diagnostic.length + split.holdout.length) * runs + retry_trials };
 }
 
 /** Every scored attempt counts. Unused retry capacity is not missing evidence. */
-export function projectComplete(plan: ProjectPlan, runs: number) {
+export function projectComplete(plan: EvaluationPlan, runs: number) {
   const attempts = plan.recovery?.attempts.length ?? 1;
   const { max_trials } = trialBudget(plan.split, runs, !!plan.recovery);
   const used = trialBudget(plan.split, runs, attempts === 2).max_trials;
@@ -67,7 +79,7 @@ export function conflict(): never {
 }
 
 /** Recheck every finished pair, even if a subsequent trial failed before proof issuance. */
-export function projectLosses(round: ExperimentRoundState, plan: ProjectPlan) {
+export function projectLosses(round: ExperimentRoundState, plan: Pick<EvaluationPlan, "partial">) {
   const losses: Array<{ split: "diagnostic" | "holdout"; case_id: string; baseline_score: number; candidate_score: number }> = [];
   for (const split of ["diagnostic", "holdout"] as const) {
     const pairs = (side: Side) => round[`${split}_${side}` as const]?.case_scores ??
@@ -116,7 +128,7 @@ function combine(parts: SideEvalOutput[]): SideEvalOutput {
 }
 
 /**
- * Only project runs opt into single-case dispatch. A pause drains a submitted case (both
+ * Only confirmed plans opt into single-case dispatch. A pause drains a submitted case (both
  * versions for holdout). A crashed in-flight request remains failed for manual reconciliation.
  */
 export async function evaluateProject(
@@ -128,7 +140,7 @@ export async function evaluateProject(
   emit: (event: string, data: Record<string, unknown>) => void,
 ): Promise<Partial<Record<Side, SideEvalOutput>>> {
   const { experiment: exp, cases } = ctx;
-  const plan = projectPlan(exp)!;
+  const plan = evaluationPlan(exp, round.round)!;
   const splitName = stage === "holdout_eval" ? "holdout" : "diagnostic";
   const sides: Side[] = stage === "holdout_eval" ? ["baseline", "candidate"]
     : stage === "diagnose_eval" ? ["baseline"] : ["candidate"];

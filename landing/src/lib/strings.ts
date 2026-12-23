@@ -821,7 +821,7 @@ export const zh = {
         },
         cli: { name: "CLI", text: "启动本地服务、导入题库与选择 Harbor 子集" },
         sdk: { name: "Adapter SDK", text: "用只读示例接入自定义会话来源" },
-        workbench: { name: "RSI Workbench", text: "从会话提题，运行、暂停和回放实验" },
+        workbench: { name: "UEP工作台", text: "从会话提题，运行、暂停和回放实验" },
         amsp: { name: "AMSP 协议页", text: "SessionSnapshot 复用的底层事件流与记录信封协议" },
         prfc18: { name: "PRFC-0018", text: "AMSP：标准化 Agent 消息与轨迹流协议" },
         prfc19: { name: "PRFC-0019", text: "RSI Toolkits：PenguinHarness 自进化优化工具箱设计" },

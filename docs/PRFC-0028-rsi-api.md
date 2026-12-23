@@ -93,7 +93,7 @@ If the external harness deletes local history, `traces.pull` returns `404 sessio
 
 ### Workbench workflow and six recovery actions
 
-[RSI Workbench](../plugins/rsi-experiment-workbench/README.md) (`@penguinharness/rsi-experiment-workbench`) uses L3 `/console/v1`. Select a source and target in the system diagram, then import a benchmark or extract cases from sessions. Runs support pause, resume and round replay. Writeback requires separate approval after the gate passes.
+[UEP Workbench](../plugins/rsi-experiment-workbench/README.md) (`@penguinharness/rsi-experiment-workbench`) uses L3 `/console/v1`. Select a source and target in the system diagram, then import a benchmark or extract cases from sessions. Runs support pause, resume and round replay. Writeback requires separate approval after the gate passes.
 
 All `RsiError` responses converge via `code`, `phase`, `retryable`, and redacted `repair_hint` into six deterministic recovery actions: **pull backfill** (`source_unavailable`, `not_synced_yet`), **repush or rebuild** (`revision_gap`), **reauthorize** (`unauthorized`, `permission_denied`), **manual action** (`hook_trust_pending`, `verification_gate_failed`, `revision_pinned`, `rollback_failed`), **accept degradation** (`unsupported_capability`, `hook_write_denied`, `target_write_denied`), and **manual merge** (`revision_conflict`, `skill_conflict_detected`, `request_id_conflict`).
 

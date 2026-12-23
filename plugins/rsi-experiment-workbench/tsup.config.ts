@@ -29,6 +29,13 @@ export default defineConfig([
   },
   {
     ...shared,
+    entry: { "uep-rsi": "src/project-bin.ts" },
+    clean: false,
+    // Bundled Commander uses CommonJS imports for Node builtins.
+    banner: { js: '#!/usr/bin/env node\nimport { createRequire as nodeRequire } from "node:module"; const require = nodeRequire(import.meta.url);' },
+  },
+  {
+    ...shared,
     entry: { "rsi-adapter-bin": "src/adapter-bin.ts" },
     clean: false,
     treeshake: false,

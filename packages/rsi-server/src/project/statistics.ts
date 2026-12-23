@@ -1,9 +1,12 @@
 import { repeatStatistics } from "../experiments/diagnostic-feedback.js";
 import type { ExperimentRoundState, SideEvalOutput } from "../experiments/engine.js";
 import { usageTotals } from "../experiments/usage.js";
-import type { ProjectPlan } from "./evaluation.js";
+import type { EvaluationPlan } from "./evaluation.js";
 import type { TrialRecord } from "./trial-ledger.js";
 
+/** Historical Console rounds have validated sides but no per-trial ledger. */
+export type ReportPlan = Pick<EvaluationPlan, "split" | "trials" | "partial" | "recovery" | "evaluationFailure" | "comparison"> &
+  { target?: { version: { digest: string } } };
 type Split = TrialRecord["split"];
 type Case = SideEvalOutput["case_scores"][number];
 type Version = { attempt: number; digest: string; round?: ExperimentRoundState };
@@ -83,7 +86,7 @@ function compare(attempt: number, pairs: Array<[Stats, Stats]>) {
   };
 }
 
-function reportSplit(plan: ProjectPlan, split: Split, versions: Version[], repeats: number, review: boolean) {
+function reportSplit(plan: ReportPlan, split: Split, versions: Version[], repeats: number, review: boolean) {
   const ids = plan.split[split];
   const columns = versions.map(({ attempt, digest, round }) => {
     const side = attempt === 0 ? "baseline" : "candidate";
@@ -139,7 +142,7 @@ function reportSplit(plan: ProjectPlan, split: Split, versions: Version[], repea
 }
 
 /** Keep failed requests in their original stage, including when no candidate was produced. */
-function resources(plan: ProjectPlan) {
+function resources(plan: ReportPlan) {
   const trials = plan.trials ?? [];
   const calls = plan.recovery?.calls ?? [];
   const attempts = new Set([...trials, ...calls].map(row => row.attempt));
@@ -164,10 +167,10 @@ function resources(plan: ProjectPlan) {
 
 /** Read-only projection. Keep scoring, recovery selection, prompts and signed proofs independent of presentation. */
 export function projectStatistics(
-  plan: ProjectPlan, round: ExperimentRoundState, archived: ExperimentRoundState | undefined,
+  plan: ReportPlan, round: ExperimentRoundState, archived: ExperimentRoundState | undefined,
   repeats: number, review: boolean,
 ) {
-  const base: Version = { attempt: 0, digest: plan.target.version.digest, round };
+  const base: Version = { attempt: 0, digest: plan.target?.version.digest ?? round.diagnostic_baseline?.agent_state_version ?? round.base_hash ?? "absent", round };
   // Observation may move the earlier proposal back into the live slot. Match by frozen digest.
   const hashes = plan.recovery?.attempts.map(a => a.candidate_hash) ?? [];
   if (round.candidate_hash && !hashes.includes(round.candidate_hash)) hashes.push(round.candidate_hash);

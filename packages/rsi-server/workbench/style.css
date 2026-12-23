@@ -215,3 +215,29 @@ button { padding:6px 9px }}
 @media(max-width:520px){.metrics { font-size:12px }
 .metrics td,.metrics th { padding:7px 2px }
 .rate-row { gap:6px }}
+
+.review-tabs { margin-top:20px; min-width:0 }
+.report-strip { display:flex; gap:5px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--stroke) }
+.report-strip button { background:transparent; border-color:transparent; color:var(--sub); min-height:32px; border-radius:7px; padding:5px 11px }
+.report-strip button[aria-pressed=true] { background:var(--apricot); color:var(--deep); border-color:transparent }
+.summary.compact { padding:0 0 6px }
+.report-page { overflow-wrap:anywhere }
+.report-page .box { overflow-x:auto }
+.report-page .metrics { min-width:265px }
+.slot :is(textarea,input[type=number]) { display:block; width:100%; height:auto; margin:7px 0; padding:9px; border-radius:9px; border:1px solid var(--stroke); background:var(--surface,white); color:var(--ink); cursor:text }
+.slot textarea { font:13px/1.6 var(--mono); resize:vertical }
+:host { display:block; min-width:0; color:var(--ink); font:inherit; --green:var(--graphite); --mint:var(--graphite-soft); --deep:var(--hot) }
+:host header { min-height:44px; padding:10px 22px; background:var(--surface); flex-wrap:wrap }
+:host main { max-width:none; margin:0; padding:22px; background:var(--back) }
+:host h1 { font-size:21px }
+:host :is(button,select,dialog,.panel,footer) { background-color:var(--surface); border-color:var(--stroke) }
+:host :is(button.primary,button.primary:enabled:hover) { background:var(--ink); color:var(--surface) }
+:host :is(button.plain,.report-strip button:not([aria-pressed=true])) { background:transparent; border-color:transparent }
+:host :is(button:enabled:hover,select:enabled:hover,.choice:has(:disabled),.box) { background:var(--back) }
+:host :is(.box.warn,.choice:has(:checked),.intent,.report-strip button[aria-pressed=true]) { background:var(--apricot) }
+:host :is(.bad,.box.bad,.diff .minus,#notice) { background:var(--danger-soft); color:var(--danger) }
+:host .diff .plus { color:var(--graphite) }
+:host .path { color:var(--sub) }
+:host .review-tabs { margin-top:12px }
+@media(max-width:640px){:host main { padding:12px }
+.report-strip button { font-size:12px; padding:5px 7px }}

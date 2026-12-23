@@ -30,10 +30,10 @@ function harness() {
   });
   const approve = vi.fn(async (): Promise<string | null> => null);
   const app = runInNewContext([
-    read("trajectory.js"), read("conversation.js"), read("app.js"),
+    read("trajectory.js"), read("conversation.js"), read("verification.js"), read("app.js"),
     `state = snapshot;
      api = request;
-     ({ trajectory, STAGES, activeRound, stageFeaturesFor, collectTargetsByKind, collectSkillNames,
+     ({ trajectory, STAGES, verificationUI, activeRound, stageFeaturesFor, collectTargetsByKind, collectSkillNames,
         usableBenchmark, holdoutRegressions, createExperiment, runExperimentStage, rollbackExperiment })`,
   ].join("\n"), { snapshot: state, request: api });
   const tools = runInNewContext(read("agent.js") + `
@@ -80,6 +80,25 @@ describe("Penguin workbench agent", () => {
     await expect(execute(run)).rejects.toThrow("重复");
     expect(writes()[2][0]).toBe("/experiments/e1/rounds/1/stages/auto/run");
     expect(writes()).toHaveLength(3);
+  });
+
+  it("offers automatic Skill verification without executing an assistant-requested run", async () => {
+    const { state, exp, execute, writes } = harness();
+    Object.assign(state.session.features, { verification: { version: 1, diagnostic_policy: "auto" } });
+    Object.assign(exp, { verification_mode: "evolve" });
+    await execute(create);
+    expect(writes()[0]).toMatchObject(["/verifications", { body: { verification_mode: "evolve" } }]);
+    await expect(execute(run)).rejects.toThrow("核对验证计划");
+    expect(writes()).toHaveLength(2);
+  });
+
+  it("never offers override for a read-only comparison", async () => {
+    const { exp, round, review, approve, writes } = harness();
+    Object.assign(exp, { verification_mode: "comparison" });
+    Object.assign(round, { gate_status: "rejected", stages: { holdout_eval: { status: "completed" } } });
+    await expect(review("override")).rejects.toThrow();
+    expect(approve).not.toHaveBeenCalled();
+    expect(writes()).toHaveLength(0);
   });
 
   it("finds targets outside the first page and only returns recognized gate codes", async () => {

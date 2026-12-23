@@ -1,19 +1,16 @@
 import { createHash } from "node:crypto";
 import type { ProjectExcerpt, ProjectQuery, SkillBundle } from "@prismshadow/rsi-protocol";
-import type { ExperimentState, SideEvalOutput } from "../experiments/engine.js";
+import type { ExperimentState } from "../experiments/engine.js";
 import type { RunEventRecord } from "../experiments/events.js";
-import { diagnosticCase } from "../experiments/diagnostic-feedback.js";
+import { verificationReport } from "./report.js";
 import { ConsoleError, type ConsoleAuthContext } from "../http/console-auth.js";
 import type { ConsoleDeps } from "../http/console-routes.js";
 import { rollbackTarget } from "../http/rollback.js";
 import type { RsiSourceRow } from "../store/types.js";
-import { conflict, markdown, projectBundle, projectComplete, projectLosses, projectPlan, trialBudget, type ProjectPlan } from "./evaluation.js";
+import { conflict, markdown, projectBundle, projectComplete, projectPlan, trialBudget, type ProjectPlan } from "./evaluation.js";
 import type { ProjectLifetime } from "./lifecycle.js";
 import { overlapsHoldout, taskDigests } from "./checks.js";
 import { MAX_MODEL_RETRIES } from "./recovery.js";
-import { trialCounts } from "./trial-ledger.js";
-import { usageTotals } from "../experiments/usage.js";
-import { projectStatistics } from "./statistics.js";
 
 interface Context {
   deps: ConsoleDeps;
@@ -130,26 +127,6 @@ async function prepare(ctx: Context, action: string, body: Body) {
   return view(ctx, expId);
 }
 
-function scores(side?: SideEvalOutput) {
-  if (!side) return null;
-  return {
-    score: side.metrics.score, tokens: side.metrics.tokens, excluded: side.data_coverage.excluded_sessions,
-    tool_calls: side.case_scores.every(c => c.tool_calls !== undefined)
-      ? side.case_scores.reduce((total, c) => total + c.tool_calls!, 0) : null,
-    cases: side.case_scores.map(c => ({ case_id: c.case_id, score: c.score, runs: c.runs.map(r => r.score) })),
-  };
-}
-
-/** Review exposes scores and opaque checks, never tool arguments, responses or raw verifier messages. */
-function reviewEvidence(side: SideEvalOutput | undefined, version: "baseline" | "candidate") {
-  return side?.case_scores.map(item => {
-    const { case_id, statistics, trials } = diagnosticCase(item, version);
-    return { case_id, statistics, trials: trials.map(({ ref, score, feedback, omitted_tools }) => ({
-      ref, score, quality: feedback.quality, checks: feedback.checks, issues: feedback.issues, omitted_tools,
-    })) };
-  });
-}
-
 function current(ctx: Context, id: unknown) {
   if (typeof id !== "string") invalid();
   const exp = ctx.deps.repo.getExperiment(id);
@@ -180,8 +157,6 @@ function view(ctx: Context, id: string, review = false) {
     !round.regressions?.length && !blockers.length;
   const action = canApply ? "apply" : canRollback ? "rollback" : null;
   const stage = events.findLast(e => e.event === "stage.started")?.data;
-  const attempts = plan.recovery?.attempts ?? [];
-  const selected = attempts.findIndex(a => a.candidate_hash === round.candidate_hash);
   const archived = (exp.state as unknown as ExperimentState).superseded?.[run.runId];
   return {
     exp_id: id, run_id: run.runId, benchmark_id: exp.benchmarkId, target: plan.target,
@@ -191,42 +166,10 @@ function view(ctx: Context, id: string, review = false) {
     pause_reason: run.status === "paused" ? events.at(-1)?.data.reason : null,
     result: exp.status, error: run.error?.code ?? null, max_trials: plan.limit, completed,
     runs_per_case: exp.runsPerCase, gate, reasons: round.gate_reasons ?? [],
-    statistics: projectStatistics(plan, round, archived, exp.runsPerCase, review),
-    trial_counts: plan.trials ? trialCounts(plan.trials) : null,
-    token_usage: {
-      trials: plan.trials ? usageTotals(plan.trials) : null,
-      grader: plan.trials ? usageTotals(plan.trials.flatMap(t =>
-        t.grader_tokens === undefined ? [] : [{ tokens: t.grader_tokens }])) : null,
-      model: plan.recovery?.calls ? usageTotals(plan.recovery.calls) : null,
-    },
-    evaluation_failure: plan.evaluationFailure && {
-      reason: plan.evaluationFailure.reason, stop_requested: plan.evaluationFailure.stop_requested,
-      exit_code: plan.evaluationFailure.exit_code,
-    },
-    diagnostic_policy: plan.recovery?.policy,
-    retry_trials: trialBudget(plan.split, exp.runsPerCase, !!plan.recovery).retry_trials,
-    retries: plan.recovery?.retries ?? [], max_model_retries: plan.recovery ? MAX_MODEL_RETRIES : 0,
-    retry_exhausted: plan.recovery?.exhausted, selected_attempt: selected < 0 ? null : selected + 1,
-    attempts: attempts.map((attempt, i) => {
-      const saved = i === selected ? round : archived;
-      return review && saved?.candidate_hash === attempt.candidate_hash
-        ? { ...attempt, diagnosis: saved.diagnosis_summary, rationale: saved.propose_rationale,
-            evidence: reviewEvidence(saved.diagnostic_candidate, "candidate"),
-            ...(i !== selected ? { candidate: markdown(saved.candidate_bundle) } : {}) }
-        : attempt;
-    }),
-    diagnostic: { baseline: scores(round.diagnostic_baseline), candidate: scores(round.diagnostic_candidate) },
-    holdout: { baseline: scores(round.holdout_baseline), candidate: scores(round.holdout_candidate) },
-    regressions: projectLosses(round, plan), blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
+    ...verificationReport(plan, round, archived, exp.runsPerCase, review ? "review" : "scores"),
+    blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
     applied, rolled_back: !!plan.rolledBack, can_apply: canApply, can_rollback: canRollback,
     ...(review ? {
-      before: markdown(round.base_bundle), candidate: markdown(round.candidate_bundle),
-      trials: plan.trials, evaluation_failure_scope: plan.evaluationFailure,
-      model_calls: plan.recovery?.calls,
-      ...(plan.recovery ? {
-        findings: round.clusters ?? [], other_findings: archived?.clusters,
-        baseline_evidence: reviewEvidence(round.diagnostic_baseline, "baseline"),
-      } : {}),
       confirm: action && digest([action, plan.id, plan.target, round.candidate_hash, round.write_receipt]),
     } : {}),
   };

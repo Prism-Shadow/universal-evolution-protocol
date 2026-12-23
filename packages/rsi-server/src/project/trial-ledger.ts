@@ -1,5 +1,5 @@
 import { RsiError } from "@prismshadow/rsi-protocol";
-import type { ProjectPlan } from "./evaluation.js";
+import type { EvaluationPlan } from "./evaluation.js";
 import { usage, type Usage } from "../experiments/usage.js";
 
 const failures = [
@@ -62,7 +62,7 @@ export function interrupted(exitCode?: number) {
 
 /** Audit observations are separate from the complete case results used for scoring and proofs. */
 export function trialRecorder(
-  plan: ProjectPlan, scope: TrialScope, emit: (event: string, data: Record<string, unknown>) => void,
+  plan: EvaluationPlan, scope: TrialScope, emit: (event: string, data: Record<string, unknown>) => void,
 ) {
   const saved = new Set((plan.trials ?? []).filter(t => t.case_id === scope.case_id && t.split === scope.split &&
     t.side === scope.side && t.attempt === scope.attempt && t.version === scope.version).map(t => t.trial_id));

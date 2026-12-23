@@ -65,7 +65,7 @@ describe("validateL3Url", () => {
   });
 });
 
-describe("RSI Experiment Workbench L3 bridge", () => {
+describe("UEP Workbench L3 bridge", () => {
   it("fails closed (503) on L3 routes when unconfigured, while state returns configured: false", async () => {
     const { dir, main } = makeHandler();
     vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "missing-handoff.json"));
@@ -94,6 +94,48 @@ describe("RSI Experiment Workbench L3 bridge", () => {
       caller: { userId: "u1", role, via },
     } as WorkbenchRequest);
     expect(res.status).toBe(status);
+  });
+
+  it("binds project routes to the page and never falls back to the configured Console", async () => {
+    const { main } = makeHandler();
+    const external = vi.fn();
+    vi.stubGlobal("fetch", external);
+    const headers = { "x-uep-page": "a".repeat(64) };
+    const path = "/workbench/projects";
+    expect((await main.handle(req({ path }))).status).toBe(403);
+    expect((await main.handle(req({ path, headers }))).body).toEqual({ projects: [] });
+    for (const caller of [{ role: "owner", via: "api" }, { role: "member", via: "human" }]) {
+      expect((await main.handle({ ...req({ path, headers }), caller } as WorkbenchRequest)).status).toBe(403);
+    }
+    expect((await main.handle(req({ method: "POST", headers, path: path + "/connect",
+      body: { code: "https://example.invalid" } }))).status).toBe(400);
+    expect(external).not.toHaveBeenCalled();
+  });
+
+  it("forwards the verification allowlist with the correct methods and no pairing header", async () => {
+    const { main, dir } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "no-handoff"));
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "https://console.invalid");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "test-only");
+    const requests = vi.fn(async (_url: URL, _init: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", requests);
+    const roundPath = "/experiments/exp_1/rounds/2/";
+    for (const action of ["create", "plan", "verify", "pause", "resume", "cancel", "report"]) {
+      const route = action === "create" ? "/verifications" : roundPath + action;
+      const method = action === "report" ? "GET" : "POST";
+      const body = method === "POST" ? { plan_id: "approved" } : null;
+      const result = await main.handle(req({ method, path: "/workbench" + route, headers: { "x-uep-page": "private" }, body }));
+      expect(result.status).toBe(200);
+      const [url, init] = requests.mock.calls.at(-1)!;
+      expect(String(url)).toBe("https://console.invalid/console/v1" + route);
+      expect(init.method).toBe(method);
+      expect(init.body).toBe(body ? JSON.stringify(body) : undefined);
+      expect(init.headers).not.toHaveProperty("x-uep-page");
+    }
+    for (const suffix of ["verify", "resume", "cancel", "plan"]) {
+      expect((await main.handle(req({ path: "/workbench" + roundPath + suffix }))).status).toBe(400);
+    }
+    expect(requests).toHaveBeenCalledTimes(7);
   });
 
   it("verifies and persists L3 config without ever exposing console_token", async () => {

@@ -205,7 +205,8 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
     .option("--dir <directory>", "Official or Harbor benchmark directory for import")
     .option("--stdin", "Read the JSON request from stdin")
     .option("--read-only", "Open a metadata and scores-only Workbench link")
-    .action(async (action: string, flags: { cwd: string; dir?: string; stdin?: boolean; readOnly?: boolean }) => {
+    .option("--penguin", "Issue a one-use UEP Workbench pairing code on this computer")
+    .action(async (action: string, flags: { cwd: string; dir?: string; stdin?: boolean; readOnly?: boolean; penguin?: boolean }) => {
       try {
         let input: Record<string, unknown> = {};
         if (flags.stdin) {
@@ -218,7 +219,8 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
           input.read_only = true;
         }
         const result = await runProjectCommand({
-          action, input, cwd: flags.cwd, benchmarkDir: flags.dir, serverBin: io?.serverBin, adapterBin: io?.adapterBin,
+          action, input, cwd: flags.cwd, penguin: flags.penguin, benchmarkDir: flags.dir,
+          serverBin: io?.serverBin, adapterBin: io?.adapterBin,
         }, effects(io));
         out(io).write(JSON.stringify(result) + "\n");
       } catch (error) {
