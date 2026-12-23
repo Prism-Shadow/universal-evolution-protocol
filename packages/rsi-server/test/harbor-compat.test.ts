@@ -533,6 +533,8 @@ describe("harbor compatibility layer", () => {
     });
 
     let releaseCandidate!: () => void;
+    let bothStarted!: () => void;
+    const holdoutStarted = new Promise<void>(resolve => { bothStarted = resolve; });
     const activeSides = new Set<string>();
     if (mode === "failed_holdout") {
       const evaluate = drivers.evaluateSide!;
@@ -540,6 +542,7 @@ describe("harbor compatibility layer", () => {
       drivers.evaluateSide = async (ctx) => {
         if (ctx.splitName === "diagnostic") return evaluate(ctx);
         activeSides.add(ctx.side);
+        if (activeSides.size === 2) bothStarted();
         if (ctx.side === "baseline") throw new Error("baseline job failed");
         await gate;
         return evaluate(ctx);
@@ -936,7 +939,11 @@ describe("harbor compatibility layer", () => {
     const r1Run = await engine.startStageRun(auth, expId, 1, "auto", "first_start");
     if (mode === "failed_holdout") {
       try {
-        await vi.waitFor(() => expect(activeSides).toEqual(new Set(["baseline", "candidate"])));
+        // The diagnostic work before holdout can exceed the polling timeout on Windows.
+        // Fail promptly if the run exits before both sides have actually been dispatched.
+        await Promise.race([holdoutStarted, engine.flushActiveRuns()]);
+        expect(activeSides).toEqual(new Set(["baseline", "candidate"]));
+        await new Promise<void>(resolve => setImmediate(resolve));
         expect(engine.getRunForSubscriber(auth, r1Run.run_id).run.status).toBe("running");
       } finally {
         releaseCandidate();

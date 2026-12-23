@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { diagnosticCase, repeatStatistics, selectActions, trialFeedback } from "../src/experiments/diagnostic-feedback.js";
@@ -78,6 +78,16 @@ describe("Harbor diagnostic reports", () => {
     expect(report.quality).toBe("conflict");
     expect(report.checks).toEqual([{ id: "item_1", source: "breakdown", status: "failed", earned: 0, possible: 1 }]);
     expect(report.issues).toContain("breakdown.json:invalid");
+  });
+
+  it("distinguishes linked files and dangling links from absent feedback", async () => {
+    await writeFile(path.join(dir, "private"), "do not follow");
+    await link(path.join(dir, "private"), path.join(dir, "verifier", "evaluation.log"));
+    await symlink(path.join(dir, "absent"), path.join(dir, "verifier", "test-stdout.txt"), "file");
+    const report = await readHarborFeedback(dir, 0);
+    expect(report.issues.sort()).toEqual(["evaluation.log:unreadable", "test-stdout.txt:unreadable"]);
+    expect(report.quality).toBe("missing");
+    expect(JSON.stringify(report)).not.toContain("do not follow");
   });
 
   it("rejects links and oversized reports and keeps late failures in bounded feedback", async () => {

@@ -83,9 +83,16 @@ export async function readHarborFeedback(trialDir: string, score: number) {
   async function read(file: string, tail = false) {
     let handle;
     try {
-      handle = await open(path.join(dir, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      // O_NOFOLLOW is unavailable on Windows. Refuse links before opening and check
+      // the opened file's identity before consuming any verifier content.
+      const target = path.join(dir, file);
+      const entry = await lstat(target);
+      if (!entry.isFile() || entry.nlink !== 1) throw new Error("Unsafe feedback file");
+      handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       const stat = await handle.stat();
-      if (!stat.isFile() || stat.nlink !== 1) throw new Error("Unsafe feedback file");
+      if (!stat.isFile() || stat.nlink !== 1 || entry.dev !== stat.dev || entry.ino !== stat.ino) {
+        throw new Error("Feedback file changed during open");
+      }
       const limit = tail ? MAX_LOG_CHARS * 4 : MAX_REPORT_BYTES;
       if (stat.size > limit && !tail) {
         issues.add(file + ":oversize");
