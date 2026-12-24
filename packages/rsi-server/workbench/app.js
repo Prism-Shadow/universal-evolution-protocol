@@ -598,7 +598,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     if (run.diagnostic_policy === "observe") return [
       run.holdout.candidate ? "只观测 · 已完成留出对照，未签发证明" : "只观测 · 未取得有效候选，保留原版", "warn"];
     if (run.gate === "rejected" && !run.holdout.candidate) return ["保留原版 · 未进入留出评测", "warn"];
-    if (run.regressions.length) return ["保留原版 · 有题目退步", "bad"];
+    if (run.regressions.some(item => item.split === "holdout")) return ["保留原版 · 有题目退步", "bad"];
     if (run.reasons.includes("target_execution_unconfirmed")) {
       return ["保留原版 · 缺少执行器实际使用这份 Skill 的证据，无法签发写回证明", "warn"];
     }
