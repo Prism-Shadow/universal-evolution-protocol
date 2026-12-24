@@ -634,8 +634,8 @@ export function computeNodeContent(
     case 'agent': {
       if (src) {
         return {
-          title: src.name,
-          detail: `${src.driver} · ${overview.sources.length > 1 && !exp ? `${overview.sources.length} 个可用来源` : '已选来源'}`,
+          title: src.driver === 'codex' ? 'Codex' : src.driver === 'claude_code' ? 'Claude Code' : src.name,
+          detail: overview.sources.length > 1 && !exp ? `${overview.sources.length} 个 Agent · 切换` : '已选来源 · 切换',
           action: '切换来源',
         };
       }
@@ -643,8 +643,8 @@ export function computeNodeContent(
         title: '连接 Agent',
         detail:
           overview.sources.length > 0
-            ? `已有 ${overview.sources.length} 个可用来源，点击选择`
-            : '暂无已接入来源，点击进入面板配置',
+            ? `已有 ${overview.sources.length} 个可用来源`
+            : '请先接入本机项目',
         action: overview.sources.length > 0 ? '选择来源' : '接入 Agent',
       };
     }
@@ -659,7 +659,7 @@ export function computeNodeContent(
       if (connected && src) {
         return {
           title: '连接检查',
-          detail: `${src.driver} 连接器已就绪`,
+          detail: '连接器已就绪',
           action: '查看能力',
         };
       }
@@ -673,8 +673,8 @@ export function computeNodeContent(
       const target = canvas.draft.target;
       if (target) {
         return {
-          title: target.target_id,
-          detail: `${target.scope || 'whole'}${target.version ? ` · ${target.version}` : ''}`,
+          title: target.target_id.replace(/^skill:/, ''),
+          detail: target.target_id.startsWith('skill:') ? '整个 Skill' : target.scope,
           action: '调整目标',
         };
       }
@@ -683,7 +683,7 @@ export function computeNodeContent(
         detail: connected
           ? sourceTargets.length > 0
             ? `已同步 ${sourceTargets.length} 个目标可选`
-            : '选择要改进的完整 Skill 或 Target'
+            : '选择要改进的 Skill'
           : '先接入来源后再选目标',
         action: '选择目标',
       };
@@ -697,7 +697,7 @@ export function computeNodeContent(
             ? `已引用 ${count} 条会话证据`
             : exp
               ? '可回看或补充会话证据'
-              : '可选：提取训练题或归因证据',
+              : '从会话中提取训练题',
         action: '选择会话',
         optional: count === 0,
       };
@@ -827,7 +827,7 @@ export function computeNodeContent(
       }
       return {
         title: '验证与应用',
-        detail: '完成进化后查看独立测试与交付',
+        detail: '等待独立测试结果',
         action: '打开交付',
       };
     }

@@ -484,21 +484,21 @@ export function Side({
       </div>
 
       <div className="side-actions">
-        <button type="button" className="new-canvas-btn" onClick={onCreate}>
-          <Glyph id="plus" size={14} />
-          新建实验画布
-        </button>
         <div className="side-quick">
           <button type="button" className="quick-btn" onClick={() => onOpenModal('search')}>
             <SvgIcon id="search" size={14} />
             <span>搜索</span>
             <kbd>⌘K</kbd>
           </button>
-          <button type="button" className="quick-btn" onClick={() => onOpenModal('archive')}>
-            <SvgIcon id="archive" size={14} />
-            <span>归档</span>
-            {archivedCount > 0 && <span className="pill-num">{archivedCount}</span>}
+          <button type="button" className="quick-btn" onClick={() => onOpenModal('history')}>
+            <SvgIcon id="history" size={14} />运行记录
           </button>
+          <button type="button" className="quick-btn" onClick={() => onOpenModal('connections')}>
+            <SvgIcon id="plug" size={14} />连接管理
+          </button>
+          {archivedCount > 0 && <button type="button" className="quick-btn" onClick={() => onOpenModal('archive')}>
+            <SvgIcon id="archive" size={14} />归档<span className="pill-num">{archivedCount}</span>
+          </button>}
         </div>
       </div>
 
@@ -510,23 +510,17 @@ export function Side({
           </div>
         )}
         <div className="side-group">
-          <div className="side-label">{pinned.length > 0 ? '全部画布' : '实验画布'}</div>
+          <div className="side-label between">{pinned.length > 0 ? '全部画布' : '实验画布'}
+            <button type="button" className="tool" aria-label="新建实验画布" onClick={onCreate}><Glyph id="plus" size={14} /></button>
+          </div>
           <div className="cards">{unpinned.map(renderCard)}</div>
         </div>
       </div>
 
       <div className="side-foot">
-        <button type="button" className="foot-btn" onClick={() => onOpenModal('connections')}>
-          <SvgIcon id="plug" size={14} />
-          环境连接
-        </button>
-        <button type="button" className="foot-btn" onClick={() => onOpenModal('history')}>
-          <SvgIcon id="history" size={14} />
-          实验记录
-        </button>
         <button type="button" className="foot-btn" onClick={() => onOpenModal('docs')}>
           <SvgIcon id="book" size={14} />
-          说明
+          使用文档
         </button>
         <button type="button" className="foot-btn" onClick={() => onOpenModal('settings')}>
           <SvgIcon id="settings" size={14} />
@@ -559,6 +553,7 @@ export interface TopProps {
   sidebarCollapsed: boolean;
   refreshing: boolean;
   theme: ThemeMode;
+  onCreate: () => void;
   onExpandSidebar: () => void;
   onRenameCanvas: (name: string) => void;
   onRefresh: () => void;
@@ -575,6 +570,7 @@ export function Top({
   sidebarCollapsed,
   refreshing,
   theme,
+  onCreate,
   onExpandSidebar,
   onRenameCanvas,
   onRefresh,
@@ -603,6 +599,8 @@ export function Top({
           </button>
         )}
 
+        <button type="button" className="top-btn" onClick={onCreate}><Glyph id="plus" size={14} />新建实验</button>
+        <span className="rule" />
         {editing ? (
           <Rename
             value={canvas.name}

@@ -528,12 +528,17 @@ export default function EnginePlan(props: EnginePlanProps) {
               disabled={!runsCheck.valid || (runsCheck.value ?? 2) <= 2}
               onClick={() => stepRuns(-1)}
             >
-              ▼
+              −
             </button>
             <input
               id="rsi-engine-runs"
               aria-label="每题重复次数"
               inputMode="numeric"
+              onKeyDown={event => {
+                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                event.preventDefault();
+                stepRuns(event.key === 'ArrowUp' ? 1 : -1);
+              }}
               value={runsRaw}
               onChange={(e) => updateRuns(e.target.value)}
             />
@@ -543,7 +548,7 @@ export default function EnginePlan(props: EnginePlanProps) {
               disabled={!runsCheck.valid || (runsCheck.value ?? 2) >= 50}
               onClick={() => stepRuns(1)}
             >
-              ▲
+              +
             </button>
           </div>
           {!runsCheck.valid && (

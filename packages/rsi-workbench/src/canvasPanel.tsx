@@ -1,6 +1,6 @@
-import type { ComponentType, ReactElement } from 'react';
+import { useLayoutEffect, useRef, type ComponentType, type ReactElement } from 'react';
 import type { PanelProps } from './contract.js';
-import { NODE_LABELS } from './canvasGeometry.js';
+import { NODE_ART_ID, NODE_LABELS } from './canvasGeometry.js';
 import { SvgIcon } from './boardIcons.js';
 
 export interface PanelHostProps extends PanelProps {
@@ -28,30 +28,50 @@ export function PanelHost({
   open,
   refresh,
 }: PanelHostProps): ReactElement {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    const source = document.querySelector(`#board [data-node="${node}"]`)?.getBoundingClientRect();
+    el.showModal();
+    if (source && typeof el.animate === 'function' && !el.closest('[data-motion="quiet"]')) {
+      const dx = source.left + source.width / 2 - window.innerWidth / 2;
+      const dy = source.top + source.height / 2 - window.innerHeight / 2;
+      el.animate([{ translate: `${dx * .12}px ${dy * .12}px` }, { translate: '0 0' }], {
+        duration: 255, easing: 'cubic-bezier(.22,.8,.27,1)',
+      });
+    }
+    return () => el.close();
+  }, []);
+
+  function dismiss() {
+    const el = dialog.current;
+    if (!el || el.dataset.closing) return;
+    if (el.closest('[data-motion="quiet"]')) return open(null);
+    el.dataset.closing = 'true';
+    const exit = el.getAnimations?.().find(a => 'animationName' in a && a.animationName === 'panel-out');
+    if (!exit) return open(null);
+    void exit.finished.catch(() => {}).then(() => { if (el.isConnected) open(null); });
+  }
+
+  const wide = node === 'delivery' || (node === 'engine' && (experiment || draft.benchmark));
+  const library = node === 'bench' || node === 'sessions';
   return (
-    <div
+    <dialog
+      ref={dialog}
       className="panel-backdrop"
-      role="dialog"
-      aria-modal="true"
+      data-size={wide ? 'wide' : library ? 'medium' : 'small'}
+      onCancel={(event) => { event.preventDefault(); dismiss(); }}
       aria-label={`${NODE_LABELS[node]} 面板`}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) {
-          open(null);
+          dismiss();
         }
       }}
     >
       <section className="panel-sheet" data-panel-node={node}>
         <header className="panel-head between">
           <div className="row panel-head-left">
-            <button
-              type="button"
-              className="panel-back"
-              onClick={() => open(null)}
-            >
-              <SvgIcon id="arrowLeft" size={14} />
-              返回画布
-            </button>
-            <span className="rule" />
+            <SvgIcon id={NODE_ART_ID[node]} size={18} />
             <div className="panel-titles">
               <strong>{NODE_LABELS[node]}</strong>
               <span>
@@ -76,14 +96,14 @@ export function PanelHost({
               className="tool"
               aria-label="关闭面板"
               title="关闭面板 (Esc)"
-              onClick={() => open(null)}
+              onClick={dismiss}
             >
               <SvgIcon id="close" size={15} />
             </button>
           </div>
         </header>
 
-        <div className="panel-body">
+        <div key={node} className="panel-body">
           <Panel
             api={api}
             overview={overview}
@@ -95,11 +115,11 @@ export function PanelHost({
             bind={bind}
             round={round}
             setRound={setRound}
-            open={open}
+            open={(next) => next === null ? dismiss() : open(next)}
             refresh={refresh}
           />
         </div>
       </section>
-    </div>
+    </dialog>
   );
 }

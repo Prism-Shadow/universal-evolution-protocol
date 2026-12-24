@@ -33,6 +33,7 @@ import {
   isPausedStatus,
   isRunningStatus,
   motorStageFromStatus,
+  resolveSource,
   stageIndex,
   statusLabel,
   type CameraState,
@@ -261,8 +262,8 @@ function CanvasNode({
 
   useLayoutEffect(() => {
     const el = nodeRef.current;
-    if (!quiet && el && mode === 'current') {
-      animateNode(id, el, { scale: 1, liftY: 0, impulse: 0.88, stiffness: 400, damping: 22 });
+    if (!quiet && el && (mode === 'current' || mode === 'complete')) {
+      animateNode(id, el, { scale: 1, liftY: 0, impulse: mode === 'complete' ? 1.85 : 0.88, stiffness: 400, damping: 22 });
     }
   }, [mode, quiet, id]);
 
@@ -274,7 +275,7 @@ function CanvasNode({
   const artId = NODE_ART_ID[id];
 
   const spring = (el: HTMLElement, cfg: Parameters<typeof animateNode>[2]): void => {
-    if (!quiet) {
+    if (!quiet && !locked) {
       animateNode(id, el, cfg);
     }
   };
@@ -291,16 +292,17 @@ function CanvasNode({
     .filter(Boolean)
     .join(' ');
 
+  const sourceName = id === 'agent' ? resolveSource(canvas, overview, experiment)?.name : undefined;
   const commonHandlers = {
     className,
     'data-node': id,
     style: { left: x, top: y, width: w, height },
-    title: locked ? NODE_HINTS[id] : `${content.title} · ${content.detail}`,
+    title: locked ? NODE_HINTS[id] : sourceName ?? `${content.title} · ${content.detail}`,
     onPointerEnter: (ev: ReactPointerEvent<HTMLElement>) => {
       onHover(id);
       spring(ev.currentTarget, {
-        scale: locked ? 1.008 : 1.016,
-        liftY: locked ? -1.2 : -2.5,
+        scale: 1.016,
+        liftY: -2.5,
         impulse: 0.4,
         stiffness: 460,
         damping: 19,
@@ -404,7 +406,7 @@ function CanvasNode({
         <SvgIcon id="lock" size={16} />
       ) : failed ? (
         <SvgIcon id="alert" size={17} />
-      ) : mode === 'complete' ? (
+      ) : mode === 'complete' && id !== 'agent' ? (
         <SvgIcon id="check" size={17} />
       ) : !primary ? (
         <SvgIcon id="chevronRight" size={16} />
@@ -496,7 +498,19 @@ export function Board({
 }: BoardProps): ReactElement {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; ox: number; oy: number; pending?: CameraState } | null>(null);
+  useLayoutEffect(() => {
+    dragRef.current = null;
+    viewportRef.current?.classList.remove('panning');
+    const viewport = viewportRef.current;
+    if (viewport && !quiet && typeof viewport.animate === 'function') {
+      const animation = viewport.animate([{ opacity: .45, scale: 1.02 }, { opacity: 1, scale: 1 }], {
+        duration: 235, easing: 'cubic-bezier(.22,.8,.27,1)',
+      });
+      return () => animation.cancel();
+    }
+    return undefined;
+  }, [canvas.id, quiet]);
   const cameraRigRef = useRef<CameraRig | null>(null);
   const latestRef = useRef({ canvas, onCameraChange });
   latestRef.current = { canvas, onCameraChange };
@@ -581,7 +595,7 @@ export function Board({
       if (!rig.step) rig.step = step;
       wakeLoop(rig.step);
     }
-  }, [tx, ty, zoom, quiet, portrait, size.w]);
+  }, [tx, ty, zoom, quiet, portrait, size.w, canvas.id]);
 
   function move(nextX: number, nextY: number, nextZoom = latestRef.current.canvas.camera.zoom): void {
     const clamped = clampCameraMove(
@@ -594,6 +608,17 @@ export function Board({
       size.w || 1080,
       size.h || 620,
     );
+    const drag = dragRef.current;
+    const rig = cameraRigRef.current;
+    if (drag && rig && boardRef.current) {
+      drag.pending = clamped;
+      const scale = clamped.zoom * fit;
+      rig.x.snap((size.w - boardW * scale) / 2 + clamped.x * size.w);
+      rig.y.snap((size.h - boardH * scale) / 2 + clamped.y * size.h);
+      rig.z.snap(scale);
+      boardRef.current.style.transform = `translate3d(${rig.x.value}px,${rig.y.value}px,0) scale(${scale})`;
+      return;
+    }
     latestRef.current.onCameraChange(clamped);
   }
 
@@ -608,6 +633,7 @@ export function Board({
     if (!el) return;
     const wheel = (ev: WheelEvent): void => {
       ev.preventDefault();
+      if (dragRef.current) return;
       const r = el.getBoundingClientRect();
       const v = latestRef.current.canvas.camera;
       if (ev.ctrlKey || ev.metaKey) {
@@ -630,7 +656,7 @@ export function Board({
 
   function handlePointerDown(ev: ReactPointerEvent<HTMLDivElement>): void {
     const target = ev.target as HTMLElement | null;
-    if (ev.button !== 0 || target?.closest('.node,button')) return;
+    if (!ev.isPrimary || ev.button !== 0 || target?.closest('.node,button')) return;
     if (typeof ev.currentTarget.setPointerCapture === 'function') {
       ev.currentTarget.setPointerCapture(ev.pointerId);
     }
@@ -640,12 +666,15 @@ export function Board({
 
   function handlePointerMove(ev: ReactPointerEvent<HTMLDivElement>): void {
     const d = dragRef.current;
-    if (!d) return;
+    if (!ev.isPrimary || !d) return;
     move(d.ox + (ev.clientX - d.x) / Math.max(1, size.w), d.oy + (ev.clientY - d.y) / Math.max(1, size.h));
   }
 
   function handlePointerEnd(ev: ReactPointerEvent<HTMLDivElement>): void {
+    if (!ev.isPrimary) return;
+    const pending = dragRef.current?.pending;
     dragRef.current = null;
+    if (pending) latestRef.current.onCameraChange(pending);
     ev.currentTarget.classList.remove('panning');
   }
 

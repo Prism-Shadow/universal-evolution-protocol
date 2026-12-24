@@ -207,11 +207,12 @@ export function Engine({
   useLayoutEffect(() => {
     const svg = svgRef.current;
     if (!svg || stage === null) return;
+    const reduced = quiet || Boolean(svg.closest('[data-motion="quiet"]'));
     let frame = 0;
     const show = (now: number): void => {
-      const p = moving && !quiet && !prefersReducedMotion() ? 0.5 - 0.32 * Math.cos(now / 760) : 0.64;
-      animateMotor(svg, stage, p, quiet);
-      if (moving && !quiet && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
+      const p = moving && !reduced && !prefersReducedMotion() ? 0.5 - 0.32 * Math.cos(now / 760) : 0.64;
+      animateMotor(svg, stage, p, reduced);
+      if (moving && !reduced && !prefersReducedMotion() && typeof requestAnimationFrame === 'function') {
         frame = requestAnimationFrame(show);
       }
     };
@@ -229,6 +230,8 @@ export function Engine({
   return (
     <div className={compact ? 'engine-chip' : 'reactor engine-live'}>
       <svg
+        key={stage === null ? 'idle' : 'active'}
+        data-step={stage ?? undefined}
         ref={svgRef}
         className={wide ? 'motor' : 'motor art'}
         viewBox={wide ? '-199 -158 398 254' : '-90 -115 180 185'}

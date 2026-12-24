@@ -25,6 +25,7 @@ function Selection({draft,overview,open,setDraft,node,api,refresh,experiment}:Pa
   const [error,fail] = useState('');
   const [busy,setBusy] = useState(false);
   const [search,filter] = useState('');
+  const [scanning,setScanning] = useState(false);
   const [preview,setPreview] = useState<Preview[]>();
   const [selected,select] = useState<Preview>();
   const [pending,setPending] = useState<Source>();
@@ -39,7 +40,7 @@ function Selection({draft,overview,open,setDraft,node,api,refresh,experiment}:Pa
     controller.current=task; setBusy(true); fail('');
     try { await action(task.signal); }
     catch (e) { if (!task.signal.aborted) fail((e as Error).message); }
-    finally { if (!task.signal.aborted) {controller.current=null;setBusy(false);} }
+    finally { if (!task.signal.aborted) {controller.current=null;setBusy(false);setScanning(false);} }
   };
   const choose = (s:Source) => {
     if (s.source_id!==source?.source_id) setDraft({source:s});
@@ -48,6 +49,7 @@ function Selection({draft,overview,open,setDraft,node,api,refresh,experiment}:Pa
   function scan() {
     if (!source) return;
     select(undefined);
+    setScanning(true);
     void query(async signal=>{
       const result=await api<{targets:Preview[]}>(path(source.source_id)+'preview',{},signal);
       if (!signal.aborted) setPreview(result.targets.filter(t=>/^skill:[^#]+$/.test(t.target_id) && t.source_id===source.source_id));
@@ -94,6 +96,11 @@ function Selection({draft,overview,open,setDraft,node,api,refresh,experiment}:Pa
       <h2>{source.name}</h2>
       <div className="tool-line"><button onClick={()=>open('agent')}>切换来源</button>
         <button className="primary" disabled={busy} onClick={scan}>{busy?'正在检查…':'扫描已授权的 Skill'}</button></div>
+      {scanning && <div className="scan-strip" role="status">
+        <span className="reading" aria-hidden="true">{[0,1,2,3,4].map(i=><i key={i} style={{animationDelay:`${-i*230}ms`}} />)}</span>
+        正在扫描已授权的 Skill
+        <button onClick={()=>{controller.current?.abort();controller.current=null;setBusy(false);setScanning(false);}}>取消扫描</button>
+      </div>}
       <small>{preview?'确认导入后将优化整个 Skill，无需选择章节。':'当前只显示已导入的完整 Skill。'}</small>
       <input type="search" aria-label="搜索 Skill" placeholder="搜索名称、作用域或路径" value={search} onChange={e=>filter(e.target.value)}/>
       {matches.map(t=><button key={targetKey(t)} disabled={busy} aria-pressed={!!selected && targetKey(selected)===targetKey(t)} onClick={()=>select(t)}>

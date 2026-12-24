@@ -15,6 +15,7 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
   const [session,review] = useState<{id:string;questions:string[]}>();
   const [sessions,list] = useState<Session[]>([]);
   const [hasMore,more] = useState(false);
+  const [filter,setFilter] = useState('');
   const [title,rename] = useState('');
   const [editor,edit] = useState<Record<Group,Item[]>>({diagnostic:[],holdout:[]});
   const [editing,compose] = useState(false);
@@ -78,6 +79,7 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
       refresh();choose(benchmark);
     });
   }
+  const banks = overview.benchmarks.filter(b=>b.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const byId = new Map(detail?.cases.map(item=>[item.case_id,item]));
   const statements = (g:Group)=>detail!.split[g].map(id=>byId.get(id)?.statement ?? '');
   const issue = detail && validateGroups(statements('diagnostic'),statements('holdout'));
@@ -86,11 +88,11 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
     {fromSessions && <>
       <small>将用户问题添加到训练集，不会自动引用会话。归因证据按整条会话选择，核对计划后可能发送给模型。</small>
       {!source?<button onClick={()=>open('agent')}>先选择来源</button>:<>
-        {sessions.map(s=><button disabled={busy} key={s.session_id} onClick={()=>preview(s)}>
+        {!session && sessions.map(s=><button disabled={busy} key={s.session_id} onClick={()=>preview(s)}>
           {s.started_at ? new Date(s.started_at).toLocaleString() : '会话'} {evidence.includes(s.session_id) && ' · 已选证据'}<small>{s.session_id}</small></button>)}
         {!busy && !sessions.length && !error && <p>历史会话暂不可用。请先在当前来源生成会话，或选择已有题库。</p>}
-        {hasMore && <button disabled={busy} onClick={()=>load(sessions.length)}>加载更多</button>}
-        {session && <><h3>用户问题</h3>
+        {!session && hasMore && <button disabled={busy} onClick={()=>load(sessions.length)}>加载更多</button>}
+        {session && <><button onClick={()=>review(undefined)}>返回会话列表</button><h3>用户问题</h3>
           {session.questions.map((q,i)=><article key={i}><p>{q}</p>
             {!locked && <button onClick={()=>add('diagnostic',{statement:q,rubric:''})}>将第 {i+1} 轮加入训练集</button>}</article>)}
           {!session.questions.length && <p>未找到可用于提题的用户消息。</p>}
@@ -101,10 +103,15 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
       {!editing && <button onClick={()=>open('bench')}>选择已有题库</button>}
     </>}
     {(!fromSessions || editing) && <>
-      {overview.benchmarks.map(b=><button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
+      {!detail && overview.benchmarks.length > 0 && <>
+        <input type="search" aria-label="搜索题库" placeholder="搜索题库" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
+        {!banks.length && <small>没有匹配的题库。</small>}
+      </>}
+      {!detail && banks.map(b=><button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
         {b.name}<small>{b.diagnostic!=null && b.holdout!=null?`训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`:'查看题目和分组'}</small></button>)}
       {!overview.benchmarks.length && <p>还没有可用题库。请新建题库或从历史会话整理训练题。</p>}
-      {detail && <><h3>{detail.manifest.title}</h3>
+      {detail && <><div className="tool-line"><h3>{detail.manifest.title}</h3>
+        <button onClick={()=>show(undefined)}>返回题库列表</button></div>
         {groups.map(g=><section key={g}><strong>{labels[g]} · {detail.split[g].length} 题</strong>
           {detail.split[g].map(id=>{const item=byId.get(id);return item && <details key={id}>
             <summary>{item.statement.slice(0,90)}</summary><p>{item.statement}</p><small>{item.rubric}</small>
@@ -112,8 +119,8 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
           </details>;})}</section>)}
         {issue && <p role="alert">{issue}</p>}
         {!locked && !editing && <button className="primary" disabled={!!issue||busy} onClick={()=>choose(detail)}>使用此题库</button>}</>}
-      {!editing && !locked && <><button onClick={()=>compose(true)}>新建题库</button>
-        <button onClick={()=>open('sessions')}>从历史会话提取训练题</button></>}
+      {!detail && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>compose(true)}>新建题库</button>
+        <button onClick={()=>open('sessions')}>从历史会话提取训练题</button></div>}
     </>}
     {editing && <fieldset disabled={busy}>
       <legend>新题库</legend><input aria-label="题库名称" placeholder="题库名称" value={title} onChange={e=>rename(e.target.value)}/>

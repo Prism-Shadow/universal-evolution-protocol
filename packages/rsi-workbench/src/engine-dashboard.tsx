@@ -23,6 +23,7 @@ import type {
   VerificationReport,
 } from './engine-types';
 import { describeRunEvent } from './run-stream';
+import { Engine as StageMotor } from './boardMotor';
 
 export const STAGE_STEPS = [
   { key: 'diagnose_eval', title: '测量原版' },
@@ -708,6 +709,9 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           </div>
         </div>
 
+        {(isRunning || isPausing || isPaused) && activeStageIndex >= 0 && (
+          <StageMotor stage={activeStageIndex} moving={isRunning && !isPausing} />
+        )}
         <div className="rsi-engine-stages" aria-label="执行阶段">
           {STAGE_STEPS.map((stage, idx) => {
             const isActive =

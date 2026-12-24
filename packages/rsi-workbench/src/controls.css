@@ -1,11 +1,15 @@
 .desktop-notice { position:fixed; z-index:9999; bottom:24px; left:50%; transform:translateX(-50%); background:#242427; color:white; padding:12px 16px; border-radius:12px; display:flex; gap:16px; align-items:center; font-size:14px }
 .desktop-notice button { color:inherit; border:1px solid #777; border-radius:8px; background:transparent; padding:6px 10px; cursor:pointer }
-.desktop-tools { display:grid; gap:12px; padding:12px; font-size:14px; line-height:1.6; min-width:0; overflow-wrap:anywhere }
+.desktop-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; font-size:14px; line-height:1.6; min-width:0; overflow-wrap:anywhere }
 .desktop-tools h2,.desktop-tools p {margin:0}
 .desktop-tools h2 {font-size:18px}
 .desktop-tools .tool-line {display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap}
 .desktop-tools fieldset,.desktop-tools article {display:grid;gap:9px;min-width:0;padding:12px 0;border:0;border-top:1px solid color-mix(in srgb,currentColor 15%,transparent)}
 .desktop-tools textarea {resize:vertical;width:100%;box-sizing:border-box}
+.desktop-tools h3 {margin:0;font-size:15px;align-self:center}
+.desktop-tools .bank-actions,.desktop-tools > .primary:last-child {position:sticky;bottom:0;z-index:1}
+.desktop-tools .bank-actions {background:var(--surface);box-shadow:0 12px 0 12px var(--surface);padding-top:10px;border-top:1px solid var(--line)}
+.desktop-tools .bank-actions button {font-size:13px;padding:6px 10px}
 .desktop-tools summary {cursor:pointer;padding:8px 0}
 .desktop-tools details p,.desktop-tools article p {white-space:pre-wrap}
 .desktop-tools details small {padding-block:10px;white-space:pre-wrap}
@@ -15,5 +19,10 @@
 .desktop-tools button:hover:enabled,.desktop-tools button[aria-pressed=true] {border-color:#d95d1e}
 .desktop-tools button:disabled {opacity:.55}
 .desktop-tools .primary {color:Canvas; background:CanvasText; text-align:center}
-.desktop-tools small {display:block;opacity:.76}
+.desktop-tools small {display:block;color:var(--sub);font-size:12px;line-height:1.5}
+.desktop-tools > button:has(small) {display:grid;justify-content:stretch;gap:2px;overflow-wrap:anywhere;border-color:var(--line);border-radius:10px;font-weight:540}
+.desktop-tools > button:has(small) small {font-weight:400}
+.desktop-tools > button:has(small):hover:enabled {background:var(--tint);border-color:var(--stroke)}
+.desktop-tools > button[aria-pressed=true]:has(small) {background:var(--apricot);border-color:var(--signal-border);color:var(--hot)}
+.desktop-tools > button:enabled:active {transform:scale(.99)}
 .desktop-tools [role=alert] {color:light-dark(#ac3419,#ff9e78)}

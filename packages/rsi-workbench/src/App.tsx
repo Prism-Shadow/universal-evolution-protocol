@@ -197,6 +197,7 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
 
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent): void => {
+      if (activeCanvas?.openNode) return;
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         setModal((m) => (m === 'search' ? null : 'search'));
@@ -206,12 +207,6 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
         if (modal) {
           setModal(null);
           return;
-        }
-        if (activeCanvas?.openNode) {
-          const targetCanvasId = activeCanvas.id;
-          setWorkspace((prev) =>
-            prev ? setCanvasOpenNode(prev, targetCanvasId, null) : prev,
-          );
         }
       }
     };
@@ -373,6 +368,7 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
           sidebarCollapsed={prefs.collapsed}
           refreshing={refreshing}
           theme={prefs.theme}
+          onCreate={() => setWorkspace((prev) => (prev ? addCanvas(prev) : prev))}
           onExpandSidebar={() => setPrefs((p) => ({ ...p, collapsed: false }))}
           onRenameCanvas={(name) =>
             setWorkspace((prev) => (prev ? renameCanvas(prev, boundCanvasId, name) : prev))
