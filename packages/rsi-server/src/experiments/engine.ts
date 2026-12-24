@@ -3517,6 +3517,10 @@ export class ExperimentEngine {
       scores(before);
       scores(after);
     }
+    // SkillOpt selects on complete diagnostic means. Per-case losses stay in the report.
+    if (plan?.recovery && this.algorithmOf(exp) === DEFAULT_EXPERIMENT_ALGORITHM) {
+      return after.metrics.score > before.metrics.score ? undefined : "diagnostic_not_improved";
+    }
     if (plan?.recovery) return diagnosticFailure(before, after, round.clusters ?? [], true, exp.gatePolicy);
     if (!plan?.comparison) assertDiagnosticProgress(before, after, round.clusters ?? [], strict, exp.gatePolicy);
   }

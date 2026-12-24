@@ -109,7 +109,7 @@ const SKILL_PROPOSAL_SCHEMA = schemaObject({
 
 export function diagnosisPrompt(project: boolean) {
   const attribution = project
-    ? ', "attribution": {"kind": <string>, "evidence_refs": [<string>], "hypothesis": <string>, "preserve": [<string>]}'
+    ? ', "attribution": {"kind": <string>, "evidence_refs": [<string>], "hypothesis": <string>, "experiment": <optional string>, "preserve": [<string>]}'
     : "";
   const schema = '{"label": <string>, "severity": "high"|"medium"|"low", "case_ids": [<string>], "evidence_summary": <string>' + attribution + '}';
   return [DIAGNOSIS_RULES, ...(project ? [ATTRIBUTION_PROMPT] : []),
@@ -121,6 +121,9 @@ export const DIAGNOSE_SYSTEM_PROMPT = diagnosisPrompt(false);
 export const PROPOSE_SKILL_SYSTEM_PROMPT = [
   "You improve a Skill. A failed score alone does not identify a defect in the existing instructions.",
   "Use only the supplied repairable clusters. Preserve the listed successful behaviors. Never write evidence refs into a Skill.",
+  "Apply SkillOpt local editing. Merge duplicate suggestions, reconcile conflicts and prioritize one to three small edits.",
+  "Generalize useful actions from successful runs. Test proposed experiments without stating uncertain causes as facts.",
+  "Keep unrelated text intact. Compare prior edits and reward changes before revising a rejected candidate.",
   "Replace conflicting rules and distill high-level, generalizable reasoning principles and verification workflows from the diagnostic clusters.",
   "Check the resulting behavior on unseen inputs. Never hardcode case answers.",
   "Use retry_feedback when provided. Correct the reported issue, protect prior successes and avoid repeating a failed change.",

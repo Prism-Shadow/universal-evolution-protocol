@@ -251,7 +251,7 @@ describe("harbor compatibility layer", () => {
     "legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project", "unconfirmed_project",
     "recovered_project", "rejected_project", "observe_project", "duplicate_project", "invalid_project",
     "uncertain_project", "incomplete_project", "env_observe_project", "partial_project", "invalid_rediagnosis_project",
-    "insufficient_project", "uncertain_revision_project", "mixed_attribution_project",
+    "insufficient_project", "uncertain_revision_project", "mixed_attribution_project", "skillopt_project",
     "setup_timeout_project", "bad_grading_project", "exec_failure_project", "interrupted_project", "missing_session_project",
     "recorded_read_project", "altered_read_project", "rewritten_trace_project", "rewritten_log_project",
   ])("enforces Harbor gates in %s mode", async (mode) => {
@@ -349,6 +349,17 @@ describe("harbor compatibility layer", () => {
       completeJson: vi.fn(async (args) => {
         if (Array.isArray(JSON.parse(args.user).cases)) {
           diagnosePrompts.push(args.user);
+          if (mode === "skillopt_project") {
+            return {
+              summary: "Explore a verification step",
+              clusters: [{
+                label: "Check outputs", severity: "low", case_ids: ["CASE-001-sql-diag-fail"],
+                evidence_summary: "The trace ends without validation.",
+                attribution: { kind: "insufficient_evidence", evidence_refs: ["baseline:CASE-001-sql-diag-fail:1"],
+                  hypothesis: "Cause unknown", experiment: "Check the output before submission.", preserve: [] },
+              }],
+            } as never;
+          }
           if (mode === "insufficient_project" || (mode === "uncertain_revision_project" && diagnosePrompts.length === 2)) {
             const trial = JSON.parse(args.user).cases.find((c: { score: number }) => c.score < 100)?.trials?.[0];
             return {
@@ -432,7 +443,8 @@ describe("harbor compatibility layer", () => {
         for (let a = 0; a < input.config.n_attempts; a += 1) {
           trialSeq += 1;
           let reward = 0;
-          if (taskId === "sql-diag-pass") reward = mode === "partial_project" || (regression && isV2) ? 0 : 1;
+          if (mode === "skillopt_project" && taskId === "sql-diag-pass" && isV2) reward = 0.5;
+          else if (taskId === "sql-diag-pass") reward = mode === "partial_project" || (regression && isV2) ? 0 : 1;
           else if (taskId === "sql-hold-pass") reward = isV1 && !observe ? 0 : 1;
           else if (taskId === "sql-diag-fail") reward = isV2 && !regression ? 1 : 0;
           else if (taskId === "sql-hold-fail") reward = isV1 || isV2 ? 1 : 0;
@@ -443,7 +455,7 @@ describe("harbor compatibility layer", () => {
             trialName: `${taskId}__attempt${a + 1}`,
             sessionId: (mode === "legacy" || mode === "missing_session_project") && trialSeq === 1 ? "" : `harbor-sess-${trialSeq}`,
             reward: mode === "fixed_project" && reward === 1 && a === 0 ? 0.99996 : reward,
-            verifierOutput: reward === 1 ? "PASS: exact match" : "FAIL: Expected 12.5 got 12",
+            verifierOutput: mode === "skillopt_project" ? String(reward) : reward === 1 ? "PASS: exact match" : "FAIL: Expected 12.5 got 12",
             modelName: input.config.agents[0]!.model_name,
           });
           const trial = path.join(input.jobDir, taskId + "__attempt" + (a + 1));
@@ -752,6 +764,16 @@ describe("harbor compatibility layer", () => {
         })).rejects.toMatchObject({ code: "project_changed" });
         expect(adapterClient.pushTarget).not.toHaveBeenCalled();
       }
+      if (mode === "skillopt_project") {
+        expect(result).toMatchObject({ status: "completed", completed: 16, gate: "approved", proof_issued: true,
+          diagnostic: { baseline: { score: 50 }, candidate: { score: 75 } },
+          regressions: [{ split: "diagnostic", baseline_score: 100, candidate_score: 50 }] });
+        expect(JSON.parse(proposePrompts[0]!).clusters[0].attribution.experiment).toContain("Check the output");
+        expect(result.baseline_evidence).toEqual(expect.arrayContaining([
+          expect.objectContaining({ trials: [expect.objectContaining({ quality: "score_only" }), expect.anything()] }),
+        ]));
+        return;
+      }
       if (mode === "insufficient_project") {
         expect(result).toMatchObject({ status: "completed", result: "diagnosis_only", completed: 4,
           gate: null, retries: [], attempts: [], proof_issued: false, can_apply: false,
@@ -895,7 +917,7 @@ describe("harbor compatibility layer", () => {
           await expect(engine.exportProofBundle(auth, String(exp_id), 1)).rejects.toMatchObject({ code: "proof_not_available" });
           await expect(projectOperation(ctx, "apply", { exp_id })).rejects.toMatchObject({ code: "project_changed" });
         } else {
-          expect(result).toMatchObject({ completed: 12, gate: "rejected", reasons: ["diagnostic_regression"],
+          expect(result).toMatchObject({ completed: 12, gate: "rejected", reasons: ["diagnostic_not_improved"],
             holdout: { baseline: null, candidate: null }, proof_issued: false, can_apply: false });
           expect(trialSeq).toBe(12);
         }

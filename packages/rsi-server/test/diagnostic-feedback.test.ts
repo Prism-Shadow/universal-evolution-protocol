@@ -166,6 +166,28 @@ describe("repeated diagnostic evidence", () => {
     expect(read(undefined, ["A"])).toEqual({});
   });
 
+  it("only explores a concrete hypothesis supported by an unconflicted trace", () => {
+    const c = sample([0]);
+    const row = { session_id: "s0", score: 0, tool_calls: ["run query"], verifier_tail: "0" };
+    const finding = { evidence_refs: ["baseline:A:1"], hypothesis: "Unknown", preserve: [] };
+    function allowed(kind: string, experiment?: string) {
+      const read = attributionReader([diagnosticCase(c, "baseline")]);
+      return repairable({ cluster_id: "c", case_ids: ["A"], label: "check", severity: "high",
+        evidence_summary: "query", ...read({ ...finding, kind, experiment }, ["A"]) });
+    }
+    c.harbor_evidence = [row];
+    for (const kind of ["execution_lapse", "insufficient_evidence"]) {
+      expect(allowed(kind, "Verify the output before submitting")).toBe(true);
+      expect(allowed(kind)).toBe(false);
+    }
+    expect(allowed("environment", "retry")).toBe(false);
+    expect(allowed("grader_dispute", "retry")).toBe(false);
+    c.harbor_evidence = [{ ...row, tool_calls: [] }];
+    expect(allowed("insufficient_evidence", "guess")).toBe(false);
+    c.harbor_evidence = [row, row];
+    expect(allowed("execution_lapse", "retry")).toBe(false);
+  });
+
   it("refuses conflicting session joins without changing authoritative scores", () => {
     const c = sample([0, 100]);
     const first = { session_id: "s0", score: 0, verifier_tail: "untrusted", tool_calls: [] };
