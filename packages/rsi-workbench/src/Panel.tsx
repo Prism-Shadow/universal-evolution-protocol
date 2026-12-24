@@ -3,11 +3,13 @@ import type { PanelProps, Source, Target } from './contract';
 import { host } from './client';
 import { targetKey } from './selection';
 import Engine from './Engine';
+import Delivery from './Delivery';
 import Library from './Library';
 
 export default function Panel(p: PanelProps) {
   const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
-  if (p.node === 'delivery' || p.node === 'engine') return <Engine key={key} {...p}/>;
+  if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
+  if (p.node === 'engine') return <Engine key={key} {...p}/>;
   if (p.node === 'sessions' || p.node === 'bench') return <Library key={key} {...p}/>;
   return <Selection key={key} {...p}/>;
 }

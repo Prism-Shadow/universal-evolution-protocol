@@ -1,0 +1,281 @@
+.rsi-report {
+  --rr-bg: light-dark(#faf8f5, #141413);
+  --rr-surface: light-dark(#ffffff, #1d1c1a);
+  --rr-surface-muted: light-dark(#f3efe9, #252420);
+  --rr-ink: light-dark(#1c1917, #f4f1ea);
+  --rr-muted: light-dark(#6c655c, #a8a298);
+  --rr-line: light-dark(rgba(28, 25, 23, 0.12), rgba(244, 241, 234, 0.14));
+  --rr-accent: #d95d1e;
+  --rr-good: light-dark(#157a47, #4ade80);
+  --rr-warn: light-dark(#b45309, #fbbf24);
+  --rr-bad: light-dark(#b91c1c, #f87171);
+  --rr-info: light-dark(#1d4ed8, #60a5fa);
+  --rr-radius: 10px;
+  color: var(--rr-ink);
+  font-size: 14px;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.rsi-report *,
+.rsi-report *::before,
+.rsi-report *::after {
+  box-sizing: border-box;
+}
+
+.rsi-report__summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.rsi-report__q-card {
+  background: var(--rr-surface);
+  border: 1px solid var(--rr-line);
+  border-radius: var(--rr-radius);
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.rsi-report__q-label {
+  font-size: 12px;
+  color: var(--rr-muted);
+  margin-bottom: 4px;
+}
+
+.rsi-report__q-value {
+  font-weight: 600;
+  font-size: 14px;
+  word-break: break-word;
+}
+
+.rsi-report__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--rr-line);
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.rsi-report__tab {
+  appearance: none;
+  background: transparent;
+  color: var(--rr-muted);
+  border: 1px solid var(--rr-line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rsi-report__tab[aria-pressed='true'] {
+  background: var(--rr-ink);
+  color: var(--rr-bg);
+  border-color: var(--rr-ink);
+}
+
+.rsi-report__section {
+  background: var(--rr-surface);
+  border: 1px solid var(--rr-line);
+  border-radius: var(--rr-radius);
+  padding: 14px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.rsi-report__section-title {
+  margin: 0 0 10px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.rsi-report__metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.rsi-report__metric {
+  background: var(--rr-surface-muted);
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.rsi-report__metric-label {
+  font-size: 12px;
+  color: var(--rr-muted);
+}
+
+.rsi-report__metric-value {
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+.rsi-report__metric-sub {
+  font-size: 12px;
+  color: var(--rr-muted);
+  margin-top: 2px;
+}
+
+.rsi-report__reasons {
+  margin: 10px 0 0 0;
+  padding-left: 18px;
+  color: var(--rr-muted);
+}
+
+.rsi-report__table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--rr-line);
+  border-radius: 8px;
+}
+
+.rsi-report__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rsi-report__table th,
+.rsi-report__table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--rr-line);
+  vertical-align: top;
+}
+
+.rsi-report__table th {
+  font-weight: 600;
+  color: var(--rr-muted);
+  background: var(--rr-surface-muted);
+  white-space: nowrap;
+}
+
+.rsi-report__table tr:last-child td {
+  border-bottom: none;
+}
+
+.rsi-report__row--regressed {
+  background: color-mix(in srgb, var(--rr-bad) 8%, transparent);
+}
+
+.rsi-report__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--rr-line);
+  white-space: nowrap;
+}
+
+.rsi-report__badge--good {
+  color: var(--rr-good);
+  border-color: color-mix(in srgb, var(--rr-good) 35%, transparent);
+  background: color-mix(in srgb, var(--rr-good) 10%, transparent);
+}
+
+.rsi-report__badge--warn {
+  color: var(--rr-warn);
+  border-color: color-mix(in srgb, var(--rr-warn) 35%, transparent);
+  background: color-mix(in srgb, var(--rr-warn) 10%, transparent);
+}
+
+.rsi-report__badge--bad {
+  color: var(--rr-bad);
+  border-color: color-mix(in srgb, var(--rr-bad) 35%, transparent);
+  background: color-mix(in srgb, var(--rr-bad) 10%, transparent);
+}
+
+.rsi-report__badge--info {
+  color: var(--rr-info);
+  border-color: color-mix(in srgb, var(--rr-info) 35%, transparent);
+  background: color-mix(in srgb, var(--rr-info) 10%, transparent);
+}
+
+.rsi-report__badge--neutral {
+  color: var(--rr-muted);
+  background: var(--rr-surface-muted);
+}
+
+.rsi-report__diff {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  border: 1px solid var(--rr-line);
+  border-radius: 8px;
+  overflow-x: auto;
+  background: var(--rr-bg);
+}
+
+.rsi-report__diff-line {
+  display: grid;
+  grid-template-columns: 44px 44px 20px minmax(0, 1fr);
+  padding: 1px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rsi-report__diff-line--add {
+  background: color-mix(in srgb, var(--rr-good) 14%, transparent);
+}
+
+.rsi-report__diff-line--remove {
+  background: color-mix(in srgb, var(--rr-bad) 14%, transparent);
+}
+
+.rsi-report__diff-line--skip {
+  background: var(--rr-surface-muted);
+  color: var(--rr-muted);
+  grid-template-columns: 1fr;
+  padding: 4px 10px;
+  font-style: italic;
+}
+
+.rsi-report__diff-ln {
+  color: var(--rr-muted);
+  user-select: none;
+  padding-right: 6px;
+  text-align: right;
+}
+
+.rsi-report__code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--rr-line);
+  background: var(--rr-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.rsi-report__two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rsi-report__empty {
+  color: var(--rr-muted);
+  padding: 12px 0;
+}
+
+@media (max-width: 720px) {
+  .rsi-report__summary-grid,
+  .rsi-report__two-col {
+    grid-template-columns: 1fr;
+  }
+}

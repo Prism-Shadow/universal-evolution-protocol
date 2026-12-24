@@ -1,0 +1,1459 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PanelProps } from './contract';
+import {
+  deployRound,
+  exportProofBundle,
+  fetchExperimentDetail,
+  fetchRoundReport,
+  fetchTargetVersions,
+  reconcileDeployStatus,
+  reconcileRollbackStatus,
+  rollbackTargetOrSkill,
+  startNextRound,
+} from './deliveryClient';
+import {
+  buildRollbackPayload,
+  classifyWriteError,
+  evaluateApplyEligibility,
+  evaluateNextRoundGate,
+  evaluateRollbackEligibility,
+  resolveConfirmationTargetInfo,
+  stableDeployRequestId,
+  stableRollbackRequestId,
+} from './deliveryModel';
+import type { PendingDeployState, PendingRollbackState } from './deliveryTypes';
+import { computeLineDiff } from './reportDiff';
+import {
+  buildCaseRows,
+  deriveReportStatus,
+  explainReason,
+  extractPermissions,
+  findRoundSummary,
+  formatDurationMs,
+  formatPpDelta,
+  formatRate,
+  formatScore,
+  formatSignedDelta,
+  formatTokens,
+  versionLabel,
+} from './reportModel';
+import type {
+  CaseVersionColumn,
+  ExperimentDetail,
+  RoundReport,
+  SplitComparison,
+  SplitReport,
+  TargetVersionRow,
+} from './reportTypes';
+import './report.css';
+import './delivery.css';
+
+type ReportTab = 'overview' | 'cases' | 'diff' | 'diagnosis' | 'resources';
+
+function formatColumnCell(col: CaseVersionColumn | null): {
+  headline: string;
+  subline: string;
+  badge: string | null;
+} {
+  if (!col) {
+    return { headline: '—', subline: '未记录', badge: '缺失' };
+  }
+  const stats = col.statistics;
+  const meanStr = stats ? formatScore(stats.mean) : '—';
+  const stdStr = stats?.sample_stddev != null ? ` ± ${formatScore(stats.sample_stddev)}` : '';
+  const fullStr =
+    stats != null
+      ? ` · 满分率 ${formatRate(stats.full_rate, stats.precise !== false)}`
+      : '';
+  const runsStr =
+    col.scores.length > 0 ? `单次: ${col.scores.map((s) => formatScore(s)).join(', ')}` : '无单次分';
+  const failStr = col.failures.length > 0 ? ` · 失败: ${col.failures.join(', ')}` : '';
+
+  let badge: string | null = null;
+  if (col.source === 'conflict') badge = '版本冲突';
+  else if (col.source === 'missing') badge = '记录缺失';
+  else if (col.source === 'ledger') badge = '台账补全';
+  else if (stats?.precise === false) badge = '精度待核';
+
+  return {
+    headline: `${meanStr}${stdStr}${fullStr}`,
+    subline: `${runsStr}${failStr}`,
+    badge,
+  };
+}
+
+function renderSplitComparisonSummary(
+  title: string,
+  split: SplitReport | null | undefined,
+  legacyBaselineScore: number | null | undefined,
+  legacyCandidateScore: number | null | undefined,
+) {
+  const latestComp: SplitComparison | undefined =
+    split?.comparisons && split.comparisons.length > 0
+      ? split.comparisons[split.comparisons.length - 1]
+      : undefined;
+
+  const baseMean = latestComp?.baseline?.mean ?? legacyBaselineScore ?? null;
+  const candMean = latestComp?.candidate?.mean ?? legacyCandidateScore ?? null;
+  const meanDelta =
+    latestComp?.mean_delta ??
+    (baseMean != null && candMean != null ? candMean - baseMean : null);
+
+  return (
+    <div className="rsi-report__section">
+      <h4 className="rsi-report__section-title">{title}</h4>
+      {baseMean == null && candMean == null ? (
+        <div className="rsi-report__empty">当前轮次暂无该数据集评分。</div>
+      ) : (
+        <div className="rsi-report__metrics-grid">
+          <div className="rsi-report__metric">
+            <div className="rsi-report__metric-label">原版均值</div>
+            <div className="rsi-report__metric-value">{formatScore(baseMean)}</div>
+            <div className="rsi-report__metric-sub">
+              {latestComp?.baseline
+                ? `满分率 ${formatRate(latestComp.baseline.full_rate, latestComp.baseline.unknown_full_cases === 0)} · 标准差 ${formatScore(latestComp.baseline.pooled_stddev)}`
+                : '基线参考'}
+            </div>
+          </div>
+          <div className="rsi-report__metric">
+            <div className="rsi-report__metric-label">候选均值</div>
+            <div className="rsi-report__metric-value">{formatScore(candMean)}</div>
+            <div className="rsi-report__metric-sub">
+              {latestComp?.candidate
+                ? `满分率 ${formatRate(latestComp.candidate.full_rate, latestComp.candidate.unknown_full_cases === 0)} · 标准差 ${formatScore(latestComp.candidate.pooled_stddev)}`
+                : '候选参考'}
+            </div>
+          </div>
+          <div className="rsi-report__metric">
+            <div className="rsi-report__metric-label">均分变化</div>
+            <div className="rsi-report__metric-value">{formatSignedDelta(meanDelta)}</div>
+            <div className="rsi-report__metric-sub">
+              {latestComp
+                ? `满分率变化 ${formatPpDelta(latestComp.full_rate_delta_pp)}`
+                : '单次汇总'}
+            </div>
+          </div>
+          {latestComp ? (
+            <div className="rsi-report__metric">
+              <div className="rsi-report__metric-label">逐题胜负（配对 {latestComp.paired_cases} 题）</div>
+              <div className="rsi-report__metric-value">
+                +{latestComp.improved} / -{latestComp.regressed}
+              </div>
+              <div className="rsi-report__metric-sub">持平 {latestComp.unchanged} 题</div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Delivery(props: PanelProps) {
+  const { api, overview, experiment, round, setRound, bind, open, refresh } = props;
+  const expId = experiment?.exp_id ?? null;
+
+  const permissions = useMemo(
+    () => extractPermissions(overview.session),
+    [overview.session],
+  );
+
+  const [detail, setDetail] = useState<ExperimentDetail | null>(null);
+  const [report, setReport] = useState<RoundReport | null>(null);
+  const [targetVersions, setTargetVersions] = useState<TargetVersionRow[] | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<ReportTab>('overview');
+  const [caseSplit, setCaseSplit] = useState<'holdout' | 'diagnostic'>('holdout');
+  const [showFullContent, setShowFullContent] = useState(false);
+
+  const [pendingDeploy, setPendingDeploy] = useState<PendingDeployState | null>(null);
+  const [pendingRollback, setPendingRollback] = useState<PendingRollbackState | null>(null);
+  const [rollbackReason, setRollbackReason] = useState('');
+  const [proofJson, setProofJson] = useState<string | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
+  const [nextRoundBusy, setNextRoundBusy] = useState(false);
+  const [nextRoundError, setNextRoundError] = useState<string | null>(null);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+
+  const fetchSeqRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+
+  const loadRoundData = useCallback(
+    async (targetExpId: string, targetRound: number) => {
+      fetchAbortRef.current?.abort();
+      const seq = ++fetchSeqRef.current;
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const expDetail = await fetchExperimentDetail(api, targetExpId, controller.signal);
+        if (seq !== fetchSeqRef.current) return;
+        setDetail(expDetail);
+
+        const resolvedRound =
+          targetRound > 0
+            ? targetRound
+            : expDetail.current_round > 0
+              ? expDetail.current_round
+              : 1;
+
+        const roundReport = await fetchRoundReport(
+          api,
+          targetExpId,
+          resolvedRound,
+          controller.signal,
+        ).catch((err) => {
+          if (seq !== fetchSeqRef.current) throw err;
+          return null;
+        });
+
+        if (seq !== fetchSeqRef.current) return;
+        setReport(roundReport);
+
+        const replicaTargetId = expDetail.target_replica?.target_id ?? expDetail.target_id;
+        const replicaScope = expDetail.target_replica?.scope ?? expDetail.scope;
+        if (expDetail.source_id && replicaTargetId) {
+          const versionsRes = await fetchTargetVersions(
+            api,
+            expDetail.source_id,
+            replicaTargetId,
+            replicaScope,
+            controller.signal,
+          ).catch(() => ({ versions: undefined }));
+          if (seq !== fetchSeqRef.current) return;
+          setTargetVersions(versionsRes.versions);
+        } else {
+          setTargetVersions(undefined);
+        }
+      } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        setLoadError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [api],
+  );
+
+  useEffect(() => {
+    setPendingDeploy(null);
+    setPendingRollback(null);
+    setRollbackReason('');
+    setProofJson(null);
+    setProofError(null);
+    setNextRoundError(null);
+    setNoticeMessage(null);
+    if (!expId) {
+      fetchAbortRef.current?.abort();
+      setDetail(null);
+      setReport(null);
+      setTargetVersions(undefined);
+      return;
+    }
+    void loadRoundData(expId, round);
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, [expId, round, loadRoundData]);
+
+  const activeRound = report?.round ?? (round > 0 ? round : detail?.current_round ?? 1);
+  const roundSummary = useMemo(
+    () => findRoundSummary(detail, activeRound),
+    [detail, activeRound],
+  );
+
+  const statusView = useMemo(
+    () => deriveReportStatus(detail, report, roundSummary, targetVersions),
+    [detail, report, roundSummary, targetVersions],
+  );
+
+  const applyEligibility = useMemo(
+    () => evaluateApplyEligibility(detail, report, roundSummary, permissions, statusView),
+    [detail, report, roundSummary, permissions, statusView],
+  );
+
+  const rollbackEligibility = useMemo(
+    () => evaluateRollbackEligibility(detail, roundSummary, permissions, statusView),
+    [detail, roundSummary, permissions, statusView],
+  );
+
+  const nextRoundGate = useMemo(
+    () =>
+      evaluateNextRoundGate(
+        detail,
+        activeRound,
+        permissions,
+        statusView,
+        applyEligibility,
+        pendingDeploy,
+      ),
+    [detail, activeRound, permissions, statusView, applyEligibility, pendingDeploy],
+  );
+
+  const targetInfo = useMemo(
+    () => resolveConfirmationTargetInfo(detail, overview, roundSummary, report),
+    [detail, overview, roundSummary, report],
+  );
+
+  const diffResult = useMemo(
+    () => computeLineDiff(targetInfo.beforeText, targetInfo.candidateText, 2),
+    [targetInfo.beforeText, targetInfo.candidateText],
+  );
+
+  const caseRows = useMemo(
+    () => buildCaseRows(report, caseSplit),
+    [report, caseSplit],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (pendingDeploy?.phase === 'confirming') {
+        setPendingDeploy(null);
+      } else if (pendingRollback?.phase === 'confirming') {
+        setPendingRollback(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeploy?.phase, pendingRollback?.phase]);
+
+  const openApplyConfirm = () => {
+    if (!expId || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
+    setNoticeMessage(null);
+    setPendingDeploy({
+      phase: 'confirming',
+      requestId: stableDeployRequestId(expId, activeRound, applyEligibility.candidateHash),
+      expId,
+      round: activeRound,
+      candidateHash: applyEligibility.candidateHash,
+      message: null,
+      lastCheckedAt: null,
+    });
+  };
+
+  const executeDeploy = async (state: PendingDeployState) => {
+    setPendingDeploy({ ...state, phase: 'submitting', message: null });
+    try {
+      await deployRound(api, state.expId, state.round, {
+        candidate_hash: state.candidateHash,
+        rollout_stage: 'full',
+        request_id: state.requestId,
+      });
+
+      setPendingDeploy(null);
+      setNoticeMessage('已确认写回目标并记录回滚点。');
+      await loadRoundData(state.expId, state.round);
+      refresh();
+    } catch (err) {
+      const classified = classifyWriteError(err);
+      if (classified.kind === 'conflict') {
+        setPendingDeploy({
+          ...state,
+          phase: 'conflict',
+          message: `检测到目标版本冲突（HTTP 409）：外部目标已发生变更，本次写回已拦截以防覆盖。(${classified.message})`,
+        });
+      } else if (classified.kind === 'uncertain') {
+        setPendingDeploy({
+          ...state,
+          phase: 'uncertain',
+          message: `写回请求超时或连接中断，结果未明。请先查单确认是否已落盘，再决定是否用原请求号 ${state.requestId} 重试。`,
+        });
+      } else {
+        setPendingDeploy({
+          ...state,
+          phase: 'error',
+          message: classified.message,
+        });
+      }
+    }
+  };
+
+  const handleReconcileDeploy = async () => {
+    if (!pendingDeploy) return;
+    setPendingDeploy({ ...pendingDeploy, phase: 'reconciling', message: '正在查单核对目标版本与写回凭据…' });
+    try {
+      const snap = await reconcileDeployStatus(
+        api,
+        pendingDeploy.expId,
+        pendingDeploy.round,
+        pendingDeploy.requestId,
+        pendingDeploy.candidateHash,
+      );
+      setDetail(snap.detail);
+      setReport(snap.report);
+      const checkedAt = new Date().toLocaleTimeString();
+
+      if (snap.reconcile.outcome === 'confirmed') {
+        setPendingDeploy(null);
+        setNoticeMessage(snap.reconcile.message);
+        refresh();
+      } else if (snap.reconcile.outcome === 'conflict_external') {
+        setPendingDeploy({
+          ...pendingDeploy,
+          phase: 'conflict',
+          message: snap.reconcile.message,
+          lastCheckedAt: checkedAt,
+        });
+      } else {
+        setPendingDeploy({
+          ...pendingDeploy,
+          phase: 'uncertain',
+          message: snap.reconcile.message,
+          lastCheckedAt: checkedAt,
+        });
+      }
+    } catch (err) {
+      setPendingDeploy({
+        ...pendingDeploy,
+        phase: 'uncertain',
+        message: `查单失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
+  const openRollbackConfirm = () => {
+    if (!expId || !rollbackEligibility.restoreRef) return;
+    setNoticeMessage(null);
+    setRollbackReason('');
+    setPendingRollback({
+      phase: 'confirming',
+      requestId: stableRollbackRequestId(expId, activeRound, rollbackEligibility.restoreRef),
+      expId,
+      round: activeRound,
+      restoreRef: rollbackEligibility.restoreRef,
+      mode: rollbackEligibility.mode,
+      message: null,
+      lastCheckedAt: null,
+    });
+  };
+
+  const executeRollback = async (state: PendingRollbackState) => {
+    if (!detail) return;
+    setPendingRollback({ ...state, phase: 'submitting', message: null });
+    try {
+      const payload = buildRollbackPayload(
+        detail,
+        roundSummary,
+        rollbackEligibility,
+        rollbackReason,
+        state.requestId,
+      );
+      await rollbackTargetOrSkill(api, detail.source_id, rollbackEligibility, payload.body);
+      setPendingRollback(null);
+      setNoticeMessage('已回滚到写回前版本。');
+      await loadRoundData(state.expId, state.round);
+      refresh();
+    } catch (err) {
+      const classified = classifyWriteError(err);
+      if (classified.kind === 'conflict') {
+        setPendingRollback({
+          ...state,
+          phase: 'conflict',
+          message: `回滚冲突（HTTP 409）：外部目标在写回后已被其他修改更新，无法自动覆盖。(${classified.message})`,
+        });
+      } else if (classified.kind === 'uncertain') {
+        setPendingRollback({
+          ...state,
+          phase: 'uncertain',
+          message: `回滚请求超时或连接中断，请先查单确认目标是否已恢复。`,
+        });
+      } else {
+        setPendingRollback({
+          ...state,
+          phase: 'error',
+          message: classified.message,
+        });
+      }
+    }
+  };
+
+  const handleReconcileRollback = async () => {
+    if (!pendingRollback || !detail) return;
+    setPendingRollback({ ...pendingRollback, phase: 'reconciling', message: '正在查单核对目标回滚状态…' });
+    try {
+      const snap = await reconcileRollbackStatus(
+        api,
+        pendingRollback.expId,
+        pendingRollback.round,
+        detail.source_id,
+        detail.target_replica?.target_id ?? detail.target_id,
+        detail.target_replica?.scope ?? detail.scope,
+      );
+      setDetail(snap.detail);
+      setReport(snap.report);
+      if (snap.targetVersions) setTargetVersions(snap.targetVersions);
+
+      if (snap.reconcile.outcome === 'confirmed') {
+        setPendingRollback(null);
+        setNoticeMessage(snap.reconcile.message);
+        refresh();
+      } else {
+        setPendingRollback({
+          ...pendingRollback,
+          phase: 'uncertain',
+          message: snap.reconcile.message,
+          lastCheckedAt: new Date().toLocaleTimeString(),
+        });
+      }
+    } catch (err) {
+      setPendingRollback({
+        ...pendingRollback,
+        phase: 'uncertain',
+        message: `回滚查单失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
+  const handleExportProofBundle = async () => {
+    if (!expId) return;
+    setProofError(null);
+    try {
+      const bundle = await exportProofBundle(api, expId, activeRound);
+      const formatted = JSON.stringify(bundle, null, 2);
+      setProofJson(formatted);
+      if (typeof URL !== 'undefined' && typeof Blob !== 'undefined' && typeof document !== 'undefined') {
+        const blob = new Blob([formatted], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `proof-bundle-${expId}-round-${activeRound}.json`;
+        anchor.click();
+        URL.revokeObjectURL(url);
+      }
+      setNoticeMessage('已生成并导出 Proof Bundle。');
+    } catch (err) {
+      setProofError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleNextRound = async () => {
+    if (!expId || !nextRoundGate.allowed) return;
+    setNextRoundBusy(true);
+    setNextRoundError(null);
+    try {
+      const nextExp = await startNextRound(api, expId);
+      bind({
+        exp_id: nextExp.exp_id,
+        source_id: nextExp.source_id,
+        current_round: nextExp.current_round,
+        name: nextExp.skill_name ?? experiment?.name ?? nextExp.exp_id,
+        status: nextExp.status,
+        ...(nextExp.active_run?.run_id ? { run_id: nextExp.active_run.run_id } : {}),
+      });
+      setRound(nextExp.current_round);
+      refresh();
+      open('engine');
+    } catch (err) {
+      setNextRoundError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNextRoundBusy(false);
+    }
+  };
+
+  if (!expId) {
+    return (
+      <section className="rsi-delivery">
+        <div className="rsi-delivery__banner">
+          <div>
+            <strong>尚无选中的实验</strong>
+            <div className="rsi-delivery__hint">请先在工作台选择或运行一轮优化实验，再查看报告与交付。</div>
+          </div>
+          <div className="rsi-delivery__action-group">
+            <button type="button" className="rsi-delivery__btn" onClick={() => open('engine')}>
+              前往运行面板
+            </button>
+            <button type="button" className="rsi-delivery__btn rsi-delivery__btn--ghost" onClick={() => open(null)}>
+              返回画布
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (!permissions.canRead) {
+    return (
+      <section className="rsi-delivery">
+        <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+          <div>
+            <strong>无权查看当前实验报告</strong>
+            <div className="rsi-delivery__hint">当前会话缺少 experiment:read 权限。</div>
+          </div>
+          <button type="button" className="rsi-delivery__btn" onClick={() => open(null)}>
+            返回画布
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const roundsList = [...(detail?.rounds ?? [])].sort((a, b) => b.round - a.round);
+  const badgeClass = `rsi-report__badge rsi-report__badge--${statusView.verdictTone}`;
+  const permBadge = !permissions.canReview
+    ? '只读摘要模式'
+    : !permissions.canDeploy && !permissions.canRollback
+      ? '只读评审模式'
+      : statusView.isPushOnly
+        ? 'Push-only 源（仅导出 Proof Bundle）'
+        : '可交付模式';
+
+  return (
+    <section className="rsi-delivery" aria-label="报告与交付面板">
+      <header className="rsi-delivery__header">
+        <div className="rsi-delivery__title-block">
+          <div className="rsi-delivery__eyebrow">
+            <span className={badgeClass}>{statusView.verdictLabel}</span>
+            <span className="rsi-report__badge rsi-report__badge--neutral">{permBadge}</span>
+            {detail?.scope ? (
+              <span className="rsi-report__badge rsi-report__badge--neutral">
+                Scope: {detail.scope}
+              </span>
+            ) : null}
+          </div>
+          <h2 className="rsi-delivery__title">
+            {experiment?.name ?? detail?.skill_name ?? expId} · 第 {activeRound} 轮报告与交付
+          </h2>
+        </div>
+
+        <div className="rsi-delivery__round-bar">
+          {roundsList.length > 0 ? (
+            <label>
+              <span className="rsi-delivery__hint" style={{ marginRight: 6 }}>
+                历史轮次
+              </span>
+              <select
+                aria-label="选择历史轮次"
+                className="rsi-delivery__select"
+                value={activeRound}
+                onChange={(e) => setRound(Number(e.target.value))}
+              >
+                {roundsList.map((r) => (
+                  <option key={r.round} value={r.round}>
+                    第 {r.round} 轮 · {r.gate_status ?? r.status}
+                    {r.deployed ? ' (已应用)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <button
+            type="button"
+            className="rsi-delivery__btn"
+            disabled={loading}
+            onClick={() => void loadRoundData(expId, activeRound)}
+          >
+            {loading ? '刷新中…' : '刷新'}
+          </button>
+          <button
+            type="button"
+            className="rsi-delivery__btn rsi-delivery__btn--ghost"
+            onClick={() => open(null)}
+          >
+            返回画布
+          </button>
+        </div>
+      </header>
+
+      {loadError ? (
+        <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+          <span>加载报告失败：{loadError}</span>
+          <button
+            type="button"
+            className="rsi-delivery__btn"
+            onClick={() => void loadRoundData(expId, activeRound)}
+          >
+            重试加载
+          </button>
+        </div>
+      ) : null}
+
+      {noticeMessage ? (
+        <div className="rsi-delivery__banner rsi-delivery__banner--good" aria-live="polite">
+          <span>{noticeMessage}</span>
+          <button
+            type="button"
+            className="rsi-delivery__btn rsi-delivery__btn--ghost"
+            onClick={() => setNoticeMessage(null)}
+          >
+            关闭
+          </button>
+        </div>
+      ) : null}
+
+      {pendingDeploy &&
+      (pendingDeploy.phase === 'uncertain' ||
+        pendingDeploy.phase === 'reconciling' ||
+        pendingDeploy.phase === 'conflict' ||
+        pendingDeploy.phase === 'error') ? (
+        <div
+          className={`rsi-delivery__banner ${
+            pendingDeploy.phase === 'conflict' ? 'rsi-delivery__banner--bad' : 'rsi-delivery__banner--warn'
+          }`}
+          role="alert"
+        >
+          <div>
+            <strong>
+              {pendingDeploy.phase === 'conflict'
+                ? '写回版本冲突'
+                : pendingDeploy.phase === 'reconciling'
+                  ? '正在超时查单'
+                  : pendingDeploy.phase === 'uncertain'
+                    ? '写回结果未明（需先查单）'
+                    : '写回失败'}
+            </strong>
+            <div className="rsi-delivery__hint">
+              {pendingDeploy.message}
+              {pendingDeploy.lastCheckedAt ? `（上次查单：${pendingDeploy.lastCheckedAt}）` : ''}
+            </div>
+          </div>
+          <div className="rsi-delivery__action-group">
+            <button
+              type="button"
+              className="rsi-delivery__btn"
+              disabled={pendingDeploy.phase === 'reconciling'}
+              onClick={() => void handleReconcileDeploy()}
+            >
+              {pendingDeploy.phase === 'reconciling' ? '查单中…' : '超时查单'}
+            </button>
+            {pendingDeploy.phase === 'uncertain' ? (
+              <button
+                type="button"
+                className="rsi-delivery__btn rsi-delivery__btn--warn"
+                onClick={() => void executeDeploy(pendingDeploy)}
+              >
+                用原请求号重试
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="rsi-delivery__btn rsi-delivery__btn--ghost"
+              onClick={() => setPendingDeploy(null)}
+            >
+              关闭提示
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {pendingRollback &&
+      (pendingRollback.phase === 'uncertain' ||
+        pendingRollback.phase === 'reconciling' ||
+        pendingRollback.phase === 'conflict' ||
+        pendingRollback.phase === 'error') ? (
+        <div
+          className={`rsi-delivery__banner ${
+            pendingRollback.phase === 'conflict' ? 'rsi-delivery__banner--bad' : 'rsi-delivery__banner--warn'
+          }`}
+          role="alert"
+        >
+          <div>
+            <strong>
+              {pendingRollback.phase === 'conflict'
+                ? '回滚版本冲突'
+                : pendingRollback.phase === 'reconciling'
+                  ? '正在查单回滚结果'
+                  : '回滚状态待确认'}
+            </strong>
+            <div className="rsi-delivery__hint">{pendingRollback.message}</div>
+          </div>
+          <div className="rsi-delivery__action-group">
+            <button
+              type="button"
+              className="rsi-delivery__btn"
+              disabled={pendingRollback.phase === 'reconciling'}
+              onClick={() => void handleReconcileRollback()}
+            >
+              {pendingRollback.phase === 'reconciling' ? '查单中…' : '回滚查单'}
+            </button>
+            {pendingRollback.phase === 'uncertain' ? (
+              <button
+                type="button"
+                className="rsi-delivery__btn rsi-delivery__btn--warn"
+                onClick={() => void executeRollback(pendingRollback)}
+              >
+                用原请求号重试回滚
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="rsi-delivery__btn rsi-delivery__btn--ghost"
+              onClick={() => setPendingRollback(null)}
+            >
+              关闭提示
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="rsi-report">
+        <div className="rsi-report__summary-grid">
+          <div className="rsi-report__q-card">
+            <div className="rsi-report__q-label">1. 独立测试是否通过</div>
+            <div className="rsi-report__q-value">{statusView.holdoutAnswer}</div>
+          </div>
+          <div className="rsi-report__q-card">
+            <div className="rsi-report__q-label">2. 哪些题退步了</div>
+            <div className="rsi-report__q-value">{statusView.regressionsAnswer}</div>
+          </div>
+          <div className="rsi-report__q-card">
+            <div className="rsi-report__q-label">3. 原 Skill / 目标是否已改变</div>
+            <div className="rsi-report__q-value">{statusView.skillStateAnswer}</div>
+          </div>
+        </div>
+
+        {!permissions.canReview ? (
+          <div className="rsi-report__section">
+            <h4 className="rsi-report__section-title">只读摘要说明</h4>
+            <p style={{ margin: 0 }}>
+              当前令牌仅具备 <code>experiment:read</code> 摘要查看权限，已隐藏逐题明细、源码差异及诊断日志；如需完整评审或写回交付，请使用包含{' '}
+              <code>experiment:run</code> / <code>skills:deploy_approved</code> 权限的会话。
+            </p>
+          </div>
+        ) : (
+          <>
+            <nav className="rsi-report__tabs" aria-label="报告详情页签">
+              {(
+                [
+                  ['overview', '总览'],
+                  ['cases', '逐题对照'],
+                  ['diff', '修改与差异'],
+                  ['diagnosis', '诊断与归因'],
+                  ['resources', '资源用量'],
+                ] as const
+              ).map(([tabId, label]) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  className="rsi-report__tab"
+                  aria-pressed={activeTab === tabId}
+                  onClick={() => setActiveTab(tabId)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {activeTab === 'overview' ? (
+              <div>
+                {renderSplitComparisonSummary(
+                  '独立测试集（Holdout）汇总',
+                  report?.statistics?.holdout,
+                  report?.holdout?.baseline?.score ?? roundSummary?.holdout_baseline_score,
+                  report?.holdout?.candidate?.score ?? roundSummary?.holdout_candidate_score,
+                )}
+                {renderSplitComparisonSummary(
+                  '诊断集（Diagnostic）汇总',
+                  report?.statistics?.diagnostic,
+                  report?.diagnostic?.baseline?.score ?? roundSummary?.diagnostic_baseline_score,
+                  report?.diagnostic?.candidate?.score ?? roundSummary?.diagnostic_candidate_score,
+                )}
+
+                <div className="rsi-report__section">
+                  <h4 className="rsi-report__section-title">门禁判定与执行说明</h4>
+                  <div className="rsi-report__metrics-grid">
+                    <div className="rsi-report__metric">
+                      <div className="rsi-report__metric-label">门禁状态</div>
+                      <div className="rsi-report__metric-value">{statusView.statusLabel}</div>
+                      <div className="rsi-report__metric-sub">
+                        Proof：{statusView.proofIssued ? (statusView.proofValid ? '有效' : '已失效') : '未签发'}
+                      </div>
+                    </div>
+                    <div className="rsi-report__metric">
+                      <div className="rsi-report__metric-label">每题重复次数</div>
+                      <div className="rsi-report__metric-value">{report?.runs_per_case ?? detail?.runs_per_case ?? '—'}</div>
+                      <div className="rsi-report__metric-sub">
+                        算法：{report?.algorithm ?? detail?.algorithm ?? '默认'}
+                      </div>
+                    </div>
+                    {report?.trial_counts ? (
+                      <div className="rsi-report__metric">
+                        <div className="rsi-report__metric-label">试跑台账</div>
+                        <div className="rsi-report__metric-value">
+                          有效 {report.trial_counts.scored} / {report.trial_counts.recorded}
+                        </div>
+                        <div className="rsi-report__metric-sub">
+                          无效 {report.trial_counts.invalid} · 中断 {report.trial_counts.interrupted} · 未确认 {report.trial_counts.unconfirmed}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                  {statusView.reasons.length > 0 ? (
+                    <ul className="rsi-report__reasons">
+                      {statusView.reasons.map((code) => (
+                        <li key={code}>{explainReason(code)}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {activeTab === 'cases' ? (
+              <div className="rsi-report__section">
+                <div className="rsi-delivery__header" style={{ marginBottom: 10 }}>
+                  <h4 className="rsi-report__section-title" style={{ margin: 0 }}>
+                    逐题明细对照
+                  </h4>
+                  <div className="rsi-delivery__action-group">
+                    <button
+                      type="button"
+                      className="rsi-report__tab"
+                      aria-pressed={caseSplit === 'holdout'}
+                      onClick={() => setCaseSplit('holdout')}
+                    >
+                      独立测试集 (Holdout)
+                    </button>
+                    <button
+                      type="button"
+                      className="rsi-report__tab"
+                      aria-pressed={caseSplit === 'diagnostic'}
+                      onClick={() => setCaseSplit('diagnostic')}
+                    >
+                      诊断集 (Diagnostic)
+                    </button>
+                  </div>
+                </div>
+
+                {caseRows.length === 0 ? (
+                  <div className="rsi-report__empty">当前数据集暂无逐题记录。</div>
+                ) : (
+                  <div className="rsi-report__table-wrap">
+                    <table className="rsi-report__table">
+                      <thead>
+                        <tr>
+                          <th>题目 ID</th>
+                          <th>原版表现</th>
+                          <th>候选表现</th>
+                          <th>均值变化</th>
+                          <th>标记 / 归因</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {caseRows.map((row) => {
+                          const baseCell = formatColumnCell(row.baseline);
+                          const candCell = formatColumnCell(row.candidate);
+                          return (
+                            <tr
+                              key={row.caseId}
+                              className={row.isRegressed ? 'rsi-report__row--regressed' : undefined}
+                            >
+                              <td>
+                                <strong>{row.caseId}</strong>
+                                {row.otherAttempts.length > 0 ? (
+                                  <div className="rsi-delivery__hint">
+                                    含 {row.otherAttempts.length} 个中间候选
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td>
+                                <div>{baseCell.headline}</div>
+                                <div className="rsi-delivery__hint">{baseCell.subline}</div>
+                                {baseCell.badge ? (
+                                  <span className="rsi-report__badge rsi-report__badge--warn">
+                                    {baseCell.badge}
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td>
+                                <div>{candCell.headline}</div>
+                                <div className="rsi-delivery__hint">{candCell.subline}</div>
+                                {candCell.badge ? (
+                                  <span className="rsi-report__badge rsi-report__badge--warn">
+                                    {candCell.badge}
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td>
+                                <strong>{formatSignedDelta(row.meanDelta)}</strong>
+                              </td>
+                              <td>
+                                {row.isRegressed ? (
+                                  <span className="rsi-report__badge rsi-report__badge--bad">退步</span>
+                                ) : null}
+                                {row.hasConflict ? (
+                                  <span className="rsi-report__badge rsi-report__badge--bad">冲突</span>
+                                ) : null}
+                                {row.hasIncomplete ? (
+                                  <span className="rsi-report__badge rsi-report__badge--warn">局部缺失</span>
+                                ) : null}
+                                {row.hasImprecise ? (
+                                  <span className="rsi-report__badge rsi-report__badge--neutral">舍入未知</span>
+                                ) : null}
+                                {row.findings.map((f, idx) => (
+                                  <div key={`${f.label}-${idx}`} className="rsi-delivery__hint">
+                                    {f.label}
+                                  </div>
+                                ))}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {activeTab === 'diff' ? (
+              <div className="rsi-report__section">
+                <div className="rsi-delivery__header" style={{ marginBottom: 10 }}>
+                  <div>
+                    <h4 className="rsi-report__section-title" style={{ margin: 0 }}>
+                      目标内容差异
+                    </h4>
+                    <div className="rsi-delivery__hint">
+                      目标路径：{targetInfo.locator} · Scope：{targetInfo.scope} · 新增 +{diffResult.addedCount} 行 / 删除 -{diffResult.removedCount} 行
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="rsi-delivery__btn"
+                    onClick={() => setShowFullContent((v) => !v)}
+                  >
+                    {showFullContent ? '仅看差异片段' : '展开完整前后文'}
+                  </button>
+                </div>
+
+                {targetInfo.beforeText == null && targetInfo.candidateText == null ? (
+                  <div className="rsi-report__empty">当前轮次暂无可对比的文本内容。</div>
+                ) : diffResult.unchanged ? (
+                  <div className="rsi-report__empty">候选版本与原版内容完全一致，未产生行级改动。</div>
+                ) : (
+                  <div className="rsi-report__diff" role="region" aria-label="行级差异视图">
+                    {diffResult.lines.map((line, index) => (
+                      <div
+                        key={index}
+                        className={`rsi-report__diff-line rsi-report__diff-line--${line.kind}`}
+                      >
+                        {line.kind === 'skip' ? (
+                          <span>{line.text}</span>
+                        ) : (
+                          <>
+                            <span className="rsi-report__diff-ln">{line.beforeLine ?? ''}</span>
+                            <span className="rsi-report__diff-ln">{line.afterLine ?? ''}</span>
+                            <span>
+                              {line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}
+                            </span>
+                            <span>{line.text}</span>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {showFullContent ? (
+                  <div className="rsi-report__two-col" style={{ marginTop: 12 }}>
+                    <div>
+                      <div className="rsi-report__q-label">原版完整内容</div>
+                      <pre className="rsi-report__code">{targetInfo.beforeText ?? '（空）'}</pre>
+                    </div>
+                    <div>
+                      <div className="rsi-report__q-label">候选完整内容</div>
+                      <pre className="rsi-report__code">{targetInfo.candidateText ?? '（空）'}</pre>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {activeTab === 'diagnosis' ? (
+              <div className="rsi-report__section">
+                <h4 className="rsi-report__section-title">诊断发现与修复方案</h4>
+                {report?.evaluation_failure ? (
+                  <div className="rsi-delivery__banner rsi-delivery__banner--bad">
+                    <span>
+                      执行失败：{report.evaluation_failure.reason}
+                      {report.evaluation_failure.case_id ? `（题目 ${report.evaluation_failure.case_id}）` : ''}
+                    </span>
+                  </div>
+                ) : null}
+
+                {(report?.findings?.length ?? 0) === 0 && (report?.repairs?.length ?? 0) === 0 ? (
+                  <div className="rsi-report__empty">本轮暂无结构化诊断或修复条目。</div>
+                ) : (
+                  <div className="rsi-report__two-col">
+                    <div>
+                      <div className="rsi-report__q-label">关键发现 ({report?.findings?.length ?? 0})</div>
+                      {(report?.findings ?? []).map((f, idx) => (
+                        <div key={`${f.label}-${idx}`} className="rsi-report__metric" style={{ marginBottom: 8 }}>
+                          <strong>{f.label}</strong>
+                          <div className="rsi-delivery__hint">{f.evidence_summary}</div>
+                          {f.attribution?.hypothesis ? (
+                            <div className="rsi-delivery__hint">归因：{f.attribution.hypothesis}</div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                    <div>
+                      <div className="rsi-report__q-label">修复策略 ({report?.repairs?.length ?? 0})</div>
+                      {(report?.repairs ?? []).map((rep, idx) => (
+                        <div key={`${rep.cluster_id}-${idx}`} className="rsi-report__metric" style={{ marginBottom: 8 }}>
+                          <strong>{rep.cluster_id}</strong>
+                          <div>{rep.change}</div>
+                          {rep.expected_behavior ? (
+                            <div className="rsi-delivery__hint">预期：{rep.expected_behavior}</div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {report?.attempts && report.attempts.length > 0 ? (
+                  <div style={{ marginTop: 12 }}>
+                    <div className="rsi-report__q-label">候选演化历史</div>
+                    <div className="rsi-report__table-wrap">
+                      <table className="rsi-report__table">
+                        <thead>
+                          <tr>
+                            <th>版本</th>
+                            <th>分数</th>
+                            <th>说明</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {report.attempts.map((att, idx) => (
+                            <tr key={idx}>
+                              <td>{versionLabel(idx)}</td>
+                              <td>{formatScore(att.score)}</td>
+                              <td>{att.rationale ?? att.diagnosis ?? att.reason ?? '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {activeTab === 'resources' ? (
+              <div className="rsi-report__section">
+                <h4 className="rsi-report__section-title">Token 与耗时核算</h4>
+                <div className="rsi-report__metrics-grid">
+                  <div className="rsi-report__metric">
+                    <div className="rsi-report__metric-label">总输入 Token</div>
+                    <div className="rsi-report__metric-value">{formatTokens(report?.token_usage?.total?.input)}</div>
+                    <div className="rsi-report__metric-sub">
+                      缓存命中 {formatTokens(report?.token_usage?.total?.cached_input)}
+                    </div>
+                  </div>
+                  <div className="rsi-report__metric">
+                    <div className="rsi-report__metric-label">总输出 Token</div>
+                    <div className="rsi-report__metric-value">{formatTokens(report?.token_usage?.total?.output)}</div>
+                    <div className="rsi-report__metric-sub">
+                      未命中缓存 {formatTokens(report?.token_usage?.total?.uncached_input)}
+                    </div>
+                  </div>
+                  <div className="rsi-report__metric">
+                    <div className="rsi-report__metric-label">试跑 / 诊断重试</div>
+                    <div className="rsi-report__metric-value">
+                      {report?.retry_trials ?? 0} / {report?.retries?.length ?? 0}
+                    </div>
+                    <div className="rsi-report__metric-sub">
+                      模型调用记录 {report?.model_calls?.length ?? 0} 次
+                    </div>
+                  </div>
+                </div>
+
+                {report?.statistics?.resources && report.statistics.resources.length > 0 ? (
+                  <div className="rsi-report__table-wrap" style={{ marginTop: 12 }}>
+                    <table className="rsi-report__table">
+                      <thead>
+                        <tr>
+                          <th>阶段</th>
+                          <th>版本</th>
+                          <th>角色</th>
+                          <th>输入 / 输出 Token</th>
+                          <th>耗时</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.statistics.resources.map((res, idx) => (
+                          <tr key={idx}>
+                            <td>{res.stage}</td>
+                            <td>{versionLabel(res.attempt)}</td>
+                            <td>{res.grader ? 'Grader' : 'Agent / Model'}</td>
+                            <td>
+                              {formatTokens(res.input)} / {formatTokens(res.output)}
+                            </td>
+                            <td>{formatDurationMs(res.duration_ms)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      {proofError ? (
+        <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+          <span>导出 Proof Bundle 失败：{proofError}</span>
+        </div>
+      ) : null}
+
+      {proofJson ? (
+        <div className="rsi-report__section">
+          <h4 className="rsi-report__section-title">已导出 Proof Bundle 摘要</h4>
+          <pre className="rsi-report__code">{proofJson}</pre>
+        </div>
+      ) : null}
+
+      {nextRoundError ? (
+        <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+          <span>开启下一轮失败：{nextRoundError}</span>
+        </div>
+      ) : null}
+
+      <footer className="rsi-delivery__actions" aria-label="交付与流转操作">
+        <div className="rsi-delivery__action-group">
+          {applyEligibility.allowed ? (
+            <button
+              type="button"
+              className="rsi-delivery__btn rsi-delivery__btn--primary"
+              onClick={() => openApplyConfirm()}
+            >
+              应用到目标（需确认）
+            </button>
+          ) : null}
+
+          {statusView.proofIssued || roundSummary?.proof_sha256 ? (
+            <button
+              type="button"
+              className="rsi-delivery__btn"
+              onClick={() => void handleExportProofBundle()}
+            >
+              导出 Proof Bundle
+            </button>
+          ) : null}
+
+          {rollbackEligibility.allowed ? (
+            <button
+              type="button"
+              className="rsi-delivery__btn rsi-delivery__btn--danger"
+              onClick={openRollbackConfirm}
+            >
+              回滚到上一版本
+            </button>
+          ) : null}
+
+          {!applyEligibility.allowed && applyEligibility.reason ? (
+            <span className="rsi-delivery__hint">{applyEligibility.reason}</span>
+          ) : null}
+        </div>
+
+        <div className="rsi-delivery__action-group">
+          {nextRoundGate.isProjectPlan ? (
+            <button
+              type="button"
+              className="rsi-delivery__btn"
+              onClick={() => open('engine')}
+            >
+              新建下一轮计划
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="rsi-delivery__btn"
+              disabled={!nextRoundGate.allowed || nextRoundBusy}
+              title={nextRoundGate.reason ?? undefined}
+              onClick={() => void handleNextRound()}
+            >
+              {nextRoundBusy ? '创建中…' : '开启下一轮'}
+            </button>
+          )}
+          {!nextRoundGate.allowed && nextRoundGate.reason ? (
+            <span className="rsi-delivery__hint">{nextRoundGate.reason}</span>
+          ) : null}
+        </div>
+      </footer>
+
+      {pendingDeploy && (pendingDeploy.phase === 'confirming' || pendingDeploy.phase === 'submitting') ? (
+        <div
+          className="rsi-confirm-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rsi-confirm-deploy-title"
+        >
+          <div className="rsi-confirm-dialog">
+            <h3 id="rsi-confirm-deploy-title" className="rsi-confirm-dialog__title">
+              确认应用新版 Skill
+            </h3>
+            <p className="rsi-delivery__hint" style={{ margin: 0 }}>
+              请核对写入目标、Scope、定位路径及变更摘要。确认前不会改写外部文件。
+            </p>
+
+            <div className="rsi-confirm-dialog__meta">
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">来源（Source）</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  {targetInfo.sourceName} ({targetInfo.driver})
+                </span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">Scope / Binding</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  {targetInfo.scope} · {targetInfo.bindingId}
+                </span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">目标定位路径</span>
+                <span className="rsi-confirm-dialog__meta-val">{targetInfo.locator}</span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">原版 → 候选摘要</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  {targetInfo.baseDigest?.slice(0, 12) ?? '—'} (g{targetInfo.baseGeneration ?? 0}) →{' '}
+                  {pendingDeploy.candidateHash.slice(0, 12)}
+                </span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">幂等请求号</span>
+                <span className="rsi-confirm-dialog__meta-val">{pendingDeploy.requestId}</span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">差异概览</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  +{diffResult.addedCount} / -{diffResult.removedCount} 行
+                </span>
+              </div>
+            </div>
+
+            <div className="rsi-report__diff" style={{ maxHeight: 220, overflowY: 'auto' }}>
+              {diffResult.lines.slice(0, 80).map((line, index) => (
+                <div
+                  key={index}
+                  className={`rsi-report__diff-line rsi-report__diff-line--${line.kind}`}
+                >
+                  {line.kind === 'skip' ? (
+                    <span>{line.text}</span>
+                  ) : (
+                    <>
+                      <span className="rsi-report__diff-ln">{line.beforeLine ?? ''}</span>
+                      <span className="rsi-report__diff-ln">{line.afterLine ?? ''}</span>
+                      <span>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}</span>
+                      <span>{line.text}</span>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {pendingDeploy.message ? (
+              <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+                <span>{pendingDeploy.message}</span>
+              </div>
+            ) : null}
+
+            <div className="rsi-confirm-dialog__footer">
+              <button
+                type="button"
+                className="rsi-delivery__btn rsi-delivery__btn--ghost"
+                disabled={pendingDeploy.phase === 'submitting'}
+                onClick={() => setPendingDeploy(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={`rsi-delivery__btn ${
+                  'rsi-delivery__btn--primary'
+                }`}
+                disabled={pendingDeploy.phase === 'submitting'}
+                onClick={() => void executeDeploy(pendingDeploy)}
+              >
+                {pendingDeploy.phase === 'submitting' ? '写回中…' : '确认写回'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {pendingRollback && (pendingRollback.phase === 'confirming' || pendingRollback.phase === 'submitting') ? (
+        <div
+          className="rsi-confirm-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rsi-confirm-rollback-title"
+        >
+          <div className="rsi-confirm-dialog">
+            <h3 id="rsi-confirm-rollback-title" className="rsi-confirm-dialog__title">
+              独立确认：回滚外部目标
+            </h3>
+            <p className="rsi-delivery__hint" style={{ margin: 0 }}>
+              将使用写回时保留的恢复点将目标还原至应用前版本；若期间目标已被外部修改，系统会触发冲突保护。
+            </p>
+
+            <div className="rsi-confirm-dialog__meta">
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">来源 / Scope</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  {targetInfo.sourceName} · {targetInfo.scope}
+                </span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">Binding / 目标路径</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  {targetInfo.bindingId} · {targetInfo.locator}
+                </span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">恢复点凭证（Restore Ref）</span>
+                <span className="rsi-confirm-dialog__meta-val">{pendingRollback.restoreRef}</span>
+              </div>
+              <div>
+                <span className="rsi-confirm-dialog__meta-label">回滚通道</span>
+                <span className="rsi-confirm-dialog__meta-val">
+                  {pendingRollback.mode === 'targets' ? 'targets/rollback' : 'skills/rollback'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rsi-confirm-dialog__field">
+              <label htmlFor="rsi-rollback-reason" className="rsi-report__q-label">
+                回滚原因（可选）
+              </label>
+              <textarea
+                id="rsi-rollback-reason"
+                className="rsi-confirm-dialog__input"
+                value={rollbackReason}
+                onChange={(e) => setRollbackReason(e.target.value)}
+                placeholder="例如：线上观察到边界场景退步，恢复原版…"
+              />
+            </div>
+
+            <div className="rsi-confirm-dialog__footer">
+              <button
+                type="button"
+                className="rsi-delivery__btn rsi-delivery__btn--ghost"
+                disabled={pendingRollback.phase === 'submitting'}
+                onClick={() => setPendingRollback(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="rsi-delivery__btn rsi-delivery__btn--danger"
+                disabled={pendingRollback.phase === 'submitting'}
+                onClick={() => void executeRollback(pendingRollback)}
+              >
+                {pendingRollback.phase === 'submitting' ? '回滚中…' : '确认回滚'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

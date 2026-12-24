@@ -177,9 +177,11 @@ function checkWorkbenchTree() {
     fail("expected only the rsi-experiment workbench");
   }
   const dir = path.join(pluginDir, entries[0].path);
-  for (const [source, asset] of [["app.js", "uep.js"], ["style.css", "uep.css"]]) {
-    const shared = readFileSync(path.join(repoRoot, "packages/rsi-server/workbench", source));
-    if (!readFileSync(path.join(dir, "ui", asset)).equals(shared)) fail("stale UEP workbench asset: " + asset);
+  for (const name of ["desktop.js", "desktop.css"]) {
+    const shared = readFileSync(path.join(repoRoot, "packages/rsi-workbench/dist", name));
+    for (const target of [path.join(dir, "ui", name), path.join(pluginDir, "dist/browser", name)]) {
+      if (!readFileSync(target).equals(shared)) fail("stale UEP desktop asset: " + target);
+    }
   }
   const manifest = readJson(path.join(dir, "package.json"));
   const tabs = manifest.penguin.modules.flatMap(
