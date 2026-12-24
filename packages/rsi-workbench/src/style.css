@@ -1236,7 +1236,13 @@ body,
   text-overflow: ellipsis;
 }
 
+.node-demo.locked:not(.engine-node) {
+  padding-block: 8px;
+  gap: 8px;
+}
+
 .detail-text {
+  flex: none;
   width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PanelProps } from './contract';
-import { bankPayload, bankSummary, prompts, validateGroups, type Bank, type Item } from './selection';
+import { bankPayload, bankSummary, filterBanks, prompts, validateGroups, type Bank, type Item } from './selection';
 
 type Session = {session_id:string;source_id:string;started_at?:string};
 type Group = 'diagnostic' | 'holdout';
@@ -79,7 +79,7 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
       refresh();choose(benchmark);
     });
   }
-  const banks = overview.benchmarks.filter(b=>b.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  const banks = filterBanks(overview.benchmarks,filter);
   const byId = new Map(detail?.cases.map(item=>[item.case_id,item]));
   const statements = (g:Group)=>detail!.split[g].map(id=>byId.get(id)?.statement ?? '');
   const issue = detail && validateGroups(statements('diagnostic'),statements('holdout'));
@@ -104,11 +104,11 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
     </>}
     {(!fromSessions || editing) && <>
       {!detail && overview.benchmarks.length > 0 && <>
-        <input type="search" aria-label="搜索题库" placeholder="搜索题库" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
+        <input type="search" aria-label="搜索题库" placeholder="搜索题库名称或 ID" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
         {!banks.length && <small>没有匹配的题库。</small>}
       </>}
       {!detail && banks.map(b=><button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
-        {b.name}<small>{b.diagnostic!=null && b.holdout!=null?`训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`:'查看题目和分组'}</small></button>)}
+        {b.name}<small>{b.name!==b.benchmark_id && `${b.benchmark_id} · `}{b.diagnostic!=null && b.holdout!=null?`训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`:'查看题目和分组'}</small></button>)}
       {!overview.benchmarks.length && <p>还没有可用题库。请新建题库或从历史会话整理训练题。</p>}
       {detail && <><div className="tool-line"><h3>{detail.manifest.title}</h3>
         <button onClick={()=>show(undefined)}>返回题库列表</button></div>

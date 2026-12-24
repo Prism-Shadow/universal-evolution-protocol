@@ -8,6 +8,10 @@ export interface Bank {
   cases: Question[];
 }
 export const targetKey = (t: Target) => JSON.stringify([t.source_id,t.scope,t.target_id]);
+export function filterBanks(banks: Benchmark[], filter: string): Benchmark[] {
+  const term = filter.trim().toLowerCase();
+  return banks.filter(b => b.name.toLowerCase().includes(term) || b.benchmark_id.toLowerCase().includes(term));
+}
 export function bankSummary(bank: Bank): Benchmark {
   return { benchmark_id: bank.benchmark_id, name: bank.manifest.title || bank.benchmark_id,
     diagnostic: bank.split.diagnostic.length, holdout: bank.split.holdout.length };

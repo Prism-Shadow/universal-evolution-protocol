@@ -1,5 +1,11 @@
 import { expect,it } from 'vitest';
-import { bankPayload, prompts, targetKey, validateGroups } from '../src/selection';
+import { bankPayload, filterBanks, prompts, targetKey, validateGroups } from '../src/selection';
+
+it('finds same-title benchmarks by ID or title',()=>{
+  const banks = ['office-sql','office-doc'].map(benchmark_id=>({benchmark_id,name:'办公题库'}));
+  expect(filterBanks(banks,' SQL ')).toEqual([banks[0]]);
+  expect(filterBanks(banks,'办公')).toEqual(banks);
+});
 
 it('distinguishes project and global bindings even with the same name',()=>{
   const source={target_id:'skill:db',source_id:'local'};
