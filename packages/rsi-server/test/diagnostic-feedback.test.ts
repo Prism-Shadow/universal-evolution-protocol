@@ -170,7 +170,7 @@ describe("repeated diagnostic evidence", () => {
     const c = sample([0]);
     const row = { session_id: "s0", score: 0, tool_calls: ["run query"], verifier_tail: "0" };
     const finding = { evidence_refs: ["baseline:A:1"], hypothesis: "Unknown", preserve: [] };
-    function allowed(kind: string, experiment?: string) {
+    function allowed(kind: string, experiment?: unknown) {
       const read = attributionReader([diagnosticCase(c, "baseline")]);
       return repairable({ cluster_id: "c", case_ids: ["A"], label: "check", severity: "high",
         evidence_summary: "query", ...read({ ...finding, kind, experiment }, ["A"]) });
@@ -179,11 +179,18 @@ describe("repeated diagnostic evidence", () => {
     for (const kind of ["execution_lapse", "insufficient_evidence"]) {
       expect(allowed(kind, "Verify the output before submitting")).toBe(true);
       expect(allowed(kind)).toBe(false);
+      expect(allowed(kind, null)).toBe(false);
+      expect(allowed(kind, "   ")).toBe(false);
+      for (const invalid of [{ edit: "Verify" }, ["Verify"], 1, true]) {
+        expect(() => allowed(kind, invalid)).toThrow(expect.objectContaining({ reason: "invalid_clusters" }));
+      }
     }
     expect(allowed("environment", "retry")).toBe(false);
     expect(allowed("grader_dispute", "retry")).toBe(false);
+    expect(allowed("environment", { edit: "retry" })).toBe(false);
     c.harbor_evidence = [{ ...row, tool_calls: [] }];
     expect(allowed("insufficient_evidence", "guess")).toBe(false);
+    expect(allowed("insufficient_evidence", { edit: "guess" })).toBe(false);
     c.harbor_evidence = [row, row];
     expect(allowed("execution_lapse", "retry")).toBe(false);
   });

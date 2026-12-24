@@ -17,6 +17,7 @@ import { openRsiDatabase } from "../src/db.js";
 import { createHarborExperimentDrivers, type HarborJobRunInput } from "../src/experiments/drivers/harbor.js";
 import { ExperimentEngine } from "../src/experiments/engine.js";
 import { createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
+import { projectPlan } from "../src/project/evaluation.js";
 import { projectOperation } from "../src/project/operations.js";
 import type { ConsoleDeps } from "../src/http/console-routes.js";
 import { RunEventBus } from "../src/experiments/events.js";
@@ -356,7 +357,8 @@ describe("harbor compatibility layer", () => {
                 label: "Check outputs", severity: "low", case_ids: ["CASE-001-sql-diag-fail"],
                 evidence_summary: "The trace ends without validation.",
                 attribution: { kind: "insufficient_evidence", evidence_refs: ["baseline:CASE-001-sql-diag-fail:1"],
-                  hypothesis: "Cause unknown", experiment: "Check the output before submission.", preserve: [] },
+                  hypothesis: "Cause unknown", preserve: [],
+                  experiment: diagnosePrompts.length === 1 ? { edit: "Check the output" } : "Check the output before submission." },
               }],
             } as never;
           }
@@ -571,6 +573,7 @@ describe("harbor compatibility layer", () => {
     };
     const engine = new ExperimentEngine({
       ...deps, isolatedHarbor: profile,
+      defaultTrainingSelection: mode === "skillopt_project" ? "aggregate" : "strict",
       diagnosticPolicy: mode === "env_observe_project" ? "observe" : mode === "require_improvement" ? mode : "auto",
     });
 
@@ -590,7 +593,8 @@ describe("harbor compatibility layer", () => {
             throw new DOMException("No response", "TimeoutError");
           }
           const output = await evaluate(ctx);
-          if (mode === "recovered_project" && trialSeq === 10) {
+          if ((mode === "recovered_project" && trialSeq === 10) ||
+              (mode === "observe_project" && ctx.splitName === "holdout" && ctx.side === "baseline" && trialSeq <= 16)) {
             await engine.controlProject(auth, ctx.experiment.expId, "pause");
           }
           if (ctx.side === "candidate" && mode === "incomplete_project") {
@@ -658,6 +662,11 @@ describe("harbor compatibility layer", () => {
       expect(preview).toMatchObject({ diagnostic: comparison ? 3 : 2, holdout: comparison ? 1 : 2,
         can_start: true, max_trials: comparison ? 16 : 20, retry_trials: comparison ? 0 : 4 });
       const request = { ...input, max_trials: preview.max_trials, plan_id: preview.plan_id };
+      if (mode === "skillopt_project") {
+        const custom = new ExperimentEngine({ ...deps, isolatedHarbor: profile });
+        const external = { ...ctx, deps: { ...ctx.deps, experiments: custom } };
+        await expect(projectOperation(external, "start", request)).rejects.toMatchObject({ code: "project_changed" });
+      }
       if (!comparison) {
         await expect(projectOperation(ctx, "start", { ...request, max_trials: 16 }))
           .rejects.toMatchObject({ code: "project_changed" });
@@ -672,6 +681,18 @@ describe("harbor compatibility layer", () => {
       fs.unlinkSync(grader);
       const { exp_id } = await projectOperation(ctx, "start", request);
       await engine.flushActiveRuns();
+      if (mode === "observe_project") {
+        const paused = await projectOperation(ctx, "show", { exp_id });
+        expect(paused).toMatchObject({ status: "paused", stage: "holdout_eval" });
+        const legacy = repo.getExperiment(String(exp_id))!;
+        const recovery = projectPlan(legacy)!.recovery!;
+        delete recovery.selection;
+        recovery.attempts[0]!.reason = "diagnosed_cases_not_improved";
+        repo.upsertExperiment(legacy);
+        const upgraded = new ExperimentEngine({ ...deps, isolatedHarbor: profile, defaultTrainingSelection: "aggregate" });
+        await upgraded.controlProject(auth, String(exp_id), "resume");
+        await upgraded.flushActiveRuns();
+      }
       if (mode === "recovered_project") {
         const paused = await projectOperation(ctx, "show", { exp_id });
         expect(paused).toMatchObject({ status: "paused", stage: "propose", attempt: 2, completed: 10 });
@@ -766,6 +787,7 @@ describe("harbor compatibility layer", () => {
       }
       if (mode === "skillopt_project") {
         expect(result).toMatchObject({ status: "completed", completed: 16, gate: "approved", proof_issued: true,
+          retries: [{ stage: "diagnose", reason: "invalid_clusters" }], can_apply: true,
           diagnostic: { baseline: { score: 50 }, candidate: { score: 75 } },
           regressions: [{ split: "diagnostic", baseline_score: 100, candidate_score: 50 }] });
         expect(JSON.parse(proposePrompts[0]!).clusters[0].attribution.experiment).toContain("Check the output");
@@ -903,6 +925,7 @@ describe("harbor compatibility layer", () => {
             selected_attempt: 1, candidate: v1.files[0]!.content, holdout: { baseline: { score: 50 }, candidate: { score: 100 } } });
           expect(trialSeq).toBe(mode === "duplicate_project" ? 16 : 20);
           if (mode === "observe_project") {
+            expect(result.reasons).toEqual(["diagnosed_cases_not_improved"]);
             expect(result.statistics).toMatchObject({
               diagnostic: { comparisons: [{ attempt: 1, unchanged: 2 }, { attempt: 2, regressed: 1 }] },
               holdout: { comparisons: [{ attempt: 1, paired_cases: 2 }] },
@@ -917,7 +940,7 @@ describe("harbor compatibility layer", () => {
           await expect(engine.exportProofBundle(auth, String(exp_id), 1)).rejects.toMatchObject({ code: "proof_not_available" });
           await expect(projectOperation(ctx, "apply", { exp_id })).rejects.toMatchObject({ code: "project_changed" });
         } else {
-          expect(result).toMatchObject({ completed: 12, gate: "rejected", reasons: ["diagnostic_not_improved"],
+          expect(result).toMatchObject({ completed: 12, gate: "rejected", reasons: ["diagnostic_regression"],
             holdout: { baseline: null, candidate: null }, proof_issued: false, can_apply: false });
           expect(trialSeq).toBe(12);
         }

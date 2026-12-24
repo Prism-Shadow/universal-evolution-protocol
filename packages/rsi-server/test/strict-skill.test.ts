@@ -9,8 +9,8 @@ import { ProofKeyStore } from "../src/proof/key-store.js";
 import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
 
 it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
-  "verified", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"])("strict whole Skill with %s execution", async (mode) => {
-  const managed = ["verified", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
+  "verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"])("strict whole Skill with %s execution", async (mode) => {
+  const managed = ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
   const interrupt = ["paused", "cancelled", "pause_policy"].includes(mode);
   const keys = ProofKeyStore.createEphemeral(() => NOW);
   const source_id = "src-strict";
@@ -113,6 +113,9 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
         if (managed) {
           scores.data_coverage.sessions = ctx.experiment.runsPerCase;
           for (const counts of Object.values(scores.data_coverage.domains)) counts.available = ctx.experiment.runsPerCase;
+          if (mode === "pareto" && ctx.splitName === "diagnostic" && ctx.side === "candidate" && proposals === 1) {
+            scores.metrics.duration_ms = 2400;
+          }
           const miss = ctx.splitName === "diagnostic" && ctx.side === "candidate" &&
             (mode === "observe" || mode === "verified" && proposals === 1);
           for (const item of scores.case_scores) {
@@ -172,6 +175,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
     const created = await request(managed ? "verifications" : "experiments", {
       ...(managed ? { verification_mode: mode === "comparison" || mode === "observe" ? mode : "evolve" } : {}),
       source_id, benchmark_id, skill_name: binding_id,
+      ...(mode === "pareto" ? { gate_policy: "pareto" } : {}),
       eval_environment: mode === "mirror" ? "platform_mirror" : "target_harness",
     });
     const { experiment } = await created.json() as { experiment: { exp_id: string } };
@@ -231,14 +235,14 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
         expect(proposals).toBe(0);
         return;
       }
-      const twice = mode === "verified" || mode === "observe";
+      const twice = mode === "verified" || mode === "pareto" || mode === "observe";
       expect(proposals).toBe(mode === "comparison" ? 0 : twice ? 2 : 1);
       expect(report).toMatchObject({
         completed: twice ? 10 : 8, max_trials, trial_counts: { recorded: twice ? 10 : 8 },
         token_usage: { total: { cached_input: twice ? 20 : 16 }, trials: { cached_input: twice ? 20 : 16 } },
         statistics: {
           diagnostic: { comparisons: twice ? [{ paired_cases: 1 }, { paired_cases: 1 }] : [{ paired_cases: 1 }] },
-          holdout: { comparisons: [{ attempt: mode === "verified" ? 2 : 1, paired_cases: 1 }] },
+          holdout: { comparisons: [{ attempt: twice && mode !== "observe" ? 2 : 1, paired_cases: 1 }] },
         },
       });
       if (mode === "verified") {
