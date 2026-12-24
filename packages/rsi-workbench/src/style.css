@@ -351,30 +351,15 @@ body,
   min-width: 0;
 }
 
-.brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  background: var(--tint);
-  border: 1px solid var(--line);
+.uep-logo {
+  flex: none;
+  color: light-dark(#151619, #fff);
 }
 
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-
-.brand-text strong {
-  font-size: 13.5px;
-  letter-spacing: -0.2px;
-}
-
-.brand-text span {
-  font-size: 10.5px;
+.brand-caption {
   color: var(--sub);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .side-actions {

@@ -36,7 +36,7 @@ import {
   type WorkspaceState,
 } from './canvasState.js';
 import { SvgDefs } from './boardDefs.js';
-import { PenguinIcon, SvgIcon } from './boardIcons.js';
+import { UepLogo, SvgIcon } from './boardIcons.js';
 import { Board } from './board.js';
 import { CompactRail, Overlay, Side, Top, type ModalId } from './sidebar.js';
 import { PanelHost } from './canvasPanel.js';
@@ -274,7 +274,7 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
       >
         <SvgDefs />
         <div className="state-card">
-          <PenguinIcon size={28} />
+          <UepLogo size={32} />
           <strong>正在加载 UEP 实验工作台…</strong>
           <span>正在准备画布与环境连接状态</span>
         </div>

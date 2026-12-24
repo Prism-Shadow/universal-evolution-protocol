@@ -18,7 +18,7 @@ import {
   type ThemeMode,
   type WorkspaceState,
 } from './canvasState.js';
-import { Glyph, PenguinIcon, SvgIcon } from './boardIcons.js';
+import { Glyph, UepLogo, SvgIcon } from './boardIcons.js';
 import { Thumbnail } from './board.js';
 
 export type ModalId =
@@ -245,7 +245,7 @@ export function CompactRail({
               strokeDashoffset={ringC * (1 - ratio)}
             />
           </svg>
-          <PenguinIcon size={16} />
+          <UepLogo size={20} />
         </button>
 
         <button
@@ -466,14 +466,9 @@ export function Side({
   return (
     <aside id="side" aria-label="实验画布侧栏">
       <div className="side-head">
-        <div className="brand">
-          <span className="brand-mark">
-            <PenguinIcon size={18} />
-          </span>
-          <div className="brand-text">
-            <strong>UEP</strong>
-            <span>RSI 实验工作台</span>
-          </div>
+        <div className="brand" role="img" aria-label="UEP 实验工作台">
+          <UepLogo size={24} wordmark />
+          <span className="brand-caption">实验工作台</span>
         </div>
         <div className="row">
           <button

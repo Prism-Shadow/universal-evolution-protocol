@@ -5,6 +5,12 @@ import { expect, it } from 'vitest';
 
 const ui = new URL('../workbenches/rsi-experiment/ui/', import.meta.url);
 const project = new URL('../../../packages/rsi-server/workbench/', import.meta.url);
+it('uses the same Fold icon for the plugin and the workbench favicon', () => {
+  expect(readFileSync(new URL('icon.svg', ui), 'utf8')).toBe(
+    readFileSync(new URL('../icon.svg', import.meta.url), 'utf8'),
+  );
+});
+
 it('locks both UI trees, including generated copies on a clean checkout', () => {
   const actual: Record<string, string> = {};
   for (const [prefix, root] of [['ui', ui], ['project', project]] as const) {

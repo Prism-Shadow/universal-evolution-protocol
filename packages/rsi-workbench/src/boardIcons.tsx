@@ -104,10 +104,12 @@ export function SvgIcon({ id, size = 16, className }: IconProps): ReactElement {
   );
 }
 
-export function PenguinIcon({ size = 18 }: { size?: number }): ReactElement {
+export function UepLogo({ size, wordmark = false }: { size: number; wordmark?: boolean }): ReactElement {
   return (
-    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
-      <use href="#uep-penguin" />
+    <svg className="uep-logo" width={wordmark ? size * 82 / 24 : size} height={size}
+      viewBox={wordmark ? '0 0 82 24' : '0 0 24 24'} fill="currentColor" aria-hidden="true">
+      <path d="M3 8.4 7 10.7V15L12 17.9 17 15V10.7L21 8.4V17.3L12 22.5 3 17.3Z M6 5.4 12 1.9 18 5.4 14.4 7.5 12 6.1 9.6 7.5Z" />
+      {wordmark && <path transform="translate(27 3)" fillRule="evenodd" d="M0 0H4V11.8L8 14.1 12 11.8V0H16V14L8 18.6 0 14Z M20 0H34V3.6H24V7.2H33V10.7H24V14.5H34V18H20Z M38 0H47.6C56.6 0 56.6 12.5 47.6 12.5H42V18H38Z M42 3.6V8.9H47.3C51.1 8.9 51.1 3.6 47.3 3.6Z" />}
     </svg>
   );
 }
