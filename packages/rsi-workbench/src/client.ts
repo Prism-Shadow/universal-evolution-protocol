@@ -24,6 +24,8 @@ async function request(path: string, init: RequestInit) {
 }
 
 export const api: Api = async (path, body, signal) => {
+  const timeout = AbortSignal.timeout(90_000);
+  signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const response = await request(path, body === undefined ? { signal } : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
     keepalive: path === '/stack/release',

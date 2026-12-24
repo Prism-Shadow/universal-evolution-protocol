@@ -1,0 +1,23 @@
+import { expect,it } from 'vitest';
+import { bankPayload, prompts, targetKey, validateGroups } from '../src/selection';
+
+it('distinguishes project and global bindings even with the same name',()=>{
+  const source={target_id:'skill:db',source_id:'local'};
+  expect(targetKey({...source,scope:'project'})).not.toBe(targetKey({...source,scope:'default'}));
+});
+it('checks overlap, empty and uneven groups before submission',()=>{
+  expect(validateGroups(['a','b'],['c','d'])).toBeUndefined();
+  expect(validateGroups([],['a'])).toBeTruthy();
+  expect(validateGroups([' a ','b'],['Ａ','c'])).toBeTruthy();
+  expect(validateGroups(['a','b'],['c','d','e','f'])).toBeTruthy();
+});
+it('preserves explicit training cases instead of moving the middle one to test',()=>{
+  const item=(statement:string)=>({statement,rubric:'correct'});
+  const p=bankPayload('SQL',[item('a'),item('b')],[item('c')]);
+  expect(p.split.diagnostic).toEqual(p.cases.slice(0,2).map(t=>t.id));
+});
+it('does not convert tools, reasoning or answers into user questions',()=>{
+  const body={role:'user',text:'SQL'};
+  expect(prompts([{type:'tool_call',payload:body},{type:'reasoning',body},{...body,role:'assistant'},
+    {type:'message',payload:body}])).toEqual(['SQL']);
+});

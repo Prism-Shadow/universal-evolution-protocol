@@ -1,0 +1,416 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Experiment, PanelProps } from './contract';
+import './engine.css';
+import EngineDashboard from './engine-dashboard';
+import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
+import EnginePlan, { type VerifyStartOutcome } from './engine-plan';
+import type {
+  BenchmarkDetail,
+  ExperimentDetail,
+  RunEventItem,
+  SourceHealthResponse,
+  StreamConnectionState,
+  VerificationReport,
+} from './engine-types';
+import { mergeRunEvents, startRunStream, TERMINAL_RUN_STATUSES } from './run-stream';
+
+export function shouldShowDashboard(opts: {
+  experiment?: Experiment;
+  experimentDetail: ExperimentDetail | null;
+  report: VerificationReport | null;
+  round: number;
+}): boolean {
+  const { experiment, experimentDetail, report, round } = opts;
+  if (!experiment) return false;
+  if (report) {
+    if (
+      report.run_id ||
+      report.completed > 0 ||
+      (report.attempts?.length ?? 0) > 0 ||
+      (report.status && report.status !== 'draft' && report.status !== 'created' && report.status !== 'pending')
+    ) {
+      return true;
+    }
+  }
+  const activeRun = experimentDetail?.active_run;
+  const latestRun = experimentDetail?.latest_run;
+  if (activeRun && activeRun.round === round) return true;
+  if (latestRun && latestRun.round === round) return true;
+  const roundRow = experimentDetail?.rounds?.find((r) => r.round === round);
+  if (roundRow && roundRow.status && roundRow.status !== 'pending' && roundRow.status !== 'draft') {
+    return true;
+  }
+  if (experiment.run_id && round === experiment.current_round) return true;
+  if (round < experiment.current_round) return true;
+  return false;
+}
+
+export default function Engine(props: PanelProps) {
+  const { api, overview, draft, setDraft, experiment, bind, round, setRound, open, refresh } = props;
+
+  const session = useMemo(() => parseSession(overview.session), [overview.session]);
+  const observeOnly = isObserveOnlySession(session);
+  const canRead = canReadReport(session);
+
+  const activeSource = draft.source ?? overview.sources.find((s) => s.source_id === experiment?.source_id);
+  const activeBenchmark = draft.benchmark;
+
+  const [health, setHealth] = useState<SourceHealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [benchmarkDetail, setBenchmarkDetail] = useState<BenchmarkDetail | null>(null);
+  const [experimentDetail, setExperimentDetail] = useState<ExperimentDetail | null>(null);
+  const [report, setReport] = useState<VerificationReport | null>(null);
+  const [events, setEvents] = useState<RunEventItem[]>([]);
+  const [connectionState, setConnectionState] = useState<StreamConnectionState>('idle');
+  const [connectionNote, setConnectionNote] = useState<string | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const contextGenRef = useRef(0);
+
+  // Load source health cleanly without triggering asset syncs.
+  useEffect(() => {
+    const sourceId = activeSource?.source_id;
+    if (!sourceId || !canRead) {
+      setHealth(null);
+      setHealthError(null);
+      return;
+    }
+    const ac = new AbortController();
+    setHealthError(null);
+    void api<SourceHealthResponse>(`/sources/${encodeURIComponent(sourceId)}/health`, undefined, ac.signal)
+      .then((res) => {
+        if (!ac.signal.aborted) {
+          setHealth(res);
+          setHealthError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (ac.signal.aborted) return;
+        const msg =
+          err && typeof err === 'object' && 'message' in err
+            ? String((err as { message?: unknown }).message ?? '来源不可用')
+            : '来源不可用';
+        setHealth(null);
+        setHealthError(msg);
+      });
+    return () => ac.abort();
+  }, [api, activeSource?.source_id, canRead]);
+
+  // Load benchmark split details for accurate split & balance validation.
+  useEffect(() => {
+    const benchmarkId = activeBenchmark?.benchmark_id ?? experimentDetail?.benchmark_id;
+    if (!benchmarkId || !canRead) {
+      setBenchmarkDetail(null);
+      return;
+    }
+    const ac = new AbortController();
+    void api<{ benchmark?: BenchmarkDetail } | BenchmarkDetail>(
+      `/benchmarks/${encodeURIComponent(benchmarkId)}`,
+      undefined,
+      ac.signal,
+    )
+      .then((res) => {
+        if (ac.signal.aborted) return;
+        const detail =
+          res && typeof res === 'object' && 'benchmark' in res && res.benchmark
+            ? res.benchmark
+            : (res as BenchmarkDetail);
+        setBenchmarkDetail(detail);
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setBenchmarkDetail(null);
+      });
+    return () => ac.abort();
+  }, [api, activeBenchmark?.benchmark_id, experimentDetail?.benchmark_id, canRead]);
+
+  // Load experiment detail, round report, and timeline history on expId/round changes.
+  useEffect(() => {
+    const expId = experiment?.exp_id;
+    contextGenRef.current += 1;
+    const gen = contextGenRef.current;
+
+    if (!expId) {
+      setExperimentDetail(null);
+      setReport(null);
+      setEvents([]);
+      setConnectionState('idle');
+      setConnectionNote(undefined);
+      setLoadError(null);
+      return;
+    }
+
+    const ac = new AbortController();
+    const targetRound = Math.max(1, round || experiment.current_round || 1);
+    setReport(null);
+    setEvents([]);
+    setLoadError(null);
+
+    if (!canRead && observeOnly) {
+      // Pure observer token cannot call GET /experiments/:id or /report; synthesize minimal descriptor.
+      setExperimentDetail({
+        exp_id: experiment.exp_id,
+        source_id: experiment.source_id,
+        name: experiment.name,
+        status: experiment.status,
+        current_round: experiment.current_round,
+        ...(experiment.run_id
+          ? {
+              active_run: {
+                run_id: experiment.run_id,
+                round: targetRound,
+                status: experiment.status,
+              },
+            }
+          : {}),
+      });
+      setReport({
+        exp_id: experiment.exp_id,
+        round: targetRound,
+        run_id: experiment.run_id ?? null,
+        status: experiment.status,
+        runs_per_case: Number(draft.runs ?? '2') || 2,
+        completed: 0,
+      });
+      return () => ac.abort();
+    }
+
+    const expPath = `/experiments/${encodeURIComponent(expId)}`;
+    void Promise.all([
+      api<{ experiment?: ExperimentDetail }>(expPath, undefined, ac.signal).catch((err: unknown) => {
+        if (!ac.signal.aborted && contextGenRef.current === gen) {
+          const msg =
+            err && typeof err === 'object' && 'message' in err
+              ? String((err as { message?: unknown }).message ?? '读取实验失败')
+              : '读取实验失败';
+          setLoadError(msg);
+        }
+        return null;
+      }),
+      api<VerificationReport>(`${expPath}/rounds/${targetRound}/report`, undefined, ac.signal).catch(
+        () => null,
+      ),
+      api<{ events?: RunEventItem[] }>(`${expPath}/rounds/${targetRound}/timeline`, undefined, ac.signal).catch(
+        () => null,
+      ),
+    ]).then(([expRes, reportRes, timelineRes]) => {
+      if (ac.signal.aborted || contextGenRef.current !== gen) return;
+      const detail = expRes?.experiment;
+      if (detail) {
+        setExperimentDetail(detail);
+        if (!draft.target && detail.target_id && detail.benchmark_id && detail.source_id === activeSource?.source_id) {
+          const target = overview.targets.find(t => t.source_id === detail.source_id &&
+            t.target_id === detail.target_id && t.scope === (detail.scope ?? 'default'));
+          setDraft({source: activeSource, target: target ?? {
+            target_id: detail.target_id, source_id: detail.source_id,
+            scope: detail.scope ?? 'default', binding_id: detail.binding_id,
+          }, benchmark: overview.benchmarks.find(b => b.benchmark_id === detail.benchmark_id),
+            algorithm: detail.algorithm, runs: String(detail.runs_per_case ?? 2),
+          });
+        }
+      }
+      if (reportRes) setReport(reportRes);
+      if (timelineRes?.events) {
+        setEvents((prev) => mergeRunEvents(timelineRes.events ?? [], prev));
+      }
+    });
+
+    return () => ac.abort();
+  }, [api, experiment?.exp_id, round, canRead, observeOnly]);
+
+  const activeRound = Math.max(1, round || experiment?.current_round || 1);
+
+  const liveRunId = useMemo(() => {
+    if (!experiment) return null;
+    const status =
+      report?.status ??
+      (experimentDetail?.active_run?.round === activeRound
+        ? experimentDetail.active_run.status
+        : experimentDetail?.latest_run?.round === activeRound
+          ? experimentDetail.latest_run.status
+          : experiment.status);
+    if (!status || TERMINAL_RUN_STATUSES.has(status) || status === 'paused' || status === 'draft' || status === 'created') {
+      return null;
+    }
+    const candidateRunId =
+      report?.run_id ??
+      (experimentDetail?.active_run?.round === activeRound ? experimentDetail.active_run.run_id : undefined) ??
+      (experimentDetail?.latest_run?.round === activeRound ? experimentDetail.latest_run.run_id : undefined) ??
+      (activeRound === experiment.current_round ? experiment.run_id : undefined);
+    return candidateRunId ?? null;
+  }, [experiment, experimentDetail, report?.run_id, report?.status, activeRound]);
+
+  const eventsRef = useRef<RunEventItem[]>(events);
+  eventsRef.current = events;
+
+  const handleStreamSync = useCallback(
+    (
+      expectedExpId: string,
+      expectedRound: number,
+      payload: { experiment?: ExperimentDetail; report?: VerificationReport },
+    ) => {
+      if (experiment?.exp_id !== expectedExpId || activeRound !== expectedRound) return;
+      if (payload.experiment) setExperimentDetail(payload.experiment);
+      if (payload.report) setReport(payload.report);
+    },
+    [experiment?.exp_id, activeRound],
+  );
+
+  // Manage live SSE reconnection lifecycle cleanly per (exp_id, round, run_id).
+  useEffect(() => {
+    if (!experiment?.exp_id || !liveRunId) return;
+    const expId = experiment.exp_id;
+    const currentRound = activeRound;
+    const lastKnown = eventsRef.current.filter((e) => e.run_id === liveRunId).at(-1);
+
+    const stop = startRunStream({
+      api,
+      expId,
+      round: currentRound,
+      runId: liveRunId,
+      initialLastSeq: lastKnown ? String(lastKnown.seq) : '',
+      observeOnly,
+      onEvent: (item) => {
+        setEvents((prev) => mergeRunEvents(prev, [item]));
+        if (observeOnly) {
+          setReport((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ...(item.stage ? { stage: item.stage } : {}),
+                  ...(item.attempt ? { attempt: item.attempt } : {}),
+                  ...(item.event === 'case.completed' ? { completed: prev.completed + 1 } : {}),
+                  ...(item.event === 'run.paused' ? { status: 'paused' } : {}),
+                  ...(item.event === 'run.completed' ? { status: 'completed' } : {}),
+                  ...(item.event === 'run.failed' ? { status: 'failed' } : {}),
+                  ...(item.event === 'run.cancelled' ? { status: 'cancelled' } : {}),
+                }
+              : prev,
+          );
+        }
+      },
+      onSync: (payload) => handleStreamSync(expId, currentRound, payload),
+      onConnectionChange: (state, note) => {
+        setConnectionState(state);
+        setConnectionNote(note);
+      },
+    });
+
+    return () => {
+      stop();
+    };
+  }, [api, experiment?.exp_id, activeRound, liveRunId, observeOnly, handleStreamSync]);
+
+  const showDashboard = shouldShowDashboard({
+    experiment,
+    experimentDetail,
+    report,
+    round: activeRound,
+  });
+
+  const roundNumbers = useMemo(() => {
+    if (!experiment) return [];
+    const total = Math.max(1, experiment.current_round || 1, experimentDetail?.rounds?.length ?? 1);
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }, [experiment, experimentDetail?.rounds?.length]);
+
+  const handleStarted = useCallback(
+    (outcome: VerifyStartOutcome) => {
+      if (outcome.experiment) setExperimentDetail(outcome.experiment);
+      if (outcome.report) {
+        setReport(outcome.report);
+      } else if (experiment && outcome.runId) {
+        setReport({
+          exp_id: experiment.exp_id,
+          round: activeRound,
+          run_id: outcome.runId,
+          status: 'queued',
+          runs_per_case: Number(draft.runs ?? '2') || 2,
+          completed: 0,
+        });
+      }
+      refresh();
+    },
+    [experiment, activeRound, draft.runs, refresh],
+  );
+
+  return (
+    <section className="rsi-engine" aria-label="进化引擎与验证看板">
+      <div className="rsi-engine-header">
+        <div className="rsi-engine-title">
+          <h2>{experiment ? experiment.name || '验证与进化引擎' : '核对计划与启动'}</h2>
+          <span className="rsi-engine-sub">
+            {[activeSource?.name, draft.target?.target_id, activeBenchmark?.name]
+              .filter(Boolean)
+              .join(' · ') || '配置验证范围、重复次数并核对预算'}
+          </span>
+        </div>
+
+        {roundNumbers.length > 1 && (
+          <div className="rsi-engine-rounds" role="navigation" aria-label="历史轮次切换">
+            {roundNumbers.map((r) => (
+              <button
+                key={r}
+                type="button"
+                className={`rsi-engine-btn sm ${r === activeRound ? 'active' : ''}`}
+                onClick={() => setRound(r)}
+              >
+                第 {r} 轮
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {loadError && (
+        <div className="rsi-engine-card danger-box" role="alert">
+          <strong>无法读取实验详情</strong>
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {showDashboard && experiment ? (
+        <EngineDashboard
+          api={api}
+          session={session}
+          experiment={
+            experimentDetail ?? {
+              exp_id: experiment.exp_id,
+              source_id: experiment.source_id,
+              name: experiment.name,
+              status: experiment.status,
+              current_round: experiment.current_round,
+            }
+          }
+          report={report}
+          events={events}
+          connectionState={connectionState}
+          connectionNote={connectionNote}
+          observeOnly={observeOnly}
+          onSync={(payload) => handleStreamSync(experiment.exp_id, activeRound, payload)}
+          onRefresh={refresh}
+        />
+      ) : (
+        <EnginePlan
+          api={api}
+          session={session}
+          draft={draft}
+          setDraft={setDraft}
+          source={activeSource}
+          target={draft.target}
+          benchmark={activeBenchmark}
+          benchmarkDetail={benchmarkDetail}
+          health={health}
+          healthError={healthError}
+          experiment={experiment}
+          experimentDetail={experimentDetail}
+          round={activeRound}
+          bind={bind}
+          setRound={setRound}
+          refresh={refresh}
+          onStarted={handleStarted}
+          open={open}
+        />
+      )}
+    </section>
+  );
+}

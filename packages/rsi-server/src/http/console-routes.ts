@@ -60,6 +60,7 @@ import {
   targetVersionView,
   upsertValidatedSource,
 } from "./shared.js";
+import { importSkillTarget, previewSkillTargets } from "./target-import.js";
 
 import type { ProjectLifetime } from "../project/lifecycle.js";
 import { projectRound } from "../project/console-round.js";
@@ -625,6 +626,74 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...res,
         targets: enrichedTargets,
       });
+    },
+  );
+
+  app.post(
+    "/sources/:sourceId/targets/preview",
+    limitJsonBody,
+    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+      assertConsoleSourceAccess(auth, source);
+      const contentType = c.req.header("content-type");
+      const body =
+        contentType !== undefined && contentType !== "" ? await readJsonObject(c, fail) : {};
+      if (body.kind !== undefined && body.kind !== "skill") {
+        fail(409, "unsupported_capability", "Only whole Skill targets are supported.");
+      }
+      const scope =
+        body.scope === undefined ? undefined : requireString(body, "scope", fail, 128);
+      return c.json(
+        await previewSkillTargets({
+          adapterClient: deps.adapterClient,
+          source,
+          ...(scope !== undefined ? { scope } : {}),
+        }),
+      );
+    },
+  );
+
+  app.post(
+    "/sources/:sourceId/targets/import",
+    limitJsonBody,
+    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
+      assertConsoleSourceAccess(auth, source);
+      const body = await readJsonObject(c, fail);
+      const targetId = requireString(body, "target_id", fail, 192);
+      const scope = requireString(body, "scope", fail, 128);
+      const version = requireString(body, "version", fail, 256);
+      const result = await importSkillTarget({
+        repo,
+        adapterClient: deps.adapterClient,
+        source,
+        projectId: auth.projectId,
+        targetId,
+        scope,
+        version,
+        at: deps.now().toISOString(),
+      });
+      recordAudit(repo, deps.now, {
+        projectId: auth.projectId,
+        sourceId: source.sourceId,
+        actor: auth.actor,
+        tokenId: auth.token.tokenId,
+        action: "target.import",
+        proofSha256: null,
+        backupId: null,
+        result: "imported",
+        details: {
+          target_id: result.target.target_id,
+          scope: result.target.scope,
+          version: result.target.version,
+          binding_id: result.target.binding_id,
+        },
+      });
+      return c.json(result, 201);
     },
   );
 

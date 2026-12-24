@@ -289,6 +289,21 @@ describe("official BenchmarkStore and PR #48 converter", () => {
     while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true });
   });
 
+  it("preserves explicit training and test groups and rejects overlap before replacement", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-groups-"));
+    dirs.push(dir);
+    const store = new BenchmarkStore(dir);
+    const ids = ["CASE-0001-a", "CASE-0002-b", "CASE-0003-c"];
+    const payload = { format: "pr48_legacy", benchmark: {id: "selected"},
+      cases: ids.map(id => ({id, statement: id, rubric: "Check output"})),
+      split: {diagnostic: ids.slice(0,2), holdout: ids.slice(2)} };
+    const save = () => store.importBenchmark("p1", payload, NOW.toISOString(), () => false);
+    expect((await save()).split).toMatchObject(payload.split);
+    payload.split.holdout = ids.slice(1);
+    await expect(save()).rejects.toMatchObject({status: 400});
+    expect((await store.getBenchmarkDetail("p1", "selected")).split.holdout).toEqual(ids.slice(2));
+  });
+
   it("converts PR #48 0..1 benchmarks into official format, preserves content SHA across .rsi/ sidecar edits, and forbids run_eval.mjs", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-bench-"));
     dirs.push(dir);

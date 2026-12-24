@@ -215,12 +215,19 @@ export class BenchmarkStore {
     let benchmarkId: string;
     let decodedFiles: DecodedBenchmarkFile[];
     let harborConfig: HarborBenchmarkConfig | undefined;
-    let harborSplit: { diagnostic: string[]; holdout: string[] } | undefined;
+    let explicitSplit: { diagnostic: string[]; holdout: string[] } | undefined;
 
     if (obj.format === "pr48_legacy") {
       const converted = convertPr48BenchmarkToOfficial(obj as Pr48LegacyPayload, nowIso);
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
+      if (obj.split !== undefined) {
+        if (!obj.split || typeof obj.split !== "object" || !("diagnostic" in obj.split) || !("holdout" in obj.split)) {
+          throw new BenchmarkError(400, "invalid_request", "Expected explicit training and test groups.");
+        }
+        explicitSplit = validateSplit(obj.split, decodedFiles.flatMap(file =>
+          file.rel_path.endsWith("/statement/README.md") ? [file.rel_path.split("/")[0]!] : []));
+      }
     } else if (obj.format === "harbor_ref") {
       const converted = convertHarborRefToOfficial(
         obj as unknown as HarborRefBenchmarkPayload,
@@ -230,7 +237,7 @@ export class BenchmarkStore {
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
       harborConfig = converted.harborConfig;
-      harborSplit = converted.split;
+      explicitSplit = converted.split;
     } else if (obj.format === "official") {
       const rawId = typeof obj.benchmark_id === "string" ? obj.benchmark_id.trim() : "";
       if (!isValidBenchmarkId(rawId)) {
@@ -316,8 +323,8 @@ export class BenchmarkStore {
         "utf8",
       );
       const initialSplit =
-        harborSplit !== undefined
-          ? { ...validateSplit(harborSplit, caseIds, this.allowComparisonSplits), updated_at: nowIso }
+        explicitSplit !== undefined
+          ? { ...validateSplit(explicitSplit, caseIds, obj.format === "harbor_ref" && this.allowComparisonSplits), updated_at: nowIso }
           : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),

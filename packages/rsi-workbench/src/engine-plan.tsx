@@ -1,0 +1,790 @@
+import { useEffect, useState } from 'react';
+import type { Api, Benchmark, Draft, Experiment, Source, Target } from './contract';
+import {
+  buildConfigSignature,
+  canRunExperiment,
+  computePlannedBudget,
+  evaluatePrerequisites,
+  explainReason,
+  formatAlgorithmLabel,
+  pickDefaultAlgorithm,
+  resolveAlgorithms,
+  validateBenchmarkSplit,
+  validateConcurrency,
+  validateRunsPerCase,
+} from './engine-metrics';
+import type {
+  BenchmarkDetail,
+  ExperimentDetail,
+  ParsedSession,
+  PlanPreview,
+  SourceHealthResponse,
+  VerificationMode,
+  VerificationReport,
+} from './engine-types';
+
+export interface ConfirmedPlanState {
+  expId: string;
+  round: number;
+  signature: string;
+  plan: PlanPreview;
+  candidateText: string;
+}
+
+export interface PlanSubmitOutcome {
+  confirmed?: ConfirmedPlanState;
+  experiment?: Experiment;
+  error?: string;
+}
+
+export interface VerifyStartOutcome {
+  started: boolean;
+  runId?: string;
+  recovered?: boolean;
+  experiment?: ExperimentDetail;
+  report?: VerificationReport;
+  error?: string;
+}
+
+function extractApiError(err: unknown): { status?: number; code?: string; message: string } {
+  if (err && typeof err === 'object') {
+    const e = err as { status?: unknown; code?: unknown; message?: unknown };
+    return {
+      ...(typeof e.status === 'number' ? { status: e.status } : {}),
+      ...(typeof e.code === 'string' ? { code: e.code } : {}),
+      message: typeof e.message === 'string' && e.message ? e.message : '请求失败',
+    };
+  }
+  return { message: String(err || '请求失败') };
+}
+
+export function isAmbiguousFailure(err: { status?: number }): boolean {
+  return err.status === undefined || err.status >= 500 || err.status === 408 || err.status === 429;
+}
+
+export async function runPlanVerification(opts: {
+  api: Api;
+  draft: Draft;
+  existingExpId?: string;
+  round: number;
+  mode: VerificationMode;
+  runsPerCase: number;
+  concurrency?: number;
+  algorithm?: string;
+  candidateText: string;
+  signature: string;
+  signal?: AbortSignal;
+  onCreatedExperiment?: (exp: Experiment) => void;
+}): Promise<PlanSubmitOutcome> {
+  const { api, draft, round, mode, runsPerCase, concurrency, algorithm, candidateText, signature, signal } = opts;
+  if (!draft.source || !draft.target || !draft.benchmark) {
+    return { error: '请先选择来源、Skill 与题库。' };
+  }
+
+  let expId = opts.existingExpId;
+  let boundExperiment: Experiment | undefined;
+
+  if (!expId) {
+    const evidence = (draft.evidence ?? []).filter((id) => id.trim().length > 0);
+    const body: Record<string, unknown> = {
+      source_id: draft.source.source_id,
+      benchmark_id: draft.benchmark.benchmark_id,
+      target_id: draft.target.target_id,
+      scope: draft.target.scope,
+      ...(draft.target.binding_id ? { binding_id: draft.target.binding_id } : {}),
+      verification_mode: mode,
+      runs_per_case: runsPerCase,
+      ...(concurrency !== undefined ? { concurrency } : {}),
+      ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
+      ...(mode !== 'comparison' && evidence.length > 0 ? { seed_session_ids: evidence } : {}),
+    };
+
+    try {
+      const created = await api<{ experiment: Experiment }>('/verifications', body, signal);
+      if (!created?.experiment?.exp_id) {
+        return { error: '创建实验未返回有效实验编号，请刷新确认后再试。' };
+      }
+      expId = created.experiment.exp_id;
+      boundExperiment = created.experiment;
+      opts.onCreatedExperiment?.(created.experiment);
+    } catch (err) {
+      const parsed = extractApiError(err);
+      if (isAmbiguousFailure(parsed)) {
+        // Attempt read-only check on /experiments if exposed by bridge; ignore 404 gracefully.
+        const listed = await api<{ experiments?: Array<{ exp_id: string; source_id: string; benchmark_id?: string; target_id?: string }> }>(
+          '/experiments',
+          undefined,
+          signal,
+        ).catch(() => null);
+        const matched = listed?.experiments?.find(
+          (e) =>
+            e.source_id === draft.source?.source_id &&
+            e.benchmark_id === draft.benchmark?.benchmark_id &&
+            e.target_id === draft.target?.target_id,
+        );
+        if (matched) {
+          return {
+            error: `创建实验请求未收到明确响应，但列表中已存在匹配实验 (${matched.exp_id})。请刷新或绑定该实验后再核对计划，避免重复创建。`,
+          };
+        }
+        return {
+          error: '创建实验请求超时或结果未明。请先刷新工作台确认是否已生成实验，再决定是否重试。',
+        };
+      }
+      return { error: explainReason(parsed.code, parsed.message) };
+    }
+  }
+
+  const planRound = boundExperiment?.current_round ?? round;
+  const planBody: Record<string, unknown> = {
+    ...(mode === 'comparison' ? { candidate: candidateText } : {}),
+    ...(concurrency !== undefined ? { concurrency } : {}),
+  };
+
+  try {
+    const plan = await api<PlanPreview>(
+      `/experiments/${encodeURIComponent(expId)}/rounds/${planRound}/plan`,
+      planBody,
+      signal,
+    );
+    const version = plan.target?.version;
+    if (planRound === 1 && draft.target.version?.includes(":") &&
+        `${version?.digest}:${version?.generation}` !== draft.target.version) {
+      return { error: "Skill 已在外部更新，请重新扫描并确认版本。" };
+    }
+    return {
+      ...(boundExperiment ? { experiment: boundExperiment } : {}),
+      confirmed: {
+        expId,
+        round: planRound,
+        signature,
+        plan,
+        candidateText,
+      },
+    };
+  } catch (err) {
+    const parsed = extractApiError(err);
+    return {
+      ...(boundExperiment ? { experiment: boundExperiment } : {}),
+      error: explainReason(parsed.code, parsed.message),
+    };
+  }
+}
+
+export async function startVerifiedRound(opts: {
+  api: Api;
+  confirmed: ConfirmedPlanState;
+  signal?: AbortSignal;
+}): Promise<VerifyStartOutcome> {
+  const { api, confirmed, signal } = opts;
+  const expPath = `/experiments/${encodeURIComponent(confirmed.expId)}`;
+  const roundPath = `${expPath}/rounds/${confirmed.round}`;
+  const verifyBody: Record<string, unknown> = {
+    plan_id: confirmed.plan.plan_id,
+    max_trials: confirmed.plan.max_trials,
+    ...(confirmed.plan.concurrency !== undefined ? { concurrency: confirmed.plan.concurrency } : {}),
+    ...(confirmed.plan.mode === 'comparison' ? { candidate: confirmed.candidateText } : {}),
+  };
+
+  try {
+    const started = await api<{ run_id?: string; status?: string }>(`${roundPath}/verify`, verifyBody, signal);
+    if (started?.run_id) {
+      const [expRes, reportRes] = await Promise.all([
+        api<{ experiment?: ExperimentDetail }>(expPath, undefined, signal).catch(() => null),
+        api<VerificationReport>(`${roundPath}/report`, undefined, signal).catch(() => null),
+      ]);
+      return {
+        started: true,
+        runId: started.run_id,
+        ...(expRes?.experiment ? { experiment: expRes.experiment } : {}),
+        ...(reportRes ? { report: reportRes } : {}),
+      };
+    }
+  } catch (err) {
+    const parsed = extractApiError(err);
+    if (!isAmbiguousFailure(parsed)) {
+      return {
+        started: false,
+        error: explainReason(parsed.code, parsed.message),
+      };
+    }
+  }
+
+  // Timeout / ambiguous response: query existing experiment & report instead of re-POSTing verify.
+  const [expRes, reportRes] = await Promise.all([
+    api<{ experiment?: ExperimentDetail }>(expPath, undefined, signal).catch(() => null),
+    api<VerificationReport>(`${roundPath}/report`, undefined, signal).catch(() => null),
+  ]);
+  const activeRun =
+    expRes?.experiment?.active_run?.round === confirmed.round
+      ? expRes.experiment.active_run
+      : expRes?.experiment?.latest_run?.round === confirmed.round
+        ? expRes.experiment.latest_run
+        : undefined;
+  const runId = reportRes?.run_id ?? activeRun?.run_id;
+  const status = reportRes?.status ?? activeRun?.status;
+
+  if (runId && status && status !== 'draft' && status !== 'pending') {
+    return {
+      started: true,
+      recovered: true,
+      runId,
+      ...(expRes?.experiment ? { experiment: expRes.experiment } : {}),
+      ...(reportRes ? { report: reportRes } : {}),
+    };
+  }
+
+  return {
+    started: false,
+    error: '启动请求超时或未收到明确响应，已核对最新运行记录：当前尚未进入执行状态，请重新核对后启动。',
+  };
+}
+
+export interface EnginePlanProps {
+  api: Api;
+  session: ParsedSession;
+  draft: Draft;
+  setDraft: (next: Draft) => void;
+  source?: Source;
+  target?: Target;
+  benchmark?: Benchmark;
+  benchmarkDetail: BenchmarkDetail | null;
+  health: SourceHealthResponse | null;
+  healthError: string | null;
+  experiment?: Experiment;
+  experimentDetail: ExperimentDetail | null;
+  round: number;
+  bind: (exp: Experiment) => void;
+  setRound: (round: number) => void;
+  refresh: () => void;
+  onStarted: (outcome: VerifyStartOutcome) => void;
+  open: (node: 'agent' | 'adapter' | 'skill' | 'sessions' | 'bench' | 'engine' | 'delivery' | null) => void;
+}
+
+export default function EnginePlan(props: EnginePlanProps) {
+  const {
+    api,
+    session,
+    draft,
+    setDraft,
+    source,
+    target,
+    benchmark,
+    benchmarkDetail,
+    health,
+    healthError,
+    experiment,
+    round,
+    bind,
+    setRound,
+    refresh,
+    onStarted,
+    open,
+  } = props;
+
+  const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
+  const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
+  const [mode, setMode] = useState<VerificationMode>(defaultMode);
+  const [concurrencyInput, setConcurrencyInput] = useState<string>('');
+  const [candidateText, setCandidateText] = useState<string>('');
+  const [confirmed, setConfirmed] = useState<ConfirmedPlanState | null>(null);
+  const [planPending, setPlanPending] = useState(false);
+  const [startPending, setStartPending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [createdExp, setCreatedExp] = useState<{ exp: Experiment; signature: string } | null>(null);
+
+  const runsRaw = draft.runs ?? '2';
+  const runsCheck = validateRunsPerCase(runsRaw);
+  const concurrencyCheck = validateConcurrency(concurrencyInput);
+  const prereqs = evaluatePrerequisites(session, source, health, healthError);
+  const algorithms = resolveAlgorithms(session, target, draft.algorithm);
+  const selectedAlgorithm = pickDefaultAlgorithm(algorithms, draft.algorithm);
+  const selectedAlgoInfo = algorithms.find((item) => item.algo.name === selectedAlgorithm);
+
+  const splitCheck = validateBenchmarkSplit(benchmark, benchmarkDetail, mode);
+  const canRun = canRunExperiment(session);
+
+  const currentSignature = buildConfigSignature({
+    draft,
+    mode,
+    runs: runsRaw,
+    concurrency: concurrencyInput,
+    algorithm: selectedAlgorithm,
+    candidateText,
+  });
+
+  const isPlanValid = Boolean(confirmed && confirmed.signature === currentSignature && confirmed.expId === experiment?.exp_id);
+  useEffect(() => {
+    if (confirmed && confirmed.signature !== currentSignature) setConfirmed(null);
+  }, [currentSignature, confirmed]);
+  const planInvalidated = Boolean(createdExp && createdExp.signature !== currentSignature && !isPlanValid);
+
+  const algoProblem =
+    mode !== 'comparison' && selectedAlgoInfo && !selectedAlgoInfo.compatible
+      ? `所选算法「${selectedAlgoInfo.label}」不可用：${selectedAlgoInfo.reason ?? '与当前目标不兼容'}`
+      : null;
+
+  const comparisonMissingCandidate = mode === 'comparison' && candidateText.trim().length === 0;
+  const canPlan = Boolean(
+    source &&
+      target &&
+      benchmark &&
+      prereqs.sourceReadable.ok &&
+      prereqs.runnerReady.ok &&
+      runsCheck.valid &&
+      concurrencyCheck.valid &&
+      splitCheck.canRunMode &&
+      !algoProblem &&
+      !comparisonMissingCandidate &&
+      canRun &&
+      !planPending &&
+      !startPending,
+  );
+
+  const previewBudget =
+    runsCheck.valid && runsCheck.value !== undefined && splitCheck.nonEmpty
+      ? computePlannedBudget(
+          splitCheck.diagnosticCount,
+          splitCheck.holdoutCount,
+          runsCheck.value,
+          mode,
+        )
+      : null;
+
+  function updateRuns(next: string) {
+    setDraft({ ...draft, runs: next });
+    setActionError(null);
+  }
+
+  function stepRuns(delta: number) {
+    const base = runsCheck.valid && runsCheck.value !== undefined ? runsCheck.value : 2;
+    const clamped = Math.min(50, Math.max(2, base + delta));
+    updateRuns(String(clamped));
+  }
+
+  function updateAlgorithm(nextAlgo: string) {
+    setDraft({ ...draft, algorithm: nextAlgo });
+    setActionError(null);
+  }
+
+  function resolveReusableExpId(): string | undefined {
+    // If an experiment is already bound from an earlier round (> 1), reuse it.
+    if (experiment && round > 1) return experiment.exp_id;
+    if (createdExp) {
+      if (createdExp.signature === currentSignature) return createdExp.exp.exp_id;
+    }
+    if (
+      experiment &&
+      experiment.source_id === source?.source_id &&
+      (experiment.status === 'draft' || experiment.status === 'created') &&
+      props.experimentDetail?.target_id === draft.target?.target_id &&
+      props.experimentDetail?.scope === draft.target?.scope &&
+      JSON.stringify(props.experimentDetail?.seed_session_ids ?? []) === JSON.stringify(draft.evidence ?? []) &&
+      props.experimentDetail?.benchmark_id === benchmark?.benchmark_id &&
+      props.experimentDetail?.runs_per_case === runsCheck.value &&
+      (props.experimentDetail?.verification_mode ?? 'evolve') === mode &&
+      (mode === 'comparison' || props.experimentDetail?.algorithm === selectedAlgorithm)
+    ) {
+      return experiment.exp_id;
+    }
+    return undefined;
+  }
+
+  async function handleVerifyPlan() {
+    if (!canPlan || planPending || startPending || runsCheck.value === undefined) return;
+    setPlanPending(true);
+    setActionError(null);
+
+    const existingExpId = resolveReusableExpId();
+    const outcome = await runPlanVerification({
+      api,
+      draft,
+      existingExpId,
+      round,
+      mode,
+      runsPerCase: runsCheck.value,
+      concurrency: concurrencyCheck.value,
+      algorithm: selectedAlgorithm,
+      candidateText,
+      signature: currentSignature,
+      onCreatedExperiment: (created) => {
+        setCreatedExp({ exp: created, signature: currentSignature });
+        bind(created);
+        setRound(created.current_round || 1);
+        refresh();
+      },
+    });
+
+    setPlanPending(false);
+    if (outcome.error) {
+      setActionError(outcome.error);
+      return;
+    }
+    if (outcome.confirmed) {
+      setConfirmed(outcome.confirmed);
+    }
+  }
+
+  async function handleStartRound() {
+    if (!isPlanValid || !confirmed || startPending || planPending || !canRun) return;
+    setStartPending(true);
+    setActionError(null);
+
+    const outcome = await startVerifiedRound({ api, confirmed });
+    setStartPending(false);
+
+    if (!outcome.started) {
+      setConfirmed(null);
+      setActionError(outcome.error ?? '未能启动验证，请核对后重试。');
+      refresh();
+      return;
+    }
+    onStarted(outcome);
+  }
+
+  return (
+    <div className="rsi-engine-plan">
+      <div className="rsi-engine-prereqs" aria-label="前置条件核验">
+        {[
+          { key: 'source', title: '来源状态', item: prereqs.sourceReadable },
+          { key: 'runner', title: '执行器能力', item: prereqs.runnerReady },
+          { key: 'scope', title: '权限范围', item: prereqs.writebackPermission },
+        ].map(({ key, title, item }) => (
+          <div key={key} className={`rsi-engine-prereq ${item.ok ? 'ready' : 'blocked'}`}>
+            <div className="rsi-engine-prereq-title">
+              {title} · {item.label}
+            </div>
+            {item.detail && <div className="rsi-engine-prereq-detail">{item.detail}</div>}
+          </div>
+        ))}
+      </div>
+
+      {(!source || !target || !benchmark) && (
+        <div className="rsi-engine-card tint" role="status">
+          <p>请先补全左侧节点配置后再核对计划：</p>
+          <div className="rsi-engine-actions-group">
+            {!source && (
+              <button type="button" className="rsi-engine-btn sm" onClick={() => open('agent')}>
+                选择 Agent
+              </button>
+            )}
+            {!target && (
+              <button type="button" className="rsi-engine-btn sm" onClick={() => open('skill')}>
+                选择 Skill
+              </button>
+            )}
+            {!benchmark && (
+              <button type="button" className="rsi-engine-btn sm" onClick={() => open('bench')}>
+                选择题库
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="rsi-engine-card">
+        <dl className="rsi-engine-specs">
+          <div className="rsi-engine-spec">
+            <dt>当前目标</dt>
+            <dd>{target ? `${target.scope} · ${target.target_id}` : '未选定'}</dd>
+          </div>
+          <div className="rsi-engine-spec">
+            <dt>题库分组</dt>
+            <dd>
+              {benchmark
+                ? `${benchmark.name} · 训练集 ${splitCheck.diagnosticCount} 题 · 测试集 ${splitCheck.holdoutCount} 题`
+                : '未选定'}
+            </dd>
+          </div>
+        </dl>
+
+        {benchmark && splitCheck.message && (
+          <div className="rsi-engine-alert" role="alert">
+            {splitCheck.message}
+            {splitCheck.errorCode === 'comparison_only' && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="rsi-engine-btn sm"
+                  onClick={() => {
+                    setMode('comparison');
+                    setActionError(null);
+                  }}
+                >
+                  切换为固定版本复验
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="rsi-engine-field">
+          <label htmlFor="rsi-engine-runs">每题重复次数（2–50）</label>
+          <div className="rsi-engine-stepper">
+            <button
+              type="button"
+              aria-label="减少每题重复次数"
+              disabled={!runsCheck.valid || (runsCheck.value ?? 2) <= 2}
+              onClick={() => stepRuns(-1)}
+            >
+              ▼
+            </button>
+            <input
+              id="rsi-engine-runs"
+              aria-label="每题重复次数"
+              inputMode="numeric"
+              value={runsRaw}
+              onChange={(e) => updateRuns(e.target.value)}
+            />
+            <button
+              type="button"
+              aria-label="增加每题重复次数"
+              disabled={!runsCheck.valid || (runsCheck.value ?? 2) >= 50}
+              onClick={() => stepRuns(1)}
+            >
+              ▲
+            </button>
+          </div>
+          {!runsCheck.valid && (
+            <div className="rsi-engine-alert" role="alert">
+              {runsCheck.error}
+            </div>
+          )}
+          {previewBudget && (
+            <span className="rsi-engine-sub">
+              预估预算：首轮计分 {previewBudget.initialTrials} 次
+              {previewBudget.retryTrials > 0
+                ? ` + 纠错预留 ${previewBudget.retryTrials} 次 = 上限 ${previewBudget.maxTrials} 次`
+                : `（固定对照，上限 ${previewBudget.maxTrials} 次）`}
+            </span>
+          )}
+        </div>
+
+        <details>
+          <summary style={{ cursor: 'pointer', fontWeight: 500 }}>高级设置（执行方式、优化算法与并发）</summary>
+          <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+            <div className="rsi-engine-field">
+              <label htmlFor="rsi-engine-mode">执行方式</label>
+              <select
+                id="rsi-engine-mode"
+                className="rsi-engine-select"
+                value={mode}
+                onChange={(e) => {
+                  setMode(e.target.value as VerificationMode);
+                  setActionError(null);
+                }}
+              >
+                {verificationPolicy !== 'observe' && (
+                  <option value="evolve">自动验证与纠错（evolve）</option>
+                )}
+                {verificationPolicy !== 'require_improvement' && (
+                  <option value="observe">只观测，不签发写回凭证（observe）</option>
+                )}
+                <option value="comparison">固定版本复验（只读对照，comparison）</option>
+              </select>
+            </div>
+
+            {mode !== 'comparison' && (
+              <div className="rsi-engine-field">
+                <label htmlFor="rsi-engine-algo">优化算法</label>
+                <select
+                  id="rsi-engine-algo"
+                  className="rsi-engine-select"
+                  value={selectedAlgorithm ?? ''}
+                  onChange={(e) => updateAlgorithm(e.target.value)}
+                >
+                  {algorithms.length === 0 && <option value="">服务端默认算法</option>}
+                  {algorithms.map((item) => (
+                    <option
+                      key={item.algo.name}
+                      value={item.algo.name}
+                      disabled={!item.compatible && item.algo.name !== selectedAlgorithm}
+                    >
+                      {item.label}
+                      {item.algo.recommended ? ' · 推荐' : ''}
+                      {!item.compatible ? ` · 不兼容 (${item.reason})` : ''}
+                    </option>
+                  ))}
+                </select>
+                {algoProblem && (
+                  <div className="rsi-engine-alert" role="alert">
+                    {algoProblem}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rsi-engine-field">
+              <label htmlFor="rsi-engine-concurrency">评测并发度（可选，1–32）</label>
+              <input
+                id="rsi-engine-concurrency"
+                className="rsi-engine-input"
+                placeholder="留空则使用服务端默认值"
+                inputMode="numeric"
+                value={concurrencyInput}
+                onChange={(e) => {
+                  setConcurrencyInput(e.target.value);
+                  setActionError(null);
+                }}
+              />
+              {!concurrencyCheck.valid && (
+                <div className="rsi-engine-alert" role="alert">
+                  {concurrencyCheck.error}
+                </div>
+              )}
+            </div>
+
+            {mode === 'comparison' && (
+              <div className="rsi-engine-field">
+                <label htmlFor="rsi-engine-candidate">候选 SKILL.md（固定版本复验必填）</label>
+                <textarea
+                  id="rsi-engine-candidate"
+                  className="rsi-engine-textarea"
+                  rows={6}
+                  placeholder="粘贴完整的候选 SKILL.md 内容，仅作只读对照，不生成新候选或写回"
+                  value={candidateText}
+                  onChange={(e) => {
+                    setCandidateText(e.target.value);
+                    setActionError(null);
+                  }}
+                />
+                {comparisonMissingCandidate && (
+                  <span className="rsi-engine-sub">请填写完整候选 SKILL.md 后再核对计划。</span>
+                )}
+              </div>
+            )}
+          </div>
+        </details>
+
+        <div className="rsi-engine-actions">
+          <span className="rsi-engine-sub">
+            {draft.evidence?.length ? `已附带参考会话 ${draft.evidence.length} 条` : '仅基于训练集诊断'}
+          </span>
+          <button
+            type="button"
+            className="rsi-engine-btn"
+            disabled={!canPlan}
+            onClick={() => void handleVerifyPlan()}
+          >
+            {planPending ? '正在核对计划…' : isPlanValid ? '重新核对计划' : '核对计划'}
+          </button>
+        </div>
+      </div>
+
+      {planInvalidated && (
+        <div className="rsi-engine-card signal-box" role="status">
+          <strong>配置已变更，原计划已失效</strong>
+          <span className="rsi-engine-sub">
+            请重新点击「核对计划」以生成新的计划编号与预算，之后才能启动第 {round} 轮验证。
+          </span>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="rsi-engine-card danger-box" role="alert">
+          <strong>无法完成操作</strong>
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {isPlanValid && confirmed && (
+        <div className="rsi-engine-card signal-box" aria-label="已核对计划预览">
+          <div className="rsi-engine-header">
+            <div>
+              <h3>计划已核对 · 待启动</h3>
+              <span className="rsi-engine-sub rsi-engine-mono">plan_id: {confirmed.plan.plan_id}</span>
+            </div>
+            <span className="rsi-engine-badge signal">第 {confirmed.round} 轮</span>
+          </div>
+
+          <dl className="rsi-engine-specs">
+            <div className="rsi-engine-spec">
+              <dt>目标版本</dt>
+              <dd>
+                {confirmed.plan.target.scope} · {confirmed.plan.target.target_id}
+                {confirmed.plan.target.version?.digest
+                  ? ` · ${String(confirmed.plan.target.version.digest).slice(0, 12)}`
+                  : ''}
+              </dd>
+            </div>
+            <div className="rsi-engine-spec">
+              <dt>执行环境与模型</dt>
+              <dd>
+                {[
+                  session.features.experiment_runtime?.runner,
+                  session.features.experiment_runtime?.model_id,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '默认执行器'}
+              </dd>
+            </div>
+            <div className="rsi-engine-spec">
+              <dt>题库拆分</dt>
+              <dd>
+                {confirmed.plan.benchmark_id} · 训练集 {confirmed.plan.diagnostic} 题 · 测试集{' '}
+                {confirmed.plan.holdout} 题 · 每题 {confirmed.plan.runs_per_case} 次
+              </dd>
+            </div>
+            <div className="rsi-engine-spec">
+              <dt>计分预算与重试</dt>
+              <dd>
+                首轮 {confirmed.plan.max_trials - confirmed.plan.retry_trials} 次
+                {confirmed.plan.retry_trials > 0
+                  ? ` + 纠错预留 ${confirmed.plan.retry_trials} 次 = 上限 ${confirmed.plan.max_trials} 次`
+                  : `（固定复验上限 ${confirmed.plan.max_trials} 次）`}
+                {confirmed.plan.max_model_retries > 0
+                  ? ` · 模型重试上限 ${confirmed.plan.max_model_retries} 次`
+                  : ''}
+              </dd>
+            </div>
+            {confirmed.plan.mode !== 'comparison' && confirmed.plan.algorithm && (
+              <div className="rsi-engine-spec">
+                <dt>优化算法</dt>
+                <dd>
+                  {formatAlgorithmLabel(
+                    confirmed.plan.algorithm,
+                    confirmed.plan.algorithm_version,
+                  )}
+                </dd>
+              </div>
+            )}
+            <div className="rsi-engine-spec">
+              <dt>验证模式</dt>
+              <dd>
+                {confirmed.plan.mode === 'comparison'
+                  ? '固定版本复验（只读）'
+                  : confirmed.plan.diagnostic_policy === 'observe' || confirmed.plan.mode === 'observe'
+                    ? '只观测（不写回）'
+                    : '自动验证与纠错（写回需通过门禁后确认）'}
+              </dd>
+            </div>
+          </dl>
+
+          <details>
+            <summary style={{ cursor: 'pointer', fontWeight: 500 }}>查看原始 SKILL.md</summary>
+            <pre className="rsi-engine-pre" style={{ marginTop: 8 }}>
+              {confirmed.plan.before}
+            </pre>
+          </details>
+
+          <div className="rsi-engine-actions">
+            <span className="rsi-engine-sub">启动后将在隔离环境评测，不会自动修改原文件。</span>
+            <button
+              type="button"
+              className="rsi-engine-btn signal"
+              disabled={!canRun || startPending || planPending}
+              onClick={() => void handleStartRound()}
+            >
+              {startPending
+                ? '正在启动…'
+                : confirmed.plan.mode === 'comparison'
+                  ? `开始第 ${confirmed.round} 轮复验`
+                  : `开始第 ${confirmed.round} 轮进化`}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

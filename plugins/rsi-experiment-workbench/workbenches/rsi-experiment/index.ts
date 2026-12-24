@@ -1519,7 +1519,7 @@ export default {
                 if (
                   request.method === "POST" &&
                   (match = route.match(
-                    /^\/sources\/([^/]+)\/targets\/(list|pull|rollback)$/,
+                    /^\/sources\/([^/]+)\/targets\/(list|preview|import|pull|rollback)$/,
                   )) !== null
                 ) {
                   const id = decodeAndEncodeSeg(match[1]!);
@@ -2034,6 +2034,9 @@ export default {
                 }
 
                 // Experiments
+                if (request.method === "GET" && route === "/experiments") {
+                  return forwardL3(cfg, "GET", "/experiments");
+                }
                 if (request.method === "POST" && (route === "/experiments" || route === "/verifications")) {
                   let body = request.body;
                   if (isPlainObject(body) && body.concurrency === undefined && body.eval_concurrency === undefined &&
@@ -2046,6 +2049,9 @@ export default {
                     const source = body.source_id;
                     const refs = body.seed_session_ids.map(session_id => ({ session_id,
                       digest: typeof session_id === "string" ? reviewed.get(reviewKey(source, session_id)) : undefined }));
+                    if (refs.some(ref => ref.digest) && !refs.every(ref => ref.digest)) {
+                      return errorResponse(409, "preview_required", "请重新查看所有选中的会话，再核对计划。");
+                    }
                     return forwardL3(cfg, "POST", route, { body: { ...body, seed_previews: refs.some(ref => ref.digest) ? refs : undefined } });
                   }
                   return forwardL3(cfg, "POST", route, { body });
@@ -2175,11 +2181,11 @@ export default {
                 // SSE stream proxy for run events
                 if (
                   request.method === "GET" &&
-                  (match = route.match(/^\/runs\/([^/]+)\/events$/)) !== null
+                  (match = route.match(/^\/runs\/([^/]+)\/(events|progress)$/)) !== null
                 ) {
                   const runId = decodeAndEncodeSeg(match[1]!);
                   if (!runId) return errorResponse(400, "invalid_request", "Invalid run_id.");
-                  const sseUrl = new URL(`${cfg.l3_url}/console/v1/runs/${runId}/events`);
+                  const sseUrl = new URL(`${cfg.l3_url}/console/v1/runs/${runId}/${match[2]}`);
                   const upstreamHeaders: Record<string, string> = {
                     authorization: `Bearer ${cfg.console_token}`,
                     accept: "text/event-stream",
