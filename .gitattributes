@@ -3,5 +3,6 @@ benchmarks/** text eol=lf
 **/SKILL.md text eol=lf
 **/*.sh text eol=lf
 # The workbench asset manifest hashes both trees byte-for-byte.
+plugins/rsi-experiment-workbench/icon.svg text eol=lf
 plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/** text eol=lf
 packages/rsi-server/workbench/** text eol=lf
