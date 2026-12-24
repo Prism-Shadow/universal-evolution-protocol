@@ -292,6 +292,7 @@ function CanvasNode({
     .join(' ');
 
   const commonHandlers = {
+    className,
     'data-node': id,
     style: { left: x, top: y, width: w, height },
     title: locked ? NODE_HINTS[id] : undefined,
