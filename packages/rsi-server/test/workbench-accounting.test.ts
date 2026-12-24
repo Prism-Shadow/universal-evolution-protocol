@@ -17,7 +17,7 @@ class Element {
   scrollIntoView() {}
 }
 
-async function render(status: "paused" | "failed", statistics?: unknown) {
+async function render(status: "paused" | "failed" | "completed", statistics?: unknown, overrides: Record<string, unknown> = {}) {
   const elements: Record<string, Element> = {};
   const calls: string[] = [];
   const scope = { side: "baseline", split: "diagnostic", case_id: "A", attempt: 0 };
@@ -28,6 +28,7 @@ async function render(status: "paused" | "failed", statistics?: unknown) {
     diagnostic: {}, holdout: {}, trial_counts: { recorded: 2, scored: 1, interrupted: 0, unconfirmed: 0, invalid: 1 },
     evaluation_failure: { reason: "agent_setup_timeout", stop_requested: true, exit_code: 130 },
     token_usage: { trials: { count: 2, input: 17, output: 5, missing_usage: 1, missing_cache_split: 1 } },
+    ...overrides,
   };
   const responses: Record<string, unknown> = {
     status: { permissions: ["project:preview"], experiments: [{ exp_id: "exp" }] },
@@ -109,4 +110,40 @@ it("renders paired delivery, zero variance, partial scores and model use by vers
   expect(body).toContain("尚无留出结果");
   expect(body).toContain("V2 · 生成模型 1 次");
   expect(body).not.toMatch(/undefined|NaN|Infinity/);
+});
+
+it("approves valid proofs with diagnostic-only losses while preserving blockers, expiry and holdout failures", async () => {
+  const diagnosticLoss = { split: "diagnostic", case_id: "A", baseline_score: 100, candidate_score: 50 };
+  const base = {
+    gate: "approved", proof_issued: true, proof_valid: true, can_apply: true,
+    holdout: { baseline: { score: 50, case_count: 2 }, candidate: { score: 100, case_count: 2 } },
+    regressions: [diagnosticLoss],
+  };
+  const approved = await render("completed", undefined, base);
+  expect(approved.body).toContain("验证通过 · 等待确认");
+  expect(approved.body).toContain("诊断 · A　100 → 50");
+  expect(approved.body).toContain("应用改动");
+  expect(approved.body).not.toContain("保留原版 · 有题目退步");
+
+  const blocked = await render("completed", undefined, { ...base, can_apply: false, blockers: ["exp_p_123456789"] });
+  expect(blocked.body).toContain("保留原版 · 存在回退记录或其他验证尚未结束");
+  expect(blocked.body).toContain("诊断 · A　100 → 50");
+
+  const expired = await render("completed", undefined, { ...base, proof_valid: false, can_apply: false });
+  expect(expired.body).toContain("保留原版 · 验证证明已过期");
+  expect(expired.body).toContain("诊断 · A　100 → 50");
+
+  const holdoutLoss = await render("completed", undefined, {
+    ...base, gate: "rejected", proof_issued: false, proof_valid: false, can_apply: false,
+    regressions: [diagnosticLoss, { split: "holdout", case_id: "B", baseline_score: 100, candidate_score: 50 }],
+  });
+  expect(holdoutLoss.body).toContain("保留原版 · 有题目退步");
+  expect(holdoutLoss.body).toContain("诊断 · A　100 → 50");
+  expect(holdoutLoss.body).toContain("留出 · B　100 → 50");
+
+  const holdoutRejected = await render("completed", undefined, {
+    ...base, gate: "rejected", proof_issued: false, proof_valid: false, can_apply: false,
+  });
+  expect(holdoutRejected.body).toContain("保留原版 · 未通过验证");
+  expect(holdoutRejected.body).toContain("诊断 · A　100 → 50");
 });
