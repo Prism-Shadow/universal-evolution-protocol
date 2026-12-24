@@ -11,6 +11,10 @@ it('locks both UI trees, including generated copies on a clean checkout', () => 
   const actual: Record<string, string> = {};
   for (const [prefix, root] of [['ui', ui], ['project', project]] as const) {
     for (const name of readdirSync(root)) {
+      if (prefix === "ui" && ["desktop.js", "desktop.css"].includes(name)) {
+        expect(readFileSync(new URL(name, root))).toEqual(readFileSync(new URL("../../../packages/rsi-workbench/dist/" + name, import.meta.url)));
+        continue;
+      }
       actual[`${prefix}/${name}`] = createHash('sha256').update(readFileSync(new URL(name, root))).digest('hex');
     }
   }

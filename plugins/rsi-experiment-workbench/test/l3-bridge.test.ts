@@ -1710,3 +1710,544 @@ it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权�
   expect(failed.status).toBe(502);
   expect(JSON.stringify(failed.body)).not.toContain("private-ticket");
 });
+
+describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () => {
+  it("returns degraded unconfigured and disconnected Overview shapes without contacting L3", async () => {
+    const { dir, main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "missing-handoff.json"));
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+    vi.stubEnv("RSI_SERVER_HOME", path.join(dir, "rsi-server-home"));
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const unconfigured = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(unconfigured.status).toBe(200);
+    expect(unconfigured.body).toEqual({
+      namespace: "uep:unconfigured",
+      sources: [],
+      targets: [],
+      benchmarks: [],
+      experiments: [],
+      session: {
+        connected: false,
+        configured: false,
+        authorized: false,
+        status: "unconfigured",
+        disconnected: false,
+        handoff_available: false,
+        host: "penguin",
+        source: null,
+        l3_url: null,
+        scopes: [],
+        permissions: {
+          experiment_read: false,
+          experiment_observe: false,
+          experiment_run: false,
+          skills_deploy_approved: false,
+          skills_override: false,
+          skills_rollback: false,
+          sources_manage: false,
+          project_preview: false,
+          project_run: false,
+          project_publish: false,
+          tokens_manage: false,
+        },
+        degraded: false,
+      },
+    });
+
+    const handoffFile = path.join(dir, "handoff.json");
+    writeFileSync(
+      handoffFile,
+      JSON.stringify({ l3_url: "http://127.0.0.1:7373", console_token: "rsi_con_hidden_handoff" }),
+      "utf8",
+    );
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", handoffFile);
+    writeFileSync(path.join(dir, "l3-config.json"), JSON.stringify({ disconnected: true }), "utf8");
+
+    const disconnected = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(disconnected.status).toBe(200);
+    expect(disconnected.body).toMatchObject({
+      namespace: "uep:disconnected",
+      sources: [],
+      targets: [],
+      benchmarks: [],
+      experiments: [],
+      session: {
+        connected: false,
+        configured: false,
+        authorized: false,
+        status: "disconnected",
+        disconnected: true,
+        handoff_available: true,
+        host: "penguin",
+        source: null,
+        l3_url: null,
+        degraded: false,
+      },
+    });
+    expect(JSON.stringify(disconnected.body)).not.toContain("rsi_con_hidden_handoff");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("maps exact contract fields using only read-only Console endpoints and never calls /state, targets/list, sync, pull, or writes selection", async () => {
+    const { dir, main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_con_secret_overview");
+
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL, init?: RequestInit) => {
+        const route = url.pathname.slice("/console/v1".length);
+        calls.push(`${init?.method ?? "GET"} ${route}`);
+        if (route === "/session") {
+          return Response.json({
+            token_id: "tok_123",
+            project_id: "proj_alpha",
+            agent_id: null,
+            scopes: ["experiment:read", "experiment:run"],
+            features: {
+              experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
+              experiment_algorithms: [{ name: "skillopt", display_name: "SkillOpt", version: "1.0.0", recommended: true }],
+              experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+              verification: { version: 1, diagnostic_policy: "auto" },
+            },
+          });
+        }
+        if (route === "/sources") {
+          return Response.json({
+            sources: [
+              {
+                source_id: "codex:demo:1",
+                project_id: "proj_alpha",
+                agent_id: null,
+                harness_type: "codex",
+                endpoint_url: "http://127.0.0.1:7374",
+                has_control_token: true,
+              },
+            ],
+          });
+        }
+        if (route === "/sources/codex%3Ademo%3A1/targets") {
+          return Response.json({
+            targets: [
+              {
+                target_id: "skill:sql-helper",
+                kind: "skill",
+                scope: "default",
+                binding_id: "sql-helper",
+                locator: "/private/users/demo/.codex/skills/sql-helper/SKILL.md",
+                baseline_version: "v0",
+                live_version: "v2",
+                latest_rsi_version: "v3",
+                versions: [{ source_id: "codex:demo:1", version_tag: "v2" }],
+              },
+              {
+                target_id: "prompt:system",
+                kind: "prompt",
+                scope: "repo:app",
+                current_version: { binding_id: "system", digest: "sha", generation: 1 },
+                baseline_version: "v0",
+                live_version: null,
+                latest_rsi_version: "v1",
+              },
+            ],
+          });
+        }
+        if (route === "/benchmarks") {
+          return Response.json({
+            benchmarks: [
+              {
+                benchmark_id: "bench_sql",
+                project_id: "proj_alpha",
+                manifest: { id: "bench_sql", title: "SQL Eval", status: "published" },
+                split: { diagnostic: ["c1", "c2"], holdout: ["c3", "c4", "c5"] },
+              },
+            ],
+          });
+        }
+        if (route === "/experiments") {
+          return Response.json({
+            experiments: [
+              {
+                exp_id: "exp_1",
+                project_id: "proj_alpha",
+                source_id: "codex:demo:1",
+                agent_id: null,
+                benchmark_id: "bench_sql",
+                skill_name: "sql-helper",
+                target_id: "skill:sql-helper",
+                current_round: 2,
+                active_run_id: "run_42",
+                status: "running",
+              },
+              {
+                exp_id: "exp_2",
+                project_id: "proj_alpha",
+                source_id: "codex:demo:1",
+                target_id: "prompt:system",
+                current_round: 1,
+                active_run_id: null,
+                status: "completed",
+              },
+            ],
+          });
+        }
+        return Response.json({ error: { code: "unexpected" } }, { status: 500 });
+      }),
+    );
+
+    const res = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual([
+      "benchmarks",
+      "experiments",
+      "namespace",
+      "session",
+      "sources",
+      "targets",
+    ]);
+    expect(body.sources).toEqual([
+      { source_id: "codex:demo:1", name: "codex:demo:1", driver: "codex" },
+    ]);
+    expect(body.targets).toEqual([
+      {
+        source_id: "codex:demo:1",
+        target_id: "skill:sql-helper",
+        scope: "default",
+        binding_id: "sql-helper",
+        version: "v2",
+      },
+      {
+        source_id: "codex:demo:1",
+        target_id: "prompt:system",
+        scope: "repo:app",
+        binding_id: "system",
+        version: "v1",
+      },
+    ]);
+    expect(body.benchmarks).toEqual([
+      { benchmark_id: "bench_sql", name: "SQL Eval", diagnostic: 2, holdout: 3 },
+    ]);
+    expect(body.experiments).toEqual([
+      {
+        exp_id: "exp_1",
+        source_id: "codex:demo:1",
+        current_round: 2,
+        name: "sql-helper",
+        status: "running",
+        run_id: "run_42",
+      },
+      {
+        exp_id: "exp_2",
+        source_id: "codex:demo:1",
+        current_round: 1,
+        name: "prompt:system",
+        status: "completed",
+      },
+    ]);
+    expect(body.session).toMatchObject({
+      connected: true,
+      configured: true,
+      authorized: true,
+      status: "ready",
+      host: "penguin",
+      source: "env",
+      l3_url: "http://127.0.0.1:7373",
+      token_id: "tok_123",
+      project_id: "proj_alpha",
+      agent_id: null,
+      scopes: ["experiment:read", "experiment:run"],
+      permissions: {
+        experiment_read: true,
+        experiment_observe: true,
+        experiment_run: true,
+        skills_deploy_approved: false,
+        skills_rollback: false,
+      },
+      degraded: false,
+      features: {
+        experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
+        experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+        verification: { version: 1, diagnostic_policy: "auto" },
+      },
+    });
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain("rsi_con_secret_overview");
+    expect(serialized).not.toContain("/private/users/demo");
+    expect(serialized).not.toContain("http://127.0.0.1:7374");
+
+    expect(calls.sort()).toEqual([
+      "GET /benchmarks",
+      "GET /experiments",
+      "GET /session",
+      "GET /sources",
+      "GET /sources/codex%3Ademo%3A1/targets",
+    ]);
+    expect(calls.some((c) => /targets\/list|sync|pull|health|sessions|state/.test(c))).toBe(false);
+    expect(() => readFileSync(path.join(dir, "ui-state.json"), "utf8")).toThrow();
+  });
+
+  it("supports browser localConsole host, enforces owner+human caller, and strips secrets/cross-namespace records", async () => {
+    const browserHost = {
+      localConsole: { l3_url: "http://127.0.0.1:7373", console_token: "rsi_con_browser_tok" },
+      dataPaths: () => ({ dataDir: "", cacheDir: "", stateDir: "" }),
+      createSession: vi.fn(),
+      run: vi.fn(),
+      sessionStatus: vi.fn(),
+      sessionResult: vi.fn(),
+    };
+    const main = plugin.modules.Workbench.create({ use: { host: browserHost } }).api.main;
+
+    const denied = await main.handle({
+      ...req({ method: "GET", path: "/canvas/overview" }),
+      caller: { userId: "u2", role: "member", via: "human" },
+    } as WorkbenchRequest);
+    expect(denied.status).toBe(403);
+
+    const apiDenied = await main.handle({
+      ...req({ method: "GET", path: "/canvas/overview" }),
+      caller: { userId: "u1", role: "owner", via: "api" },
+    } as WorkbenchRequest);
+    expect(apiDenied.status).toBe(403);
+
+    let currentProject = "proj_one";
+    let currentAgent: string | null = "agent_a";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        const route = url.pathname.slice("/console/v1".length);
+        if (route === "/session") {
+          return Response.json({
+            project_id: currentProject,
+            agent_id: currentAgent,
+            scopes: ["experiment:read"],
+            console_token: "leaked_console_token",
+            ingest_token: "leaked_ingest_token",
+            features: {
+              experiment_stages: { auto: true },
+              experiment_runtime: { runner: "codex-cell", control_token: "leaked_ctrl" },
+            },
+          });
+        }
+        if (route === "/sources") {
+          return Response.json({
+            sources: [
+              { source_id: "src-allowed", project_id: currentProject, agent_id: currentAgent, harness_type: "codex" },
+              { source_id: "src-other-proj", project_id: "proj_other", agent_id: currentAgent, harness_type: "codex" },
+              { source_id: "src-other-agent", project_id: currentProject, agent_id: "agent_b", harness_type: "codex" },
+            ],
+          });
+        }
+        if (route === "/sources/src-allowed/targets") {
+          return Response.json({
+            targets: [
+              { target_id: "skill:good", scope: "default", baseline_version: "v0" },
+              { source_id: "src-other-proj", target_id: "skill:stolen", scope: "default" },
+              {
+                target_id: "skill:wrong-version-owner",
+                scope: "default",
+                versions: [{ source_id: "src-other-agent", version_tag: "v0" }],
+              },
+            ],
+          });
+        }
+        if (route === "/benchmarks") {
+          return Response.json({
+            benchmarks: [
+              { benchmark_id: "b_ok", project_id: currentProject, manifest: { title: "Good" } },
+              { benchmark_id: "b_leak", project_id: "proj_other", manifest: { title: "Leak" } },
+            ],
+          });
+        }
+        if (route === "/experiments") {
+          return Response.json({
+            experiments: [
+              { exp_id: "e_ok", project_id: currentProject, agent_id: currentAgent, source_id: "src-allowed", current_round: 1, skill_name: "good", status: "ready" },
+              { exp_id: "e_bad_proj", project_id: "proj_other", source_id: "src-allowed", current_round: 1, skill_name: "bad", status: "ready" },
+              { exp_id: "e_bad_agent", project_id: currentProject, agent_id: "agent_b", source_id: "src-allowed", current_round: 1, skill_name: "bad", status: "ready" },
+              { exp_id: "e_bad_src", project_id: currentProject, agent_id: currentAgent, source_id: "src-other-agent", current_round: 1, skill_name: "bad", status: "ready" },
+            ],
+          });
+        }
+        return Response.json({});
+      }),
+    );
+
+    const r1 = await main.handle(req({ method: "GET", path: "/canvas/overview" }));
+    expect(r1.status).toBe(200);
+    const b1 = r1.body as {
+      namespace: string;
+      sources: Array<{ source_id: string }>;
+      targets: Array<{ target_id: string }>;
+      benchmarks: Array<{ benchmark_id: string }>;
+      experiments: Array<{ exp_id: string }>;
+      session: Record<string, unknown>;
+    };
+    expect(b1.sources.map((s) => s.source_id)).toEqual(["src-allowed"]);
+    expect(b1.targets.map((t) => t.target_id)).toEqual(["skill:good"]);
+    expect(b1.benchmarks.map((b) => b.benchmark_id)).toEqual(["b_ok"]);
+    expect(b1.experiments.map((e) => e.exp_id)).toEqual(["e_ok"]);
+    expect(b1.session.host).toBe("browser");
+    const serialized = JSON.stringify(b1);
+    expect(serialized).not.toContain("rsi_con_browser_tok");
+    expect(serialized).not.toContain("leaked_console_token");
+    expect(serialized).not.toContain("leaked_ingest_token");
+    expect(serialized).not.toContain("leaked_ctrl");
+
+    currentAgent = "agent_b";
+    const r2 = await main.handle(req({ method: "GET", path: "/canvas/overview" }));
+    expect((r2.body as { namespace: string }).namespace).not.toBe(b1.namespace);
+
+    currentProject = "proj_two";
+    const r3 = await main.handle(req({ method: "GET", path: "/canvas/overview" }));
+    expect((r3.body as { namespace: string }).namespace).not.toBe((r2.body as { namespace: string }).namespace);
+  });
+
+  it("degrades cleanly on 401/403 session, restricted scopes, dedicated project interface, and partial endpoint failures", async () => {
+    const { main } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_con_restricted");
+
+    // 1. 401 Unauthorized on /session -> degraded disconnected Overview, token scrubbed
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: "unauthorized", message: "Rejected Bearer rsi_con_restricted" } },
+          { status: 401 },
+        ),
+      ),
+    );
+    const unauth = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(unauth.status).toBe(200);
+    expect(unauth.body).toMatchObject({
+      sources: [],
+      targets: [],
+      benchmarks: [],
+      experiments: [],
+      session: {
+        connected: false,
+        configured: true,
+        authorized: false,
+        status: "disconnected",
+        code: "unauthorized",
+        http_status: 401,
+        degraded: true,
+      },
+    });
+    expect(JSON.stringify(unauth.body)).not.toContain("rsi_con_restricted");
+
+    // 2. 403 Forbidden on /session -> degraded error Overview
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: "permission_denied", message: "The token lacks the experiment:read scope." } },
+          { status: 403 },
+        ),
+      ),
+    );
+    const forbidden = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(forbidden.status).toBe(200);
+    expect(forbidden.body).toMatchObject({
+      sources: [],
+      session: {
+        connected: false,
+        authorized: false,
+        status: "error",
+        code: "permission_denied",
+        http_status: 403,
+        degraded: true,
+      },
+    });
+
+    // 3. Dedicated local project server (403 "Use the project interface.") -> 200 degraded with project_interface_only
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        if (url.pathname.endsWith("/session")) {
+          return Response.json({ project_id: "tree_1", agent_id: null, scopes: ["experiment:read", "project:preview"] });
+        }
+        return Response.json(
+          { error: { code: "permission_denied", message: "Use the project interface." } },
+          { status: 403 },
+        );
+      }),
+    );
+    const projectOnly = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(projectOnly.status).toBe(200);
+    expect(projectOnly.body).toMatchObject({
+      sources: [],
+      targets: [],
+      benchmarks: [],
+      experiments: [],
+      session: {
+        connected: true,
+        authorized: true,
+        status: "degraded",
+        degraded: true,
+        project_interface_only: true,
+        permissions: { experiment_read: true, project_preview: true },
+      },
+    });
+
+    // 4. Partial target failure + benchmark failure keeps healthy source targets & experiments
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        const route = url.pathname.slice("/console/v1".length);
+        if (route === "/session") {
+          return Response.json({ project_id: "p1", agent_id: null, scopes: ["experiment:read"] });
+        }
+        if (route === "/sources") {
+          return Response.json({
+            sources: [
+              { source_id: "src-ok", harness_type: "codex" },
+              { source_id: "src-down", harness_type: "penguin" },
+            ],
+          });
+        }
+        if (route === "/sources/src-ok/targets") {
+          return Response.json({ targets: [{ target_id: "skill:a", scope: "default", baseline_version: "v0" }] });
+        }
+        if (route === "/sources/src-down/targets") {
+          return Response.json({ error: { code: "internal", message: "DB error" } }, { status: 500 });
+        }
+        if (route === "/benchmarks") {
+          throw new Error("timeout");
+        }
+        if (route === "/experiments") {
+          return Response.json({
+            experiments: [{ exp_id: "exp-1", source_id: "src-ok", current_round: 1, skill_name: "a", status: "ready" }],
+          });
+        }
+        return Response.json({});
+      }),
+    );
+    const partial = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(partial.status).toBe(200);
+    expect(partial.body).toMatchObject({
+      sources: [
+        { source_id: "src-ok", driver: "codex" },
+        { source_id: "src-down", driver: "penguin" },
+      ],
+      targets: [{ source_id: "src-ok", target_id: "skill:a", scope: "default", version: "v0" }],
+      benchmarks: [],
+      experiments: [{ exp_id: "exp-1", source_id: "src-ok", current_round: 1, name: "a", status: "ready" }],
+      session: {
+        connected: true,
+        status: "degraded",
+        degraded: true,
+        degraded_resources: [
+          { resource: "benchmarks", code: "l3_unreachable" },
+          { resource: "targets", source_id: "src-down", status: 500, code: "internal" },
+        ],
+      },
+    });
+  });
+});

@@ -165,6 +165,8 @@ plugins/*/ifaces.json
 plugins/*/.build/
 plugins/*/.harness/
 plugins/rsi-experiment-workbench/workbench/
+plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/desktop.js
+plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/desktop.css
 plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/uep.js
 plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/uep.css
 

@@ -18,8 +18,7 @@ interface Options {
 const bundle = new URL(import.meta.url.endsWith('.ts') ? '../../dist/browser/' : './browser/', import.meta.url);
 const secret = () => randomBytes(32).toString('hex');
 const types: Record<string, string> = { js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', html: 'text/html' };
-const assets = new Set(['index.html', 'icon.svg', 'workbench.css', 'overlays.css', 'conversation.css', 'uep.css',
-  'diagram.js', 'trajectory.js', 'targets.js', 'workbench.js', 'markdown.js', 'conversation.js', 'uep.js', 'projects.js', 'verification.js', 'app.js']);
+const assets = new Set(['index.html', 'icon.svg', 'desktop.css', 'desktop.js']);
 
 export function mountBrowser(app: Hono, opts: Options, root = bundle) {
   const { origin, now } = opts;
@@ -75,7 +74,6 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     setCookie(c, 'uep', key, { path: `/workbench/${page}/`, httpOnly: true, sameSite: 'Strict', maxAge: 3600 });
     return c.json({ page });
   });
-  app.get('/workbench-ui.css', async c => c.body(await readFile(new URL('workbench-ui.css', root)), 200, { 'Content-Type': 'text/css' }));
   app.use('/workbench/:page/*', async (c, next) => {
     const session = sessions.get(c.req.param('page')!);
     if (!session || getCookie(c, 'uep') !== session.key || !opts.valid(session.token)) return c.body(null, 401);

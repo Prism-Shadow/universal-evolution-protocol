@@ -1,0 +1,77 @@
+import type { Api } from './contract';
+
+export function endpoint(pathname: string) {
+  return /\/workbenches\/[^/]+\/ui\//.test(pathname)
+    ? { host: 'penguin', base: '../api/workbench' } as const
+    : { host: 'browser', base: './api/main/workbench' } as const;
+}
+const { base, host } = endpoint(globalThis.location?.pathname ?? '');
+export { host };
+const clientId = crypto.randomUUID();
+const page = Array.from(crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2, '0')).join('');
+
+async function request(path: string, init: RequestInit) {
+  const response = await fetch(base + path, {
+    ...init,
+    headers: { 'x-uep-client': clientId, ...(path.startsWith('/projects') && { 'x-uep-page': page }), ...init.headers },
+  });
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.error;
+    const fallback = response.status === 401 ? '需要重新连接，请从本机入口重新打开工作台。' : `请求失败 (${response.status})`;
+    throw Object.assign(new Error(detail?.message || fallback), { status: response.status, code: detail?.code });
+  }
+  return response;
+}
+
+export const api: Api = async (path, body, signal) => {
+  const response = await request(path, body === undefined ? { signal } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+    keepalive: path === '/stack/release',
+  });
+  return response.status === 204 ? null : response.json();
+};
+
+export async function connectLocal() {
+  await api('/stack/up', { clientId });
+  await api('/connection/use-local', {});
+}
+
+export function maintainLease() {
+  const beat = () => void api('/stack/heartbeat', { clientId }).catch(() => {});
+  let timer: number | undefined;
+  window.addEventListener('pageshow', () => {
+    beat();
+    timer = window.setInterval(beat, 10_000);
+  });
+  window.addEventListener('pagehide', () => {
+    clearInterval(timer);
+    void api('/stack/release', { clientId }).catch(() => {});
+  });
+}
+
+export async function events(path: string, after: string, signal: AbortSignal,
+  receive: (id: string, event: string, data: unknown) => void) {
+  const response = await request(path, { signal, headers: {
+    Accept: 'text/event-stream', ...(after && { 'Last-Event-ID': after }),
+  } });
+  if (!response.body) throw new Error('事件流不可用');
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const frames = (pending + value).split(/\r?\n\r?\n/);
+      pending = frames.pop()!;
+      for (const frame of frames) {
+        const lines = frame.split(/\r?\n/);
+        const field = (key: string) => lines.filter(line => line.startsWith(key + ':'))
+          .map(line => line.slice(key.length + 1).replace(/^ /, '')).join('\n');
+        const data = field('data');
+        if (data && !signal.aborted) receive(field('id'), field('event') || 'message', JSON.parse(data));
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}

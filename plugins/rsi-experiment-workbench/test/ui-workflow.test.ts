@@ -294,57 +294,11 @@ describe("UI assets contract", () => {
     }
   });
 
-  it("keeps required workbench DOM hooks in index.html and removes legacy #classic workbench", () => {
-    const uiDir = path.join(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "../workbenches/rsi-experiment/ui",
-    );
-    const html = readFileSync(path.join(uiDir, "index.html"), "utf8");
-    const workbenchJs = readFileSync(path.join(uiDir, "workbench.js"), "utf8");
-    const js = readFileSync(path.join(uiDir, "app.js"), "utf8");
-
-    for (const id of [
-      "rsi-workbench",
-      "canvas",
-      "page",
-      "board",
-      "wires",
-      "nodes",
-      "l3-dialog",
-      "source-dialog",
-      "benchmark-dialog",
-      "exp-dialog",
-      "exp-target-kind",
-      "exp-skill-select",
-      "extract-bench-dialog",
-      "agent-onboard-dialog",
-      "override-dialog",
-      "case-drawer",
-      "trace-dialog",
-      "target-drawer",
-      "notice",
-    ]) {
-      expect(html).toContain(`id="${id}"`);
-    }
-
-    for (const legacy of ['id="classic"', 'id="environment"', 'id="workbench"', 'data-workbench-action="classic"']) {
-      expect(html).not.toContain(legacy);
-    }
-
-    expect(js).not.toMatch(/\bconst escape\s*=/);
-    expect(workbenchJs).not.toContain('"classic"');
-    for (const hook of [
-      "sessions-select-all",
-      "sessions-skill-filter",
-      "extract-bench-btn",
-      "deploy-round",
-      "open-override",
-      "export-proof-bundle",
-      "rollback-skill",
-      "swap-split",
-    ]) {
-      expect(workbenchJs).toContain(hook);
-    }
+  it("mounts only the new desktop entry in Penguin", () => {
+    const html = readFileSync(new URL("../workbenches/rsi-experiment/ui/index.html", import.meta.url), "utf8");
+    expect(html).toContain(`id="root"`);
+    expect(html).toContain(`src="./desktop.js"`);
+    expect(html).not.toContain(`src="./app.js"`);
   });
 
   function openWorkbench(hash = "#trace", globals = {}) {

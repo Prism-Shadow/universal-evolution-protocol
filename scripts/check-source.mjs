@@ -5,6 +5,7 @@ import ts from "typescript";
 
 const layers = new Map([
   ["rsi-protocol", []],
+  ["rsi-workbench", []],
   ["rsi-eval-cell", ["rsi-protocol"]],
   ["rsi-adapter", ["rsi-protocol", "rsi-eval-cell"]],
   ["rsi-server", ["rsi-protocol", "rsi-eval-cell"]],

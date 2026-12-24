@@ -260,6 +260,7 @@ function checkTarball(tarballPath) {
     "package/workbenches/rsi-experiment/package.json",
     "package/workbenches/rsi-experiment/index.ts",
     "package/workbenches/rsi-experiment/projects.ts",
+    "package/workbenches/rsi-experiment/overview.ts",
     ui + "index.html",
     ...Array.from(html.matchAll(/(?:href|src)="\.\/([^"]+)"/g), (match) => ui + match[1]),
   ];

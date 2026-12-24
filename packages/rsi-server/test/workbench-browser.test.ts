@@ -38,8 +38,9 @@ it('requires one-time loopback authorization, excludes the host widget and isola
   expect(html).not.toContain('id="assistant"');
   expect(html).not.toContain('agent.js');
   expect(html).not.toContain('open-browser');
-  expect(html).toContain('diagram.js');
-  expect(html).toContain('verification.js');
+  expect(html).toContain('./desktop.js');
+  expect(html).toContain('./desktop.css');
+  expect((await get('app.js')).status).toBe(404);
   for (const [, file] of html.matchAll(/(?:src|href)="\.\/([\w.-]+)"/g)) expect((await get(file!)).status, file).toBe(200);
   expect((await get('bridge.js')).status).toBe(404);
   expect((await get('agent.js')).status).toBe(404);

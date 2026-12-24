@@ -4,6 +4,7 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/plugin";
+import { buildCanvasOverview } from "./overview.js";
 import { projectConnections } from "./projects.js";
 
 // Penguin injects the host described by this workbench's manifest. Keep the
@@ -1203,6 +1204,15 @@ export default {
                 const resolved: ResolvedConfig = host.localConsole
                   ? { config: host.localConsole, source: "local_handoff", error: null }
                   : await resolveL3Config(stateDir);
+
+                if (request.method === "GET" && route === "/canvas/overview") {
+                  return buildCanvasOverview({
+                    resolved,
+                    hostKind: host.localConsole ? "browser" : "penguin",
+                    callL3Read: (cfg, consolePath, timeoutMs) =>
+                      callL3Json(cfg, "GET", consolePath, { timeoutMs: timeoutMs ?? STATE_TIMEOUT_MS }),
+                  });
+                }
 
                 if (request.method === "GET" && route === "/workspaces") {
                   const local = !resolved.disconnected && (!resolved.source || resolved.source === "local_handoff");

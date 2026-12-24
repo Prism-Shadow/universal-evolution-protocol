@@ -44,6 +44,7 @@
     "hono": "4.13.13"
   },
   "devDependencies": {
+    "@prismshadow/rsi-workbench": "workspace:*",
     "@types/node": "^24.0.0",
     "tsup": "^8.3.0",
     "typescript": "^5.9.3",
