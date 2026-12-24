@@ -86,7 +86,7 @@ import type { TrialOutcome } from "../project/trial-ledger.js";
 import { repairable, type Attribution } from "./diagnostic-attribution.js";
 import {
   chooseCandidate, ModelRetriesExhausted, requestModel, validateClusters,
-  type DiagnosticFailure, type RecoveryContext, type RetryFeedback,
+  type DiagnosticFailure, type RecoveryContext, type RetryFeedback, type TrainingSelection,
 } from "../project/recovery.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
@@ -343,6 +343,7 @@ export interface ExperimentEngineDeps {
   now: () => Date;
   /** Process-wide drivers. Algorithm `default` uses these, including an external module when that is how the server was started. */
   drivers?: Partial<ExperimentDrivers>;
+  defaultTrainingSelection?: TrainingSelection;
   /**
    * Extra diagnose/propose implementations. Evaluation stays on `drivers`.
    * A key named `default` is ignored so unspecified experiments keep today's drivers.
@@ -1093,7 +1094,7 @@ export class ExperimentEngine {
     const seeds = state.seed_session_ids ? await this.loadSeedSessions(source, state.seed_session_ids, state.seed_previews) : [];
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     return prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
-      this.deps.benchmarks, base, seeds, input);
+      this.deps.benchmarks, base, seeds, input, this.trainingSelection(exp));
   }
 
   async previewVerification(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
@@ -1380,6 +1381,13 @@ export class ExperimentEngine {
   /** The stages this server can actually run with the drivers it was given. */
   stageAvailability(): Record<ExperimentStage, boolean> {
     return this.availabilityOf(this.drivers);
+  }
+
+  trainingSelection(exp?: RsiExperimentRow): TrainingSelection {
+    if (exp && (this.algorithmOf(exp) !== DEFAULT_EXPERIMENT_ALGORITHM || exp.gatePolicy !== "score_strict")) {
+      return "strict";
+    }
+    return this.deps.defaultTrainingSelection ?? "strict";
   }
 
   diagnosticPolicy(): DiagnosticPolicy {
@@ -3517,8 +3525,7 @@ export class ExperimentEngine {
       scores(before);
       scores(after);
     }
-    // SkillOpt selects on complete diagnostic means. Per-case losses stay in the report.
-    if (plan?.recovery && this.algorithmOf(exp) === DEFAULT_EXPERIMENT_ALGORITHM) {
+    if (plan?.recovery?.selection === "aggregate" && exp.gatePolicy === "score_strict") {
       return after.metrics.score > before.metrics.score ? undefined : "diagnostic_not_improved";
     }
     if (plan?.recovery) return diagnosticFailure(before, after, round.clusters ?? [], true, exp.gatePolicy);

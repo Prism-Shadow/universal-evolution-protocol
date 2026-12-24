@@ -150,15 +150,18 @@ async function prepare(ctx: Context, action: string, body: Body) {
     : runtime.ready === false || !deps.experiments.stageAvailability().auto ? "missing_runner"
     : !!harbor !== (runtime.runner === "harbor") ? "runner_mismatch" : null;
   const tasks = !reason && harbor && bench ? await taskDigests(harbor, bench.case_ids, bench.cases) : undefined;
+  const legacy = savedPlan?.recovery && savedPlan.recovery.selection === undefined;
+  const selection = legacy ? "strict" : deps.experiments.trainingSelection();
   const id = digest([auth.projectId, source.sourceId, query.cwd, query.range, target, excerpts.map(e => e.digest),
     name, bench?.content_sha256, tasks, diagnostic, holdout, runs, runtime, candidate,
-    ...(!candidate ? [policy, limit] : []), ...(concurrency !== undefined ? [concurrency] : [])]);
+    ...(!candidate ? [policy, limit] : []), ...(!candidate && selection === "aggregate" ? [selection] : []),
+    ...(concurrency !== undefined ? [concurrency] : [])]);
   const refs = excerpts.map(({ session_id, turn, digest: d }) => ({ session_id, turn, digest: d }));
   const plan: ProjectPlan = {
     id, ...(worktreeId ? { worktreeId } : {}), range: query.range,
     ...(concurrency !== undefined ? { concurrency } : {}),
     taskDigests: tasks, benchmarkDigest: bench?.content_sha256 ?? "", split, cwd: query.cwd,
-    recovery: candidate ? undefined : { policy, attempts: [], retries: [] },
+    recovery: candidate ? undefined : { policy, selection, attempts: [], retries: [] },
     target, ...(action === "save-plan" ? { excerptRefs: refs, excerpts: [] } : { excerpts }),
     runtime, limit, completed: 0, trials: [], comparison: candidate,
   };

@@ -37,8 +37,11 @@ export interface ModelAttempt {
   tokens: Usage | null;
 }
 
+export type TrainingSelection = "strict" | "aggregate";
+
 export interface ProjectRecovery {
   policy: DiagnosticPolicy;
+  selection?: TrainingSelection;
   retries: Retry[];
   calls?: ModelAttempt[];
   exhausted?: RetryReason;

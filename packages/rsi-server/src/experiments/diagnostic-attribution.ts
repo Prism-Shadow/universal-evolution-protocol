@@ -73,11 +73,13 @@ export function attributionReader(cases: Evidence[], retry?: RetryFeedback) {
       hasTrace ||= trial.trace;
     }
     if (ids.some(id => !covered.has(id))) return fail();
+    const normalizedKind = kind === "skill_gap" && !informative ? "insufficient_evidence" : kind;
+    const exploratory = hasTrace && (normalizedKind === "execution_lapse" || normalizedKind === "insufficient_evidence");
+    if (exploratory && experiment != null && typeof experiment !== "string") return fail();
     return { attribution: {
-      kind: kind === "skill_gap" && !informative ? "insufficient_evidence" : kind,
+      kind: normalizedKind,
       evidence_refs: refs, hypothesis: diagnosticText(hypothesis),
-      ...(hasTrace && (kind === "execution_lapse" || kind === "insufficient_evidence") &&
-        typeof experiment === "string" && experiment.trim() ? { experiment: diagnosticText(experiment, 640) } : {}),
+      ...(exploratory && typeof experiment === "string" && experiment.trim() ? { experiment: diagnosticText(experiment, 640) } : {}),
       preserve: [...new Set(preserve.map(s => diagnosticText(s, 320)))].slice(0, 10),
     } };
   };

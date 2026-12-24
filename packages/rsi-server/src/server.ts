@@ -18,6 +18,7 @@ import type { SsrfPolicy } from "./client/ssrf.js";
 import { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./config.js";
 import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
+import type { TrainingSelection } from "./project/recovery.js";
 import { RunEventBus } from "./experiments/events.js";
 import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
 import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
@@ -184,6 +185,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       ...(opts.experimentAlgorithms ?? {}),
     };
     let experimentDrivers = opts.experimentDrivers;
+    let defaultTrainingSelection: TrainingSelection = "strict";
     let projectReady = true;
     let cell: { image: string; version: string } | undefined;
     const usedDriversModule =
@@ -206,6 +208,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
         opts.experimentEvalIsolation,
       );
       experimentDrivers = defaults?.drivers;
+      if (defaults) defaultTrainingSelection = "aggregate";
       cell = defaults?.cell;
       // A plain HTTP grader does not identify the model actually used by an unpinned mirror.
       projectReady = !!config.harborProfile || !!cell;
@@ -232,6 +235,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       eventBus,
       now,
       drivers: experimentDrivers,
+      defaultTrainingSelection,
       algorithms,
       codexModel,
       isolatedHarbor: config.harborProfile && {

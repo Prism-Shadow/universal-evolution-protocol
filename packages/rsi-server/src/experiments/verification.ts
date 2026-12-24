@@ -5,7 +5,7 @@ import type { DiagnosticPolicy } from "../config.js";
 import { ConsoleError } from "../http/console-auth.js";
 import { overlapsHoldout, taskDigests } from "../project/checks.js";
 import { conflict, evaluationPlan, markdown, projectBundle, trialBudget, type EvaluationPlan } from "../project/evaluation.js";
-import { MAX_MODEL_RETRIES } from "../project/recovery.js";
+import { MAX_MODEL_RETRIES, type TrainingSelection } from "../project/recovery.js";
 import type { RsiExperimentRow } from "../store/types.js";
 import type { SeedSessionEvidence } from "./engine.js";
 
@@ -74,7 +74,7 @@ export function evidenceDigest(seeds: SeedSessionEvidence[]) {
 export async function prepareVerification(
   exp: RsiExperimentRow, mode: VerificationMode, policy: DiagnosticPolicy, benchmarks: BenchmarkStore,
   base: { version: BindingVersion; bundle: SkillBundle; strict: boolean },
-  seeds: SeedSessionEvidence[], input: Record<string, unknown>,
+  seeds: SeedSessionEvidence[], input: Record<string, unknown>, selection: TrainingSelection,
 ) {
   const benchmark = await benchmarks.getBenchmarkDetail(exp.projectId, exp.benchmarkId);
   if (exp.benchmarkContentSha256 !== benchmark.content_sha256) conflict();
@@ -110,13 +110,14 @@ export async function prepareVerification(
     exp.expId, exp.currentRound, exp.sourceId, exp.agentId, target, base.strict, exp.benchmarkContentSha256,
     tasks, split, seedEvidence, exp.runtime, exp.evalEnvironment, exp.state.algorithm, exp.gatePolicy,
     mode, policy, comparison, exp.runsPerCase, budget,
+    ...(mode !== "comparison" && selection === "aggregate" ? [selection] : []),
     ...(explicitConcurrency !== undefined ? [explicitConcurrency] : []),
   ])).digest("hex");
   const plan: EvaluationPlan = {
     id, benchmarkDigest: benchmark.content_sha256, taskDigests: tasks, split, target, evidenceDigest: seedEvidence,
     limit: budget.max_trials, completed: 0, trials: [],
     ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
-    ...(typeof comparison === "string" ? { comparison } : { recovery: { policy, attempts: [], retries: [] } }),
+    ...(typeof comparison === "string" ? { comparison } : { recovery: { policy, selection, attempts: [], retries: [] } }),
   };
   return {
     plan,
