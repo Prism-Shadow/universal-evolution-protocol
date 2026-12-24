@@ -13,13 +13,13 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
   }
   let access = request || report ? true : sessionStorage.getItem("access");
   let repeats = 2, fixedCandidate = "", comparison = false;
-  let data, target, benchmark, plan, run;
+  let data, target, benchmark, algorithm, plan, run;
   let observe = false;
   let page = 1, range = "directory", busy = false, revision = 0, polling = false, retry = false;
   const selected = new Map();
   const steps = ["选择来源", "确认计划", "隔离验证", "审阅改动"];
   const stages = ["diagnose_eval", "diagnose", "propose", "holdout_eval"];
-  const stageTitles = ["测量原版", "诊断问题", "验证候选", "检查留出题"];
+  const stageTitles = ["测量原版", "诊断问题", "验证候选", "检查测试集"];
   const active = value => ["running", "queued", "pausing"].includes(value?.status);
   const allows = scope => data?.permissions.includes("project:" + scope);
   const short = hash => hash?.slice(0, 9);
@@ -171,6 +171,24 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       });
   }
 
+  function algorithms() {
+    const list = (data?.experiment_algorithms ?? []).filter(item => item?.name);
+    const choices = list.some(item => item.name !== "default" && item.recommended)
+      ? list.filter(item => item.name !== "default" || item.name === algorithm) : list;
+    const ordered = [...choices].sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended));
+    if (algorithm && !ordered.some(item => item.name === algorithm)) {
+      ordered.push({ name: algorithm, display_name: algorithm, missing: true });
+    }
+    return ordered;
+  }
+
+  function algorithmText(name, version) {
+    if (!name) return "";
+    const item = data?.experiment_algorithms?.find(a => a.name === name);
+    const title = item?.display_name && item.display_name !== name ? `${item.display_name} (${name})` : (item?.display_name || name);
+    return title + (version && version !== "unversioned" ? " · v" + version : "");
+  }
+
   function selectView() {
     const targets = data.targets.map(item => {
       const local = item.path.startsWith((data.cwd === "." ? "" : data.cwd + "/") + ".agents/");
@@ -191,11 +209,24 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       act(() => catalog({ nextRange, nextPage: 1 }));
     } }, new Option("当前目录", "directory"), new Option("整个工作树", "tree"));
     scope.value = range;
-    const checks = el("select", { ariaLabel: "验证题集", onchange() { benchmark = this.value; } },
+    const checks = el("select", { ariaLabel: "验证题集", onchange() { benchmark = this.value; selectView(); } },
       new Option("仅准备草案", ""),
-      data.benchmarks.map(b => new Option(`${b.id} · 诊断 ${b.diagnostic} / 留出 ${b.holdout}`, b.id)));
+      data.benchmarks.map(b => new Option(`${b.id} · 训练集 ${b.diagnostic} / 测试集 ${b.holdout}`, b.id)));
     checks.value = benchmark ?? "";
+    const algos = algorithms();
+    const activeAlgo = algos.find(a => a.name === algorithm);
+    const algoUnavailable = activeAlgo && (activeAlgo.missing || activeAlgo.stages?.auto === false);
+    const optimizer = !comparison && benchmark && algos.length > 0 && el("select", {
+      ariaLabel: "优化算法", onchange() { algorithm = this.value; selectView(); },
+    }, algos.map(a => new Option(
+      algorithmText(a.name, a.version) + (a.recommended ? " · 推荐" : "") + ((a.missing || a.stages?.auto === false) ? " · 不可用" : ""),
+      a.name)));
+    if (optimizer) optimizer.value = algorithm ?? "";
     const settings = div("slot",
+      optimizer && el("label", {}, "优化算法", optimizer),
+      optimizer && activeAlgo?.recommended && !algoUnavailable && algorithm === "skillopt" &&
+        text("small", "推荐 SkillOpt。它对比成功和失败轨迹，针对完整 Skill 提出局部修改。"),
+      optimizer && algoUnavailable && div("note", "所选优化器缺少自动执行所需的阶段，请改选可用算法。"),
       el("label", {}, "每题重复次数", el("input", { type: "number", min: 2, max: 50, value: repeats,
         ariaLabel: "每题重复次数", oninput() { repeats = Number(this.value); } })),
       el("label", { className: "choice" }, el("input", { type: "checkbox", checked: comparison,
@@ -210,11 +241,11 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       div("slot", text("b", "独立检查"), checks,
         !data.benchmarks.length && div("note", "还没有项目题集。可以先准备草案，或让 UEP 导入已有检查。")),
       data.benchmarks.length > 0 && settings,
-      !comparison && data.benchmarks.length > 0 && data.diagnostic_policy !== "require_improvement" &&
+      !comparison && benchmark && data.benchmarks.length > 0 && data.diagnostic_policy !== "require_improvement" &&
         el("label", { className: "choice" }, el("input", { type: "checkbox",
           checked: data.diagnostic_policy === "observe" || observe, disabled: data.diagnostic_policy === "observe",
           onchange() { observe = this.checked; } }),
-        div("grow", text("b", "只观测，不写回"), text("small", "两次诊断都未通过时，仍用有效候选做一次留出对照。"))));
+        div("grow", text("b", "只观测，不写回"), text("small", "两次训练集验证都未通过时，仍用有效候选做一次测试集对照。"))));
     const right = div("block", div("line lead between", text("h3", "参考会话"), scope),
       text("small", "先在本机预览，再选择需要的用户消息。"),
       div("session-list", sessions.length ? sessions : div("box", text("p", "这个范围内暂无会话。"))),
@@ -234,17 +265,18 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     return [...new Set([runtime.runner, runtime.endpoint ?? runtime.provider, runtime.model_id])].filter(Boolean).join(" · ");
   }
 
-  function planInput() {
+  function planInput(draft = false) {
     return {
       range, scope: target.scope, target_id: target.target_id, version: target.version, benchmark_id: benchmark || undefined,
       runs_per_case: repeats, ...(comparison && benchmark ? { candidate: fixedCandidate } : {}),
+      ...(!draft && !comparison && benchmark && algorithm ? { algorithm } : {}),
       ...(!comparison && observe && benchmark && data.diagnostic_policy === "auto" ? { diagnostic_policy: "observe" } : {}),
       excerpts: [...selected.values()].map(({ session_id, turn, digest }) => ({ session_id, turn, digest })),
     };
   }
 
   function handoffDraft() {
-    const request = JSON.stringify(planInput(), null, 2);
+    const request = JSON.stringify(planInput(true), null, 2);
     const prompt = "$uep 请在当前目录用 project draft 读取以下选段引用，先给我一份 SKILL.md 修改草案。不要启动实验或写文件。\n" + request;
     const field = el("textarea", { value: prompt, readOnly: true, rows: 10, ariaLabel: "草案指令" });
     const info = div("note", "只包含目标与选段引用。发送前请检查，接收方可通过本机 UEP 读取选中的内容。");
@@ -257,32 +289,38 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
   async function prepare() {
     if (!Number.isInteger(repeats) || repeats < 2 || repeats > 50) throw new Error("每题重复次数须为 2 到 50 的整数。");
     if (comparison && (!benchmark || !fixedCandidate.trim())) throw new Error("请选择题集并填写完整候选 SKILL.md。");
-    plan = await api("plan", planInput());
+    const chosenAlgo = algorithms().find(a => a.name === algorithm);
+    if (!comparison && benchmark && (chosenAlgo?.missing || chosenAlgo?.stages?.auto === false)) {
+      throw new Error("所选优化器不可用，请改选支持自动执行的算法。");
+    }
+    plan = await api("plan", planInput(!benchmark));
     const reasons = {
-      missing_checks: "缺少诊断题或独立留出题。可让对话中的 UEP 根据选段起草修改，暂时不能验证或应用。",
-      overlapping_checks: "留出题与选中的消息或诊断题重复。请调整示例，或改选独立题集。",
+      missing_checks: "缺少训练集或独立测试集。可让对话中的 UEP 根据选段起草修改，暂时不能验证或应用。",
+      overlapping_checks: "测试集与选中的消息或训练集重复。请调整示例，或改选独立题集。",
       comparison_only: "这套题的分组只适合复验。请让 UEP 指定一份现成候选做只读对照，或改选均衡题集。",
       missing_runner: "本机没有可用的执行器。配置完成后重新打开 UEP，再确认计划。",
       runner_mismatch: "执行器和题集不匹配。Harbor 题集需要隔离的 Harbor 环境。",
     };
+    const algoLabel = plan.mode !== "comparison" && plan.mode !== "draft" && algorithmText(plan.algorithm, plan.algorithm_version);
     const block = div("summary",
       div("line between", version(plan.target), badge(plan.can_start ? "待确认" : "仅草案", "warn")),
       plan.can_start ? div("grid",
-        div("", text("small", "独立题目"), text("b", `诊断 ${plan.diagnostic} · 留出 ${plan.holdout}`), text("small", plan.benchmark_id)),
+        div("", text("small", "独立题目"), text("b", `训练集 ${plan.diagnostic} · 测试集 ${plan.holdout}`), text("small", plan.benchmark_id)),
         div("", text("small", "计分执行上限"), text("b", `${plan.max_trials} 次`),
           text("small", `原版和候选各重复 ${plan.runs_per_case} 次`)),
-        div("", text("small", "本机执行器"), text("b", plan.runtime.model_id), text("small", model(plan.runtime))))
+        div("", text("small", "本机执行器"), text("b", plan.runtime.model_id),
+          text("small", [model(plan.runtime), algoLabel && "优化器 " + algoLabel].filter(Boolean).join(" · "))))
         : div("box warn", reasons[plan.reason]),
       plan.can_start && plan.retry_trials > 0 && div("note",
-        `首次通过计分 ${plan.max_trials - plan.retry_trials} 次。诊断未通过时自动重新归因并修改一次，最多追加 ${plan.retry_trials} 次计分。`,
+        `首次通过计分 ${plan.max_trials - plan.retry_trials} 次。训练集未通过时自动重新归因并修改一次，最多追加 ${plan.retry_trials} 次计分。`,
         `格式修正和临时故障共可额外请求模型 ${plan.max_model_retries} 次。`),
       plan.candidate && detail("查看固定候选 · 只读复验", div("pre mono", plan.candidate)),
       plan.can_start && plan.diagnostic_policy === "observe" && div("box warn",
-        "只观测模式会保留留出对照成绩。无论分数如何，都不会签发证明或写回。"),
+        "只观测模式会保留测试集对照成绩。无论分数如何，都不会签发证明或写回。"),
       div("box", text("b", `选中的用户消息 · ${plan.excerpts.length} 段`),
         plan.excerpts.map(item => div("", div("path", item.cwd + " · " + item.session_id + " / " + item.turn),
           div("pre", item.text))),
-        !plan.excerpts.length && text("p", "未选择会话。只参考题集的诊断结果。")),
+        !plan.excerpts.length && text("p", "未选择会话。只参考训练集的诊断结果。")),
       detail("查看原始 SKILL.md", div("pre mono", plan.before)),
       plan.can_start && div("note", plan.mode === "comparison" ? "仅在隔离环境中对照两个版本。不会生成新候选或写回。" : "确认后将保存选段，交给配置的模型诊断和修改。执行器在隔离环境中加载 Skill 及其资源。诊断、生成等模型请求另计。"));
     frame(1, "核对计划", plan.mode === "comparison" ? "固定版本复验 · 只读对照" : plan.diagnostic_policy === "observe" ? "只观测 · 启动前可返回修改。" :
@@ -308,8 +346,8 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     invalid_json: "模型返回的 JSON 无效", invalid_clusters: "诊断归类缺少有效依据",
     invalid_repairs: "修复说明不完整或引用了未知问题簇", invalid_skill: "Skill 内容无效",
     unchanged_skill: "候选与已测版本相同", model_unavailable: "模型服务暂时不可用",
-    diagnostic_regression: "有诊断题退步", diagnosed_cases_not_improved: "定位到的错题均未改善",
-    diagnostic_not_improved: "诊断均分没有提升", observation_only: "仅供观测",
+    diagnostic_regression: "有训练集题目退步", diagnosed_cases_not_improved: "定位到的错题均未改善",
+    diagnostic_not_improved: "训练集均分没有提升", observation_only: "仅供观测",
     agent_setup_timeout: "执行器初始化超时", agent_setup_failed: "执行器初始化失败",
     execution_timeout: "执行超时", execution_failed: "执行失败", grading_failed: "评分失败",
     missing_trajectory: "缺少有效执行轨迹", runtime_mismatch: "执行环境或版本不匹配",
@@ -414,7 +452,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
   }
 
   function splitReport(title, report) {
-    if (!report) return div("box", text("b", title), text("p", "尚无留出结果，无法判断泛化表现。"));
+    if (!report) return div("box", text("b", title), text("p", "尚无测试集结果，无法判断泛化表现。"));
     const { versions, comparisons, planned_cases: total, cases } = report;
     return div("box report",
       div("line between", text("b", title), text("small", versions.map(v => versionName(v.attempt) + " 完成 " +
@@ -426,7 +464,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
 
   function stageUsage(resources, totals) {
     if (!resources?.length) return null;
-    const titles = { diagnostic: "诊断题", holdout: "留出题", diagnose: "诊断模型", propose: "生成模型" };
+    const titles = { diagnostic: "训练集", holdout: "测试集", diagnose: "诊断模型", propose: "生成模型" };
     return detail("各阶段与版本用量", resources.map(group => {
       const name = versionName(group.attempt) + " · " + titles[group.stage] + (group.grader ? "评分" : "");
       return div("usage-line", totals(name, group),
@@ -442,8 +480,8 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     const tokens = t => "输入 " + number(t?.input) + "（缓存 " + number(t?.cached_input) +
       "，未缓存 " + number(t?.uncached_input) + "） · 输出 " + number(t?.output);
     if (metrics.length) {
-      const labels = { diagnostic_baseline: "原版诊断题", diagnose: "诊断模型", propose: "生成模型",
-        diagnostic_candidate: "候选诊断题", holdout_baseline: "原版留出题", holdout_candidate: "候选留出题" };
+      const labels = { diagnostic_baseline: "原版训练集", diagnose: "诊断模型", propose: "生成模型",
+        diagnostic_candidate: "候选训练集", holdout_baseline: "原版测试集", holdout_candidate: "候选测试集" };
       return div("box", text("b", "已记录的阶段用量"),
         metrics.map(([stage, m]) => text("p", labels[stage], " · ", tokens(m.tokens),
           m.duration_ms == null ? "" : " · " + fixed(m.duration_ms / 1000) + " 秒")),
@@ -452,7 +490,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     const totals = (title, t) => t?.count ? text("p", title + " " + t.count + " 次 · " + tokens(t) +
       (t.missing_usage ? " · 缺少用量 " + t.missing_usage + " 次" : "") +
       (t.missing_cache_split ? " · 缺少缓存拆分 " + t.missing_cache_split + " 次" : "")) : null;
-    const scope = t => (t.split === "diagnostic" ? "诊断" : "留出") + " · " + t.case_id + " · " +
+    const scope = t => (t.split === "diagnostic" ? "训练集" : "测试集") + " · " + t.case_id + " · " +
       (t.side === "baseline" ? "原版" : "候选 " + t.attempt);
     const statuses = { invalid: "无效", interrupted: "中断", unconfirmed: "结果待核对" };
     return div("box" + (failure ? " warn" : ""),
@@ -487,8 +525,8 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
         return [
           retries.filter(r => r.attempt === number).map(r => div("note",
             `第 ${number} 版 · ${explain(r.reason)}，已重试${r.stage === "diagnose" ? "诊断" : "生成"}`)),
-          a && detail(`第 ${number} 版 · 诊断 ${a.score} 分 · ${a.reason ? explain(a.reason) : "通过"}` +
-              (run.selected_attempt === number && run.holdout.candidate ? " · 已用于留出对照" : ""),
+          a && detail(`第 ${number} 版 · 训练集 ${a.score} 分 · ${a.reason ? explain(a.reason) : "通过"}` +
+              (run.selected_attempt === number && run.holdout.candidate ? " · 已用于测试集对照" : ""),
             a.cases?.map(c => text("p", c.case_id + "　" + c.baseline + " → " + c.candidate)),
             diagnosticEvidence("该版逐次反馈", a.evidence),
             a.diagnosis && div("pre", a.diagnosis), a.rationale && div("pre", a.rationale),
@@ -507,6 +545,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       : pausing ? "正在收尾当前题，稍后暂停"
       : run.attempt === 2 ? (run.stage === "diagnose" ? "正在重新归因" : "正在修改并验证第二版候选")
       : stageTitles[stage] ?? "正在排队";
+    const algoLabel = run.mode !== "comparison" && algorithmText(run.algorithm, run.algorithm_version);
     const box = div("summary", version(run.target),
       div("box", div("line between", text("h2", message), badge(`已计分 ${run.completed} / ${run.max_trials} 次`)),
         div("track", stages.map((_, i) => el("i", { className: stage === i ? "pending" : stage > i ? "past" : "" }))),
@@ -518,8 +557,8 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       div("note", unknown ? "已提交的评测没有返回确定结果。为避免重复计费，不能直接重发。请核对执行记录后结束本次任务。"
         : run.pause_reason === "adapter_offline" ? "适配器已断开。请让 UEP 在原目录重新打开项目，连接后再继续。"
         : paused ? "继续前会核对目标版本、运行环境和剩余预算。"
-        : "暂停会等待已派发的题目完成。留出题会等待原版与候选两侧返回。"),
-      div("path", model(run.runtime) + " · " + run.run_id));
+        : "暂停会等待已派发的题目完成。测试集题目会等待原版与候选两侧返回。"),
+      div("path", [model(run.runtime), algoLabel && "优化器 " + algoLabel, run.run_id].filter(Boolean).join(" · ")));
     frame(2, "验证项目 Skill", run.benchmark_id + (run.mode === "comparison" ? " · 固定版本复验" : " · 原版与候选"),
       box, footer("可随时关闭看板",
         paused && allows("run") && btn("结束任务", () => modal("结束暂停的验证",
@@ -596,8 +635,8 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     if (run.result === "no_change") return ["诊断未发现需要修复的问题 · 未生成候选", ""];
     if (run.mode === "comparison") return ["只读复验 · 未签发写回证明", run.regressions.length ? "bad" : "warn"];
     if (run.diagnostic_policy === "observe") return [
-      run.holdout.candidate ? "只观测 · 已完成留出对照，未签发证明" : "只观测 · 未取得有效候选，保留原版", "warn"];
-    if (run.gate === "rejected" && !run.holdout.candidate) return ["保留原版 · 未进入留出评测", "warn"];
+      run.holdout.candidate ? "只观测 · 已完成测试集对照，未签发证明" : "只观测 · 未取得有效候选，保留原版", "warn"];
+    if (run.gate === "rejected" && !run.holdout.candidate) return ["保留原版 · 未进入测试集评测", "warn"];
     if (run.regressions.some(item => item.split === "holdout")) return ["保留原版 · 有题目退步", "bad"];
     if (run.reasons.includes("target_execution_unconfirmed")) {
       return ["保留原版 · 缺少执行器实际使用这份 Skill 的证据，无法签发写回证明", "warn"];
@@ -622,15 +661,16 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
 
   function reportPanels(state = {}) {
     const report = run.statistics;
+    const algoLabel = run.mode !== "comparison" && algorithmText(run.algorithm, run.algorithm_version);
     const overview = div("summary compact",
-      div("grid", pair("诊断题 · 原版 → 候选", run.diagnostic), pair("留出题 · 原版 → 候选", run.holdout),
+      div("grid", pair("训练集 · 原版 → 候选", run.diagnostic), pair("测试集 · 原版 → 候选", run.holdout),
         div("", text("small", run.max_trials == null ? "每题重复" : "已计分 / 上限"),
           text("b", run.max_trials == null ? run.runs_per_case + " 次" : run.completed + " / " + run.max_trials + " 次"),
           text("small", run.holdout.candidate && run.completed < run.max_trials
             ? `已完成 · 未使用 ${run.max_trials - run.completed} 次预留额度`
             : "每题每版 " + run.runs_per_case + " 次"))),
-      report && splitReport("诊断题 · 版本比较", report.diagnostic),
-      report && splitReport("留出题 · 冻结版本", report.holdout));
+      report && splitReport("训练集 · 版本比较", report.diagnostic),
+      report && splitReport("测试集 · 冻结版本", report.holdout));
     const rows = (name, split) => {
       const list = report?.[split]?.cases;
       return list?.length ? div("box", text("b", name + " · " + list.length + " 题"), list.map(caseComparison)) :
@@ -641,7 +681,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       text("b", r.cluster_id), text("p", r.change), text("small", r.expected_behavior))));
     const sections = [
       ["总览与稳定性", overview],
-      ["逐题对照", div("summary compact", rows("诊断题", "diagnostic"), rows("留出题", "holdout"))],
+      ["逐题对照", div("summary compact", rows("训练集", "diagnostic"), rows("测试集", "holdout"))],
       ["诊断与纠错", div("summary compact",
         findings("诊断归因", run.findings), repairs("修复说明", run.repairs),
         findings("归档诊断归因", run.other_findings), repairs("归档修复说明", run.archived_repairs),
@@ -651,6 +691,7 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
       ["资源用量", accounting() ?? div("box", text("p", "该轮没有记录用量，无法推算。"))],
       ["版本与交付", div("summary compact",
         run.mode === "comparison" && text("p", "固定版本复验 · 只读对照"),
+        algoLabel && text("p", "优化器 · " + algoLabel),
         run.diagnostic_policy === "observe" && text("p", "只观测 · 不签发写回凭证"),
         run.before && run.candidate ? div("slot", text("h3", "文件改动"), changes(run.before, run.candidate),
           detail("原版全文", div("pre mono", run.before)), detail("候选全文", div("pre mono", run.candidate)))
@@ -676,15 +717,16 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
 
   function resultView() {
     const [message, tone] = decision();
+    const algoLabel = run.mode !== "comparison" && algorithmText(run.algorithm, run.algorithm_version);
     const losses = run.regressions.map(item => text("p",
-      `${item.split === "holdout" ? "留出" : "诊断"} · ${item.case_id}　${item.baseline_score} → ${item.candidate_score}`));
+      `${item.split === "holdout" ? "测试集" : "训练集"} · ${item.case_id}　${item.baseline_score} → ${item.candidate_score}`));
     const content = div("summary", version(run.target),
       div("box " + tone, text("b", message), losses,
         run.blockers.map(id => id === "another_directory" ? text("p", "另一个目录中的验证也涉及这份共享 Skill。")
           : btn("查看关联验证 " + short(id.slice(6)), () => follow(id), "plain")),
         run.reasons.length > 0 && run.mode !== "comparison" && div("path", run.reasons.map(explain).join(" · "))),
       reportPanels(panelState),
-      div("path", model(run.runtime) + " · " + run.run_id));
+      div("path", [model(run.runtime), algoLabel && "优化器 " + algoLabel, run.run_id].filter(Boolean).join(" · ")));
     frame(3, "审阅验证结果", run.benchmark_id + (run.mode === "comparison" ? " · 固定版本复验" : " · 项目 Skill 验证"), content,
       footer(run.applied ? "已写入一份项目文件" : run.rolled_back ? "已回滚" : "尚未修改项目",
         run.can_apply && btn("应用改动", () => confirmWrite("apply"), "primary"),
@@ -731,6 +773,8 @@ globalThis.UEPWorkbench = async function mount({ root = document, request, signa
     target = target === undefined ? data.targets[0] : same ?? null;
     if (benchmark === undefined) benchmark = data.benchmarks[0]?.id;
     else if (benchmark && !data.benchmarks.some(b => b.id === benchmark)) benchmark = "";
+    const algos = algorithms();
+    if (algorithm === undefined) algorithm = (algos.find(a => a.recommended) ?? algos[0])?.name;
     run = plan = null;
     if (!request) sessionStorage.removeItem("experiment");
     selectView();

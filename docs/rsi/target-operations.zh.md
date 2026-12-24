@@ -20,7 +20,7 @@ export RSI_ADAPTER_STRICT_WRITES=true
 
 兼容模式允许 `skills:write` 或 `targets:write` 调用 Target 写操作。是否强制验签取决于可信密钥配置和 `requireProofSignature`。配置非空发布方密钥集合时默认要求授权，可由 `requirePublishGrant` 调整。仅要求携带授权不能保证签名已经过可信公钥验证。读取 Target 接受 `targets:read` 或 `control:read`。资产范围从发现结果选择，省略时使用 `default`。
 
-严格模式下，适配器声明 `extensions.targets.strict_writes: true`。L3 在诊断前为默认范围的整包 Skill 选择 Target 流程，并在实验期间保持该选择。提出候选、保留集评测和首次发布时都要复核实际绑定。写入策略变化后需新建实验。L3 可在本地运行镜像评测，无需 L2 提供评测器，证据要求保持一致。
+严格模式下，适配器声明 `extensions.targets.strict_writes: true`。L3 在诊断前为默认范围的整包 Skill 选择 Target 流程，并在实验期间保持该选择。提出候选、测试集评测和首次发布时都要复核实际绑定。写入策略变化后需新建实验。L3 可在本地运行镜像评测，无需 L2 提供评测器，证据要求保持一致。
 
 ## 写入和重试
 

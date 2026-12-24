@@ -23,11 +23,26 @@ function setup(mode = "evolve") {
   return { ui, state, exp, api, form, candidate, dialog };
 }
 
-it("requires a separate confirmation and suppresses duplicate submissions", async () => {
+it("requires a separate confirmation, surfaces the resolved optimizer, and suppresses duplicate submissions", async () => {
   const { ui, exp, api, form } = setup();
-  ui.preview(exp);
+  Object.assign(exp, { algorithm: "skillopt", algorithm_version: "1" });
+  const specs: Array<[string, string]> = [];
+  const customUi = runInNewContext(controls + "\nverificationUI", {
+    state: { session: { features: { verification: { version: 1, diagnostic_policy: "auto" } } }, active_experiment: exp },
+    api, actionPending: false,
+    field: (id: string) => ({
+      "verification-form": form, "verification-candidate": { value: "", oninput: () => {} },
+      "verification-dialog": { open: false, showModal() { this.open = true; }, close() { this.open = false; } },
+      "verification-error": {}, "verification-summary": {}, "verification-submit": {}, "verification-fixed": {},
+    })[id],
+    esc: String, spec: (k: string, v: string) => { specs.push([k, v]); return ""; },
+    announce: vi.fn(), refresh: vi.fn(), signature: "",
+  });
+  customUi.preview(exp);
   await new Promise(resolve => setImmediate(resolve));
   expect(api.mock.calls).toEqual([["/experiments/exp_1/rounds/1/plan", { body: {} }]]);
+  expect(specs).toContainEqual(["优化器", "skillopt · v1"]);
+  expect(specs.some(([k, v]) => k === "分组" && v.includes("训练集") && v.includes("测试集"))).toBe(true);
   await Promise.all([form.onsubmit(), form.onsubmit()]);
   expect(api).toHaveBeenCalledTimes(2);
   expect(api.mock.calls[1]).toEqual(["/experiments/exp_1/rounds/1/verify", { body: { plan_id: "frozen", max_trials: 10 } }]);

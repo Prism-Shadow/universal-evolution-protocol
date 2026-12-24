@@ -43,6 +43,9 @@ export interface ProjectPlan extends EvaluationPlan {
   excerptRefs?: Pick<ProjectExcerpt, "session_id" | "turn" | "digest">[];
   excerpts: ProjectExcerpt[];
   runtime: import("./lifecycle.js").ProjectLifetime["runtime"];
+  algorithm?: string;
+  algorithmVersion?: string;
+  requestedAlgorithm?: string;
   rolledBack?: boolean;
 }
 

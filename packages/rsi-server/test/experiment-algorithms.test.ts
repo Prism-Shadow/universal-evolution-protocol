@@ -293,9 +293,20 @@ describe("per-experiment RSI algorithms", () => {
       attempts: [expect.objectContaining({ diagnose_raw_reply: "beta-diagnose-1", diagnosis_summary: "beta diagnosis 1" })],
     });
 
+    const changed = stack.repo.getExperiment(alphaId)!;
+    changed.state.algorithm_version = "unavailable-version";
+    stack.repo.upsertExperiment(changed);
+    const retry = await stack.app.request(`/console/v1/experiments/${alphaId}/rounds/1/stages/propose/run`, {
+      method: "POST", headers: bearer(token),
+    });
+    expect(retry.status).toBe(409);
+    expect(await retry.json()).toMatchObject({ error: { code: "unsupported_capability" } });
+
     const row = stack.repo.getExperiment(unnamed)!;
     const state = row.state as { algorithm?: string };
     delete state.algorithm;
+    delete row.state.algorithm_version;
+    delete row.state.requested_algorithm;
     stack.repo.upsertExperiment(row);
     const legacy = await overview(unnamed);
     expect(legacy.experiment.algorithm).toBe("default");
@@ -303,7 +314,7 @@ describe("per-experiment RSI algorithms", () => {
   });
 
   it("executes built-in reflexion and gepa algorithms with Harbor evidence and Pareto candidate selection", async () => {
-    expect(BUILTIN_EXPERIMENT_ALGORITHMS).toEqual(["default", "reflexion", "gepa"]);
+    expect(BUILTIN_EXPERIMENT_ALGORITHMS).toEqual(["default", "skillopt", "uepopt", "reflexion", "gepa"]);
     for (const prompt of [
       REFLEXION_DIAGNOSE_SYSTEM_PROMPT,
       REFLEXION_PROPOSE_SKILL_SYSTEM_PROMPT,

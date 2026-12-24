@@ -74,7 +74,7 @@ export function createExperimentDrivers() {
           },
           experiment_algorithms: expect.arrayContaining([
             expect.objectContaining({
-              name: "default",
+              name: "default", recommended: true, version: expect.stringMatching(/^[a-f0-9]{64}$/),
               stages: expect.objectContaining({ auto: true, diagnose: true, propose: true }),
             }),
             expect.objectContaining({

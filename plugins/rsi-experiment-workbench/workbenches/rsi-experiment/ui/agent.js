@@ -10,7 +10,7 @@ function parseAgentCall(text) {
   if (!call || typeof call.workbench !== "string") return null;
   const fields = {
     inspect: ["query"],
-    create: ["source", "target", "benchmark", "runs", "gate"],
+    create: ["source", "target", "benchmark", "runs", "gate", "algorithm"],
     run: ["experiment", "round", "stage"],
     review: ["experiment", "round", "action"],
   };
@@ -50,9 +50,12 @@ function agentReport(exp, round) {
       "case_scores_empty", "case_scores_duplicate", "runs_per_case_asymmetric",
       "sessions_asymmetric", "coverage_asymmetric"].includes(code) ? code : "other";
   });
+  const algorithm = round.algorithm || exp.algorithm || "default";
+  const algorithmVersion = round.algorithm_version ?? exp.algorithm_version;
   return {
     experiment: exp.exp_id, round: round.round, current: round.round === exp.current_round,
     target: exp.target_id || exp.skill_name, benchmark: exp.benchmark_id,
+    algorithm, ...(algorithmVersion && algorithmVersion !== "unversioned" ? { algorithmVersion } : {}),
     running: !!progress.run, failed: progress.failed, done: progress.done,
     status: round.status, stage: STAGES[progress.step]?.key,
     gate: round.gate_status, policy: exp.gate_policy, deployed: !!round.deployed,
@@ -78,9 +81,25 @@ function agentCreateBody(call) {
       !Number.isInteger(runs) || runs < 2 || runs > 50 || !["score_strict", "pareto"].includes(gate)) {
     throw new Error("请检查当前来源、目标、题库、门禁策略和每题运行次数。");
   }
+  let algorithm = call.algorithm;
+  if (algorithm !== undefined) {
+    if (typeof algorithm !== "string" || !/^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(algorithm)) {
+      throw new Error("请检查所选优化算法是否可用，并与目标类型兼容。");
+    }
+    const listed = state?.session?.features?.experiment_algorithms;
+    if (Array.isArray(listed) && listed.length) {
+      const item = listed.find((a) => a?.name === algorithm);
+      if (!item || !algorithmCompatibleWithTarget(item, target) ||
+          item.stages?.diagnose === false || item.stages?.propose === false) {
+        throw new Error("请检查所选优化算法是否可用，并与目标类型兼容。");
+      }
+    }
+  } else {
+    algorithm = defaultAlgorithmForTarget(target);
+  }
   return {
     source_id: call.source, benchmark_id: call.benchmark, ...target,
-    gate_policy: gate, runs_per_case: runs, algorithm: "default",
+    gate_policy: gate, runs_per_case: runs, algorithm,
   };
 }
 
@@ -147,10 +166,16 @@ async function executeAgentCall(call, turn, note) {
     const matches = (id) => id.toLowerCase().includes(query);
     const targets = [...agentTargets().keys()].filter(matches);
     const benchmarks = (state.benchmarks ?? []).filter(usableBenchmark).map((b) => b.benchmark_id).filter(matches);
+    const listed = state.session?.features?.experiment_algorithms;
+    const algorithms = Array.isArray(listed) && listed.length
+      ? listed.filter((a) => a?.name && a.stages?.diagnose !== false && a.stages?.propose !== false).map((a) => a.name)
+      : ["default"];
+    const recommendedAlgorithm = (Array.isArray(listed) ? listed.find((a) => a?.recommended)?.name : undefined) ?? "default";
     note(`已检查 ${targets.length} 个目标、${benchmarks.length} 套题库和实验状态`);
     return {
       source: state.selection?.selected_source_id,
       targets: targets.slice(0, 16), benchmarks: benchmarks.slice(0, 12),
+      algorithms, recommendedAlgorithm,
       truncated: targets.length > 16 || benchmarks.length > 12,
       canRun: scopes.includes("experiment:run"),
       result: agentReport(selected, shown), scoreOrder: ["baseline", "candidate"],

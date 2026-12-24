@@ -169,7 +169,7 @@ function preparationBrief(connected, selected, targets, benches) {
   const steps = [
     [connected, "尚未连接服务", "先在 Harness 中连接 RSI 服务。", "如何检查本机 RSI 服务的连接？"],
     [selected, "尚未选择来源", "注册或选择要评测的 Agent 来源。", "如何接入 Agent 并同步会话？"],
-    [benches > 0, "缺少可用题库", "至少需要两道题，分别用于诊断和盲测。", "如何从会话里提取评测题？"],
+    [benches > 0, "缺少可用题库", "至少需要两道题，分别用于训练集和测试集。", "如何从会话里提取评测题？"],
     [targets > 0, "未发现目标", "检查来源健康状态和可用的 Targets。", "为什么看不到可进化的目标？"],
   ];
   const missing = steps.find(([done]) => !done);
@@ -179,7 +179,7 @@ function preparationBrief(connected, selected, targets, benches) {
   return {
     title, detail, counts,
     text: ["实验准备 · " + title, counts, detail].join("\n"),
-    prompt: missing?.[3] ?? "第一次实验应该怎样划分诊断集和盲测集？",
+    prompt: missing?.[3] ?? "第一次实验应该怎样划分训练集和测试集？",
   };
 }
 
@@ -197,17 +197,17 @@ function roundBrief(exp, round, progress, gate, canRun, enabled) {
   for (const holdout of [false, true]) {
     const [base, candidate] = trajectory.scores(round, holdout);
     if (!Number.isFinite(base) && !Number.isFinite(candidate)) continue;
-    scores.push(`${holdout ? "盲测" : "诊断"} · 基线 ${scoreText(base)} → 候选 ${scoreText(candidate)}`);
+    scores.push(`${holdout ? "测试集" : "训练集"} · 基线 ${scoreText(base)} → 候选 ${scoreText(candidate)}`);
   }
-  if (losses.length) scores.push(`盲测退步 ${losses.length} 题 · 最大降幅 ${scoreText(losses[0].loss)}`);
+  if (losses.length) scores.push(`测试集退步 ${losses.length} 题 · 最大降幅 ${scoreText(losses[0].loss)}`);
   let detail;
   if (run?.status === "queued") detail = "任务已排队，可在运行轨迹中查看最新事件。";
   else if (run) detail = total ? `已完成 ${count} / ${total} 项，可查看实时轨迹。` : "可在运行轨迹中查看最新事件。";
-  else if (unchanged) detail = "诊断集全部通过，未生成候选，已跳过盲测。";
+  else if (unchanged) detail = "训练集全部通过，未生成候选，已跳过测试集。";
   else if (round.deployed) detail = "已写回目标环境，可在验证与交付中核对凭证。";
   else if (failed) detail = "先查看运行轨迹中的失败事件，确认停止原因。";
-  else if (round.gate_status === "rejected") detail = "门禁拦截了写回，请核对盲测逐题结果和门禁条件。";
-  else if (done) detail = "核对盲测结果和候选变更。写回需要单独授权。";
+  else if (round.gate_status === "rejected") detail = "门禁拦截了写回，请核对测试集逐题结果和门禁条件。";
+  else if (done) detail = "核对测试集结果和候选变更。写回需要单独授权。";
   else if (!current) detail = "正在查看历史轮次，可查阅当时的运行轨迹。";
   else if (!canRun) detail = "当前连接没有运行实验的权限。";
   else if (!enabled) detail = "当前服务未启用本阶段驱动，请检查服务配置。";
@@ -217,8 +217,8 @@ function roundBrief(exp, round, progress, gate, canRun, enabled) {
     title, label, detail, scores, losses,
     text: [label + " · " + title, ...scores, detail].join("\n"),
     prompt: failed ? "如何根据失败事件排查这次运行？"
-      : losses.length ? "怎样排查盲测退步，避免只优化诊断集？"
-      : unchanged ? "诊断集全部通过后，怎样补充更有区分度的题目？"
+      : losses.length ? "怎样排查测试集退步，避免只优化训练集？"
+      : unchanged ? "训练集全部通过后，怎样补充更有区分度的题目？"
       : done ? "如何解读门禁结果和候选变更？"
       : `${stage?.title ?? "实验"}阶段需要关注哪些证据？`,
   };

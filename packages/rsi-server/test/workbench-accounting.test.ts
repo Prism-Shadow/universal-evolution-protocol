@@ -5,16 +5,58 @@ import { expect, it } from "vitest";
 const app = readFileSync(new URL("../workbench/app.js", import.meta.url), "utf8");
 
 class Element {
+  tag = "";
+  id = "";
+  value = "";
+  checked = false;
+  disabled = false;
+  hidden = false;
+  open = false;
+  ariaLabel = "";
   textContent = "";
+  onclick?: () => unknown;
+  onchange?: () => unknown;
+  oninput?: () => unknown;
+  onclose?: () => unknown;
+  children: Element[] = [];
+  constructor(tag = "", text = "", value = "") {
+    this.tag = tag;
+    this.textContent = text;
+    this.value = value;
+  }
   append(...items: Array<Element | string>) {
-    for (const item of items) this.textContent += item instanceof Element ? item.textContent : String(item);
+    for (const item of items) {
+      if (item instanceof Element) {
+        this.children.push(item);
+        this.textContent += item.textContent;
+      } else {
+        this.textContent += String(item);
+      }
+    }
   }
   replaceChildren(...items: Array<Element | string>) {
+    this.children = [];
     this.textContent = "";
     this.append(...items);
   }
   setAttribute() {}
   scrollIntoView() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose?.(); }
+  select() {}
+  find(predicate: (el: Element) => boolean): Element | undefined {
+    if (predicate(this)) return this;
+    for (const child of this.children) {
+      const found = child.find(predicate);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  findAll(predicate: (el: Element) => boolean, out: Element[] = []): Element[] {
+    if (predicate(this)) out.push(this);
+    for (const child of this.children) child.findAll(predicate, out);
+    return out;
+  }
 }
 
 async function render(status: "paused" | "failed" | "completed", statistics?: unknown, overrides: Record<string, unknown> = {}) {
@@ -45,10 +87,11 @@ async function render(status: "paused" | "failed" | "completed", statistics?: un
   };
   // Exercise the real startup and render path with an in-memory DOM. No network or timer is used.
   await runInNewContext("(async () => {\n" + app + "\n})()", {
-    document: { hidden: true, addEventListener() {}, createElement: () => new Element(),
-      getElementById: (id: string) => elements[id] ??= new Element() },
+    document: { hidden: true, addEventListener() {}, createElement: (tag: string) => new Element(tag),
+      getElementById: (id: string) => elements[id] ??= new Element("div") },
+    Option: class extends Element { constructor(text = "", value = "") { super("option", text, value); } },
     location: { hash: "" }, history: { replaceState() {} }, window: { addEventListener() {} },
-    sessionStorage: { getItem: () => "exp", setItem() {} }, DOMException, AbortSignal, setTimeout() {},
+    sessionStorage: { getItem: () => "exp", setItem() {}, removeItem() {} }, DOMException, AbortSignal, setTimeout() {},
     fetch: async (url: string) => {
       const action = url.split("/").at(-1)!;
       calls.push(action);
@@ -107,7 +150,7 @@ it("renders paired delivery, zero variance, partial scores and model use by vers
   expect(body).toContain("V2 · 整题未确认 · 执行超时");
   expect(body).toContain("V1 生成前诊断 · 评分争议 · Review");
   expect(body).toContain("样本方差5000.000.00—");
-  expect(body).toContain("尚无留出结果");
+  expect(body).toContain("尚无测试集结果");
   expect(body).toContain("V2 · 生成模型 1 次");
   expect(body).not.toMatch(/undefined|NaN|Infinity/);
 });
@@ -121,29 +164,209 @@ it("approves valid proofs with diagnostic-only losses while preserving blockers,
   };
   const approved = await render("completed", undefined, base);
   expect(approved.body).toContain("验证通过 · 等待确认");
-  expect(approved.body).toContain("诊断 · A　100 → 50");
+  expect(approved.body).toContain("训练集 · A　100 → 50");
   expect(approved.body).toContain("应用改动");
   expect(approved.body).not.toContain("保留原版 · 有题目退步");
 
   const blocked = await render("completed", undefined, { ...base, can_apply: false, blockers: ["exp_p_123456789"] });
   expect(blocked.body).toContain("保留原版 · 存在回退记录或其他验证尚未结束");
-  expect(blocked.body).toContain("诊断 · A　100 → 50");
+  expect(blocked.body).toContain("训练集 · A　100 → 50");
 
   const expired = await render("completed", undefined, { ...base, proof_valid: false, can_apply: false });
   expect(expired.body).toContain("保留原版 · 验证证明已过期");
-  expect(expired.body).toContain("诊断 · A　100 → 50");
+  expect(expired.body).toContain("训练集 · A　100 → 50");
 
   const holdoutLoss = await render("completed", undefined, {
     ...base, gate: "rejected", proof_issued: false, proof_valid: false, can_apply: false,
     regressions: [diagnosticLoss, { split: "holdout", case_id: "B", baseline_score: 100, candidate_score: 50 }],
   });
   expect(holdoutLoss.body).toContain("保留原版 · 有题目退步");
-  expect(holdoutLoss.body).toContain("诊断 · A　100 → 50");
-  expect(holdoutLoss.body).toContain("留出 · B　100 → 50");
+  expect(holdoutLoss.body).toContain("训练集 · A　100 → 50");
+  expect(holdoutLoss.body).toContain("测试集 · B　100 → 50");
 
   const holdoutRejected = await render("completed", undefined, {
     ...base, gate: "rejected", proof_issued: false, proof_valid: false, can_apply: false,
   });
   expect(holdoutRejected.body).toContain("保留原版 · 未通过验证");
-  expect(holdoutRejected.body).toContain("诊断 · A　100 → 50");
+  expect(holdoutRejected.body).toContain("训练集 · A　100 → 50");
+});
+
+it("selects recommended optimizer, preserves manual choice, shows algorithm in preview and report, and omits it on comparison or draft", async () => {
+  const elements: Record<string, Element> = {};
+  const requests: Array<{ action: string; body: Record<string, unknown> }> = [];
+  const target = { scope: "project_scope", target_id: "skill:helper", path: ".agents/skills/helper/SKILL.md", version: { generation: 1, digest: "abcdef123" } };
+  let catalogAlgorithms = [
+    { name: "default", display_name: "default", version: "1", recommended: false, stages: { auto: true } },
+    { name: "gepa", display_name: "GEPA", version: "1", recommended: false, stages: { auto: true } },
+    { name: "skillopt", display_name: "SkillOpt", version: "1", recommended: true, stages: { auto: true } },
+    { name: "uepopt", display_name: "UEPOpt", version: "1", recommended: false, stages: { auto: true } },
+    { name: "broken", display_name: "BrokenOpt", version: "1", recommended: false, stages: { auto: false } },
+  ];
+  let planMode = "evolve";
+  let planCanStart = true;
+  let planReason: string | null = null;
+
+  await runInNewContext("(async () => {\n" + app + "\n})()", {
+    document: {
+      hidden: true,
+      addEventListener() {},
+      createElement: (tag: string) => new Element(tag),
+      getElementById: (id: string) => elements.app?.find(el => el.id === id) ?? (elements[id] ??= new Element("div")),
+    },
+    Option: class extends Element { constructor(text = "", value = "") { super("option", text, value); } },
+    location: { hash: "" }, history: { replaceState() {} }, window: { addEventListener() {} },
+    sessionStorage: { getItem: (k: string) => k === "access" ? "token" : null, setItem() {}, removeItem() {} }, DOMException, AbortSignal, setTimeout() {},
+    fetch: async (url: string, init?: { body?: string }) => {
+      const action = url.split("/").at(-1)!;
+      const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : {};
+      requests.push({ action, body });
+      if (action === "status") return { ok: true, json: async () => ({ permissions: ["project:preview", "project:run"], experiments: [] }) };
+      if (action === "catalog") {
+        return {
+          ok: true,
+          json: async () => ({
+            project: "demo", cwd: ".", permissions: ["project:preview", "project:run"],
+            targets: [target], sessions: [], has_more: false,
+            benchmarks: [{ id: "suite", diagnostic: 4, holdout: 4 }],
+            diagnostic_policy: "auto",
+            experiment_algorithms: catalogAlgorithms,
+          }),
+        };
+      }
+      if (action === "plan") {
+        const algo = typeof body.algorithm === "string" ? body.algorithm : null;
+        return {
+          ok: true,
+          json: async () => ({
+            plan_id: "plan_" + (algo ?? "none") + "_" + (body.candidate ? "cmp" : "ev"),
+            mode: body.candidate ? "comparison" : planMode,
+            algorithm: body.candidate || planMode === "draft" ? null : (algo ?? "skillopt"),
+            algorithm_version: body.candidate || planMode === "draft" ? null : "1",
+            target, before: "# Skill\n", candidate: body.candidate,
+            excerpts: [], runtime: { runner: "harbor", provider: "openai", model_id: "gpt-5" },
+            can_start: planCanStart, reason: planReason,
+            benchmark_id: body.benchmark_id ?? "suite", diagnostic: 4, holdout: 4,
+            runs_per_case: body.runs_per_case ?? 2, max_trials: 16, retry_trials: 4,
+            diagnostic_policy: "auto", max_model_retries: 4,
+          }),
+        };
+      }
+      if (action === "start") {
+        const algo = typeof body.algorithm === "string" ? body.algorithm : "skillopt";
+        return {
+          ok: true,
+          json: async () => ({
+            status: "completed", exp_id: "exp_1", run_id: "run_1", benchmark_id: "suite",
+            mode: body.candidate ? "comparison" : "evolve",
+            algorithm: body.candidate ? null : algo,
+            algorithm_version: body.candidate ? null : "1",
+            target, runtime: { runner: "harbor", provider: "openai", model_id: "gpt-5" },
+            completed: 16, max_trials: 16, runs_per_case: 2,
+            blockers: [], regressions: [], reasons: [], diagnostic: {}, holdout: {},
+          }),
+        };
+      }
+      if (action === "show" || action === "review") {
+        return {
+          ok: true,
+          json: async () => ({
+            status: "completed", exp_id: "exp_1", run_id: "run_1", benchmark_id: "suite",
+            mode: "evolve", algorithm: "gepa", algorithm_version: "1",
+            target, runtime: { runner: "harbor", provider: "openai", model_id: "gpt-5" },
+            completed: 16, max_trials: 16, runs_per_case: 2,
+            blockers: [], regressions: [], reasons: [], diagnostic: {}, holdout: {},
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+
+  const root = elements.app!;
+  expect(root.textContent).toContain("suite · 训练集 4 / 测试集 4");
+  const algoSelect = () => root.find(el => el.tag === "select" && el.ariaLabel === "优化算法");
+  expect(algoSelect()?.value).toBe("skillopt");
+  const optionValues = algoSelect()!.children.map(c => c.value);
+  expect(optionValues[0]).toBe("skillopt");
+  expect(optionValues).not.toContain("default");
+  expect(algoSelect()!.children[0]!.textContent).toContain("SkillOpt (skillopt) · v1 · 推荐");
+
+  algoSelect()!.value = "broken";
+  algoSelect()!.onchange?.();
+  expect(algoSelect()?.value).toBe("broken");
+  expect(root.textContent).toContain("所选优化器缺少自动执行所需的阶段");
+  const prepareBtn = () => root.find(el => el.id === "prepare")!;
+  await prepareBtn().onclick?.();
+  expect(elements.notice?.textContent).toContain("所选优化器不可用");
+
+  algoSelect()!.value = "gepa";
+  algoSelect()!.onchange?.();
+  expect(algoSelect()?.value).toBe("gepa");
+  await elements.refresh!.onclick?.();
+  expect(algoSelect()?.value).toBe("gepa");
+
+  await prepareBtn().onclick?.();
+  expect(requests.at(-1)).toEqual({
+    action: "plan",
+    body: expect.objectContaining({ algorithm: "gepa", benchmark_id: "suite" }),
+  });
+  expect(root.textContent).toContain("训练集 4 · 测试集 4");
+  expect(root.textContent).toContain("优化器 GEPA (gepa) · v1");
+
+  const backBtn = root.find(el => el.tag === "button" && el.textContent === "修改选择")!;
+  await backBtn.onclick?.();
+  expect(algoSelect()?.value).toBe("gepa");
+  const cmpCheck = root.find(el => el.tag === "label" && el.textContent.includes("固定版本复验"))!.find(el => el.tag === "input")!;
+  cmpCheck.checked = true;
+  cmpCheck.onchange?.();
+  expect(algoSelect()).toBeUndefined();
+  const candidateArea = root.find(el => el.tag === "textarea" && el.ariaLabel === "候选 SKILL.md")!;
+  candidateArea.value = "---\nname: helper\n---\nFixed\n";
+  candidateArea.oninput?.();
+  await prepareBtn().onclick?.();
+  expect(requests.at(-1)?.action).toBe("plan");
+  expect(requests.at(-1)?.body).not.toHaveProperty("algorithm");
+  expect(root.textContent).not.toContain("优化器 GEPA");
+
+  await root.find(el => el.tag === "button" && el.textContent === "修改选择")!.onclick?.();
+  const cmpCheck2 = root.find(el => el.tag === "label" && el.textContent.includes("固定版本复验"))!.find(el => el.tag === "input")!;
+  cmpCheck2.checked = false;
+  cmpCheck2.onchange?.();
+  expect(algoSelect()?.value).toBe("gepa");
+  const benchSelect = root.find(el => el.tag === "select" && el.ariaLabel === "验证题集")!;
+  benchSelect.value = "";
+  benchSelect.onchange?.();
+  expect(algoSelect()).toBeUndefined();
+  planMode = "draft";
+  planCanStart = false;
+  planReason = "missing_checks";
+  await prepareBtn().onclick?.();
+  expect(requests.at(-1)?.action).toBe("plan");
+  expect(requests.at(-1)?.body).not.toHaveProperty("algorithm");
+  expect(root.textContent).toContain("缺少训练集或独立测试集");
+  await root.find(el => el.tag === "button" && el.textContent === "获取草案指令")!.onclick?.();
+  expect(elements.modal?.find(el => el.tag === "textarea")?.value).not.toContain("algorithm");
+
+  catalogAlgorithms = [
+    { name: "default", display_name: "default", version: "ext-2", recommended: true, stages: { auto: true } },
+    { name: "gepa", display_name: "GEPA", version: "1", recommended: false, stages: { auto: true } },
+  ];
+  planMode = "evolve";
+  planCanStart = true;
+  planReason = null;
+  await root.find(el => el.tag === "button" && el.textContent === "修改选择")!.onclick?.();
+  const benchSelect2 = root.find(el => el.tag === "select" && el.ariaLabel === "验证题集")!;
+  benchSelect2.value = "suite";
+  benchSelect2.onchange?.();
+  await elements.refresh!.onclick?.();
+  expect(algoSelect()!.children.map(c => c.value)).toEqual(["default", "gepa"]);
+  expect(algoSelect()!.children[0]!.textContent).toContain("default · vext-2 · 推荐");
+  expect(algoSelect()?.value).toBe("gepa");
+  await prepareBtn().onclick?.();
+  const startBtn = root.find(el => el.tag === "button" && el.textContent === "确认并开始验证")!;
+  await startBtn.onclick?.();
+  expect(requests.some(r => r.action === "start" && r.body.algorithm === "gepa")).toBe(true);
+  expect(root.textContent).toContain("优化器 · GEPA (gepa) · v1");
+  expect(root.textContent).toContain("训练集 · 原版 → 候选");
+  expect(root.textContent).toContain("测试集 · 原版 → 候选");
 });

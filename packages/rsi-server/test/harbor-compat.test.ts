@@ -252,7 +252,7 @@ describe("harbor compatibility layer", () => {
     "legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project", "unconfirmed_project",
     "recovered_project", "rejected_project", "observe_project", "duplicate_project", "invalid_project",
     "uncertain_project", "incomplete_project", "env_observe_project", "partial_project", "invalid_rediagnosis_project",
-    "insufficient_project", "uncertain_revision_project", "mixed_attribution_project", "skillopt_project",
+    "insufficient_project", "uncertain_revision_project", "mixed_attribution_project", "skillopt_project", "uepopt_project",
     "setup_timeout_project", "bad_grading_project", "exec_failure_project", "interrupted_project", "missing_session_project",
     "recorded_read_project", "altered_read_project", "rewritten_trace_project", "rewritten_log_project",
   ])("enforces Harbor gates in %s mode", async (mode) => {
@@ -350,7 +350,8 @@ describe("harbor compatibility layer", () => {
       completeJson: vi.fn(async (args) => {
         if (Array.isArray(JSON.parse(args.user).cases)) {
           diagnosePrompts.push(args.user);
-          if (mode === "skillopt_project") {
+          if (mode === "skillopt_project" || mode === "uepopt_project") {
+            expect(args.system.includes("SkillOpt")).toBe(mode === "skillopt_project");
             return {
               summary: "Explore a verification step",
               clusters: [{
@@ -358,7 +359,7 @@ describe("harbor compatibility layer", () => {
                 evidence_summary: "The trace ends without validation.",
                 attribution: { kind: "insufficient_evidence", evidence_refs: ["baseline:CASE-001-sql-diag-fail:1"],
                   hypothesis: "Cause unknown", preserve: [],
-                  experiment: diagnosePrompts.length === 1 ? { edit: "Check the output" } : "Check the output before submission." },
+                  experiment: mode === "skillopt_project" && diagnosePrompts.length === 1 ? { edit: "Check the output" } : "Check the output before submission." },
               }],
             } as never;
           }
@@ -570,10 +571,11 @@ describe("harbor compatibility layer", () => {
       eventBus,
       now: () => NOW,
       drivers,
+      algorithms: { skillopt: drivers, uepopt: drivers },
+      bundledAlgorithms: new Set(["skillopt", "uepopt"]),
     };
     const engine = new ExperimentEngine({
       ...deps, isolatedHarbor: profile,
-      defaultTrainingSelection: mode === "skillopt_project" ? "aggregate" : "strict",
       diagnosticPolicy: mode === "env_observe_project" ? "observe" : mode === "require_improvement" ? mode : "auto",
     });
 
@@ -638,6 +640,7 @@ describe("harbor compatibility layer", () => {
         runtime: { runner: "harbor", provider: "openai", model_id: "deepseek-flash", revision: "test" },
       };
       const selection = { scope, target_id, benchmark_id: "office-sql-smoke",
+        ...(mode === "uepopt_project" || mode === "rejected_project" || mode === "observe_project" ? { algorithm: "uepopt" } : {}),
         ...(observe ? { diagnostic_policy: "observe" } : {}) };
       if (comparison) {
         expect(await projectOperation(ctx, "plan", selection)).toMatchObject({ can_start: false, reason: "comparison_only" });
@@ -663,7 +666,7 @@ describe("harbor compatibility layer", () => {
         can_start: true, max_trials: comparison ? 16 : 20, retry_trials: comparison ? 0 : 4 });
       const request = { ...input, max_trials: preview.max_trials, plan_id: preview.plan_id };
       if (mode === "skillopt_project") {
-        const custom = new ExperimentEngine({ ...deps, isolatedHarbor: profile });
+        const custom = new ExperimentEngine({ ...deps, isolatedHarbor: profile, algorithms: {}, bundledAlgorithms: new Set() });
         const external = { ...ctx, deps: { ...ctx.deps, experiments: custom } };
         await expect(projectOperation(external, "start", request)).rejects.toMatchObject({ code: "project_changed" });
       }
@@ -689,7 +692,7 @@ describe("harbor compatibility layer", () => {
         delete recovery.selection;
         recovery.attempts[0]!.reason = "diagnosed_cases_not_improved";
         repo.upsertExperiment(legacy);
-        const upgraded = new ExperimentEngine({ ...deps, isolatedHarbor: profile, defaultTrainingSelection: "aggregate" });
+        const upgraded = new ExperimentEngine({ ...deps, isolatedHarbor: profile });
         await upgraded.controlProject(auth, String(exp_id), "resume");
         await upgraded.flushActiveRuns();
       }
@@ -701,6 +704,9 @@ describe("harbor compatibility layer", () => {
           { attempt: 1, paired_cases: 2 }, { attempt: 2, paired_cases: 1 },
         ] }, holdout: null });
         expect(JSON.stringify(paused)).not.toContain("Overfitted");
+        const unavailable = new ExperimentEngine({ ...deps, isolatedHarbor: profile, algorithms: {}, bundledAlgorithms: new Set() });
+        await expect(unavailable.controlProject(auth, String(exp_id), "resume"))
+          .rejects.toMatchObject({ code: "unsupported_capability" });
         const restarted = new ExperimentEngine({ ...deps, isolatedHarbor: profile });
         const resumed = await restarted.controlProject(auth, String(exp_id), "resume");
         expect(resumed.run_id).toBe(paused.run_id);
@@ -794,6 +800,11 @@ describe("harbor compatibility layer", () => {
         expect(result.baseline_evidence).toEqual(expect.arrayContaining([
           expect.objectContaining({ trials: [expect.objectContaining({ quality: "score_only" }), expect.anything()] }),
         ]));
+        return;
+      }
+      if (mode === "uepopt_project") {
+        expect(result).toMatchObject({ algorithm: "uepopt", result: "diagnosis_only", completed: 4, proof_issued: false });
+        expect(proposePrompts).toHaveLength(0);
         return;
       }
       if (mode === "insufficient_project") {

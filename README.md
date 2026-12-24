@@ -2,7 +2,7 @@
 
 [中文版](README.zh.md)
 
-**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI, Penguin, OpenCode and Claude Code are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on diagnostic and holdout cases, records the gate decision and requires separate authorization for writeback.
+**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI, Penguin, OpenCode and Claude Code are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on the training and test sets, records the gate decision and requires separate authorization for writeback.
 
 - [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [Local project Workbench](docs/rsi/cli.md#project-mode)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
@@ -78,7 +78,7 @@ Choose **本机项目** in Penguin's UEP Workbench. Copy the bundled command, ru
 
 Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing).
 
-Run `penguin rsi up` or open UEP Workbench and click **启动本机 RSI** (Start local RSI). Select a source and Skill in the system diagram. Import a benchmark or extract cases from sessions. For whole Skills, review the budget before automatic verification with one optional corrective revision. Inspect attribution, per-case variance, usage and holdout comparisons by round. Writeback requires separate approval.
+Run `penguin rsi up` or open UEP Workbench and click **启动本机 RSI** (Start local RSI). Select a source and Skill in the system diagram. Import a benchmark or extract cases from sessions. For whole Skills, review the budget before automatic verification with one optional corrective revision. Inspect attribution, per-case variance, usage and test set comparisons by round. Writeback requires separate approval.
 
 See the [Workbench guide](plugins/rsi-experiment-workbench/README.md) and [CLI reference](docs/rsi/cli.md).
 
@@ -105,7 +105,7 @@ Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo
 
 ## Public benchmarks
 
-Official packages live under `benchmarks/public/<benchmark_id>/`. This repository ships open rubrics only; private holdout sets stay on disk outside git.
+Official packages live under `benchmarks/public/<benchmark_id>/`. This repository ships open rubrics only; private test sets stay on disk outside git.
 
 ```bash
 pnpm bench:check    # validate manifests, CASE trees, catalog.json hashes

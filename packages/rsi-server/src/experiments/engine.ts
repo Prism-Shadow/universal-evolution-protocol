@@ -63,7 +63,7 @@ import type { RsiRepo } from "../store/repo.js";
 import type {
   RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
 } from "../store/types.js";
-import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
+import { BUNDLED_OPTIMIZERS, DEFAULT_EXPERIMENT_ALGORITHM, SKILLOPT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import {
   conflict, evaluateProject, markdown, PauseRequested, projectBundle, projectComplete,
   evaluationPlan, projectLosses, projectPlan, trialBudget, type EvaluationPlan, type ProjectPlan,
@@ -275,6 +275,8 @@ export interface ExperimentState {
   verifications?: Record<string, EvaluationPlan>;
   /** Named diagnose/propose implementation. Missing on experiments created before algorithms existed. */
   algorithm?: string;
+  algorithm_version?: string;
+  requested_algorithm?: string;
   /** Runner binding only. Never store provider URLs, keys or local paths. */
   isolated_harbor?: { codex_version: string | null };
   /** Baseline Skill bundle supplied directly at experiment creation. */
@@ -344,6 +346,8 @@ export interface ExperimentEngineDeps {
   /** Process-wide drivers. Algorithm `default` uses these, including an external module when that is how the server was started. */
   drivers?: Partial<ExperimentDrivers>;
   defaultTrainingSelection?: TrainingSelection;
+  bundledAlgorithms?: ReadonlySet<string>;
+  moduleVersion?: string;
   /**
    * Extra diagnose/propose implementations. Evaluation stays on `drivers`.
    * A key named `default` is ignored so unspecified experiments keep today's drivers.
@@ -945,7 +949,7 @@ export class ExperimentEngine {
   /** `default` is the process drivers. Other names replace only diagnose and propose. */
   private driversForName(name: string): Partial<ExperimentDrivers> {
     if (name === DEFAULT_EXPERIMENT_ALGORITHM) return this.drivers;
-    const named = this.algorithms[name];
+    const named = Object.hasOwn(this.algorithms, name) ? this.algorithms[name] : undefined;
     if (named === undefined) {
       throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${name}".`);
     }
@@ -964,8 +968,39 @@ export class ExperimentEngine {
     return this.driversForName(this.algorithmOf(row));
   }
 
-  private knownAlgorithm(name: string): boolean {
-    return name === DEFAULT_EXPERIMENT_ALGORITHM || this.algorithms[name] !== undefined;
+  private bundledOptimizer(name: string) {
+    return this.deps.bundledAlgorithms?.has(name)
+      ? BUNDLED_OPTIMIZERS[name as keyof typeof BUNDLED_OPTIMIZERS] : undefined;
+  }
+
+  private optimizer(name: string, target?: ReturnType<typeof experimentTargetOf>) {
+    const wholeSkill = !target || (target.targetKind === "skill" && target.operation === "bind_artifact" &&
+      target.targetId.startsWith("skill:") && !target.targetId.includes("#"));
+    if (name === DEFAULT_EXPERIMENT_ALGORITHM && wholeSkill && this.deps.bundledAlgorithms?.has(SKILLOPT_EXPERIMENT_ALGORITHM)) {
+      name = SKILLOPT_EXPERIMENT_ALGORITHM;
+    }
+    if (typeof name !== "string" || !isAlgorithmName(name) ||
+        (name !== DEFAULT_EXPERIMENT_ALGORITHM && !Object.hasOwn(this.algorithms, name))) {
+      throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${name}".`);
+    }
+    const bundled = this.bundledOptimizer(name);
+    if (bundled && target && (!bundled.supported_target_kinds.includes(target.targetKind) ||
+        !bundled.supported_operations.includes(target.operation) || (target.operation === "bind_artifact" && !wholeSkill))) {
+      throw new ConsoleError(409, "unsupported_capability", `${name} cannot optimize this target operation.`);
+    }
+    const processDriver = name === DEFAULT_EXPERIMENT_ALGORITHM || this.algorithms[name] === this.drivers;
+    const version = bundled?.version ?? (processDriver ? this.deps.moduleVersion : undefined) ?? "unversioned";
+    const selection: TrainingSelection = bundled?.selection ??
+      (name === DEFAULT_EXPERIMENT_ALGORITHM ? this.deps.defaultTrainingSelection ?? "strict" : "strict");
+    return { name, version, selection };
+  }
+
+  resolveOptimizer(name = DEFAULT_EXPERIMENT_ALGORITHM) {
+    const resolved = this.optimizer(name);
+    if (!this.availabilityOf(this.driversForName(resolved.name)).auto) {
+      throw new ConsoleError(501, "unsupported_capability", `Optimizer ${resolved.name} is unavailable.`);
+    }
+    return resolved;
   }
 
   private requireDriver<K extends keyof ExperimentDrivers>(
@@ -1033,6 +1068,14 @@ export class ExperimentEngine {
   }
 
   private async assertRuntime(row: RsiExperimentRow, source: RsiSourceRow): Promise<void> {
+    if (row.state.algorithm_version !== undefined) {
+      const name = this.algorithmOf(row);
+      const current = name === DEFAULT_EXPERIMENT_ALGORITHM || Object.hasOwn(this.algorithms, name)
+        ? this.optimizer(name, experimentTargetOf(row)) : undefined;
+      if (!current || current.name !== name || current.version !== row.state.algorithm_version) {
+        throw new ConsoleError(409, "unsupported_capability", "Restore the optimizer used to create this experiment.");
+      }
+    }
     const profile = this.runtimeProfile();
     const binding = this.stateOf(row).isolated_harbor;
     if (binding && (profile?.runner !== "harbor" || binding.codex_version !== (profile.codex_version ?? null))) {
@@ -1089,6 +1132,7 @@ export class ExperimentEngine {
   private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>) {
     const state = this.stateOf(exp);
     if (!state.verification_mode || state.project) conflict();
+    if (input.algorithm !== undefined && input.algorithm !== state.algorithm && input.algorithm !== state.requested_algorithm) conflict();
     const expected = exp.currentRound === 1 ? state.initial_scoped_binding : undefined;
     const base = await this.verificationBase(exp, source, expected);
     const seeds = state.seed_session_ids ? await this.loadSeedSessions(source, state.seed_session_ids, state.seed_previews) : [];
@@ -1128,6 +1172,7 @@ export class ExperimentEngine {
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     return {
       ...report,
+      ...(plan?.comparison ? {} : { algorithm: this.algorithmOf(row), algorithm_version: state.algorithm_version }),
       exp_id: expId, round, run_id: run?.runId, status, result: current.status, error: run?.error?.code,
       stage: stage?.stage, attempt: stage?.attempt,
       pause_reason: status === "paused" ? events?.at(-1)?.data.reason : undefined,
@@ -1195,17 +1240,18 @@ export class ExperimentEngine {
     const profile = this.runtimeProfile();
     const evalEnv = body.eval_environment ?? (this.deps.codexModel ? "platform_mirror" : "target_harness");
     const gatePolicy: GatePolicy = body.gate_policy ?? "score_strict";
-    const algorithm = body.algorithm ?? DEFAULT_EXPERIMENT_ALGORITHM;
-    if (!isAlgorithmName(algorithm) || !this.knownAlgorithm(algorithm)) {
-      throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${algorithm}".`);
-    }
+    const identity = inferTargetIdentity(body);
+    const comparison = !!project?.comparison || body.verification_mode === "comparison";
+    const requested = body.algorithm ?? DEFAULT_EXPERIMENT_ALGORITHM;
+    const optimizer = comparison ? undefined : this.optimizer(requested, identity);
+    if (project?.algorithm && (project.algorithm !== optimizer?.name || project.algorithmVersion !== optimizer.version)) conflict();
+    const algorithm = optimizer?.name ?? DEFAULT_EXPERIMENT_ALGORITHM;
     const runtime: ProofRuntime = {
       provider: body.runtime?.provider ?? profile?.provider ?? "custom",
       model_id: body.runtime?.model_id ?? profile?.model_id ?? "default-model",
       thinking: body.runtime?.thinking ?? "medium",
     };
 
-    const identity = inferTargetIdentity(body);
     if (body.verification_mode) {
       if (project || identity.targetKind !== "skill" || identity.targetId !== "skill:" + identity.skillName ||
           identity.bindingId !== identity.skillName || identity.operation !== "bind_artifact") {
@@ -1277,6 +1323,7 @@ export class ExperimentEngine {
     }
     const state: ExperimentState = {
       algorithm,
+      ...(optimizer ? { algorithm_version: optimizer.version, requested_algorithm: project?.requestedAlgorithm ?? requested } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
       project,
@@ -1383,11 +1430,9 @@ export class ExperimentEngine {
     return this.availabilityOf(this.drivers);
   }
 
-  trainingSelection(exp?: RsiExperimentRow): TrainingSelection {
-    if (exp && (this.algorithmOf(exp) !== DEFAULT_EXPERIMENT_ALGORITHM || exp.gatePolicy !== "score_strict")) {
-      return "strict";
-    }
-    return this.deps.defaultTrainingSelection ?? "strict";
+  private trainingSelection(exp: RsiExperimentRow): TrainingSelection {
+    if (exp.gatePolicy !== "score_strict" || exp.state.verification_mode === "comparison") return "strict";
+    return this.optimizer(this.algorithmOf(exp), experimentTargetOf(exp)).selection;
   }
 
   diagnosticPolicy(): DiagnosticPolicy {
@@ -1398,14 +1443,22 @@ export class ExperimentEngine {
     return resolveEvalConcurrency(row ? { experiment: row, round } : undefined, this.deps.evalConcurrency);
   }
 
-  listAlgorithms(): Array<{ name: string; stages: Record<ExperimentStage, boolean> }> {
+  listAlgorithms() {
+    const recommended = this.optimizer(DEFAULT_EXPERIMENT_ALGORITHM).name;
     const extra = Object.keys(this.algorithms)
       .filter((name) => name !== DEFAULT_EXPERIMENT_ALGORITHM && isAlgorithmName(name))
       .sort();
-    return [DEFAULT_EXPERIMENT_ALGORITHM, ...extra].map((name) => ({
-      name,
-      stages: this.availabilityOf(this.driversForName(name)),
-    }));
+    return [DEFAULT_EXPERIMENT_ALGORITHM, ...extra].map((name) => {
+      const resolved = this.optimizer(name);
+      const bundled = this.bundledOptimizer(name);
+      return {
+        name, display_name: bundled?.display_name ?? name, version: resolved.version,
+        recommended: name === recommended, stages: this.availabilityOf(this.driversForName(name)),
+        ...(bundled ? { requires_model: true, required_evidence: ["case_scores"],
+          supported_operations: bundled.supported_operations,
+          supported_target_kinds: bundled.supported_target_kinds } : {}),
+      };
+    });
   }
 
   listExperiments(auth: ConsoleAuthContext, project?: { sourceId: string; cwd: string }): Array<Record<string, unknown>> {
@@ -1431,6 +1484,7 @@ export class ExperimentEngine {
       active_run_id: row.activeRunId,
       status: row.status,
       algorithm: this.algorithmOf(row),
+      algorithm_version: row.state.algorithm_version,
       updated_at: row.updatedAt,
     }));
   }
@@ -1799,8 +1853,10 @@ export class ExperimentEngine {
       const stagesToRun: readonly StageSlotName[] =
         stage === "auto" ? AUTO_STAGE_ORDER : [stage as StageSlotName];
       const drivers = this.driversFor(row);
+      const comparing = !!projectPlan(row)?.comparison || row.state.verification_mode === "comparison";
       for (const stageToRun of stagesToRun) {
         for (const driverName of STAGE_REQUIRED_DRIVERS[stageToRun]) {
+          if (comparing && driverName !== "evaluateSide") continue;
           if (typeof drivers[driverName] !== "function") {
             throw new ConsoleError(
               501,
@@ -3922,6 +3978,8 @@ export class ExperimentEngine {
     const algorithm = textOrUndefined(raw.algorithm);
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
+      ...(raw.algorithm_version ? { algorithm_version: raw.algorithm_version } : {}),
+      ...(raw.requested_algorithm ? { requested_algorithm: raw.requested_algorithm } : {}),
       ...(typeof raw.concurrency === "number" ? { concurrency: raw.concurrency } : {}),
       ...(raw.project ? { project: raw.project } : {}),
       ...(raw.verification_mode ? { verification_mode: raw.verification_mode } : {}),
@@ -4015,6 +4073,7 @@ export class ExperimentEngine {
         propose_raw_reply: r.propose_raw_reply ?? null,
         propose_repairs: r.propose_repairs ?? [],
         algorithm: this.algorithmOf(row),
+        algorithm_version: row.state.algorithm_version,
         case_comparisons: r.case_comparisons ?? [],
         diagnostic_case_scores: {
           baseline: (r.diagnostic_baseline?.case_scores ?? []).map((cs) => ({
@@ -4107,6 +4166,8 @@ export class ExperimentEngine {
       runtime: row.runtime,
       gate_policy: row.gatePolicy,
       algorithm: this.algorithmOf(row),
+      algorithm_version: row.state.algorithm_version,
+      requested_algorithm: row.state.requested_algorithm,
       split_locked: row.splitLocked,
       split,
       current_round: row.currentRound,

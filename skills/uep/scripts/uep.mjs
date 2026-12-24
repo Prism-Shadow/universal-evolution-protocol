@@ -87,8 +87,8 @@ function readHandoff(file) {
 }
 
 function summary(exp) {
-  const { exp_id, source_id, target_id, benchmark_id, algorithm, current_round, status, active_run_id } = exp;
-  return { exp_id, source_id, target_id, benchmark_id, algorithm, current_round, status, active_run_id };
+  const { exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id } = exp;
+  return { exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id };
 }
 
 function runtimeSummary(profile) {
@@ -372,7 +372,7 @@ async function main() {
         candidate_stddev: p.candidate?.pooled_stddev,
       }));
       return {
-        exp_id: id, round, status: data.status, result: data.result, completed: data.completed,
+        exp_id: id, round, algorithm: data.algorithm, algorithm_version: data.algorithm_version, status: data.status, result: data.result, completed: data.completed,
         ...(data.concurrency !== undefined ? { concurrency: data.concurrency } : {}),
         max_trials: data.max_trials, attempts: data.attempts?.length, selected_attempt: data.selected_attempt,
         retries: data.retries?.length, gate: data.gate, proof_issued: data.proof_issued,
@@ -394,7 +394,7 @@ async function main() {
       if (action === "plan") {
         const plan = await request(route, body);
         return {
-          exp_id: id, round, mode: plan.mode, diagnostic_policy: plan.diagnostic_policy,
+          exp_id: id, round, algorithm: plan.algorithm, algorithm_version: plan.algorithm_version, mode: plan.mode, diagnostic_policy: plan.diagnostic_policy,
           plan_id: plan.plan_id, target_id: plan.target.target_id, version: plan.target.version.digest,
           benchmark_id: plan.benchmark_id, diagnostic: plan.diagnostic, holdout: plan.holdout,
           runs_per_case: plan.runs_per_case,

@@ -24,7 +24,7 @@ import { getBoundAdapterInfo, type AdapterClient } from "../../client/adapter-cl
 import type { BenchmarkStore } from "../../benchmarks/store.js";
 import type { DiagnosticCluster, ExperimentDrivers, SideEvalOutput } from "../engine.js";
 import { diagnosticCase } from "../diagnostic-feedback.js";
-import { ATTRIBUTION_PROMPT, attributionReader } from "../diagnostic-attribution.js";
+import { ATTRIBUTION_PROMPT, UEPOPT_ATTRIBUTION_PROMPT, attributionReader } from "../diagnostic-attribution.js";
 import { ModelCallError, ModelReplyError, recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 import { usage } from "../usage.js";
 import { resolveEvalConcurrency } from "../verification.js";
@@ -107,23 +107,21 @@ const SKILL_PROPOSAL_SCHEMA = schemaObject({
   },
 });
 
-export function diagnosisPrompt(project: boolean) {
+export function diagnosisPrompt(project: boolean, algorithm?: string) {
+  const uepopt = algorithm === "uepopt";
   const attribution = project
-    ? ', "attribution": {"kind": <string>, "evidence_refs": [<string>], "hypothesis": <string>, "experiment": <optional string>, "preserve": [<string>]}'
+    ? uepopt
+      ? ', "attribution": {"kind": <string>, "evidence_refs": [<string>], "hypothesis": <string>, "preserve": [<string>]}'
+      : ', "attribution": {"kind": <string>, "evidence_refs": [<string>], "hypothesis": <string>, "experiment": <optional string>, "preserve": [<string>]}'
     : "";
   const schema = '{"label": <string>, "severity": "high"|"medium"|"low", "case_ids": [<string>], "evidence_summary": <string>' + attribution + '}';
-  return [DIAGNOSIS_RULES, ...(project ? [ATTRIBUTION_PROMPT] : []),
+  return [DIAGNOSIS_RULES, ...(project ? [uepopt ? UEPOPT_ATTRIBUTION_PROMPT : ATTRIBUTION_PROMPT] : []),
     'Return ONLY JSON {"summary": <string>, "clusters": [' + schema + ']}.'].join(" ");
 }
 
 export const DIAGNOSE_SYSTEM_PROMPT = diagnosisPrompt(false);
 
-export const PROPOSE_SKILL_SYSTEM_PROMPT = [
-  "You improve a Skill. A failed score alone does not identify a defect in the existing instructions.",
-  "Use only the supplied repairable clusters. Preserve the listed successful behaviors. Never write evidence refs into a Skill.",
-  "Apply SkillOpt local editing. Merge duplicate suggestions, reconcile conflicts and prioritize one to three small edits.",
-  "Generalize useful actions from successful runs. Test proposed experiments without stating uncertain causes as facts.",
-  "Keep unrelated text intact. Compare prior edits and reward changes before revising a rejected candidate.",
+const PROPOSE_SKILL_TAIL_RULES = [
   "Replace conflicting rules and distill high-level, generalizable reasoning principles and verification workflows from the diagnostic clusters.",
   "Check the resulting behavior on unseen inputs. Never hardcode case answers.",
   "Use retry_feedback when provided. Correct the reported issue, protect prior successes and avoid repeating a failed change.",
@@ -134,6 +132,21 @@ export const PROPOSE_SKILL_SYSTEM_PROMPT = [
   "1. Express improvements as concise, reusable principles and verification checks rather than patches for specific tasks.",
   "2. NEVER include case-specific identifiers, field or file names, domain entity nouns, or literal values in rationale, repairs, or file content, not even as parenthetical examples ('e.g.', 'for example', 'such as').",
   "3. Keep existing YAML frontmatter and any hard rules against copying or external lookup intact.",
+];
+
+const UEPOPT_PROPOSE_SKILL_SYSTEM_PROMPT = [
+  "You improve a Skill. A failed score alone does not identify a defect in the existing instructions.",
+  "Use only the supplied repairable clusters. Preserve the listed successful behaviors. Never write evidence refs into a Skill.",
+  ...PROPOSE_SKILL_TAIL_RULES,
+].join(" ");
+
+export const PROPOSE_SKILL_SYSTEM_PROMPT = [
+  "You improve a Skill. A failed score alone does not identify a defect in the existing instructions.",
+  "Use only the supplied repairable clusters. Preserve the listed successful behaviors. Never write evidence refs into a Skill.",
+  "Apply SkillOpt local editing. Merge duplicate suggestions, reconcile conflicts and prioritize one to three small edits.",
+  "Generalize useful actions from successful runs. Test proposed experiments without stating uncertain causes as facts.",
+  "Keep unrelated text intact. Compare prior edits and reward changes before revising a rejected candidate.",
+  ...PROPOSE_SKILL_TAIL_RULES,
 ].join(" ");
 
 export const PROPOSE_TEXT_SYSTEM_PROMPT = [
@@ -814,9 +827,10 @@ export function createReferenceExperimentDrivers(
       const cases = ctx.baselineEval.case_scores.map(item => ({
         ...diagnosticCase(item, "baseline"), ...statements.get(item.case_id),
       }));
-      const attribution = attributionReader(cases, ctx.retryFeedback);
+      const algorithm = ctx.experiment.state?.algorithm === "uepopt" ? "uepopt" : undefined;
+      const attribution = attributionReader(cases, ctx.retryFeedback, algorithm);
       const recorded = await recordedModelJson<DiagnosisReply>(deps.model, {
-        system: diagnosisPrompt(ctx.currentSkill !== undefined),
+        system: diagnosisPrompt(ctx.currentSkill !== undefined, algorithm),
         user: JSON.stringify({
           selected_user_excerpts: ctx.projectExcerpts,
           retry_feedback: ctx.retryFeedback,
@@ -940,7 +954,7 @@ export function createReferenceExperimentDrivers(
       }
 
       const recorded = await recordedModelJson<ProposalReply>(deps.model, {
-        system: PROPOSE_SKILL_SYSTEM_PROMPT,
+        system: ctx.experiment.state?.algorithm === "uepopt" ? UEPOPT_PROPOSE_SKILL_SYSTEM_PROMPT : PROPOSE_SKILL_SYSTEM_PROMPT,
         outputSchema: SKILL_PROPOSAL_SCHEMA,
         user: JSON.stringify({
           skill_name: ctx.experiment.skillName,

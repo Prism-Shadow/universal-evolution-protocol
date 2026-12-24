@@ -188,6 +188,12 @@ describe("repeated diagnostic evidence", () => {
     expect(allowed("environment", "retry")).toBe(false);
     expect(allowed("grader_dispute", "retry")).toBe(false);
     expect(allowed("environment", { edit: "retry" })).toBe(false);
+    const readOld = attributionReader([diagnosticCase(c, "baseline")], undefined, "uepopt");
+    for (const kind of ["execution_lapse", "insufficient_evidence"]) {
+      const old = readOld({ ...finding, kind, experiment: "Verify the output" }, ["A"]);
+      expect(old.attribution?.experiment).toBeUndefined();
+    }
+    expect(readOld({ ...finding, kind: "skill_gap" }, ["A"]).attribution?.kind).toBe("skill_gap");
     c.harbor_evidence = [{ ...row, tool_calls: [] }];
     expect(allowed("insufficient_evidence", "guess")).toBe(false);
     expect(allowed("insufficient_evidence", { edit: "guess" })).toBe(false);

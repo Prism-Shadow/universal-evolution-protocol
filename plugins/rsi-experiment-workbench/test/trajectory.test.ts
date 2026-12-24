@@ -201,6 +201,6 @@ describe("UEP Workbench live trajectory", () => {
         { run_id: "r2", seq: 4, event: "case.completed", stage: "holdout_eval", side: "candidate", case_id: "h-1" },
         { run_id: "r2", seq: 5, event: "case.completed", stage: "holdout_eval", side: "baseline" },
       ]).slice(1).map((e: { label: string }) => e.label),
-    ).toEqual(["候选盲测 · h-1", "基线盲测 · 完成一题"]);
+    ).toEqual(["候选测试集 · h-1", "基线测试集 · 完成一题"]);
   });
 });

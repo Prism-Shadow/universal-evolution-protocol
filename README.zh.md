@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI、Penguin、OpenCode 和 Claude Code 四种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用诊断集生成并评测候选，再用留出集决定是否通过门禁。写回需要单独授权。
+**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI、Penguin、OpenCode 和 Claude Code 四种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用训练集生成并评测候选，再用测试集决定是否通过门禁。写回需要单独授权。
 
 - [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [本机项目看板](docs/rsi/project-workbench.zh.md)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
@@ -78,7 +78,7 @@ pnpm build
 
 在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。
 
-执行 `penguin rsi up`，或打开 UEP工作台，点击 **启动本机 RSI**。在系统图中选择来源和 Skill，导入题库或从会话提取题目。完整 Skill 可在核对预算后自动验证并纠错一次。按轮查看诊断归因、逐题方差、用量和留出对照。写回仍需单独审核。
+执行 `penguin rsi up`，或打开 UEP工作台，点击 **启动本机 RSI**。在系统图中选择来源和 Skill，导入题库或从会话提取题目。完整 Skill 可在核对预算后自动验证并纠错一次。按轮查看诊断归因、逐题方差、用量和测试集对照。写回仍需单独审核。
 
 详见[工作台操作指南](plugins/rsi-experiment-workbench/README.zh.md)和 [CLI 参数](docs/rsi/cli.md)。
 
@@ -109,7 +109,7 @@ node packages/rsi-stack/dist/bin.js status
 
 ## 公开基准
 
-官方目录位于 `benchmarks/public/<benchmark_id>/`。本仓库仅收录开放 rubric；私有 holdout 勿提交进 git。
+官方目录位于 `benchmarks/public/<benchmark_id>/`。本仓库仅收录开放 rubric；私有测试集 勿提交进 git。
 
 ```bash
 pnpm bench:check

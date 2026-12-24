@@ -18,7 +18,7 @@ import type { SsrfPolicy } from "./client/ssrf.js";
 import { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./config.js";
 import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
-import type { TrainingSelection } from "./project/recovery.js";
+import { SKILLOPT_EXPERIMENT_ALGORITHM, UEPOPT_EXPERIMENT_ALGORITHM } from "./experiments/algorithms.js";
 import { RunEventBus } from "./experiments/events.js";
 import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
 import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
@@ -185,7 +185,8 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       ...(opts.experimentAlgorithms ?? {}),
     };
     let experimentDrivers = opts.experimentDrivers;
-    let defaultTrainingSelection: TrainingSelection = "strict";
+    const bundledAlgorithms = new Set<string>();
+    let moduleVersion: string | undefined;
     let projectReady = true;
     let cell: { image: string; version: string } | undefined;
     const usedDriversModule =
@@ -200,6 +201,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
         now,
       });
       experimentDrivers = named.drivers;
+      moduleVersion = createHash("sha256").update(fs.readFileSync(config.experimentDriversModule)).digest("hex");
       if (algorithms[named.name] === undefined) algorithms[named.name] = named.drivers;
     } else if (experimentDrivers === undefined) {
       const defaults = createDefaultExperimentDrivers(
@@ -208,13 +210,19 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
         opts.experimentEvalIsolation,
       );
       experimentDrivers = defaults?.drivers;
-      if (defaults) defaultTrainingSelection = "aggregate";
       cell = defaults?.cell;
       // A plain HTTP grader does not identify the model actually used by an unpinned mirror.
       projectReady = !!config.harborProfile || !!cell;
       if (defaults?.algorithms) {
         for (const [name, algoDrivers] of Object.entries(defaults.algorithms)) {
-          if (algorithms[name] === undefined) algorithms[name] = algoDrivers;
+          if (Object.hasOwn(algorithms, name)) {
+            if (name === SKILLOPT_EXPERIMENT_ALGORITHM || name === UEPOPT_EXPERIMENT_ALGORITHM) {
+              throw new Error(`Cannot replace bundled Skill optimizer: ${name}`);
+            }
+            continue;
+          }
+          algorithms[name] = algoDrivers;
+          bundledAlgorithms.add(name);
         }
       }
     }
@@ -235,7 +243,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       eventBus,
       now,
       drivers: experimentDrivers,
-      defaultTrainingSelection,
+      bundledAlgorithms, moduleVersion,
       algorithms,
       codexModel,
       isolatedHarbor: config.harborProfile && {
@@ -616,5 +624,9 @@ function createDefaultExperimentDrivers(
     benchmarks: deps.benchmarks,
     model,
   });
-  return { drivers, algorithms, cell };
+  return { drivers, cell, algorithms: {
+    ...algorithms,
+    [SKILLOPT_EXPERIMENT_ALGORITHM]: drivers,
+    [UEPOPT_EXPERIMENT_ALGORITHM]: drivers,
+  } };
 }

@@ -9,7 +9,7 @@
 | 阶段 | 实验范围 | 运行算法 | 题量与重复次数 | 核心验收目标 |
 | --- | --- | --- | --- | --- |
 | **阶段一：办公场景 30 题重跑（真机基线刷新）** | `rsi-office-bench-v1`（SQL 8 + Doc 10 + PPT 8 + XLS 4） | `default`（UEP 自研聚类契约修复） | 30 题（15 Train + 15 Test）× 3 次 = **180 trials**（`concurrency = 6`） | 在新版 UEP（含完整诊断/提案原始轨迹落盘、被覆盖尝试记录与新 RSI 实验工作台界面）上重跑办公 30 题，产出可直接展示的真机运行轨迹、均值 $\mu \pm \sigma$、方差 $\sigma^2$ 与 $\text{pass}@3$。 |
-| **阶段二：跨领域 8 + 8 深度实验（Office + Coding）** | 5 大领域：`sql`、`document`、`presentation`、`bugfix`、`implementation` | 主跑 `default`（可选对比 `reflexion` / `gepa`） | 每领域 8 Train（高难/坑多题为主）+ 8 Test（`Random(42)` 盲抽）= 16 题 × 3 次 = **96 trials / 领域** | 验证自研算法在高密度陷阱诊断集（5~6 道 `0` 分难题 + 2~3 道 `100` 分防回退锚点）下的提分幅度与零回退门禁表现。 |
+| **阶段二：跨领域 8 + 8 深度实验（Office + Coding）** | 5 大领域：`sql`、`document`、`presentation`、`bugfix`、`implementation` | 主跑 `default`（可选对比 `reflexion` / `gepa`） | 每领域 8 Train（高难/坑多题为主）+ 8 Test（`Random(42)` 盲抽）= 16 题 × 3 次 = **96 trials / 领域** | 验证自研算法在高密度陷阱训练集（5~6 道 `0` 分难题 + 2~3 道 `100` 分防回退锚点）下的提分幅度与零回退门禁表现。 |
 
 ---
 
@@ -19,14 +19,14 @@
 - **核心统计量**：
   1. **均值与标准差（$\text{score\_mean} \pm \text{score\_std}$）**：跨 3 次独立 attempt 计算样本均值 $\mu$、样本方差 $\sigma^2$ 与标准差 $\sigma$。
   2. **$\text{pass}@3$**：3 次独立运行中至少 1 次拿到满分的题目占比。
-  3. **单题回退（`regressions`）**：保留集上任何单题候选均分低于基线均分即触发 `score_strict` 门禁拦截。
+  3. **单题回退（`regressions`）**：测试集上任何单题候选均分低于基线均分即触发 `score_strict` 门禁拦截。
   4. **轨迹可审计性**：每轮自动保存 `diagnose_input_summary`、`diagnose_raw_reply`、`propose_input_summary`、`propose_raw_reply` 与 `propose_repairs`，在 RSI 实验工作台 中可直接点开核查。
 
 ---
 
 ## 3. 五大领域「8 + 8」真机实验选题表
 
-> 选题规则：前 8 道训练诊断题（`diagnostic`）专门挑选基线 `0` 分（或部分分）的深坑难题（5~6 道）搭配 2~3 道 `100` 分防回退锚点题；后 8 道盲测保留题（`holdout`）使用确定性种子 `Mulberry32(42)` 从官方 `TEST_60` 池纯随机盲抽。
+> 选题规则：前 8 道训练集题目（`diagnostic`）专门挑选基线 `0` 分（或部分分）的深坑难题（5~6 道）搭配 2~3 道 `100` 分防回退锚点题；后 8 道测试集题目（`holdout`）使用确定性种子 `Mulberry32(42)` 从官方 `TEST_60` 池纯随机盲抽。
 
 ### 3.1 `sql` 领域（目标 Skill：`office-sql-analysis-v0`，8 Train + 8 Test = 16 题）
 
@@ -40,7 +40,7 @@
 | | `spider2-local004` | `100` | 防回退锚点（巴西电商客单价 Top3 客户活跃周数） |
 | | `spider2-local019` | `100` | 防回退锚点（摔跤赛事胜率统计） |
 | | `spider2-local024` | `100` | 防回退锚点（板球综合统计） |
-| **Holdout (8)**<br>`Random(42)` | `spider2-local017`、`spider2-local028`、`spider2-local032`、`spider2-local034`、`spider2-local037`、`spider2-local049`、`spider2-local054`、`spider2-local065` | 盲测 (`-`) | 跨加州交通、巴西电商、独角兽投资、音乐与外卖库的未见盲测题 |
+| **Holdout (8)**<br>`Random(42)` | `spider2-local017`、`spider2-local028`、`spider2-local032`、`spider2-local034`、`spider2-local037`、`spider2-local049`、`spider2-local054`、`spider2-local065` | 测试集 (`-`) | 跨加州交通、巴西电商、独角兽投资、音乐与外卖库的未见测试集题目 |
 
 ### 3.2 `document` 领域（目标 Skill：`office-document-v0`，8 Train + 8 Test = 16 题）
 
@@ -54,7 +54,7 @@
 | | `osworld-4bcb1253` | `95.9` | 边界细节题（95.9 分，仅差最后一项细微样式校验） |
 | | `docops-dce2495cbaee` | `100` | 防回退锚点（DocOps 标准文档编辑） |
 | | `osworld-00fa164e` | `100` | 防回退锚点（OSWorld 标准文档操作） |
-| **Holdout (8)**<br>`Random(42)` | `docops-9057db265b66`、`docops-cabb4dd2c4fa`、`docops-cb91d5149a37`、`docops-cfd1b39ca485`、`docops-dca37e0b0b20`、`docops-e9eb9ae9f9d4`、`osworld-6a33f9b9`、`osworld-8472fece` | 盲测 | 含 4 道硬题（`0`）与 4 道未验证盲测题（`-`） |
+| **Holdout (8)**<br>`Random(42)` | `docops-9057db265b66`、`docops-cabb4dd2c4fa`、`docops-cb91d5149a37`、`docops-cfd1b39ca485`、`docops-dca37e0b0b20`、`docops-e9eb9ae9f9d4`、`osworld-6a33f9b9`、`osworld-8472fece` | 测试集验证 | 含 4 道硬题（`0`）与 4 道未测试集题目（`-`） |
 
 ### 3.3 `presentation` 领域（目标 Skill：`office-presentation-v0`，8 Train + 8 Test = 16 题）
 
@@ -68,7 +68,7 @@
 | | `osworld-eb303e01` | `0` | 模板替换时误删非目标装饰元素 |
 | | `osworld-0a211154` | `100` | 防回退锚点 |
 | | `osworld-70bca0cc` | `100` | 防回退锚点 |
-| **Holdout (8)**<br>`Random(42)` | `osworld-3161d64e`、`osworld-358aa0a7`、`osworld-550ce7e7`、`osworld-5cfb9197`、`osworld-7dbc52a6`、`osworld-9ec204e4`、`osworld-af2d657a`、`osworld-ce88f674` | 盲测 (`-`) | 8 道未见 OSWorld PPT 盲测题 |
+| **Holdout (8)**<br>`Random(42)` | `osworld-3161d64e`、`osworld-358aa0a7`、`osworld-550ce7e7`、`osworld-5cfb9197`、`osworld-7dbc52a6`、`osworld-9ec204e4`、`osworld-af2d657a`、`osworld-ce88f674` | 测试集 (`-`) | 8 道未见 OSWorld PPT 测试集题目 |
 
 ### 3.4 `bugfix` 领域（目标 Skill：`coding-bugfix-v0`，8 Train + 8 Test = 16 题）
 
@@ -82,7 +82,7 @@
 | | `swe-gym--conan-io__conan-13326` | `0` | Conan 构建配置继承与交叉编译工具链传播缺陷 |
 | | `swe-bench-live--piskvorky__smart_open-833` | `100` | 防回退锚点（流式 I/O 包装器修复） |
 | | `swe-gym--facebookresearch__hydra-2290` | `100` | 防回退锚点（Hydra 配置覆盖解析） |
-| **Holdout (8)**<br>`Random(42)` | `swe-bench-live--koxudaxi__datamodel-code-generator-2257`、`swe-bench-live--koxudaxi__datamodel-code-generator-2260`、`swe-bench-live--kozea__radicale-1766`、`swe-bench-live--pypa__twine-1188`、`swe-bench-live--yt-dlp__yt-dlp-11425`、`swe-gym--dask__dask-7138`、`swe-gym--getmoto__moto-5321`、`swe-gym--iterative__dvc-2231` | 盲测 (`-`) | 8 道跨仓库真实 Issue 盲测修复题 |
+| **Holdout (8)**<br>`Random(42)` | `swe-bench-live--koxudaxi__datamodel-code-generator-2257`、`swe-bench-live--koxudaxi__datamodel-code-generator-2260`、`swe-bench-live--kozea__radicale-1766`、`swe-bench-live--pypa__twine-1188`、`swe-bench-live--yt-dlp__yt-dlp-11425`、`swe-gym--dask__dask-7138`、`swe-gym--getmoto__moto-5321`、`swe-gym--iterative__dvc-2231` | 测试集 (`-`) | 8 道跨仓库真实 Issue 修复题（测试集） |
 
 ### 3.5 `implementation` 领域（目标 Skill：`coding-implementation-v0`，8 Train + 8 Test = 16 题）
 
@@ -96,4 +96,4 @@
 | | `swe-gym--facebookresearch__hydra-2014` | `0` | 配置实例化新语法支持与错误提示格式不符 |
 | | `swe-gym--dask__dask-7688` | `100` | 防回退锚点（Dask 分布式计算算子实现） |
 | | `swe-gym--pandas-dev__pandas-57102` | `100` | 防回退锚点（Pandas DataFrame 新特性实现） |
-| **Holdout (8)**<br>`Random(42)` | `swe-bench-live--aiogram__aiogram-1575`、`swe-bench-live--deepset-ai__haystack-9242`、`swe-bench-live--falconry__falcon-2248`、`swe-bench-live--instructlab__instructlab-2789`、`swe-bench-live--projectmesa__mesa-2418`、`swe-bench-live--sissbruecker__linkding-984`、`swe-gym--conan-io__conan-12854`、`swe-gym--pandas-dev__pandas-50844` | 盲测 (`-`) | 8 道跨仓库真实新特性盲测题 |
+| **Holdout (8)**<br>`Random(42)` | `swe-bench-live--aiogram__aiogram-1575`、`swe-bench-live--deepset-ai__haystack-9242`、`swe-bench-live--falconry__falcon-2248`、`swe-bench-live--instructlab__instructlab-2789`、`swe-bench-live--projectmesa__mesa-2418`、`swe-bench-live--sissbruecker__linkding-984`、`swe-gym--conan-io__conan-12854`、`swe-gym--pandas-dev__pandas-50844` | 测试集 (`-`) | 8 道跨仓库真实新特性测试集题目 |

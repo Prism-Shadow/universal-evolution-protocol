@@ -380,6 +380,19 @@ function createWorkbench() {
     return env || "服务默认";
   }
 
+  function formatAlgorithm(exp, r, detailed = false) {
+    if (exp?.verification_mode === "comparison") return "固定版本复验";
+    const name = r?.algorithm || exp?.algorithm || "default";
+    const ver = r?.algorithm_version ?? exp?.algorithm_version;
+    if (detailed && typeof formatAlgorithmLabel === "function") return formatAlgorithmLabel(name, ver);
+    const listed = state?.session?.features?.experiment_algorithms;
+    const item = Array.isArray(listed) ? listed.find((a) => a?.name === name) : null;
+    const display = item?.display_name || {
+      skillopt: "SkillOpt", uepopt: "UEPOpt", gepa: "GEPA", reflexion: "Reflexion", "grid-search": "Grid Search",
+    }[name] || name;
+    return display;
+  }
+
   function formatDuration(ms) {
     if (!Number.isFinite(ms) || ms < 0) return "—";
     if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -400,7 +413,7 @@ function createWorkbench() {
       ["基准评测", [r.diagnostic_baseline_metrics]],
       ["缺陷诊断", [r.diagnose_metrics]],
       ["生成与复测", [r.propose_metrics, r.diagnostic_candidate_metrics]],
-      ["盲测与门禁", [r.holdout_baseline_metrics, r.holdout_candidate_metrics]],
+      ["测试集与门禁", [r.holdout_baseline_metrics, r.holdout_candidate_metrics]],
     ];
     let totalMs = 0;
     let hasMs = false;
@@ -473,7 +486,7 @@ function createWorkbench() {
 
   function gateReasonSummary(r) {
     if (!r) return "";
-    if (r.regressions?.length) return `${r.regressions.length} 道盲测题退步`;
+    if (r.regressions?.length) return `${r.regressions.length} 道测试集题目退步`;
     const reasons = new Set(r.gate_reasons || []);
     if (reasons.has("score_not_improved")) return "分数未提升";
     if (reasons.has("pareto_not_improved")) return "未达帕累托改进";
@@ -496,7 +509,7 @@ function createWorkbench() {
     if (["diagnosis_only", "cancelled", "compared"].includes(r?.status) || r?.diagnostic_policy === "observe") {
       return { footLeft: gateLabel(r), footRight: "不签发凭证", footTone: "", hoverWrite: "保留原版", hoverTone: "" };
     }
-    const proofText = r?.proof_sha256 ? "Proof ✓" : r?.gate_status === "rejected" ? "未签发凭证" : r?.status === "no_change" ? "跳过盲测" : "待签发";
+    const proofText = r?.proof_sha256 ? "Proof ✓" : r?.gate_status === "rejected" ? "未签发凭证" : r?.status === "no_change" ? "跳过测试集" : "待签发";
     if (r?.status === "no_change") {
       return { footLeft: "本轮无需写回", footRight: proofText, footTone: "", hoverWrite: "本轮无需写回", hoverTone: "" };
     }
@@ -532,7 +545,7 @@ function createWorkbench() {
       footLeft: "验证通过后可写回",
       footRight: proofText,
       footTone: "",
-      hoverWrite: "等待盲测验证",
+      hoverWrite: "等待测试集验证",
       hoverTone: "",
     };
   }
@@ -674,7 +687,7 @@ function createWorkbench() {
   }
 
   function buildStageMiniBar(r, p) {
-    const labels = ["基准", "诊断", "改写", "盲测"];
+    const labels = ["基准", "诊断", "改写", "测试集"];
     const amt = p?.total ? Math.min(100, Math.round((p.count / p.total) * 100)) : 35;
     return `<div class="stage-bars">${STAGES.map((st, i) => {
       const done = p?.run ? i < p.step : r?.stages?.[st.key]?.status === "completed";
@@ -693,7 +706,7 @@ function createWorkbench() {
       const usable = readyBenches();
       return `<div class="kv-list">
         <div class="kv-row"><span class="k">可用题库</span><span class="v mono">${usable.length} / ${benches.length} 套</span></div>
-        <div class="kv-row"><span class="k">切分要求</span><span class="v sub">≥ 2 题 (诊断+盲测)</span></div>
+        <div class="kv-row"><span class="k">切分要求</span><span class="v sub">≥ 2 题 (训练集+测试集)</span></div>
       </div><div class="n-foot-note"><span>点击导入或管理题库</span></div>`;
     }
     const dBase = r?.diagnostic_case_scores?.baseline ?? [];
@@ -729,8 +742,8 @@ function createWorkbench() {
     const sha = exp.benchmark_content_sha256 ? exp.benchmark_content_sha256.slice(0, 8) : "—";
     const regCount = r?.regressions?.length ?? 0;
     return `<div class="split-prog">
-      <div class="sp-row"><span>诊断</span><div class="sp-dots">${dRes.html}</div><span>已测 ${dRes.done}/${dRes.total}</span></div>
-      <div class="sp-row"><span>盲测</span><div class="sp-dots">${hRes.html}</div><span${regCount ? ' class="bad"' : ""}>已测 ${hRes.done}/${hRes.total}</span></div>
+      <div class="sp-row"><span>训练集</span><div class="sp-dots">${dRes.html}</div><span>已测 ${dRes.done}/${dRes.total}</span></div>
+      <div class="sp-row"><span>测试集</span><div class="sp-dots">${hRes.html}</div><span${regCount ? ' class="bad"' : ""}>已测 ${hRes.done}/${hRes.total}</span></div>
     </div>
     <div class="n-foot-note"><span>${esc(exp.runs_per_case ?? 2)} runs/题 · ${regCount ? regCount + " 退步" : "0 退步"}</span><span class="hi">${esc(sha)}</span></div>`;
   }
@@ -840,7 +853,7 @@ function createWorkbench() {
           [
             "题集切分",
             diagLen != null
-              ? `诊断 ${diagLen} 题 · 盲测 ${holdLen} 题 · ${exp?.runs_per_case ?? 2} runs/题`
+              ? `训练集 ${diagLen} 题 · 测试集 ${holdLen} 题 · ${exp?.runs_per_case ?? 2} runs/题`
               : `${benches.length} 套已导入`,
           ],
           ...(exp?.benchmark_content_sha256 ? [["SHA-256", exp.benchmark_content_sha256.slice(0, 12), true]] : []),
@@ -923,7 +936,7 @@ function createWorkbench() {
             : { label: "刷新状态", attr: 'data-workbench-action="refresh"' };
       return {
         title: "RSI 进化引擎",
-        sub: `R${round.round} · ${exp.algorithm || "default"} · ${exp.gate_policy || "score_strict"}`,
+        sub: `R${round.round} · ${formatAlgorithm(exp, round)} · ${exp.gate_policy || "score_strict"}`,
         badge: [
           progress?.run ? `运行中 · 0${Math.max(1, progress.step + 1)}/04` : progress?.failed ? "运行失败" : progress?.done ? "已完成" : "待运行",
           progress?.run ? "live" : progress?.failed ? "bad" : progress?.done ? "ok" : "",
@@ -974,11 +987,11 @@ function createWorkbench() {
       badge: [gateLabel(round), gTone],
       kv: [
         [
-          "诊断均分",
+          "训练集均分",
           Number.isFinite(dBase) ? `${scoreText(dBase)} → ${scoreText(dCand)}${dDelta != null ? ` (${dDelta > 0 ? "+" : ""}${scoreText(dDelta)})` : ""}` : "—",
         ],
         [
-          "盲测均分",
+          "测试集均分",
           Number.isFinite(hBase) ? `${scoreText(hBase)} → ${scoreText(hCand)}${hDelta != null ? ` (${hDelta > 0 ? "+" : ""}${scoreText(hDelta)})` : ""}` : "尚未完成",
         ],
         ...(round?.gate_status === "rejected" && gReason ? [["未通过原因", gReason]] : []),
@@ -988,7 +1001,7 @@ function createWorkbench() {
       rows: [
         [
           "单题退步检查",
-          round?.regressions?.length ? `${round.regressions.length} 道盲测题退步` : round?.stages?.holdout_eval?.status === "completed" ? "0 退步" : "待盲测",
+          round?.regressions?.length ? `${round.regressions.length} 道测试集题目退步` : round?.stages?.holdout_eval?.status === "completed" ? "0 退步" : "待测试集",
           round?.regressions?.length ? "bad" : round?.stages?.holdout_eval?.status === "completed" ? "good" : "",
         ],
         [
@@ -1141,8 +1154,8 @@ function createWorkbench() {
     const cScore = hasHoldout ? hCand : dCand;
     const delta = Number.isFinite(bScore) && Number.isFinite(cScore) ? cScore - bScore : null;
     const scoreSummary = Number.isFinite(bScore)
-      ? `${hasHoldout ? "盲测" : "诊断"} ${Number(bScore.toFixed(1))} → ${Number.isFinite(cScore) ? Number(cScore.toFixed(1)) : "—"}${delta != null ? ` (${delta > 0 ? "+" : ""}${Number(delta.toFixed(1))})` : ""}`
-      : `R${round.round} · ${exp.algorithm || "default"}`;
+      ? `${hasHoldout ? "测试集" : "训练集"} ${Number(bScore.toFixed(1))} → ${Number.isFinite(cScore) ? Number(cScore.toFixed(1)) : "—"}${delta != null ? ` (${delta > 0 ? "+" : ""}${Number(delta.toFixed(1))})` : ""}`
+      : `R${round.round} · ${formatAlgorithm(exp, round)}`;
     const ledCls = progress?.run
       ? "live"
       : round.deployed || round.gate_status === "approved"
@@ -1166,7 +1179,7 @@ function createWorkbench() {
     const progTxt =
       progress?.run && progress.total
         ? `${STAGES[progress.step]?.title || "运行"} ${progress.count}/${progress.total}`
-        : `第 ${round.round} 轮 · ${exp.algorithm || "default"}`;
+        : `第 ${round.round} 轮 · ${formatAlgorithm(exp, round)}`;
     const quickBtn = progress?.run
       ? `<button class="dock-mini" data-action="pause-run" title="暂停运行" aria-label="暂停运行">${icon("pause", "icon-xs")}</button>`
       : "";
@@ -1328,7 +1341,7 @@ function createWorkbench() {
         live: !!exp,
         working: !!progress?.run,
         name: names.core,
-        sub: exp ? `R${round?.round ?? exp.current_round} · ${exp.algorithm || "default"} · ${exp.gate_policy || "strict"}` : "等待创建实验",
+        sub: exp ? `R${round?.round ?? exp.current_round} · ${formatAlgorithm(exp, round)} · ${exp.gate_policy || "strict"}` : "等待创建实验",
         statusText: progress?.run ? "运行中" : progress?.failed ? "失败" : progress?.done ? "完成" : exp ? "就绪" : "空闲",
         statusTone: progress?.run ? "live" : progress?.failed ? "bad" : progress?.done ? "ok" : "",
         bodyHtml: exp
@@ -1363,7 +1376,7 @@ function createWorkbench() {
           <div class="g-row"><span>候选</span><div class="g-track"><div class="g-fill ${gBad ? "bad" : "cand"}" style="width:${Number.isFinite(gCand) ? Math.max(0, Math.min(100, gCand)) : 0}%"></div></div><span class="g-val ${gBad ? "bad" : Number.isFinite(gCand) ? "ok" : ""}">${Number.isFinite(gCand) ? Number(gCand.toFixed(1)) : "—"}</span></div>
         </div>
         <div class="kv-list">
-          <div class="kv-row"><span class="k">${hasHoldout ? "盲测变化" : "诊断变化"}</span><span class="v mono ${gDelta != null ? (gDelta > 0 ? "ok" : gDelta < 0 ? "bad" : "sub") : "sub"}">${gDelta != null ? (gDelta > 0 ? "+" : "") + scoreText(gDelta) : "—"}</span></div>
+          <div class="kv-row"><span class="k">${hasHoldout ? "测试集变化" : "训练集变化"}</span><span class="v mono ${gDelta != null ? (gDelta > 0 ? "ok" : gDelta < 0 ? "bad" : "sub") : "sub"}">${gDelta != null ? (gDelta > 0 ? "+" : "") + scoreText(gDelta) : "—"}</span></div>
         </div>
         <div class="n-foot-note"><span class="${gNotes.footTone}">${esc(gNotes.footLeft)}</span><span>${esc(gNotes.footRight)}</span></div>`,
       },
@@ -1385,7 +1398,7 @@ function createWorkbench() {
     const edgeLabels = {
       collect: sessions?.length ? `${sessions.length} 会话` : "拉取会话",
       benchmark: exp?.split
-        ? `诊${exp.split.diagnostic?.length ?? 0}·盲${exp.split.holdout?.length ?? 0}`
+        ? `训${exp.split.diagnostic?.length ?? 0}·测${exp.split.holdout?.length ?? 0}`
         : usableBenches.length
           ? `${usableBenches.length} 题库`
           : "题库",
@@ -1698,7 +1711,7 @@ function createWorkbench() {
         .join("");
       sheet(
         "Benchmark",
-        "创建实验时固定题库版本，基线评测开始后锁定诊断集和盲测集。",
+        "创建实验时固定题库版本，基线评测开始后锁定训练集和测试集。",
         rows
           ? '<div class="list">' + rows + "</div>"
           : empty(
@@ -1924,7 +1937,7 @@ function createWorkbench() {
         const stmt = bc?.statement || bc?.prompt || "";
         const regTag = item.regression ? " · 退步" : "";
         return `<details data-detail-id="holdout-case-${esc(r.round)}-${esc(caseId)}">
-          <summary>盲测题 · ${esc(caseId)} · ${esc(scoreText(bScore))} → ${esc(scoreText(cScore))} (${esc(deltaText)})${esc(regTag)}</summary>
+          <summary>测试集题目 · ${esc(caseId)} · ${esc(scoreText(bScore))} → ${esc(scoreText(cScore))} (${esc(deltaText)})${esc(regTag)}</summary>
           ${facts(
             ["基线得分", scoreText(bScore)],
             ["候选得分", scoreText(cScore)],
@@ -1976,7 +1989,7 @@ function createWorkbench() {
     return (
       comparison(r, true) +
       costHtml +
-      (r.regressions?.length ? `<p class="hot">有 ${r.regressions.length} 道盲测题退步。</p>` : "") +
+      (r.regressions?.length ? `<p class="hot">有 ${r.regressions.length} 道测试集题目退步。</p>` : "") +
       messages.map((w) => `<p class="hot">${esc(w)}</p>`).join("") +
       holdoutCasesOverview(r, exp) +
       (notices.length
@@ -2059,7 +2072,7 @@ function createWorkbench() {
           : `基线 ${scoreText(b?.score)}`;
         const sideAttr = c ? "candidate" : "baseline";
         return `<details data-detail-id="${esc(idPrefix)}-case-${esc(r.round)}-${esc(caseId)}">
-          <summary>诊断题 · ${esc(caseId)} · ${esc(scoreSummary)}</summary>
+          <summary>训练集题目 · ${esc(caseId)} · ${esc(scoreSummary)}</summary>
           ${stmt ? `<details data-detail-id="${esc(idPrefix)}-stmt-${esc(r.round)}-${esc(caseId)}"><summary>题干 (${esc(caseId)})</summary><pre>${esc(stmt)}</pre></details>` : ""}
           ${c ? renderCaseRunsList("候选回答", c, `${idPrefix}-${r.round}-${caseId}-candidate`) : ""}
           ${b ? renderCaseRunsList("基线回答", b, `${idPrefix}-${r.round}-${caseId}-baseline`) : ""}
@@ -2098,7 +2111,7 @@ function createWorkbench() {
       return "<p>请在验证报告的诊断与纠错中查看候选、重试原因及依据。</p>";
     }
     if (e.attempt && !e.current && (e.index === 1 || e.index === 2)) {
-      return facts(["候选版本", "V" + e.attempt], ["诊断题", e.case_id], ["得分", scoreText(e.score)]) +
+      return facts(["候选版本", "V" + e.attempt], ["训练集题目", e.case_id], ["得分", scoreText(e.score)]) +
         "<p>这条记录属于另一版候选。请在验证报告中查看该版本的诊断与逐题得分。</p>";
     }
     if (e.event === "case.completed") {
@@ -2113,7 +2126,7 @@ function createWorkbench() {
       const stmt = benchCase?.statement || benchCase?.prompt || "";
       return (
         facts(
-          [holdout ? "盲测题" : "诊断题", e.case_id],
+          [holdout ? "测试集题目" : "训练集题目", e.case_id],
           ["版本", e.side === "candidate" ? "候选" : "基线"],
           ["得分", scoreText(e.score)],
         ) +
@@ -2134,7 +2147,7 @@ function createWorkbench() {
     if (e.index === 0)
       return (
         facts(
-          ["诊断题", exp.split?.diagnostic?.length],
+          ["训练集题目", exp.split?.diagnostic?.length],
           ["基线均分", scoreText(trajectory.scores(r, false)[0])],
           ["每题运行", exp.runs_per_case],
         ) + diagnosticCasesOverview(r, exp, false, "core-diag-0")
@@ -2168,7 +2181,7 @@ function createWorkbench() {
           `propose-trace-${r.round}`,
         )
       );
-    return `<p>盲测 · ${gateLabel(r)}</p>` + verification(r, exp);
+    return `<p>测试集 · ${gateLabel(r)}</p>` + verification(r, exp);
   }
 
   function runPane(exp, r, p) {
@@ -2204,13 +2217,13 @@ function createWorkbench() {
         ${repairBlocks(attempt.propose_repairs, `attempt-${r.round}-${index}-repair`)}
         ${traceBlock("提案输入与模型回复", attempt.propose_input_summary, attempt.propose_raw_reply, `attempt-${r.round}-${index}-propose-trace`)}
         ${(attempt.holdout_case_scores?.candidate || [])
-          .map((item) => `<p>盲测 ${esc(item.case_id)} · ${esc(scoreText(item.score))}</p>`)
+          .map((item) => `<p>测试集 ${esc(item.case_id)} · ${esc(scoreText(item.score))}</p>`)
           .join("")}
       </details>`,
       )
       .join("");
     return `<section id="runTrail" class="panel" data-state="${p.run ? "live" : p.failed ? "failed" : p.done ? "done" : "idle"}">
-      <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}${pill(exp.algorithm || "default")}<small>${events.length} 条事件</small>
+      <div class="row trailBar"><h3>运行轨迹</h3>${pill("第 " + r.round + " 轮")}${pill(formatAlgorithm(exp, r, true))}<small>${events.length} 条事件</small>
         ${hint ? '<small class="hot">' + hint + "</small>" + btn("重试", "reload", "", "link") : ""}
         <button class="liveLink push" data-workbench-action="follow" ${trail.pin ? "" : "disabled"}>
         <i class="led"></i>${trail.pin ? (p.run ? "回到当前步骤" : "回到最新结果") : p.run ? "跟随运行" : "最新记录"}</button></div>
@@ -2259,12 +2272,12 @@ function createWorkbench() {
       names.gate,
       [targetName(exp), exp.benchmark_id, "第 " + r.round + " 轮"].join(" · "),
       verificationUI.panel() + (r.status === "no_change"
-        ? `<article class="panel stack"><h2>无需改动</h2><p>诊断基线 ${scoreText(trajectory.scores(r, false)[0])}。未生成候选，已跳过盲测。</p></article>`
+        ? `<article class="panel stack"><h2>无需改动</h2><p>训练集基线 ${scoreText(trajectory.scores(r, false)[0])}。未生成候选，已跳过测试集。</p></article>`
         : `<div class="split">
-        <article class="panel stack"><div class="between"><h2>盲测结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : r.gate_status === "rejected" ? "bad" : "")}</div>
+        <article class="panel stack"><div class="between"><h2>测试集结果</h2>${pill(gateLabel(r), r.gate_status === "approved" || r.deployed ? "ready" : r.gate_status === "rejected" ? "bad" : "")}</div>
         ${verification(r, exp)}
         ${deployStatus}</article>
-        <article class="panel stack"><h2>诊断集复测</h2>${comparison(r, false)}${diagnosticCasesOverview(r, exp, true, "gate-diag")}${changes(r)}${repairBlocks(r.propose_repairs, `gate-r-${r.round}-repair`)}</article>
+        <article class="panel stack"><h2>训练集复测</h2>${comparison(r, false)}${diagnosticCasesOverview(r, exp, true, "gate-diag")}${changes(r)}${repairBlocks(r.propose_repairs, `gate-r-${r.round}-repair`)}</article>
       </div>`),
       controls,
       r.round,
@@ -2304,12 +2317,12 @@ function createWorkbench() {
           : "尚未评测";
       const sideAttr = cScore != null ? "candidate" : "baseline";
       return `<div class="between bench-case-row">
-        <div class="row">${pill(split === "holdout" ? "盲测" : "诊断")}<b>${esc(title)}</b><small class="mono">${esc(scoreSummary)}</small></div>
+        <div class="row">${pill(split === "holdout" ? "测试集" : "训练集")}<b>${esc(title)}</b><small class="mono">${esc(scoreSummary)}</small></div>
         <button class="link" data-case="${esc(caseId)}" data-round="${esc(r.round)}" data-side="${sideAttr}" data-split="${split}">查看题目与运行详情 ${icon("out")}</button>
       </div>`;
     };
     return `<details class="case-details" data-detail-id="bench-cases-${esc(exp.exp_id)}">
-      <summary>题库题目明细（诊断 ${diagIds.length} 题 · 盲测 ${holdoutIds.length} 题）</summary>
+      <summary>题库题目明细（训练集 ${diagIds.length} 题 · 测试集 ${holdoutIds.length} 题）</summary>
       <div class="case-details-body">
         ${diagIds.map((id) => renderRow(id, "diagnostic")).join("")}
         ${holdoutIds.map((id) => renderRow(id, "holdout")).join("")}
@@ -2330,7 +2343,7 @@ function createWorkbench() {
     const deliverable = canOpenDelivery(r);
     const nextReady = canStartNextRound(exp, r, p);
     const nextHint = nextReady ? "" : nextRoundBlockReason(exp, r, p);
-    const deliveryHint = deliverable ? "" : "本轮未生成可交付候选或未进入盲测";
+    const deliveryHint = deliverable ? "" : "本轮未生成可交付候选或未进入测试集";
     const nextBtn = (asPrimary = false) =>
       current && canRun()
         ? command("开启下一轮", "next-round", asPrimary && nextReady ? "primary" : "btn", !nextReady, nextHint)
@@ -2369,11 +2382,11 @@ function createWorkbench() {
     const amount = p.total ? Math.min(1, p.count / p.total) : 0;
     const caption = p.done
       ? unchanged
-        ? "诊断集全部通过，未发现需要修复的问题。本轮未生成候选，也未进行盲测。"
+        ? "训练集全部通过，未发现需要修复的问题。本轮未生成候选，也未进行测试集评测。"
         : r.status === "cancelled" ? "已结束本轮，保留已计分和未完成的记录。"
         : r.status === "diagnosis_only" ? "本轮只保留诊断归因，没有生成可交付的候选。"
-        : r.stages.holdout_eval?.status === "skipped" ? "本轮在诊断后停止，未执行留出对照。"
-        : "盲测已完成，可查看诊断集与盲测集的对照成绩。"
+        : r.stages.holdout_eval?.status === "skipped" ? "本轮在诊断后停止，未执行测试集对照。"
+        : "测试集评测已完成，可查看训练集与测试集的对照成绩。"
       : unconfirmed ? "上次派发的评测结果未确认，不能直接重发。请核对已记录用量后结束本轮。"
       : managed && p.failed ? "本次验证已停止。请先核对失败记录与用量，需要再次验证时开启新一轮。"
       : !p.run && !canRun()
@@ -2385,7 +2398,7 @@ function createWorkbench() {
             : p.failed
               ? "本次运行已停止。查看轨迹中的失败记录，再重试当前阶段。"
             : p.run && p.total && p.count
-              ? (p.step === 3 ? "基线与候选盲测" : "诊断集评测") +
+              ? (p.step === 3 ? "基线与候选测试集评测" : "训练集评测") +
                 " · 已完成 " +
                 p.count +
                 " / " +
@@ -2419,7 +2432,7 @@ function createWorkbench() {
       exp.split?.diagnostic?.length &&
       exp.split?.holdout?.length;
     const splitControls = editableSplit
-      ? `<details id="split-panel" class="case-details" data-detail-id="split-panel-${esc(exp.exp_id)}"><summary>调整诊断集与盲测集分组</summary><div class="case-details-body"><div class="row"><select id="swap-from" aria-label="从诊断集移出">${exp.split.diagnostic.map((id) => option(id, "诊断 · " + (caseMap.get(id)?.title || id))).join("")}</select><select id="swap-to" aria-label="从盲测集换入">${exp.split.holdout.map((id) => option(id, "盲测 · " + (caseMap.get(id)?.title || id))).join("")}</select>${command("交换分组", "swap-split")}</div></div></details>`
+      ? `<details id="split-panel" class="case-details" data-detail-id="split-panel-${esc(exp.exp_id)}"><summary>调整训练集与测试集分组</summary><div class="case-details-body"><div class="row"><select id="swap-from" aria-label="从训练集移出">${exp.split.diagnostic.map((id) => option(id, "训练集 · " + (caseMap.get(id)?.title || id))).join("")}</select><select id="swap-to" aria-label="从测试集换入">${exp.split.holdout.map((id) => option(id, "测试集 · " + (caseMap.get(id)?.title || id))).join("")}</select>${command("交换分组", "swap-split")}</div></div></details>`
       : "";
     const benchCases = benchmarkCasesList(exp, r);
     const inspectTargetBtn = exp.target_id
@@ -2436,8 +2449,8 @@ function createWorkbench() {
       ${inspectTargetBtn}
       </article><article class="panel stack">
       <div class="between"><div class="row">${art("bench")}<h2>评测题库</h2></div>${pill(exp.split_locked ? "分组已锁定" : "可调整分组")}</div>
-      <div><h3>${esc(exp.benchmark_id)}</h3><p>诊断 ${exp.split?.diagnostic?.length ?? "—"} 题 · 盲测 ${exp.split?.holdout?.length ?? "—"} 题 · 每题 ${esc(exp.runs_per_case ?? "—")} 次</p></div>
-      <p>${esc(exp.algorithm || "default")} · ${esc(exp.gate_policy)} · ${esc(exp.benchmark_content_sha256?.slice(0, 12))}</p>
+      <div><h3>${esc(exp.benchmark_id)}</h3><p>训练集 ${exp.split?.diagnostic?.length ?? "—"} 题 · 测试集 ${exp.split?.holdout?.length ?? "—"} 题 · 每题 ${esc(exp.runs_per_case ?? "—")} 次</p></div>
+      <p>${esc(formatAlgorithm(exp, r, true))} · ${esc(exp.gate_policy)} · ${esc(exp.benchmark_content_sha256?.slice(0, 12))}</p>
       ${splitControls}${benchCases}</article></div>`;
     const hasTrace = trail.events.length || p.run || p.done || p.failed || p.step > 0;
     sheet(

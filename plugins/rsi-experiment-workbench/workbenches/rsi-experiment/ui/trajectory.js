@@ -94,7 +94,7 @@ const trajectory = (() => {
         {
           "run.started": e.stage === "auto" ? "启动本轮实验" : "启动单个阶段",
           "stage.started": "开始" + title + (e.attempt ? " · V" + e.attempt : ""),
-          "diagnostic.retry": "诊断未通过，重新归因并纠错",
+          "diagnostic.retry": "训练集未通过，重新归因并纠错",
           "model.retry": "重试模型请求",
           "model.call": "已记录模型请求",
           "trial.recorded": "已记录一次执行",
@@ -104,7 +104,7 @@ const trajectory = (() => {
           "run.cancelled": "已结束验证",
           "case.completed":
             index === 3
-              ? side + "盲测 · " + (e.case_id ?? "完成一题")
+              ? side + "测试集 · " + (e.case_id ?? "完成一题")
               : side + " · " + (e.case_id ?? "完成一题"),
           "stage.completed": title + "完成",
           "proof.issued": "生成验证凭证",

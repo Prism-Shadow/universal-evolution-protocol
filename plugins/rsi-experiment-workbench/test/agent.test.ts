@@ -34,7 +34,8 @@ function harness() {
     `state = snapshot;
      api = request;
      ({ trajectory, STAGES, verificationUI, activeRound, stageFeaturesFor, collectTargetsByKind, collectSkillNames,
-        usableBenchmark, holdoutRegressions, createExperiment, runExperimentStage, rollbackExperiment })`,
+        usableBenchmark, holdoutRegressions, createExperiment, runExperimentStage, rollbackExperiment,
+        algorithmCompatibleWithTarget, defaultAlgorithmForTarget })`,
   ].join("\n"), { snapshot: state, request: api });
   const tools = runInNewContext(read("agent.js") + `
     confirmAgentWrite = approve;
@@ -90,6 +91,50 @@ describe("Penguin workbench agent", () => {
     expect(writes()[0]).toMatchObject(["/verifications", { body: { verification_mode: "evolve" } }]);
     await expect(execute(run)).rejects.toThrow("核对验证计划");
     expect(writes()).toHaveLength(2);
+  });
+
+  it("recommends skillopt for whole Skills, passes explicit algorithms, and blocks incompatible targets", async () => {
+    const h = harness();
+    h.state.active_source_targets.push(
+      { target_id: "skill:one#rules", kind: "skill" },
+      { target_id: "prompt:system#body", kind: "prompt" },
+    );
+    Object.assign(h.state.session.features, {
+      experiment_algorithms: [
+        { name: "default", display_name: "default", version: "1", recommended: false, stages: { auto: true, diagnose: true, propose: true } },
+        { name: "skillopt", display_name: "SkillOpt", version: "1", recommended: true, stages: { auto: true, diagnose: true, propose: true }, supported_target_kinds: ["skill"], supported_operations: ["bind_artifact"] },
+        { name: "uepopt", display_name: "UEPOpt", version: "1", recommended: false, stages: { auto: true, diagnose: true, propose: true }, supported_target_kinds: ["skill"], supported_operations: ["bind_artifact"] },
+        { name: "gepa", display_name: "GEPA", version: "1", recommended: false, stages: { auto: true, diagnose: true, propose: true }, supported_target_kinds: ["skill", "prompt", "loop"], supported_operations: ["bind_artifact", "replace_text", "set_parameter"] },
+      ],
+    });
+    Object.assign(h.exp, { algorithm: "gepa", algorithm_version: "1" });
+    Object.assign(h.round, { algorithm: "gepa", algorithm_version: "1" });
+    const inspected = await h.execute({ workbench: "inspect" });
+    expect(inspected.algorithms).toEqual(["default", "skillopt", "uepopt", "gepa"]);
+    expect(inspected.recommendedAlgorithm).toBe("skillopt");
+    expect(inspected.result).toMatchObject({ algorithm: "gepa", algorithmVersion: "1" });
+
+    await h.execute(create);
+    expect(h.writes()[0]).toEqual(["/experiments", { body: {
+      source_id: "src", benchmark_id: "valid", target_id: "skill:one", target_kind: "skill",
+      gate_policy: "score_strict", runs_per_case: 2, algorithm: "skillopt",
+    } }]);
+
+    const h2 = harness();
+    h2.state.active_source_targets.push({ target_id: "prompt:system#body", kind: "prompt" });
+    Object.assign(h2.state.session.features, h.state.session.features);
+    await expect(h2.execute({ ...create, target: "prompt:system#body", algorithm: "skillopt" })).rejects.toThrow("优化算法");
+
+    const h2b = harness();
+    h2b.state.active_source_targets.push({ target_id: "prompt:system#body", kind: "prompt" });
+    Object.assign(h2b.state.session.features, h.state.session.features);
+    await h2b.execute({ ...create, target: "prompt:system#body" });
+    expect(h2b.writes()[0][1].body.algorithm).toBe("default");
+
+    const h3 = harness();
+    Object.assign(h3.state.session.features, h.state.session.features);
+    await h3.execute({ ...create, algorithm: "uepopt" });
+    expect(h3.writes()[0][1].body.algorithm).toBe("uepopt");
   });
 
   it("never offers override for a read-only comparison", async () => {

@@ -453,7 +453,7 @@ describe("UI assets contract", () => {
       "drawer-title",
       "drawer-content",
       "target-drawer", "target-drawer-title", "target-drawer-content",
-      "exp-env", "exp-target-kind", "exp-skill-select", "exp-skill-custom", "exp-skill-custom-wrap",
+      "exp-env", "exp-target-kind", "exp-skill-select", "exp-skill-custom", "exp-skill-custom-wrap", "exp-algorithm",
     ]) {
       elements.set(id, makeEl());
     }
@@ -555,10 +555,12 @@ describe("UI assets contract", () => {
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
     const onboarding = () => vm.runInNewContext("buildAgentOnboardingPrompt({ sourceId: 'src-1' })", sandbox) as string;
     const targetUi = vm.runInNewContext(
-      "({ syncExpSkillFields, resolvedExpTargetPayload, openTargetDrawer, agentTargets, rollbackExperiment })",
+      "({ syncExpSkillFields, fillAlgorithmSelect, formatAlgorithmLabel, resolvedExpTargetPayload, openTargetDrawer, agentTargets, rollbackExperiment })",
       sandbox,
     ) as {
       syncExpSkillFields(value: string): void;
+      fillAlgorithmSelect(selected?: string): void;
+      formatAlgorithmLabel(name?: string, version?: string): string;
       resolvedExpTargetPayload(): unknown;
       openTargetDrawer(id: string, scope: string): Promise<void>;
       agentTargets(): Map<string, unknown>;
@@ -639,8 +641,8 @@ describe("UI assets contract", () => {
     elements.get("brief-insert")!.onclick!();
     const draft = elements.get("chat-input")!.value;
     expect(draft).toContain("历史 · 第 1 轮 · 未通过验证");
-    expect(draft).toContain("诊断 · 基线 80 分 → 候选 90 分");
-    expect(draft).toContain("盲测退步 2 题 · 最大降幅 70 分");
+    expect(draft).toContain("训练集 · 基线 80 分 → 候选 90 分");
+    expect(draft).toContain("测试集退步 2 题 · 最大降幅 70 分");
     expect(draft).not.toMatch(/private|small|127\.0\.0\.1/);
     for (const listener of listeners.get("change") ?? []) {
       listener({ target: { id: "round-select", value: "2", closest: () => null, matches: () => false } });
@@ -1396,7 +1398,7 @@ describe("UI assets contract", () => {
     });
 
     const drawerHtml = elements.get("drawer-content")!.innerHTML;
-    expect(drawerHtml).toContain("盲测得分对比 (Holdout)");
+    expect(drawerHtml).toContain("测试集得分对比 (Holdout)");
     expect(drawerHtml).toContain("40 分");
     expect(drawerHtml).toContain("90 分");
     expect(drawerHtml).toContain("+50 分");
@@ -1623,6 +1625,73 @@ describe("UI assets contract", () => {
       expect(buttonTag(html, 'data-action="next-round"')).not.toContain("disabled");
       expect(buttonTag(html, 'data-workbench-action="gate"')).not.toContain("disabled");
     }
+  });
+
+  it("populates compatible algorithms, defaults whole Skills to skillopt, and preserves external default on incompatible targets", async () => {
+    const { elements, makeState, reply, targetUi } = openWorkbench("#core");
+    const base = makeState("s1");
+    await reply({
+      ...base,
+      session: {
+        ...base.session,
+        features: {
+          experiment_algorithms: [
+            { name: "default", display_name: "default", version: "1", recommended: false, stages: { auto: true, diagnose: true, propose: true } },
+            { name: "skillopt", display_name: "SkillOpt", version: "1", recommended: true, stages: { auto: true, diagnose: true, propose: true }, supported_target_kinds: ["skill"], supported_operations: ["bind_artifact"] },
+            { name: "uepopt", display_name: "UEPOpt", version: "1", recommended: false, stages: { auto: true, diagnose: true, propose: true }, supported_target_kinds: ["skill"], supported_operations: ["bind_artifact"] },
+            { name: "gepa", display_name: "GEPA", version: "1", recommended: false, stages: { auto: true, diagnose: true, propose: true }, supported_target_kinds: ["skill", "prompt", "loop"], supported_operations: ["bind_artifact", "replace_text", "set_parameter"] },
+          ],
+        },
+      },
+      active_source_targets: [
+        { target_id: "skill:demo", kind: "skill" },
+        { target_id: "skill:demo#rules", kind: "skill" },
+        { target_id: "prompt:system#body", kind: "prompt" },
+      ],
+      active_experiment: {
+        exp_id: "exp-opt",
+        source_id: "src-1",
+        target_id: "skill:demo",
+        benchmark_id: "bench-1",
+        current_round: 1,
+        algorithm: "skillopt",
+        algorithm_version: "1",
+        split: { diagnostic: ["d1"], holdout: ["h1"] },
+        rounds: [{ round: 1, stages: { diagnose_eval: { status: "completed" } } }],
+      },
+    });
+    await reply({ exp_id: "exp-opt", round: 1, events: [] });
+    await reply({ attempts: [] });
+
+    expect(elements.get("page")!.innerHTML).toContain("SkillOpt (skillopt) · v1");
+    expect(elements.get("page")!.innerHTML).toContain("训练集 1 题 · 测试集 1 题");
+
+    elements.get("exp-target-kind")!.value = "skill";
+    targetUi.syncExpSkillFields("skill:demo");
+    targetUi.fillAlgorithmSelect();
+    expect(elements.get("exp-algorithm")!.value).toBe("skillopt");
+    expect(elements.get("exp-algorithm")!.innerHTML).toContain("SkillOpt (skillopt");
+    expect(elements.get("exp-algorithm")!.innerHTML).toContain("UEPOpt (uepopt");
+    expect(elements.get("exp-algorithm")!.innerHTML).toContain("推荐");
+
+    targetUi.syncExpSkillFields("skill:demo#rules");
+    targetUi.fillAlgorithmSelect(elements.get("exp-algorithm")!.value);
+    expect(elements.get("exp-algorithm")!.value).toBe("default");
+    expect(elements.get("exp-algorithm")!.innerHTML).not.toContain("SkillOpt");
+    expect(elements.get("exp-algorithm")!.innerHTML).toContain("GEPA");
+
+    elements.get("exp-target-kind")!.value = "prompt";
+    targetUi.syncExpSkillFields("prompt:system#body");
+    const selector = elements.get("exp-algorithm")!;
+    selector.dataset.manual = "uepopt";
+    targetUi.fillAlgorithmSelect("uepopt");
+    expect(selector.value).toBe("uepopt");
+    expect(selector.innerHTML).toContain("当前目标不可用，请改选");
+    expect(targetUi.formatAlgorithmLabel("skillopt")).not.toContain("· v");
+    selector.dataset.manual = "gepa";
+    targetUi.fillAlgorithmSelect("gepa");
+    expect(elements.get("exp-algorithm")!.value).toBe("gepa");
+    expect(elements.get("exp-algorithm")!.innerHTML).not.toContain("SkillOpt");
   });
 });
 

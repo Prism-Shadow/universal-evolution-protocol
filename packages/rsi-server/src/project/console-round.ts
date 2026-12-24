@@ -24,7 +24,7 @@ export async function projectRound(deps: ConsoleDeps, auth: ConsoleAuthContext, 
   if (action === 'verify' && (input.plan_id !== plan.id || input.max_trials !== plan.limit)) conflict();
   const refs = plan.excerptRefs ?? plan.excerpts;
   const body = {
-    exp_id: id, scope: plan.target.scope, target_id: plan.target.target_id, version: plan.target.version,
+    exp_id: id, algorithm: input.algorithm, scope: plan.target.scope, target_id: plan.target.target_id, version: plan.target.version,
     excerpts: refs.map(({ session_id, turn, digest }) => ({ session_id, turn, digest })),
     benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase, candidate: plan.comparison,
     diagnostic_policy: plan.recovery?.policy === 'observe' ? 'observe' : undefined,

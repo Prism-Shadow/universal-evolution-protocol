@@ -109,10 +109,12 @@ it.each([false, true])("saves only reviewed references and admits one run (share
     { runner: "platform_mirror", provider: "custom", model_id: "default-model", revision: "r1", ready: true },
   );
 
+  const propose = vi.fn(fakeExperimentDrivers().proposeCandidate);
   const stack = await openStack(() => NOW, {
     proofKeys: keys,
     adapterClient: client as AdapterClient,
     ...(shared ? { projectRuntime: project.runtime } : { project }),
+    experimentAlgorithms: { gepa: { proposeCandidate: propose } },
     experimentDrivers: {
       ...fakeExperimentDrivers(),
       async evaluateSide(ctx) {
@@ -181,6 +183,7 @@ it.each([false, true])("saves only reviewed references and admits one run (share
       target_id,
       version: currentVersion(),
       excerpts: [{ session_id: "sess-1", turn: 1, digest: "d1" }],
+      algorithm: "gepa",
       benchmark_id: "bench-plan",
       runs_per_case: 2,
       concurrency: 3,
@@ -189,6 +192,18 @@ it.each([false, true])("saves only reviewed references and admits one run (share
     expect(previewRes.status).toBe(200);
     const preview = (await previewRes.json()) as { plan_id: string; max_trials: number; can_start: boolean };
     expect(preview.can_start).toBe(true);
+    expect(preview).toMatchObject({ algorithm: "gepa", algorithm_version: "unversioned" });
+    const catalog = await callProject("catalog");
+    expect(await catalog.json()).toMatchObject({ experiment_algorithms: expect.arrayContaining([
+      expect.objectContaining({ name: "gepa", stages: expect.objectContaining({ auto: true }) }),
+    ]) });
+    const draft = await callProject("plan", { ...selection, benchmark_id: undefined });
+    expect(await draft.json()).toMatchObject({ mode: "draft", algorithm: null, algorithm_version: null });
+    const comparison = await callProject("plan", { ...selection, candidate: content + "\nCompare only.\n" });
+    expect(await comparison.json()).toMatchObject({ mode: "comparison", algorithm: null, algorithm_version: null });
+    const other = await callProject("plan", { ...selection, algorithm: "default" });
+    expect((await other.json() as { plan_id: string }).plan_id).not.toBe(preview.plan_id);
+    expect((await callProject("plan", { ...selection, algorithm: "missing" })).status).toBe(400);
     expect(stack.repo.listExperiments({ projectId: project_id })).toHaveLength(0);
     const roOpen = (await (await callProject("open", { read_only: true })).json()) as { ticket: string };
     const roConnect = (await (await callProject("connect", { ticket: roOpen.ticket }, "")).json()) as { access: string };
@@ -203,6 +218,9 @@ it.each([false, true])("saves only reviewed references and admits one run (share
       status: "created",
       max_trials: preview.max_trials,
     });
+    const reopened = await callProject("plan", { exp_id: saved.exp_id });
+    expect(await reopened.json()).toMatchObject({ plan_id: saved.plan_id, algorithm: "gepa" });
+    expect((await callProject("start", { ...saved, algorithm: "default" })).status).toBe(409);
     const storedRow = stack.repo.getExperiment(saved.exp_id)!;
     expect(JSON.stringify(storedRow.state)).not.toContain("Sensitive transcript excerpt text");
     expect(stack.repo.listRoundRuns(saved.exp_id, 1)).toHaveLength(0);
@@ -237,6 +255,7 @@ it.each([false, true])("saves only reviewed references and admits one run (share
         body: JSON.stringify(body),
       });
     if (shared) {
+      expect((await consoleRequest("plan", { algorithm: "default" })).status).toBe(409);
       const checked = await consoleRequest("plan", {});
       expect(checked.status).toBe(200);
       const summary = await checked.json();
@@ -257,7 +276,13 @@ it.each([false, true])("saves only reviewed references and admits one run (share
     const bodies = await Promise.all(confirmations.map((r) => r.json() as Promise<{ run_id: string }>));
     expect(new Set(bodies.map((b) => b.run_id)).size).toBe(1);
     expect(stack.repo.listRoundRuns(saved.exp_id, 1)).toHaveLength(1);
-    await vi.waitFor(() => expect(baselineRuns).toBe(1));
+    await vi.waitFor(() => expect(stack.repo.getExperimentRun(bodies[0]!.run_id)?.status).toBe("completed"), { timeout: 5000 });
+    expect(baselineRuns).toBe(1);
+    expect(propose).toHaveBeenCalledOnce();
+    for (const action of ["show", "review"]) {
+      const response = await callProject(action, { exp_id: saved.exp_id });
+      expect(await response.json()).toMatchObject({ algorithm: "gepa", algorithm_version: "unversioned" });
+    }
   } finally {
     await stack.close();
   }

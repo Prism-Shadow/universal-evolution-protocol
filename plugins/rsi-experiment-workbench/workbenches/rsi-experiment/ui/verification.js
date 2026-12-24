@@ -31,11 +31,13 @@ const verificationUI = (() => {
     select.dataset.lastDefault = first;
     select.innerHTML = choices.map(id => option(id, labels[id], id === value)).join("");
     field("exp-verification-hint").textContent = {
-      evolve: "诊断未通过时最多再改一版。创建后先核对分组和预算，再决定是否启动。",
+      evolve: "训练集未通过时最多再改一版。创建后先核对分组和预算，再决定是否启动。",
       observe: "保留对照结果，不签发写回凭证。启动前需确认预算。",
       comparison: "创建后粘贴完整候选 SKILL.md，只做对照，不生成、不写回。",
       manual: "沿用逐阶段操作，按已记录的内容生成报告。",
     }[value];
+    const optimizer = field("exp-algorithm");
+    if (optimizer) optimizer.disabled = value === "comparison";
     const seed = field("exp-seed-sessions-check");
     if (seed) {
       seed.disabled = value === "comparison";
@@ -53,18 +55,26 @@ const verificationUI = (() => {
     const comparison = plan.mode === "comparison";
     const budget = plan.max_trials - plan.retry_trials;
     const mode = plan.diagnostic_policy === "observe" ? "observe" : plan.mode;
+    const algoName = plan.algorithm ?? exp?.algorithm;
+    const algoVer = plan.algorithm_version ?? exp?.algorithm_version;
+    const algoText = !comparison && algoName
+      ? (typeof formatAlgorithmLabel === "function"
+          ? formatAlgorithmLabel(algoName, algoVer)
+          : algoName + (algoVer && algoVer !== "unversioned" ? " · v" + algoVer : ""))
+      : "";
     return `<dl class="specs">
       ${spec("目标", esc([scope, target_id, version.digest].join(" · ")))}
       ${spec("题库", esc(plan.benchmark_id))}
       ${spec("执行方式", esc(labels[mode]))}
+      ${algoText ? spec("优化器", esc(algoText)) : ""}
       ${spec("运行环境", esc([exp.source_id, exp.eval_environment, exp.runtime?.model_id].filter(Boolean).join(" · ")))}
-      ${spec("分组", esc(`诊断 ${plan.diagnostic} 题 · 留出 ${plan.holdout} 题 · 每题每版 ${plan.runs_per_case} 次`))}
+      ${spec("分组", esc(`训练集 ${plan.diagnostic} 题 · 测试集 ${plan.holdout} 题 · 每题每版 ${plan.runs_per_case} 次`))}
       ${spec("计分上限", esc(`${budget} 次 + 纠错预留 ${plan.retry_trials} 次，共 ${plan.max_trials} 次`))}
       ${comparison ? "" : spec("参考会话", esc((exp.seed_session_ids?.length ?? 0) + " 条"))}
     </dl>
     <details><summary>查看原始 SKILL.md</summary><pre>${esc(plan.before)}</pre></details>
     <p class="callout">${comparison ? "仅比较固定版本，不生成新候选。" :
-      `诊断未通过时最多纠错一次。格式修正和临时故障额外重试模型请求最多 ${esc(plan.max_model_retries)} 次。`}
+      `训练集未通过时最多纠错一次。格式修正和临时故障额外重试模型请求最多 ${esc(plan.max_model_retries)} 次。`}
       启动可能产生模型费用。${mode === "evolve" ? "写回需通过原有门禁并单独确认。" : "本次只读，不会写回。"}</p>`;
   }
 

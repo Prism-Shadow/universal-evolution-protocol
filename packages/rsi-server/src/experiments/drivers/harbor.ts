@@ -1098,15 +1098,16 @@ export function createHarborExperimentDrivers(
         return deps.fallback.diagnoseDefects(ctx);
       }
       const { validIds, cases } = await collectDiagnosticCases(deps.benchmarks, ctx);
+      const algorithm = ctx.experiment.state?.algorithm === "uepopt" ? "uepopt" : undefined;
       const recorded = await recordedModelJson(deps.model, {
-        system: diagnosisPrompt(ctx.currentSkill !== undefined),
+        system: diagnosisPrompt(ctx.currentSkill !== undefined, algorithm),
         user: JSON.stringify({
           cases, current_skill: ctx.currentSkill, selected_user_excerpts: ctx.projectExcerpts, retry_feedback: ctx.retryFeedback,
           ...(ctx.seedSessions?.length ? { seed_sessions: ctx.seedSessions } : {}),
         }),
       });
       ctx.onModelMetrics?.(recorded.metrics);
-      const normalized = normalizeDiagnosisReplies(recorded.value, validIds, ctx.round, attributionReader(cases, ctx.retryFeedback));
+      const normalized = normalizeDiagnosisReplies(recorded.value, validIds, ctx.round, attributionReader(cases, ctx.retryFeedback, algorithm));
       if (ctx.seedSessions?.length) {
         const allIds = [...validIds];
         for (const cluster of normalized.clusters) {

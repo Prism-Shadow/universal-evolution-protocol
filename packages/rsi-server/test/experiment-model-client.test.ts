@@ -264,6 +264,11 @@ describe("experiment model client", () => {
       });
       expect(await session.json()).toMatchObject({
         features: {
+          experiment_algorithms: expect.arrayContaining([
+            expect.objectContaining({ name: "skillopt", display_name: "SkillOpt", recommended: true, version: "1" }),
+            expect.objectContaining({ name: "uepopt", display_name: "UEPOpt", recommended: false }),
+            expect.objectContaining({ name: "default", recommended: false }),
+          ]),
           experiment_stages: {
             diagnose_eval: true,
             diagnose: true,
@@ -273,6 +278,31 @@ describe("experiment model client", () => {
           },
         },
       });
+      await admin(started.app, "/admin/v1/sources", { method: "POST", body: JSON.stringify({
+        source_id: "src-opt", project_id: "p1", harness_type: "codex", connection_modes: ["push"],
+      }) }, "model-admin");
+      const post = (route: string, body: unknown) => started.app.request("/console/v1/" + route, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+      });
+      const benchmark_id = "bench-opt";
+      expect((await post("benchmarks/import", { format: "official", benchmark_id, files: [
+        { rel_path: "benchmark_config.toml", content: 'id = "bench-opt"\ntitle = "Opt"\nstatus = "published"\nruns = 2\n' },
+        { rel_path: "CASE-001-a/statement/README.md", content: "A\n" },
+        { rel_path: "CASE-002-b/statement/README.md", content: "B\n" },
+      ] })).status).toBe(201);
+      const input = { source_id: "src-opt", benchmark_id };
+      for (const algorithm of [undefined, "default", "skillopt", "uepopt", "gepa", "reflexion"]) {
+        const response = await post("experiments", { ...input, skill_name: "review", algorithm });
+        expect(response.status, await response.clone().text()).toBe(201);
+        expect(await response.json()).toMatchObject({ experiment: {
+          algorithm: !algorithm || algorithm === "default" ? "skillopt" : algorithm, algorithm_version: "1",
+        } });
+      }
+      for (const algorithm of ["skillopt", "uepopt"]) {
+        const response = await post("experiments", { ...input, target_id: "loop:max_retries", algorithm });
+        expect(response.status, await response.clone().text()).toBe(409);
+      }
     } finally {
       await started.close();
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

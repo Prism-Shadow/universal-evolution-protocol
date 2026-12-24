@@ -80,7 +80,7 @@ const STAGES = [
     key: "diagnose_eval",
     num: 1,
     title: "基准评测",
-    desc: "用当前版本评测诊断题，建立基线。",
+    desc: "用当前版本评测训练集，建立基线。",
   },
   {
     key: "diagnose",
@@ -92,13 +92,13 @@ const STAGES = [
     key: "propose",
     num: 3,
     title: "生成与复测",
-    desc: "自动改写候选版本，并在诊断题上重跑对比。",
+    desc: "自动改写候选版本，并在训练集上重跑对比。",
   },
   {
     key: "holdout_eval",
     num: 4,
-    title: "盲测与门禁",
-    desc: "在留出题上对照两个版本，验证通过后可审核写回。",
+    title: "测试集与门禁",
+    desc: "在测试集上对照两个版本，验证通过后可审核写回。",
   },
 ];
 
@@ -538,7 +538,7 @@ function activeRound(exp) {
 const STAGE_NEXT_PROMPTS = {
   diagnose_eval: {
     headline: "下一步：运行基准评测",
-    detail: "用当前版本评测诊断题，建立基线。",
+    detail: "用当前版本评测训练集，建立基线。",
     ctaLabel: "运行基准评测",
   },
   diagnose: {
@@ -548,13 +548,13 @@ const STAGE_NEXT_PROMPTS = {
   },
   propose: {
     headline: "下一步：生成候选版本并复测",
-    detail: "根据诊断结论自动改写候选版本，并在诊断集复测对比。",
+    detail: "根据诊断结论自动改写候选版本，并在训练集复测对比。",
     ctaLabel: "生成并复测",
   },
   holdout_eval: {
-    headline: "下一步：运行盲测与门禁",
-    detail: "在留出题上盲测候选版本，检查改进和回归。",
-    ctaLabel: "运行盲测与门禁",
+    headline: "下一步：运行测试集与门禁",
+    detail: "在测试集上评测候选版本，检查改进和回归。",
+    ctaLabel: "运行测试集与门禁",
   },
 };
 
@@ -691,7 +691,7 @@ function deriveRoundNextAction(exp, round, stageFeatures = {}) {
       status: "no_change",
       tone: "ok",
       headline: "本轮无需改动",
-      detail: "诊断集全部通过，未生成候选，已跳过盲测。",
+      detail: "训练集全部通过，未生成候选，已跳过测试集。",
       ctaLabel: "开启下一轮",
       ctaAction: "next-round",
       ctaDisabled: false,
@@ -738,7 +738,7 @@ function deriveRoundNextAction(exp, round, stageFeatures = {}) {
       recommendedStageIdx: 3,
       status: "ready_deploy",
       tone: "ok",
-      headline: "盲测通过，可写回本地",
+      headline: "测试集通过，可写回本地",
       detail: "候选版本已通过门禁校验，点击写回即可应用到目标环境。",
       ctaLabel: "写回候选版本",
       ctaAction: "deploy-round",
@@ -761,7 +761,7 @@ function deriveRoundNextAction(exp, round, stageFeatures = {}) {
     recommendedStageIdx: 3,
     status: "completed",
     tone: "ok",
-    headline: "本轮盲测已完成",
+    headline: "本轮测试集评测已完成",
     detail: "可导出证明包或开启下一轮实验。",
     ctaLabel: "开启下一轮",
     ctaAction: "next-round",
@@ -1285,22 +1285,108 @@ benchForm?.addEventListener("submit", async (ev) => {
 });
 
 const ALGORITHM_LABELS = {
-  default: "default（UEP 聚类契约修复）",
-  reflexion: "reflexion（Reflexion 文本梯度反射）",
-  gepa: "gepa（GEPA 帕累托多候选演化）",
+  default: "default（服务默认）",
+  skillopt: "SkillOpt (skillopt · 轨迹反思与局部编辑)",
+  uepopt: "UEPOpt (uepopt · UEP 聚类契约修复)",
+  reflexion: "Reflexion (reflexion · 文本梯度反射)",
+  gepa: "GEPA (gepa · 帕累托多候选演化)",
+  "grid-search": "Grid Search (grid-search · 有界参数枚举)",
 };
 
-function fillAlgorithmSelect(selected = "default") {
+const WHOLE_SKILL_ONLY_ALGORITHMS = new Set(["skillopt", "uepopt"]);
+
+function isWholeSkillTarget(target) {
+  if (!target) return true;
+  const kind = target.target_kind || target.kind || "skill";
+  if (kind !== "skill") return false;
+  if (target.operation && target.operation !== "bind_artifact") return false;
+  const id = target.target_id || (target.skill_name ? "skill:" + target.skill_name : "");
+  return !id || (id.startsWith("skill:") && !id.includes("#"));
+}
+
+function targetOperationOf(target) {
+  if (!target) return "bind_artifact";
+  if (target.operation) return target.operation;
+  const kind = target.target_kind || target.kind || "skill";
+  if (kind === "loop") return "set_parameter";
+  if (kind === "prompt" || (target.target_id && target.target_id.includes("#"))) return "replace_text";
+  return "bind_artifact";
+}
+
+function algorithmCompatibleWithTarget(item, target) {
+  if (!item || !target) return true;
+  const kind = target.target_kind || target.kind || "skill";
+  const op = targetOperationOf(target);
+  const whole = isWholeSkillTarget(target);
+  if (Array.isArray(item.supported_target_kinds) && !item.supported_target_kinds.includes(kind)) return false;
+  if (Array.isArray(item.supported_operations) && !item.supported_operations.includes(op)) return false;
+  if (op === "bind_artifact" && !whole && Array.isArray(item.supported_operations) && !item.supported_operations.includes("replace_text")) return false;
+  if (!Array.isArray(item.supported_target_kinds) && !Array.isArray(item.supported_operations) && WHOLE_SKILL_ONLY_ALGORITHMS.has(item.name)) {
+    return whole;
+  }
+  return true;
+}
+
+function defaultAlgorithmForTarget(target) {
+  const listed = (state?.session?.features?.experiment_algorithms ?? []).filter((item) => item?.name);
+  if (!listed.length) return "default";
+  const compatible = listed.filter(
+    (item) => algorithmCompatibleWithTarget(item, target) && item.stages?.diagnose !== false && item.stages?.propose !== false,
+  );
+  const pool = compatible.length ? compatible : listed.filter((item) => algorithmCompatibleWithTarget(item, target));
+  const rec = pool.find((item) => item.name !== "default" && item.recommended) ?? pool.find((item) => item.recommended);
+  if (rec) return rec.name;
+  if (isWholeSkillTarget(target)) {
+    const skillopt = pool.find((item) => item.name === "skillopt");
+    if (skillopt) return skillopt.name;
+  }
+  return (pool.find((item) => item.name === "default") ?? pool[0] ?? listed[0])?.name || "default";
+}
+
+function formatAlgorithmLabel(name, version) {
+  const actual = name || "default";
+  const listed = state?.session?.features?.experiment_algorithms;
+  const item = Array.isArray(listed) ? listed.find((a) => a?.name === actual) : null;
+  const display = item?.display_name || {
+    skillopt: "SkillOpt", uepopt: "UEPOpt", gepa: "GEPA", reflexion: "Reflexion", "grid-search": "Grid Search",
+  }[actual] || actual;
+  const title = display !== actual ? `${display} (${actual})` : actual;
+  return title + (version && version !== "unversioned" ? ` · v${version}` : "");
+}
+
+function algorithmOptionLabel(item) {
+  const name = item?.name || "default";
+  if (item.incompatible) return `${name} · 当前目标不可用，请改选`;
+  const base = ALGORITHM_LABELS[name] || (item?.display_name && item.display_name !== name ? `${item.display_name} (${name})` : name);
+  const ver = item?.version && item.version !== "unversioned" ? ` · v${item.version}` : "";
+  const rec = item?.recommended ? " · 推荐" : "";
+  const unavail = item?.stages?.diagnose === false || item?.stages?.propose === false ? " · 不可用" : "";
+  return base + ver + rec + unavail;
+}
+
+function fillAlgorithmSelect(selected) {
   const select = field("exp-algorithm");
   if (!select) return;
+  let target;
+  try { target = resolvedExpTargetPayload(); } catch {
+    const kind = field("exp-target-kind")?.value || "skill";
+    target = { target_kind: kind };
+  }
   const listed = state?.session?.features?.experiment_algorithms;
-  const names =
-    Array.isArray(listed) && listed.length ? listed.map((item) => item.name).filter(Boolean) : ["default"];
-  if (!names.includes("default")) names.unshift("default");
-  const current = names.includes(selected) ? selected : "default";
-  select.innerHTML = names
-    .map((name) => option(name, ALGORITHM_LABELS[name] || name, name === current))
+  let items = Array.isArray(listed) && listed.length
+    ? listed.filter((item) => item?.name && algorithmCompatibleWithTarget(item, target))
+    : [{ name: "default" }];
+  if (!items.some((item) => item.name === "default")) items = [{ name: "default" }, ...items];
+  const fallback = defaultAlgorithmForTarget(target);
+  const names = items.map((item) => item.name);
+  if (selected === undefined) delete select.dataset.manual;
+  select.onchange = () => { select.dataset.manual = select.value; fillAlgorithmSelect(select.value); };
+  const current = select.dataset.manual || (names.includes(fallback) ? fallback : "default");
+  if (!names.includes(current)) items.push({ name: current, incompatible: true });
+  select.innerHTML = items
+    .map((item) => option(item.name, algorithmOptionLabel(item), item.name === current))
     .join("");
+  select.value = current;
 }
 
 function openExpDialog(presetSkill, benchmarkId, seedIds) {
@@ -1366,9 +1452,9 @@ function openExpDialog(presetSkill, benchmarkId, seedIds) {
     )
     .join("");
   field("exp-target-kind").value = "skill";
-  fillAlgorithmSelect("default");
   field("exp-source").disabled = true;
   syncExpSkillFields(effectivePresetSkill);
+  fillAlgorithmSelect();
   verificationUI.sync(true);
   field("exp-error").hidden = true;
   expDialog.showModal();
@@ -1557,6 +1643,12 @@ expForm?.addEventListener("submit", async (ev) => {
   try {
     const targetPayload = resolvedExpTargetPayload();
     const mode = verificationUI.choice(targetPayload);
+    const algorithm = field("exp-algorithm")?.value || defaultAlgorithmForTarget(targetPayload);
+    const listed = state.session?.features?.experiment_algorithms;
+    if (mode.verification_mode !== "comparison" && listed?.length &&
+        !listed.some(item => item.name === algorithm && algorithmCompatibleWithTarget(item, targetPayload))) {
+      throw new Error("所选优化算法不适用于当前目标，请改选兼容算法。");
+    }
     const useSeedSessions =
       mode.verification_mode !== "comparison" && field("exp-seed-sessions-check")?.checked && pendingSeedSessionIds.length > 0;
     const expId = await createExperiment({
@@ -1566,7 +1658,7 @@ expForm?.addEventListener("submit", async (ev) => {
       eval_environment: field("exp-env").value || undefined,
       gate_policy: field("exp-gate").value,
       runs_per_case: Number(field("exp-runs").value || 2),
-      algorithm: field("exp-algorithm")?.value || "default",
+      ...(mode.verification_mode === "comparison" ? {} : { algorithm }),
       ...(useSeedSessions ? { seed_session_ids: pendingSeedSessionIds } : {}),
     });
     expDialog.close();
@@ -1735,7 +1827,7 @@ async function openCaseDrawer(caseId, round, side, split) {
               <details class="file-card"${idx === 0 || sideKey === side ? " open" : ""}>
                 <summary>Run #${(run.run_index ?? idx) + 1} · 得分 ${esc(scoreText(run.score))}${Number.isFinite(run.duration_ms) ? ` · ${Math.round(run.duration_ms)}ms` : ""}${run.session_id ? ` · Session <code>${esc(shortSessionId(run.session_id))}</code>` : ""}</summary>
                 ${run.grader_reason ? `<p style="margin:8px 0"><b>评分理由：</b>${esc(run.grader_reason)}</p>` : ""}
-                ${run.final_output ? `<pre>${esc(run.final_output)}</pre>` : '<p class="muted">（盲测原始回答按 Holdout 隔离策略隐藏）</p>'}
+                ${run.final_output ? `<pre>${esc(run.final_output)}</pre>` : '<p class="muted">（测试集原始回答按 Holdout 隔离策略隐藏）</p>'}
               </details>`,
               )
               .join("")}
@@ -1744,21 +1836,21 @@ async function openCaseDrawer(caseId, round, side, split) {
         .join("");
       holdoutHtml = `
         <section class="stack">
-          <h3>盲测得分对比 (Holdout)</h3>
+          <h3>测试集得分对比 (Holdout)</h3>
           <dl class="specs">
             ${spec("Baseline Score", esc(scoreText(bScore)))}
             ${spec("Candidate Score", esc(scoreText(cScore)))}
             ${spec("Delta", `<span class="${delta > 0 ? "good" : delta < 0 || holdoutComp?.regression ? "hot" : ""}">${esc(deltaText)}${holdoutComp?.regression ? " · 退步" : ""}</span>`)}
           </dl>
           ${holdoutRunsHtml}
-          ${!hasFinalOutput ? '<p class="muted">注：盲测原始回答按 Holdout 隔离策略隐藏，仅展示评分与耗时明细。</p>' : ""}
+          ${!hasFinalOutput ? '<p class="muted">注：测试集原始回答按 Holdout 隔离策略隐藏，仅展示评分与耗时明细。</p>' : ""}
         </section>`;
     }
     field("drawer-title").textContent = c.title || caseId;
     field("drawer-content").innerHTML = `
       <div class="status-line">
         <code>${esc(c.case_id || caseId)}</code>
-        ${badge(effectiveSplit === "holdout" ? "Holdout 盲测" : "Diagnostic 诊断", effectiveSplit === "holdout" ? "warn" : "info")}
+        ${badge(effectiveSplit === "holdout" ? "Holdout 测试集" : "Diagnostic 训练集", effectiveSplit === "holdout" ? "warn" : "info")}
         ${c.stratum ? badge(c.stratum) : ""}
       </div>
       <details class="file-card" open><summary>题干 (statement / prompt.md)</summary><pre>${esc(statementText || "（无题干内容）")}</pre></details>
@@ -1788,6 +1880,7 @@ async function openCaseDrawer(caseId, round, side, split) {
 
 field("exp-target-kind")?.addEventListener("change", () => {
   syncExpSkillFields("");
+  fillAlgorithmSelect(field("exp-algorithm")?.value);
   verificationUI.sync(true);
 });
 
@@ -1804,9 +1897,13 @@ field("exp-skill-select")?.addEventListener("change", () => {
     custom.required = false;
     select.required = true;
   }
+  fillAlgorithmSelect(field("exp-algorithm")?.value);
   verificationUI.sync();
 });
-field("exp-skill-custom")?.addEventListener("input", () => verificationUI.sync());
+field("exp-skill-custom")?.addEventListener("input", () => {
+  fillAlgorithmSelect(field("exp-algorithm")?.value);
+  verificationUI.sync();
+});
 field("exp-verification")?.addEventListener("change", () => verificationUI.sync());
 
 extractBenchForm?.addEventListener("submit", async (ev) => {

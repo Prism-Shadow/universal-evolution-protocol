@@ -110,6 +110,7 @@ export async function prepareVerification(
     exp.expId, exp.currentRound, exp.sourceId, exp.agentId, target, base.strict, exp.benchmarkContentSha256,
     tasks, split, seedEvidence, exp.runtime, exp.evalEnvironment, exp.state.algorithm, exp.gatePolicy,
     mode, policy, comparison, exp.runsPerCase, budget,
+    ...(mode !== "comparison" && exp.state.algorithm_version ? [exp.state.algorithm_version] : []),
     ...(mode !== "comparison" && selection === "aggregate" ? [selection] : []),
     ...(explicitConcurrency !== undefined ? [explicitConcurrency] : []),
   ])).digest("hex");
@@ -122,6 +123,7 @@ export async function prepareVerification(
   return {
     plan,
     preview: {
+      ...(mode !== "comparison" ? { algorithm: exp.state.algorithm, algorithm_version: exp.state.algorithm_version } : {}),
       plan_id: id, mode, target, before, benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase,
       ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
       diagnostic: diagnostic.length, holdout: holdout.length, ...budget, diagnostic_policy: plan.recovery?.policy,

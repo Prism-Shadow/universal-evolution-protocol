@@ -11,14 +11,14 @@ const { renderMarkdown, chatMessage } = runInNewContext(
 
 describe("Workbench chat Markdown", () => {
   it("formats a completed answer without changing user input or archived evidence", () => {
-    const text = "## 评测\n**诊断** +16\n盲测 *通过*\n\n- `case_id`\n- ~~旧版~~\n3. 复查\n> 未写回\n---";
+    const text = "## 评测\n**训练集** +16\n测试集 *通过*\n\n- `case_id`\n- ~~旧版~~\n3. 复查\n> 未写回\n---";
     const html = renderMarkdown(text);
-    expect(html).toContain("<h2>评测</h2><p><strong>诊断</strong> +16<br>盲测 <em>通过</em></p>");
+    expect(html).toContain("<h2>评测</h2><p><strong>训练集</strong> +16<br>测试集 <em>通过</em></p>");
     expect(html).toContain("<ul><li><code>case_id</code></li><li><del>旧版</del></li></ul>");
     expect(html).toContain('<ol start="3"><li>复查</li></ol><blockquote>未写回</blockquote><hr>');
     expect(chatMessage("assistant", text, undefined, html)).toContain(html);
     for (const role of ["assistant", "user"]) {
-      expect(chatMessage(role, text)).toContain('class="messageBody">## 评测\n**诊断**');
+      expect(chatMessage(role, text)).toContain('class="messageBody">## 评测\n**训练集**');
     }
   });
 

@@ -13,15 +13,15 @@
 - [x] PR #50 已在新计划的 `recovery.selection` 中冻结训练集筛选策略。内置 SkillOpt 的 `score_strict` 恢复流程可按完整训练集均分筛选。旧计划缺字段时按严格规则恢复。外部默认 driver 和 Pareto 不自动放宽。
 - [x] Workbench 已区分训练集局部退步和测试集阻塞。保留退步明细。不要让优化器修改评分器、测试集、Proof 或写回权限。
 
-当前 `default` 表示服务进程选定的 driver，可能来自外部模块。它不是稳定的算法 ID。普通实验已经能选算法，本机项目还没有完整传递这个选择。先补齐差异，不重写 `ExperimentEngine`。
+当前 `default` 表示服务进程选定的 driver，可能来自外部模块。它不是稳定的算法 ID。普通实验和本机项目都通过 `ExperimentEngine` 解析算法。外部模块版本取入口文件摘要，不包含传递依赖。直接注入且没有版本的 driver 标记为 `unversioned`，无法检测其内部实现变化。
 
 ## 1. 固定术语与可复现实验
 
 ### 1.1 统一用户可见的名称
 
-- [ ] 中文统一使用“训练集”和“测试集”，英文使用 Training Set 和 Test Set。训练集用于分析、提案、修正和排序。测试集只验证冻结后的候选，不向优化器反馈题目、答案或逐题失败原因。
+- [x] 中文统一使用“训练集”和“测试集”，英文使用 Training Set 和 Test Set。训练集用于分析、提案、修正和排序。测试集只验证冻结后的候选，不向优化器反馈题目、答案或逐题失败原因。
 - [ ] 检查 CLI、浏览器、Penguin、两份 Skill、帮助文本、报告、导出模板、错误提示和当前文档。同步界面测试与插件资源校验值。保留历史原始记录和签名内容。
-- [ ] 保留 `diagnostic`、`holdout`、`diagnose_eval`、`holdout_eval` 等协议字段和阶段名。区分数据集名称与“诊断问题”这个动作，不全局替换标识符。
+- [x] 保留 `diagnostic`、`holdout`、`diagnose_eval`、`holdout_eval` 等协议字段和阶段名。区分数据集名称与“诊断问题”这个动作，不全局替换标识符。
 
 **验收**：通过两种 Workbench 入口打开相同实验。预览、进度、逐题明细和最终结果采用同一名称。旧客户端和历史报告仍可读取。
 
@@ -54,9 +54,9 @@ node -e 'const train=4, test=4, repeats=3; const base=2*(train+test)*repeats; co
 
 ### 2.1 保存真实算法身份
 
-- [ ] 在 [algorithms.ts](../../packages/rsi-server/src/experiments/algorithms.ts) 和 [ExperimentEngine.listAlgorithms()](../../packages/rsi-server/src/experiments/engine.ts) 上增量扩展现有列表。声明稳定 ID、显示名、实现版本、支持的 Target 类型与操作、必需证据、模型需求和可用阶段。由服务端校验兼容性。
-- [ ] 用 `4f6698c` 的诊断规则、提案提示词、归因过滤和严格筛选行为恢复 UEPOpt。共享评估和验证代码，不复制旧引擎。用相同轨迹对照迁移前后的行为。
-- [ ] 把 `6424ce7` 的内置 Skill 优化路径显式注册为 SkillOpt。先保持提案和选择效果不变。算法迁移和效果优化分开提交、分开评测。
+- [x] 在 [algorithms.ts](../../packages/rsi-server/src/experiments/algorithms.ts) 和 [ExperimentEngine.listAlgorithms()](../../packages/rsi-server/src/experiments/engine.ts) 上增量扩展现有列表。声明稳定 ID、显示名、实现版本、支持的 Target 类型与操作、必需证据、模型需求和可用阶段。由服务端校验兼容性。
+- [x] 用 `4f6698c` 的诊断规则、提案提示词、归因过滤和严格筛选行为恢复 UEPOpt。共享评估和验证代码，不复制旧引擎。用相同轨迹对照迁移前后的行为。
+- [x] 把 `6424ce7` 的内置 Skill 优化路径显式注册为 SkillOpt。先保持提案和选择效果不变。算法迁移和效果优化分开提交、分开评测。
 
 | ID | 展示名 | 选择规则 |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ node -e 'const train=4, test=4, repeats=3; const base=2*(train+test)*repeats; co
 
 - [ ] 用户手动选一个 Target。推荐不覆盖明确选择。不兼容时说明原因并给出替代选项，不静默切换。
 - [ ] 更改算法、版本、目标、策略或预算后要求重新预览。已开始的实验按原计划恢复。原实现不可用时停止并说明原因，不更换实现后续跑。
-- [ ] 先复用 `diagnoseDefects`、`proposeCandidate` 和 `evaluateSide`。候选由优化器生成，训练集筛选由已确认的策略执行，测试集验收和交付由 UEP 控制。
+- [x] 先复用 `diagnoseDefects`、`proposeCandidate` 和 `evaluateSide`。候选由优化器生成，训练集筛选由已确认的策略执行，测试集验收和交付由 UEP 控制。
 
 **验收**：在浏览器和 Penguin 分别选 GEPA，保存、关闭、重开、启动、暂停、恢复，核对实际 driver 和报告。切换到 UEPOpt 后旧确认失效。未选算法的兼容 Skill 使用 SkillOpt。外部模块使用别名和注册名得到相同规则。旧实验仍能恢复。
 
