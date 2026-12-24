@@ -148,7 +148,7 @@ body,
   min-width: 0;
 }
 
-.uep-root button {
+.uep-root button:where(:not(.node-demo)) {
   cursor: pointer;
   border: 1px solid transparent;
   background: none;
@@ -1238,6 +1238,7 @@ body,
 }
 
 .n-head {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1260,6 +1261,10 @@ body,
 }
 
 .detail-text {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--sub);
   line-height: 1.48;
   font-size: 13px;

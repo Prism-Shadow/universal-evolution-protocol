@@ -1,8 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { Board } from '../src/board';
-import { createCanvas } from '../src/canvasState';
+import { computeNodeContent, createCanvas } from '../src/canvasState';
 import { NODE_ORDER } from '../src/canvasGeometry';
+
+it('keeps the benchmark step visible when no bank exists', () => {
+  const overview = { namespace: 'local', sources: [], benchmarks: [], experiments: [], targets: [], session: {} };
+  expect(computeNodeContent(createCanvas(), overview, 'bench').action).toBe('新建题库');
+});
 
 it('positions every action on the pointer-enabled node layer', () => {
   const overview = { namespace: 'local', sources: [], benchmarks: [], experiments: [], targets: [], session: {} };

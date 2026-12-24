@@ -295,7 +295,7 @@ function CanvasNode({
     className,
     'data-node': id,
     style: { left: x, top: y, width: w, height },
-    title: locked ? NODE_HINTS[id] : undefined,
+    title: locked ? NODE_HINTS[id] : `${content.title} · ${content.detail}`,
     onPointerEnter: (ev: ReactPointerEvent<HTMLElement>) => {
       onHover(id);
       spring(ev.currentTarget, {

@@ -9,6 +9,12 @@ import Library from './Library';
 export default function Panel(p: PanelProps) {
   const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
   if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
+  if (p.node === 'engine' && !p.experiment && (!p.draft.target || !p.draft.benchmark)) {
+    return <section className="desktop-tools">
+      <h2>自进化引擎暂不可用</h2>
+      <p>{!p.draft.target ? '请先连接 Agent 并选择完整 Skill。' : '请先生成题库或选择已有题库，再核对计划。'}</p>
+    </section>;
+  }
   if (p.node === 'engine') return <Engine key={key} {...p}/>;
   if (p.node === 'sessions' || p.node === 'bench') return <Library key={key} {...p}/>;
   return <Selection key={key} {...p}/>;
@@ -50,7 +56,7 @@ function Selection({draft,overview,open,setDraft,node,api,refresh,experiment}:Pa
   function useTarget(t:Target) {
     const changed = draft.target && targetKey(draft.target)!==targetKey(t);
     setDraft(changed ? {source,target:t} : {...draft,target:t});
-    open('bench');
+    open(null);
   }
   function importSelected(t:Preview) {
     void query(async signal=>{
@@ -88,7 +94,7 @@ function Selection({draft,overview,open,setDraft,node,api,refresh,experiment}:Pa
       <h2>{source.name}</h2>
       <div className="tool-line"><button onClick={()=>open('agent')}>切换来源</button>
         <button className="primary" disabled={busy} onClick={scan}>{busy?'正在检查…':'扫描已授权的 Skill'}</button></div>
-      <small>{preview?'仅预览，确认导入前不会新增 Skill 副本。':'当前只显示已导入的完整 Skill。'}</small>
+      <small>{preview?'确认导入后将优化整个 Skill，无需选择章节。':'当前只显示已导入的完整 Skill。'}</small>
       <input type="search" aria-label="搜索 Skill" placeholder="搜索名称、作用域或路径" value={search} onChange={e=>filter(e.target.value)}/>
       {matches.map(t=><button key={targetKey(t)} disabled={busy} aria-pressed={!!selected && targetKey(selected)===targetKey(t)} onClick={()=>select(t)}>
         <strong>{t.target_id.slice(6)}</strong><small>{t.scope==='default'?'默认作用域':t.scope.startsWith('project_')?'当前项目':t.scope} · {t.path || t.scope} </small>

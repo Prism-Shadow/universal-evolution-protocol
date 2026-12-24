@@ -720,8 +720,8 @@ export function computeNodeContent(
         detail:
           overview.benchmarks.length > 0
             ? `已有 ${overview.benchmarks.length} 套题库可选`
-            : '选择或创建训练/独立测试集',
-        action: '选择题库',
+            : '请先生成或导入题库',
+        action: overview.benchmarks.length ? '选择题库' : '新建题库',
       };
     }
     case 'engine': {

@@ -88,7 +88,7 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
       {!source?<button onClick={()=>open('agent')}>先选择来源</button>:<>
         {sessions.map(s=><button disabled={busy} key={s.session_id} onClick={()=>preview(s)}>
           {s.started_at ? new Date(s.started_at).toLocaleString() : '会话'} {evidence.includes(s.session_id) && ' · 已选证据'}<small>{s.session_id}</small></button>)}
-        {!busy && !sessions.length && !error && <p>没有可预览的历史会话。已有题库可以直接使用。</p>}
+        {!busy && !sessions.length && !error && <p>历史会话暂不可用。请先在当前来源生成会话，或选择已有题库。</p>}
         {hasMore && <button disabled={busy} onClick={()=>load(sessions.length)}>加载更多</button>}
         {session && <><h3>用户问题</h3>
           {session.questions.map((q,i)=><article key={i}><p>{q}</p>
