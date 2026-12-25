@@ -24,12 +24,14 @@ import {
   createAndDispatchSession,
   dispatchToExistingSession,
   extractHostContext,
+  navigateHostToSession,
   pollBenchmarkOnce,
   presetBenchmarkId,
   resolveTargetSession,
   startBenchmarkPolling,
   type BenchmarkPollController,
   type DispatchOutcome,
+  type WindowLike,
 } from './penguinDispatch';
 import AskPenguinHelp from './AskPenguinHelp';
 
@@ -40,6 +42,7 @@ export interface SessionExtractProps extends PanelProps {
   onStopPolling?: () => void;
   pollingBenchmarkId?: string;
   pollingStatus?: string;
+  win?: WindowLike | null;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -71,6 +74,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
     onStopPolling,
     pollingBenchmarkId,
     pollingStatus,
+    win,
   } = props;
   const effectiveHost = propHost ?? defaultHost;
   const source = draft.source;
@@ -88,6 +92,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
   const [errorKind, setErrorKind] = useState<'readonly' | 'confirm'>('readonly');
   const [busy, setBusy] = useState('');
+  const [busyAction, setBusyAction] = useState<'extract' | 'import' | 'other' | ''>('');
   const [extractBenchId, setExtractBenchId] = useState(() => draft.pendingBenchmarkId ?? '');
   const [materializeFailures, setMaterializeFailures] = useState<MaterializeFailure[]>([]);
   const [materializedRows, setMaterializedRows] = useState<SessionItem[]>([]);
@@ -102,6 +107,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
 
   const controller = useRef<AbortController | null>(null);
   const localPollRef = useRef<BenchmarkPollController | null>(null);
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef<Draft>(draft);
   const overviewRef = useRef<Overview>(overview);
   draftRef.current = draft;
@@ -114,23 +120,33 @@ export default function SessionLibrary(props: SessionExtractProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!materializeFailures.length && !dispatchOutcome && !showCliFallback && !localPollMessage && !pollingStatus && !error) {
+      return;
+    }
+    feedbackRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [materializeFailures.length, dispatchOutcome, showCliFallback, localPollMessage, pollingStatus, error]);
+
   const updateSelected = (next: SessionItem[]) => {
     const capped = next.slice(0, MAX_SELECTED_SESSIONS);
     select(capped);
     setDraft({ ...draftRef.current, selectedSessions: capped });
     setMaterializeFailures([]);
     setMaterializedRows([]);
+    setDispatchOutcome(null);
   };
 
   const request = async (
     label: string,
     kind: 'readonly' | 'confirm',
     work: (signal: AbortSignal) => Promise<void>,
+    action: 'extract' | 'import' | 'other' = 'other',
   ) => {
     if (controller.current) return;
     const active = new AbortController();
     controller.current = active;
     setBusy(label);
+    setBusyAction(action);
     fail('');
     setErrorStatus(undefined);
     setErrorKind(kind);
@@ -146,15 +162,23 @@ export default function SessionLibrary(props: SessionExtractProps) {
       if (!active.signal.aborted) {
         controller.current = null;
         setBusy('');
+        setBusyAction('');
       }
     }
   };
 
   const targetResolution = useMemo(
-    () => resolveTargetSession({ host: effectiveHost, boundSessionId }),
-    [effectiveHost, boundSessionId],
+    () => resolveTargetSession({ host: effectiveHost, boundSessionId, win }),
+    [effectiveHost, boundSessionId, win],
   );
-  const hostContext = useMemo(() => extractHostContext(overview), [overview]);
+  const hostContext = useMemo(() => extractHostContext(overview, null, win), [overview, win]);
+  const canCreateNewSession = Boolean(
+    effectiveHost === 'penguin' &&
+      !targetResolution.crossOrigin &&
+      targetResolution.mode !== 'unavailable' &&
+      hostContext.projectId &&
+      hostContext.agentId,
+  );
 
   if (!source) return <p>尚未连接会话来源。</p>;
   const sourceId = source.source_id;
@@ -264,7 +288,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       choose(false);
       expand(undefined);
       pick(new Map());
-    });
+    }, 'import');
   }
 
   function beginLocalPolling(benchmarkId: string, contextSig: string) {
@@ -312,6 +336,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
             setLocalPollMessage(`已选中新题库：${step.composition.displayTitle}。请前往自进化引擎核对并确认后启动实验。`);
           }
           setLocalPollBenchId('');
+          setExtractBenchId('');
         }
       },
     });
@@ -334,7 +359,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       !targetResolution.crossOrigin &&
       targetResolution.mode !== 'unavailable' &&
       (Boolean(targetResolution.sessionId && !useNewSession && !opts.forceNew) ||
-        Boolean(hostContext.projectId && hostContext.agentId));
+        canCreateNewSession);
 
     if (!canHostDispatch) {
       setShowCliFallback(true);
@@ -354,12 +379,14 @@ export default function SessionLibrary(props: SessionExtractProps) {
           agentId: hostContext.agentId,
           title: `提题：${draft.target ? targetLabel(draft.target.target_id) : 'Skill'}`,
           prompt,
+          apiBase: hostContext.apiBase,
         })
       : await dispatchToExistingSession({
           sessionId: targetResolution.sessionId!,
           prompt,
           queueIfBusy: opts.queueIfBusy,
           overviewProjectId: hostContext.projectId,
+          apiBase: hostContext.apiBase,
         });
 
     setDispatchOutcome(result);
@@ -403,8 +430,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
       }
       setMaterializeFailures([]);
       setMaterializedRows(batch.succeeded);
+      setBusy('发送提题任务…');
       await dispatchExtraction(batch.succeeded, nextBenchId);
-    });
+    }, 'extract');
   }
 
   function continueWithSucceededMaterialize() {
@@ -414,7 +442,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
     setMaterializeFailures([]);
     void request('发送提题任务…', 'confirm', async () => {
       await dispatchExtraction(materializedRows, benchId);
-    });
+    }, 'extract');
   }
 
   async function handleManualCheck(benchId: string) {
@@ -531,6 +559,184 @@ export default function SessionLibrary(props: SessionExtractProps) {
           </div>
 
           {locked && <small>仅供查看。这里列出该来源的全部会话，本轮题目请在测试题库中查看。</small>}
+
+          {(materializeFailures.length > 0 || dispatchOutcome || activePollText || showCliFallback || message) && (
+            <div ref={feedbackRef} className="rsi-extract-feedback">
+              {materializeFailures.length > 0 && (
+                <div className="rsi-extract-failures" role="alert">
+                  <strong>部分会话准备失败（共 {materializeFailures.length} 条）</strong>
+                  <ul>
+                    {materializeFailures.map(item => (
+                      <li key={`${item.source_id}\0${item.session_id}`}>
+                        <code>
+                          {item.source_id} / {item.session_id}
+                        </code>
+                        ：{item.error}
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="tool-line">
+                    <small>已成功准备 {materializedRows.length} 条会话，请确认是否仅用成功项继续。</small>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!materializedRows.length || !!busy}
+                      onClick={continueWithSucceededMaterialize}
+                    >
+                      仅用成功项继续
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {dispatchOutcome?.ok && (
+                <div className="rsi-extract-success" role="status">
+                  <div className="tool-line">
+                    <strong>
+                      已发送提题任务至 Penguin 会话 {dispatchOutcome.sessionId}
+                      {dispatchOutcome.queued ? '（已加入队列）' : ''}
+                    </strong>
+                    {dispatchOutcome.sessionId && effectiveHost === 'penguin' && !targetResolution.crossOrigin && (
+                      <button
+                        type="button"
+                        className="quiet-link"
+                        onClick={() => navigateHostToSession(dispatchOutcome.sessionId!, win)}
+                      >
+                        打开该会话
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {dispatchOutcome && !dispatchOutcome.ok && (
+                <div className="rsi-extract-failures" role="alert">
+                  <strong>{dispatchOutcome.error}</strong>
+                  <div className="tool-line">
+                    {dispatchOutcome.reason === 'busy' && targetResolution.sessionId && (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={!!busy}
+                        onClick={() =>
+                          void request('排队发送…', 'confirm', () =>
+                            dispatchExtraction(activeBriefSessions, activePollBenchId, { queueIfBusy: true }),
+                          'extract')
+                        }
+                      >
+                        排队发送
+                      </button>
+                    )}
+                    {(dispatchOutcome.reason === 'busy' ||
+                      dispatchOutcome.reason === 'restricted_approval' ||
+                      dispatchOutcome.reason === 'forbidden' ||
+                      dispatchOutcome.reason === 'project_conflict') &&
+                      canCreateNewSession && (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() =>
+                            void request('新建会话发送…', 'confirm', () =>
+                              dispatchExtraction(activeBriefSessions, activePollBenchId, { forceNew: true }),
+                            'extract')
+                          }
+                        >
+                          新建会话
+                        </button>
+                      )}
+                    <button type="button" onClick={() => setShowCliFallback(true)}>
+                      复制任务单 / CLI
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(activePollText || showCliFallback) && (
+                <div className="rsi-extract-poll" role="status">
+                  {activePollText && <p>{activePollText}</p>}
+                  {activePollBenchId && (
+                    <div className="tool-line">
+                      <button
+                        type="button"
+                        disabled={localCheckBusy}
+                        onClick={() => void handleManualCheck(activePollBenchId)}
+                      >
+                        {localCheckBusy ? '检查中…' : '立即检查'}
+                      </button>
+                      {(localPollBenchId || pollingBenchmarkId) && (
+                        <button
+                          type="button"
+                          className="quiet-link"
+                          onClick={() => {
+                            localPollRef.current?.stop();
+                            setLocalPollBenchId('');
+                            setLocalPollMessage('已停止等待题库轮询（不会取消 Penguin 已在执行的任务）。');
+                            onStopPolling?.();
+                          }}
+                        >
+                          停止等待
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {showCliFallback && extractionBrief && (
+                    <div className="rsi-extract-fallback">
+                      <div className="tool-line">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(extractionBrief).then(ok => setCopiedBrief(ok))
+                          }
+                        >
+                          {copiedBrief ? '已复制任务单' : '复制任务单'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(extractionCli).then(ok => setCopiedCli(ok))
+                          }
+                        >
+                          {copiedCli ? '已复制 CLI 示例' : '复制本机 CLI 示例'}
+                        </button>
+                      </div>
+                      <pre className="rsi-help-box__pre">{extractionBrief}</pre>
+                      <details>
+                        <summary>本机 CLI 示例</summary>
+                        <pre className="rsi-help-box__pre">{extractionCli}</pre>
+                      </details>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {message && (
+                <div className="rsi-help-stack">
+                  <p role="alert">{message}</p>
+                  <AskPenguinHelp
+                    host={effectiveHost}
+                    overview={overview}
+                    operation="读取或导入历史会话"
+                    driver={source.driver}
+                    sourceId={source.source_id}
+                    targetId={draft.target?.target_id}
+                    status={errorStatus}
+                    error={message}
+                    retryKind={effectiveErrorKind}
+                    onRetry={() => {
+                      fail('');
+                      setErrorStatus(undefined);
+                      if (effectiveErrorKind === 'readonly') scanSessions?.();
+                    }}
+                    boundSessionId={boundSessionId}
+                    onBoundSessionChange={onBoundSessionChange}
+                    win={win}
+                    compact
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {(items.length > 0 || onlySelected) && (
             <>
@@ -684,9 +890,11 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       ? '当前面板为跨域嵌入，请使用复制任务单或 CLI 示例。'
                       : targetResolution.sessionId && !useNewSession
                         ? `将发送至会话 ${targetResolution.sessionId}（${targetResolution.mode === 'bound' ? '已绑定' : '同源推算'}）`
-                        : '将自动新建会话发送提题任务'}
+                        : canCreateNewSession
+                          ? '将自动新建会话发送提题任务'
+                          : '未检测到同源 Penguin 宿主项目/Agent，将提供任务单与 CLI 示例'}
                   </small>
-                  {targetResolution.sessionId && hostContext.projectId && hostContext.agentId && !targetResolution.crossOrigin && (
+                  {targetResolution.sessionId && canCreateNewSession && (
                     <button
                       type="button"
                       className="quiet-link"
@@ -702,167 +910,13 @@ export default function SessionLibrary(props: SessionExtractProps) {
               {targetResolution.conflict && !useNewSession && (
                 <div className="rsi-bench-notice rsi-bench-notice--draft" role="status">
                   <span>{targetResolution.conflict}</span>
-                  {hostContext.projectId && hostContext.agentId && (
+                  {canCreateNewSession && (
                     <button type="button" className="quiet-link" onClick={() => setUseNewSession(true)}>
                       新建会话
                     </button>
                   )}
                 </div>
               )}
-            </div>
-          )}
-
-          {materializeFailures.length > 0 && (
-            <div className="rsi-extract-failures" role="alert">
-              <strong>部分会话准备失败（共 {materializeFailures.length} 条）</strong>
-              <ul>
-                {materializeFailures.map(item => (
-                  <li key={`${item.source_id}\0${item.session_id}`}>
-                    <code>
-                      {item.source_id} / {item.session_id}
-                    </code>
-                    ：{item.error}
-                  </li>
-                ))}
-              </ul>
-              <div className="tool-line">
-                <small>已成功准备 {materializedRows.length} 条会话，请确认是否仅用成功项继续。</small>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!materializedRows.length || !!busy}
-                  onClick={continueWithSucceededMaterialize}
-                >
-                  仅用成功项继续
-                </button>
-              </div>
-            </div>
-          )}
-
-          {dispatchOutcome && !dispatchOutcome.ok && (
-            <div className="rsi-extract-failures" role="alert">
-              <strong>{dispatchOutcome.error}</strong>
-              <div className="tool-line">
-                {dispatchOutcome.reason === 'busy' && targetResolution.sessionId && (
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={!!busy}
-                    onClick={() =>
-                      void request('排队发送…', 'confirm', () =>
-                        dispatchExtraction(activeBriefSessions, activePollBenchId, { queueIfBusy: true }),
-                      )
-                    }
-                  >
-                    排队发送
-                  </button>
-                )}
-                {(dispatchOutcome.reason === 'busy' ||
-                  dispatchOutcome.reason === 'restricted_approval' ||
-                  dispatchOutcome.reason === 'forbidden' ||
-                  dispatchOutcome.reason === 'project_conflict') &&
-                  hostContext.projectId &&
-                  hostContext.agentId && (
-                    <button
-                      type="button"
-                      disabled={!!busy}
-                      onClick={() =>
-                        void request('新建会话发送…', 'confirm', () =>
-                          dispatchExtraction(activeBriefSessions, activePollBenchId, { forceNew: true }),
-                        )
-                      }
-                    >
-                      新建会话
-                    </button>
-                  )}
-                <button type="button" onClick={() => setShowCliFallback(true)}>
-                  复制任务单 / CLI
-                </button>
-              </div>
-            </div>
-          )}
-
-          {(activePollText || showCliFallback) && (
-            <div className="rsi-extract-poll" role="status">
-              {activePollText && <p>{activePollText}</p>}
-              {activePollBenchId && (
-                <div className="tool-line">
-                  <button
-                    type="button"
-                    disabled={localCheckBusy}
-                    onClick={() => void handleManualCheck(activePollBenchId)}
-                  >
-                    {localCheckBusy ? '检查中…' : '立即检查'}
-                  </button>
-                  {(localPollBenchId || pollingBenchmarkId) && (
-                    <button
-                      type="button"
-                      className="quiet-link"
-                      onClick={() => {
-                        localPollRef.current?.stop();
-                        setLocalPollBenchId('');
-                        setLocalPollMessage('已停止等待题库轮询（不会取消 Penguin 已在执行的任务）。');
-                        onStopPolling?.();
-                      }}
-                    >
-                      停止等待
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {showCliFallback && extractionBrief && (
-                <div className="rsi-extract-fallback">
-                  <div className="tool-line">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyText(extractionBrief).then(ok => setCopiedBrief(ok))
-                      }
-                    >
-                      {copiedBrief ? '已复制任务单' : '复制任务单'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyText(extractionCli).then(ok => setCopiedCli(ok))
-                      }
-                    >
-                      {copiedCli ? '已复制 CLI 示例' : '复制本机 CLI 示例'}
-                    </button>
-                  </div>
-                  <pre className="rsi-help-box__pre">{extractionBrief}</pre>
-                  <details>
-                    <summary>本机 CLI 示例</summary>
-                    <pre className="rsi-help-box__pre">{extractionCli}</pre>
-                  </details>
-                </div>
-              )}
-            </div>
-          )}
-
-          {message && (
-            <div className="rsi-help-stack">
-              <p role="alert">{message}</p>
-              <AskPenguinHelp
-                host={effectiveHost}
-                overview={overview}
-                operation="读取或导入历史会话"
-                driver={source.driver}
-                sourceId={source.source_id}
-                targetId={draft.target?.target_id}
-                status={errorStatus}
-                error={message}
-                retryKind={effectiveErrorKind}
-                onRetry={() => {
-                  fail('');
-                  setErrorStatus(undefined);
-                  if (effectiveErrorKind === 'readonly') scanSessions?.();
-                }}
-                boundSessionId={boundSessionId}
-                onBoundSessionChange={onBoundSessionChange}
-                compact
-              />
             </div>
           )}
 
@@ -908,14 +962,14 @@ export default function SessionLibrary(props: SessionExtractProps) {
                 disabled={!!busy || !selected.length || selected.length > MAX_SELECTED_SESSIONS}
                 onClick={startPenguinExtraction}
               >
-                让 Penguin 提题
+                {busyAction === 'extract' && busy ? busy : '让 Penguin 提题'}
               </button>
               <button
                 className="primary"
                 disabled={!!busy || !selected.length}
                 onClick={importSelected}
               >
-                {busy || '导入所选会话'}
+                {busyAction === 'import' && busy ? busy : '导入所选会话'}
               </button>
             </footer>
           )}

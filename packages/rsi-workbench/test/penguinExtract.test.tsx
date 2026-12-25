@@ -11,6 +11,9 @@ import {
   buildExtractionCliExamples,
   createAndDispatchSession,
   dispatchToExistingSession,
+  extractHostContext,
+  navigateHostToSession,
+  parseWorkbenchMount,
   presetBenchmarkId,
   resolveTargetSession,
   startBenchmarkPolling,
@@ -269,6 +272,94 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
       method: 'PATCH',
       body: JSON.stringify({ title: '提题：my-skill' }),
     });
+  });
+
+  it('extracts Penguin host projectId, agentId, and apiBase from workbench iframe URL even when L3 session agent_id is null', async () => {
+    expect(
+      parseWorkbenchMount(
+        '/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html?rev=abc',
+      ),
+    ).toEqual({
+      apiBase: '/api',
+      projectId: 'default_project',
+      agentId: 'default_agent',
+    });
+
+    expect(
+      parseWorkbenchMount(
+        'http://127.0.0.1:4100/server/box-1/api/projects/proj%20r/agents/agent%20r/workbenches/rsi-experiment/ui/index.html',
+      ),
+    ).toEqual({
+      apiBase: '/server/box-1/api',
+      projectId: 'proj r',
+      agentId: 'agent r',
+    });
+
+    const localPenguinWin = {
+      location: {
+        origin: 'http://127.0.0.1:4100',
+        href: 'http://127.0.0.1:4100/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html?rev=1',
+        pathname: '/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html',
+      },
+      parent: {
+        location: {
+          origin: 'http://127.0.0.1:4100',
+          href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment',
+        },
+        postMessage: vi.fn(),
+      },
+    };
+    const l3ProjectScopedOverview = makeOverview({
+      session: {
+        project_id: 'default_project',
+        agent_id: null,
+        scopes: ['experiment:read', 'experiment:run'],
+      },
+    });
+    expect(extractHostContext(l3ProjectScopedOverview, null, localPenguinWin)).toEqual({
+      projectId: 'default_project',
+      agentId: 'default_agent',
+      apiBase: '/api',
+    });
+    expect(extractHostContext(null, null, localPenguinWin)).toEqual({
+      projectId: 'default_project',
+      agentId: 'default_agent',
+      apiBase: '/api',
+    });
+
+    // Remote machine workbench URL uses /server/<machineId>/api prefix and credentials: same-origin
+    const remoteCalls: Array<{ url: string; credentials?: RequestCredentials }> = [];
+    const remoteFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      remoteCalls.push({ url, credentials: init?.credentials });
+      if (url.endsWith('/sessions')) {
+        return new Response(JSON.stringify({ session: { sessionId: 's-remote-1', projectId: 'proj r', agentId: 'agent r' } }), { status: 201 });
+      }
+      if (init?.method === 'PATCH') {
+        return new Response(JSON.stringify({ session: { sessionId: 's-remote-1' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ sessionId: 's-remote-1' }), { status: 202 });
+    });
+    const remoteOutcome = await createAndDispatchSession({
+      projectId: 'proj r',
+      agentId: 'agent r',
+      title: '提题：remote',
+      prompt: 'extract',
+      apiBase: '/server/box-1/api',
+      hostFetch: remoteFetch,
+    });
+    expect(remoteOutcome).toMatchObject({ ok: true, sessionId: 's-remote-1' });
+    expect(remoteCalls).toEqual([
+      { url: '/server/box-1/api/projects/proj%20r/agents/agent%20r/sessions', credentials: 'same-origin' },
+      { url: '/server/box-1/api/sessions/s-remote-1', credentials: 'same-origin' },
+      { url: '/server/box-1/api/sessions/s-remote-1/tasks', credentials: 'same-origin' },
+    ]);
+
+    expect(navigateHostToSession('s-remote-1', localPenguinWin)).toBe(true);
+    expect(localPenguinWin.parent.postMessage).toHaveBeenCalledWith(
+      { type: 'penguin:navigate', to: '/chat/s-remote-1' },
+      'http://127.0.0.1:4100',
+    );
+    expect(navigateHostToSession('draft-1', localPenguinWin)).toBe(false);
   });
 
   it('polls at 2.5s foreground / 10s background, handles 404/401/200 and 10min timeout', async () => {
@@ -532,5 +623,86 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
     expect(html).toContain('改进目标（选填）');
     expect(html).toContain('已选 1 / 32 条');
     expect(html).toContain('查看新题库');
+
+    // Real Penguin standalone app window with L3 project-scoped token (agent_id: null)
+    const l3NullAgentOv = makeOverview({
+      session: {
+        project_id: 'default_project',
+        agent_id: null,
+        scopes: ['experiment:read', 'experiment:run'],
+      },
+    });
+    const penguinAppWin = {
+      location: {
+        origin: 'http://127.0.0.1:4100',
+        href: 'http://127.0.0.1:4100/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html',
+        pathname: '/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html',
+      },
+      parent: {
+        location: {
+          origin: 'http://127.0.0.1:4100',
+          href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment',
+        },
+      },
+    };
+    const standalonePenguinHtml = renderToStaticMarkup(
+      <SessionLibrary
+        api={vi.fn() as unknown as Api}
+        overview={l3NullAgentOv}
+        host="penguin"
+        win={penguinAppWin}
+        pollingBenchmarkId="bench-demo"
+        pollingStatus="正在等待 Penguin 导入题库 bench-demo…"
+        canvasId="c1"
+        node="sessions"
+        draft={{
+          source: l3NullAgentOv.sources[0],
+          target: l3NullAgentOv.targets[0],
+          sessionIndex: {
+            items: [{ source_id: 'src_1', session_id: 's1', title: '第一条会话' }],
+            next: null,
+          },
+          selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+        }}
+        setDraft={vi.fn()}
+        bind={vi.fn()}
+        round={1}
+        setRound={vi.fn()}
+        open={vi.fn()}
+        refresh={vi.fn()}
+      />,
+    );
+    expect(standalonePenguinHtml).toContain('将自动新建会话发送提题任务');
+    // Feedback region is rendered above the session list so users see status without scrolling past 25 rows.
+    expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeGreaterThan(-1);
+    expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeLessThan(
+      standalonePenguinHtml.indexOf('picker-group'),
+    );
+
+    const missingMountHtml = renderToStaticMarkup(
+      <SessionLibrary
+        api={vi.fn() as unknown as Api}
+        overview={l3NullAgentOv}
+        host="penguin"
+        win={{
+          location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/other', pathname: '/other' },
+          parent: { location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/apps' } },
+        }}
+        canvasId="c1"
+        node="sessions"
+        draft={{
+          source: l3NullAgentOv.sources[0],
+          sessionIndex: { items: [{ source_id: 'src_1', session_id: 's1' }], next: null },
+          selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+        }}
+        setDraft={vi.fn()}
+        bind={vi.fn()}
+        round={1}
+        setRound={vi.fn()}
+        open={vi.fn()}
+        refresh={vi.fn()}
+      />,
+    );
+    expect(missingMountHtml).toContain('未检测到同源 Penguin 宿主项目/Agent');
   });
 });

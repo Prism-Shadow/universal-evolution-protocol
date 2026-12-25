@@ -115,6 +115,33 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
     );
     expect(crossHtml).toContain('复制排查信息');
     expect(crossHtml).not.toContain('让 Penguin 协助排查');
+
+    // Even when L3 overview is null or agent_id is null, Penguin iframe URL supplies projectId/agentId
+    const penguinMountWin = {
+      location: {
+        origin: 'http://127.0.0.1:4100',
+        href: 'http://127.0.0.1:4100/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html',
+        pathname: '/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html',
+      },
+      parent: {
+        location: {
+          origin: 'http://127.0.0.1:4100',
+          href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment',
+        },
+      },
+    };
+    const nullOverviewHtml = renderToStaticMarkup(
+      <AskPenguinHelp
+        host="penguin"
+        overview={null}
+        operation="加载工作台总览"
+        error="L3 unreachable"
+        retryKind="readonly"
+        onRetry={vi.fn()}
+        win={penguinMountWin}
+      />,
+    );
+    expect(nullOverviewHtml).toContain('让 Penguin 协助排查');
   });
 
   it('wires AskPenguinHelp across App banner, Panel, SessionLibrary, Engine, and Delivery', () => {

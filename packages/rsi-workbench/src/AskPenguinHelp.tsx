@@ -6,6 +6,7 @@ import {
   describeStackStatus,
   dispatchToExistingSession,
   extractHostContext,
+  navigateHostToSession,
   resolveTargetSession,
   sanitizeDiagnosticError,
   type DispatchOutcome,
@@ -110,7 +111,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
     [host, boundSessionId, win],
   );
 
-  const hostContext = useMemo(() => extractHostContext(overview), [overview]);
+  const hostContext = useMemo(() => extractHostContext(overview, null, win), [overview, win]);
   const canCreateNew = Boolean(host === 'penguin' && !targetResolution.crossOrigin && hostContext.projectId && hostContext.agentId);
   const canUseHostDispatch =
     host === 'penguin' &&
@@ -131,6 +132,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             title: `排查：${operation}`,
             prompt: brief,
             hostFetch,
+            apiBase: hostContext.apiBase,
           })
         : await dispatchToExistingSession({
             sessionId: targetResolution.sessionId!,
@@ -138,6 +140,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             queueIfBusy: opts.queueIfBusy,
             overviewProjectId: hostContext.projectId,
             hostFetch,
+            apiBase: hostContext.apiBase,
           });
       setOutcome(result);
       if (result.ok && result.sessionId) {
@@ -236,6 +239,15 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             已将排查任务发送至会话 {outcome.sessionId}
             {outcome.queued ? '（已加入队列）' : ''}，不会自动修改文件或启动题库轮询。
           </span>
+          {outcome.sessionId && host === 'penguin' && !targetResolution.crossOrigin && (
+            <button
+              type="button"
+              className="rsi-help-box__link"
+              onClick={() => navigateHostToSession(outcome.sessionId!, win)}
+            >
+              打开该会话
+            </button>
+          )}
         </div>
       )}
 
