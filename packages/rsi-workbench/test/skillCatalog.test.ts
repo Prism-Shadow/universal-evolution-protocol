@@ -68,6 +68,25 @@ describe('automatic global Skill discovery', () => {
     expect(globalSources({...overview,sources:[project]})).toEqual([]);
   });
 
+  it('discovers Penguin and OpenCode beside Codex and Claude Code on one page', async () => {
+    const penguin = {source_id:'penguin:one', name:'Penguin', driver:'penguin', global_skills:true};
+    const opencode = {source_id:'oc', name:'OpenCode', driver:'opencode', global_skills:true};
+    const custom = {source_id:'custom', name:'Custom', driver:'custom', global_skills:true};
+    const all = {...overview, sources:[codex,project,claude,penguin,opencode,custom]};
+    expect(globalSources(all)).toEqual([codex,claude,penguin,opencode]);
+    const api = vi.fn(async (path:string) => {
+      const source = all.sources.find(s => path.startsWith(`/sources/${encodeURIComponent(s.source_id)}/targets/`))!;
+      const target = {...t, source_id:source.source_id};
+      return path.endsWith('preview') ? {targets:[target]} : {target};
+    });
+    const catalog = await syncGlobalSkills(api as Api, all, new AbortController().signal, vi.fn());
+    expect(catalog.sources).toEqual([codex,claude,penguin,opencode]);
+    expect(catalog.skills.map(s => s.source_id)).toEqual([codex.source_id,claude.source_id,penguin.source_id,opencode.source_id]);
+    expect(catalog.issues).toEqual([]);
+    const called = api.mock.calls.map(([path]) => path);
+    expect(called.some(path => path.includes('local-project') || path.includes('custom'))).toBe(false);
+  });
+
   it('keeps successful items, accepts exact duplicates and rejects drifted results', async () => {
     const more = ['same','stale','other'].map(id=>({...t,target_id:'skill:'+id}));
     const api = vi.fn(async (path:string, body:Target) => {

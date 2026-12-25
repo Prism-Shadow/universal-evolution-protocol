@@ -403,7 +403,7 @@ describe("console target preview and selective versioned import", () => {
     expect(stack.repo.listTargets({ projectId: "p1", sourceId })).toHaveLength(2);
   });
 
-  it("supports Claude Code sources, rejects non-whole-skill / unauthorized sources / scopes, and works end-to-end via workbench bridge", async () => {
+  it("supports every built-in harness source, rejects non-whole-skill / unauthorized sources / scopes, and works end-to-end via workbench bridge", async () => {
     const claudeSkill = makeSkill("summarize", "Summarize cleanly.", 1);
     const claudeCaps = {
       ...source().capabilities,
@@ -436,7 +436,7 @@ describe("console target preview and selective versioned import", () => {
         };
       },
       async listTargets(src, req = {}) {
-        if (src.sourceId === "claude-src") {
+        if (["claude-src", "opencode-src", "penguin-src"].includes(src.sourceId)) {
           return {
             targets: [
               {
@@ -457,7 +457,7 @@ describe("console target preview and selective versioned import", () => {
         return { targets: [], has_more: false };
       },
       async pullTarget(src, req) {
-        expect(src.sourceId).toBe("claude-src");
+        expect(["claude-src", "opencode-src", "penguin-src"]).toContain(src.sourceId);
         expect(req.scope).toBe("default");
         expect(req.target_id).toBe("skill:summarize");
         return {
@@ -510,6 +510,22 @@ describe("console target preview and selective versioned import", () => {
         capabilities: claudeCaps,
         connection_modes: ["pull"],
         endpoint_url: "http://127.0.0.1:7376",
+      },
+      {
+        source_id: "penguin-src",
+        project_id: "p1",
+        harness_type: "penguin",
+        capabilities: claudeCaps,
+        connection_modes: ["pull"],
+        endpoint_url: "http://127.0.0.1:7379",
+      },
+      {
+        source_id: "custom-src",
+        project_id: "p1",
+        harness_type: "custom",
+        capabilities: claudeCaps,
+        connection_modes: ["pull"],
+        endpoint_url: "http://127.0.0.1:7380",
       },
       {
         source_id: "project-src",
@@ -609,9 +625,33 @@ describe("console target preview and selective versioned import", () => {
         })
       ).status,
     ).toBe(409);
+    // Every built-in adapter that declares skills.pull scans and imports like Claude Code.
+    for (const builtIn of ["opencode-src", "penguin-src"]) {
+      const preview = await stack.app.request(`/console/v1/sources/${builtIn}/targets/preview`, {
+        method: "POST",
+        headers: bearer(fullSecret, true),
+        body: JSON.stringify({}),
+      });
+      expect(preview.status).toBe(200);
+      const previewBody = (await preview.json()) as { targets: Array<{ target_id: string }> };
+      expect(previewBody.targets.map((t) => t.target_id)).toEqual(["skill:summarize"]);
+      expect(
+        (
+          await stack.app.request(`/console/v1/sources/${builtIn}/targets/import`, {
+            method: "POST",
+            headers: bearer(fullSecret, true),
+            body: JSON.stringify({
+              target_id: "skill:summarize",
+              scope: "default",
+              version: `${claudeSkill.version.digest}:1`,
+            }),
+          })
+        ).status,
+      ).toBe(201);
+    }
     expect(
       (
-        await stack.app.request("/console/v1/sources/opencode-src/targets/preview", {
+        await stack.app.request("/console/v1/sources/custom-src/targets/preview", {
           method: "POST",
           headers: bearer(fullSecret, true),
           body: JSON.stringify({}),
