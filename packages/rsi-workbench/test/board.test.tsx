@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { Board } from '../src/board';
-import { Overlay } from '../src/sidebar';
+import { CompactRail, Overlay } from '../src/sidebar';
 import { computeNodeContent, computeNodeStates, computeWireLiveState, createCanvas } from '../src/canvasState';
 import { NODE_ORDER } from '../src/canvasGeometry';
 
@@ -84,4 +85,26 @@ it('positions every action on the pointer-enabled node layer', () => {
     expect(node, id).toMatch(/class="node /);
     expect(node, id).toContain('left:');
   }
+});
+
+it('aligns the collapsed rail header bar and ring with the topbar', () => {
+  const canvas = createCanvas('未命名实验');
+  const overview = { namespace: 'local', sources: [], benchmarks: [], experiments: [], targets: [], session: {} };
+  const noop = () => {};
+  const rail = renderToStaticMarkup(<CompactRail
+    workspace={{ items: [canvas], currentId: canvas.id, boundExperiments: {}, namespace: 'local' }}
+    activeId={canvas.id} overview={overview}
+    onSelect={noop} onCreate={noop} onExpand={noop} onOpenModal={noop} />);
+  expect(rail).toMatch(/<div class="rail-head"><button[^>]*class="rail-btn rail-brand"/);
+  expect(rail).toMatch(/<\/div><div class="rail-top"><button[^>]*aria-label="新建实验画布"/);
+
+  const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  for (const selector of ['.side-head', '.rail-head', '#top']) {
+    const block = css.match(new RegExp(`${selector.replace('.', '\\.')}\\s*\\{[^}]*\\}`))?.[0] ?? '';
+    expect(block, selector).toContain('height: var(--bar);');
+    expect(block, selector).toContain('border-bottom: 1px solid var(--line);');
+  }
+  const ringBlock = css.match(/\.rail-ring\s*\{[^}]*\}/)?.[0] ?? '';
+  expect(ringBlock).toContain('width: 100%;');
+  expect(ringBlock).toContain('height: 100%;');
 });

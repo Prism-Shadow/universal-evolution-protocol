@@ -231,7 +231,7 @@ export function CompactRail({
 
   return (
     <aside id="rail" aria-label="紧凑画布栏" inert={!!discovery?.frame}>
-      <div className="rail-top">
+      <div className="rail-head">
         <button
           type="button"
           className="rail-btn rail-brand"
@@ -252,7 +252,9 @@ export function CompactRail({
           </svg>
           <UepLogo size={20} />
         </button>
+      </div>
 
+      <div className="rail-top">
         <button
           type="button"
           className="rail-btn"
