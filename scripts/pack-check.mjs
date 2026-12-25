@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { isValidCalver } from "./lib/versions.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pluginDir = path.join(repoRoot, "plugins", "rsi-experiment-workbench");
@@ -95,23 +96,38 @@ function checkIfaceJson() {
 }
 
 function checkSkillVersion() {
-  const skillPath = path.join(pluginDir, "skills", "rsi-workbench", "SKILL.md");
-  const text = readFileSync(skillPath, "utf8");
-  const match = text.match(/^version:\s*(\S+)/m);
-  if (!match) fail("SKILL.md missing version frontmatter");
-  if (!/^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(match[1])) {
-    fail(`SKILL.md version must match YYYY.MM.DD.N, got ${match[1]}`);
-  }
   const modules = Object.values(readJson(path.join(pluginDir, "ifaces.json")).modules);
-  const commands = new Set(modules.flatMap((mod) =>
-    (mod.contributes?.["PluginCliCommandsProvider.commands"] ?? []).map((cmd) => cmd.key)));
-  for (const [, key] of text.matchAll(/\bpenguin exec (rsi\.[\w.]+)/g)) {
-    if (!commands.has(key)) fail("Unknown Workbench Skill command " + key);
-  }
+  const commands = new Set(
+    modules.flatMap((mod) =>
+      (mod.contributes?.["PluginCliCommandsProvider.commands"] ?? []).map((cmd) => cmd.key),
+    ),
+  );
   const skills = modules.flatMap((mod) => mod.contributes?.["PluginLibraryModule.skills"] ?? []);
-  const registration = skills.find((s) => s.path === "skills/rsi-workbench");
-  if (!registration || registration.name !== text.match(/^name:\s*(\S+)/m)?.[1]) {
-    fail("Workbench Skill name does not match the bundled plugin registration");
+  if (skills.length < 2) {
+    fail(`ifaces.json must register at least 2 skills, found ${skills.length}`);
+  }
+  for (const registration of skills) {
+    const skillPath = path.join(pluginDir, registration.path, "SKILL.md");
+    let text;
+    try {
+      text = readFileSync(skillPath, "utf8");
+    } catch {
+      fail(`Missing registered Skill file: ${registration.path}/SKILL.md`);
+    }
+    const nameMatch = text.match(/^name:\s*(\S+)/m);
+    if (!nameMatch || nameMatch[1] !== registration.name) {
+      fail(
+        `${registration.path}/SKILL.md frontmatter name '${nameMatch?.[1] ?? ""}' does not match registration '${registration.name}'`,
+      );
+    }
+    const match = text.match(/^version:\s*(\S+)/m);
+    if (!match) fail(`${registration.path}/SKILL.md missing version frontmatter`);
+    if (!isValidCalver(match[1])) {
+      fail(`${registration.path}/SKILL.md version must match valid YYYY.MM.DD.N, got ${match[1]}`);
+    }
+    for (const [, key] of text.matchAll(/\bpenguin exec (rsi\.[\w.]+)/g)) {
+      if (!commands.has(key)) fail(`Unknown Workbench Skill command ${key} in ${registration.path}/SKILL.md`);
+    }
   }
 }
 
@@ -121,9 +137,24 @@ const NODE_BUILTINS = new Set(
 );
 
 function checkBundledDist() {
-  const probe = spawnSync(process.execPath, [path.join(pluginDir, "dist/uep-rsi.js"), "project", "--help"],
-    { encoding: "utf8", timeout: 10_000 });
-  if (probe.status !== 0 || !probe.stdout.includes("--penguin")) fail("Bundled UEP project CLI unavailable");
+  const pkg = readJson(path.join(pluginDir, "package.json"));
+  const uepBin = path.join(pluginDir, "dist/uep-rsi.js");
+  const probe = spawnSync(process.execPath, [uepBin, "project", "--help"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (probe.status !== 0 || !probe.stdout.includes("--penguin")) {
+    fail("Bundled UEP project CLI unavailable");
+  }
+  const verProbe = spawnSync(process.execPath, [uepBin, "--version"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (verProbe.status !== 0 || verProbe.stdout.trim() !== pkg.version) {
+    fail(
+      `Bundled uep-rsi --version output '${verProbe.stdout.trim()}' does not match plugin package.json version '${pkg.version}'`,
+    );
+  }
   for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin", "uep-rsi"]) {
     const filePath = path.join(pluginDir, "dist", `${name}.js`);
     let text;
@@ -184,6 +215,11 @@ function checkWorkbenchTree() {
     }
   }
   const manifest = readJson(path.join(dir, "package.json"));
+  if (!isValidCalver(manifest.penguin?.version)) {
+    fail(
+      `workbenches/rsi-experiment/package.json penguin.version must match valid YYYY.MM.DD.N, got ${manifest.penguin?.version}`,
+    );
+  }
   const tabs = manifest.penguin.modules.flatMap(
     (mod) => mod.contributes?.["WebModule.sessionTabs"] ?? [],
   );
@@ -230,15 +266,72 @@ function npmPack(dest) {
   return path.join(dest, name);
 }
 
+const FORBIDDEN_PACK_PATH_RE =
+  /(?:^|\/)(?:\.env(?:\..+)?|auth\.json|workbench-handoff\.json|credentials\.json|id_rsa|id_ed25519)$|\.(?:pem|key|p12|pfx|sqlite|sqlite3|db)$/i;
+
+const SECRET_CONTENT_PATTERNS = [
+  {
+    name: "private-key",
+    re: /-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED )?PRIVATE KEY-----(?:\\r?\\n|\r?\n)[A-Za-z0-9+/=]{32,}/,
+  },
+  { name: "github-token", re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b/ },
+  { name: "github-pat", re: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/ },
+  { name: "api-key", re: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b/ },
+  { name: "slack-token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  {
+    name: "handoff-token-literal",
+    re: /"(?:console_token|control_token|ingest_token|admin_token)"\s*:\s*"[A-Fa-f0-9]{32,}"/,
+  },
+];
+
+export function isForbiddenPackPath(tarPath) {
+  return FORBIDDEN_PACK_PATH_RE.test(tarPath);
+}
+
+export function scanTextForSecretLeaks(relPath, text) {
+  const leaks = [];
+  for (const { name, re } of SECRET_CONTENT_PATTERNS) {
+    if (re.test(text)) {
+      leaks.push(`${relPath}: matched forbidden secret pattern (${name})`);
+    }
+  }
+  return leaks;
+}
+
+function scanExtractedDir(dir, baseDir = dir) {
+  const leaks = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const rel = path.relative(baseDir, full).replaceAll("\\", "/");
+    if (entry.isDirectory()) {
+      leaks.push(...scanExtractedDir(full, baseDir));
+      continue;
+    }
+    if (isForbiddenPackPath(rel)) {
+      leaks.push(`${rel}: forbidden credential or state file in package tarball`);
+      continue;
+    }
+    if (isUtf8(full)) {
+      leaks.push(...scanTextForSecretLeaks(rel, readFileSync(full, "utf8")));
+    }
+  }
+  return leaks;
+}
+
 function checkTarball(tarballPath) {
   const paths = listTarPaths(tarballPath);
   const ui = "package/workbenches/rsi-experiment/ui/";
   const html = readFileSync(path.join(pluginDir, "workbenches/rsi-experiment/ui/index.html"), "utf8");
   for (const file of paths) {
-    if (file.startsWith("package/workbenches/") &&
-        (!file.startsWith("package/workbenches/rsi-experiment/") ||
-         (file.endsWith(".html") && file !== ui + "index.html"))) {
+    if (
+      file.startsWith("package/workbenches/") &&
+      (!file.startsWith("package/workbenches/rsi-experiment/") ||
+        (file.endsWith(".html") && file !== ui + "index.html"))
+    ) {
       fail(`unexpected workbench entry: ${file}`);
+    }
+    if (isForbiddenPackPath(file)) {
+      fail(`${path.basename(tarballPath)} contains forbidden file ${file}`);
     }
   }
   const forbiddenPrefixes = ["package/benchmarks/", "package/src/", "package/test/"];
@@ -249,6 +342,10 @@ function checkTarball(tarballPath) {
       }
     }
   }
+  const { modules } = readJson(path.join(pluginDir, "ifaces.json"));
+  const registeredSkillFiles = Object.values(modules)
+    .flatMap((mod) => mod.contributes?.["PluginLibraryModule.skills"] ?? [])
+    .map((s) => `package/${s.path}/SKILL.md`);
   const required = [
     "package/ifaces.json",
     "package/dist/index.js",
@@ -258,7 +355,7 @@ function checkTarball(tarballPath) {
     "package/workbench/index.html",
     "package/workbench/app.js",
     "package/workbench/style.css",
-    "package/skills/rsi-workbench/SKILL.md",
+    ...registeredSkillFiles,
     "package/workbenches/rsi-experiment/package.json",
     "package/workbenches/rsi-experiment/index.ts",
     "package/workbenches/rsi-experiment/projects.ts",
@@ -268,6 +365,20 @@ function checkTarball(tarballPath) {
   ];
   for (const req of required) {
     if (!paths.includes(req)) fail(`${path.basename(tarballPath)} missing ${req}`);
+  }
+
+  const extractTmp = mkdtempSync(path.join(tmpdir(), "rsi-pack-scan-"));
+  try {
+    const untar = spawnSync("tar", ["-xzf", tarballPath, "-C", extractTmp], { encoding: "utf8" });
+    if (untar.status !== 0) {
+      fail(`tar -xzf failed: ${untar.stderr || untar.stdout}`);
+    }
+    const leaks = scanExtractedDir(extractTmp);
+    if (leaks.length > 0) {
+      fail(`secret or credential leak detected in tarball:\n${leaks.join("\n")}`);
+    }
+  } finally {
+    rmSync(extractTmp, { recursive: true, force: true });
   }
 }
 
@@ -344,4 +455,6 @@ function main() {
   console.log("pack-check: ok");
 }
 
-main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main();
+}

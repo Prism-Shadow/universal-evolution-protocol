@@ -1,6 +1,6 @@
 {
   "name": "@prismshadow/rsi-protocol",
-  "version": "0.2.20",
+  "version": "0.3.2",
   "type": "module",
   "description": "RSI API v1 (PRFC-0028) shared protocol core: wire types, RFC 8785 JCS, domain-separated SHA-256 digests, the 8-step VerificationProof verifier, the 5-domain visibility filter, the SkillBundle validator and the revision merge arbiter. Pure functions, no third-party runtime dependency.",
   "license": "Apache-2.0",

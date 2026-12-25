@@ -1,6 +1,6 @@
 {
   "name": "@prismshadow/rsi-eval-cell",
-  "version": "0.2.20",
+  "version": "0.3.2",
   "type": "module",
   "description": "Shared isolated Codex evaluation cell used by the RSI L2 adapter and L3 platform mirror runner.",
   "license": "Apache-2.0",
