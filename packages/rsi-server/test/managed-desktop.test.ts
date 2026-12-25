@@ -56,3 +56,48 @@ it('previews and imports same-name project Skills independently through both man
     await stack.close();
   }
 });
+
+it('confirms a plan for a whole global Skill on the default non-strict managed adapter', async () => {
+  const { startRsiAdapter } = await import(pathToFileURL(join(import.meta.dirname, '../../rsi-adapter/dist/index.js')).href);
+  const stack = await openStack(() => NOW, {masterKey: randomBytes(32)});
+  const sourceId = 'codex-global';
+  const controlToken = randomUUID();
+  const skillDir = join(stack.dir,'codex-home','skills','audit');
+  await mkdir(skillDir,{recursive:true});
+  await writeFile(join(skillDir,'SKILL.md'),'---\nname: audit\ndescription: SQL\n---\nReview the query.\n');
+  const adapter = await startRsiAdapter({bindings:[{driver:'codex',sourceId,projectId:'p1',agentId:'default_agent',
+    codexHome:join(stack.dir,'codex-home'),controlToken,controlScopes:['control:read','project:preview']}],
+    managed:true,port:0,host:'127.0.0.1',stateDir:join(stack.dir,'state'),backgroundCapture:false,
+    isolation:{docker:false,bubblewrap:false,backend:null}});
+  try {
+    const token = await admin(stack.app,'/admin/v1/console-tokens',{method:'POST',body:JSON.stringify({project_id:'p1',name:'test'})});
+    const {secret}=await token.json() as {secret:string};
+    expect((await admin(stack.app,'/admin/v1/sources',{method:'POST',body:JSON.stringify({
+      source_id:sourceId,harness_type:'codex',agent_id:'default_agent',project_id:'p1',
+      connection_modes:['pull'],endpoint_url:adapter.url,control_token:controlToken,
+    })})).status).toBe(201);
+    const call = async (path:string,body:unknown={}) => {
+      const res = await stack.app.request(`/console/v1/${path}`,{method:'POST',
+        headers:{authorization:`Bearer ${secret}`,'content-type':'application/json'},body:JSON.stringify(body)});
+      const json = await res.json() as any;
+      expect(res.status,JSON.stringify(json)).toBeLessThan(300);
+      return json;
+    };
+    const [found] = (await call(`sources/${sourceId}/targets/preview`)).targets;
+    expect(found).toMatchObject({target_id:'skill:audit',scope:'default'});
+    await call(`sources/${sourceId}/targets/import`,{target_id:found.target_id,scope:found.scope,version:found.version});
+    await call('benchmarks/import',{format:'official',benchmark_id:'bench',files:[
+      {rel_path:'benchmark_config.toml',content:'id = "bench"\ntitle = "Bench"\nstatus = "published"\nruns = 2\n'},
+      {rel_path:'CASE-001-a/statement/README.md',content:'Task A\n'},
+      {rel_path:'CASE-002-b/statement/README.md',content:'Task B\n'},
+    ]});
+    const {experiment} = await call('verifications',{verification_mode:'evolve',source_id:sourceId,benchmark_id:'bench',
+      target_id:found.target_id,scope:found.scope,skill_name:'audit',eval_environment:'target_harness'});
+    const plan = await call(`experiments/${experiment.exp_id}/rounds/1/plan`);
+    // The UI compares this pair with the scanned version and refuses to start when they differ.
+    expect(`${plan.target.version.digest}:${plan.target.version.generation}`).toBe(found.version);
+  } finally {
+    await adapter.close();
+    await stack.close();
+  }
+});
