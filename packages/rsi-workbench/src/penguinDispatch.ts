@@ -375,6 +375,20 @@ export function resolveTargetSession(opts: {
   return { mode: 'new_only' };
 }
 
+export function shouldUpdateBoundSession(
+  target: TargetResolution,
+  createdNew: boolean,
+  resultSessionId?: string,
+): resultSessionId is string {
+  return Boolean(
+    !createdNew &&
+      target.mode === 'bound' &&
+      !target.parentSessionId &&
+      resultSessionId &&
+      resultSessionId !== target.sessionId,
+  );
+}
+
 const WORKBENCH_MOUNT_RE = /^(.*?)\/projects\/([^/]+)\/agents\/([^/]+)\/workbenches\/[^/]+\/ui(?:\/|$)/;
 
 function safeDecodeSegment(raw: string): string | undefined {

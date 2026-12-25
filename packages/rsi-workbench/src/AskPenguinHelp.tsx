@@ -9,6 +9,7 @@ import {
   navigateHostToSession,
   resolveTargetSession,
   sanitizeDiagnosticError,
+  shouldUpdateBoundSession,
   type DispatchOutcome,
   type HostFetch,
   type WindowLike,
@@ -182,7 +183,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             apiBase: liveHostContext.apiBase,
           });
       setOutcome(result);
-      if (result.ok && result.sessionId && (!liveTarget.parentSessionId || result.sessionId !== liveTarget.parentSessionId)) {
+      if (result.ok && shouldUpdateBoundSession(liveTarget, shouldNew, result.sessionId)) {
         onBoundSessionChange?.(result.sessionId);
       }
     } finally {

@@ -28,6 +28,7 @@ import {
   pollBenchmarkOnce,
   presetBenchmarkId,
   resolveTargetSession,
+  shouldUpdateBoundSession,
   startBenchmarkPolling,
   type BenchmarkPollController,
   type DispatchOutcome,
@@ -134,6 +135,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
     setMaterializeFailures([]);
     setMaterializedRows([]);
     setDispatchOutcome(null);
+    setExtractBenchId('');
   };
 
   const request = async (
@@ -449,7 +451,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       return;
     }
 
-    if (result.sessionId && (!liveTarget.parentSessionId || result.sessionId !== liveTarget.parentSessionId)) {
+    if (shouldUpdateBoundSession(liveTarget, shouldNew, result.sessionId)) {
       onBoundSessionChange?.(result.sessionId);
     }
     setDraft({ ...draftRef.current, pendingBenchmarkId: benchmarkId });
@@ -462,7 +464,10 @@ export default function SessionLibrary(props: SessionExtractProps) {
 
   function startPenguinExtraction() {
     if (!selected.length || selected.length > MAX_SELECTED_SESSIONS) return;
-    const nextBenchId = extractBenchId || presetBenchmarkId(draft.target?.target_id);
+    const nextBenchId =
+      dispatchOutcome?.ok || !extractBenchId
+        ? presetBenchmarkId(draft.target?.target_id)
+        : extractBenchId;
     setExtractBenchId(nextBenchId);
     setDispatchOutcome(null);
     setShowCliFallback(false);

@@ -17,6 +17,7 @@ import {
   parseWorkbenchMount,
   presetBenchmarkId,
   resolveTargetSession,
+  shouldUpdateBoundSession,
   startBenchmarkPolling,
   type PollBenchmarkStepResult,
 } from '../src/penguinDispatch';
@@ -207,6 +208,12 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
       sessionId: 'sess-left-pane',
       parentSessionId: 'sess-left-pane',
     });
+
+    // Newly created standalone sessions must NOT auto-bind so each standalone dispatch opens a fresh session.
+    expect(shouldUpdateBoundSession({ mode: 'new_only' }, true, 'sess-new-1')).toBe(false);
+    expect(shouldUpdateBoundSession({ mode: 'inferred', sessionId: 'sess-dock', parentSessionId: 'sess-dock' }, false, 'sess-dock')).toBe(false);
+    expect(shouldUpdateBoundSession({ mode: 'inferred', sessionId: 'sess-dock', parentSessionId: 'sess-dock' }, true, 'sess-new-2')).toBe(false);
+    expect(shouldUpdateBoundSession({ mode: 'bound', sessionId: 'sess-explicit' }, false, 'sess-healed')).toBe(true);
 
     const crossOrigin = {
       location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/workbench' },
