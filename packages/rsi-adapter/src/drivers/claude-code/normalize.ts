@@ -18,7 +18,14 @@ import {
   type TokenCounts,
   type ToolStatus,
 } from "@prismshadow/amsp/records";
-import type { ChildRef, VisibilityGap, VisibilityMap } from "@prismshadow/rsi-protocol";
+import type {
+  ChildRef,
+  SkillEvidenceEntry,
+  VisibilityGap,
+  VisibilityMap,
+} from "@prismshadow/rsi-protocol";
+import { combineSkillEvidence } from "../codex/skill-evidence.js";
+import { ClaudeTitleTracker } from "../title.js";
 
 const EPOCH = new Date(0).toISOString();
 const MAX_DATE_MS = 8.64e15;
@@ -30,10 +37,12 @@ export interface NormalizedClaudeTranscript {
   gaps: VisibilityGap[];
   modelId?: string;
   harnessVersion?: string;
+  title?: string;
   workspace?: string;
   startedAt?: string;
   updatedAt?: string;
   activeSkills?: string[];
+  skillEvidence?: SkillEvidenceEntry[];
   droppedLines: number;
   tornTail: boolean;
 }
@@ -57,9 +66,11 @@ export function normalizeClaudeTranscript(
   let updatedAt: string | undefined;
   let sessionTotals = emptyCounts();
   let sawUsage = false;
+  const titleTracker = new ClaudeTitleTracker();
 
   entries.forEach((entry, index) => {
     if (!isRecord(entry)) return;
+    titleTracker.absorb(entry);
     const ts = stampOf(entry);
     if (startedAt === undefined || ts < startedAt) startedAt = ts;
     if (updatedAt === undefined || ts > updatedAt) updatedAt = ts;
@@ -118,17 +129,28 @@ export function normalizeClaudeTranscript(
     );
   }
 
+  const { activeSkills, skillEvidence, hasMetadataSkill } = combineSkillEvidence(skills, records);
+  const title = titleTracker.resolve();
   const unpaired = [...emittedToolCalls].some((id) => !emittedToolOutputs.has(id));
   const gaps: VisibilityGap[] = [];
+  const skillUsageVis: VisibilityMap["skill_usage"] = hasMetadataSkill
+    ? "available"
+    : skillEvidence.length > 0
+      ? "partial"
+      : "unknown";
   const visibility: VisibilityMap = {
     messages: "available",
     tool_calls: unpaired ? "partial" : "available",
-    skill_usage: skills.size > 0 ? "available" : "unknown",
+    skill_usage: skillUsageVis,
     subagents: "available",
     raw_log: "available",
   };
   if (unpaired) gaps.push({ domain: "tool_calls", reason: "unreported" });
-  if (skills.size === 0) gaps.push({ domain: "skill_usage", reason: "unreported" });
+  if (skillUsageVis === "partial") {
+    gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
+  } else if (skillUsageVis === "unknown") {
+    gaps.push({ domain: "skill_usage", reason: "unreported" });
+  }
   if (!sawUsage) {
     // Usage is part of messages via token_usage. Missing counts are a gap, not a zero.
     visibility.messages = "partial";
@@ -142,10 +164,12 @@ export function normalizeClaudeTranscript(
     gaps,
     ...(modelId !== undefined ? { modelId } : {}),
     ...(harnessVersion !== undefined ? { harnessVersion } : {}),
+    ...(title !== undefined ? { title } : {}),
     ...(workspace !== undefined ? { workspace } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
-    ...(skills.size > 0 ? { activeSkills: [...skills].sort() } : {}),
+    ...(activeSkills.length > 0 ? { activeSkills } : {}),
+    ...(skillEvidence.length > 0 ? { skillEvidence } : {}),
     droppedLines: integrity.droppedLines,
     tornTail: integrity.tornTail,
   };

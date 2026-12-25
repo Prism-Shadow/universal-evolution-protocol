@@ -21,8 +21,11 @@ import {
   type TraceListItem,
   type TracesListResponse,
   type TracesPullResponse,
+  type VisibilityGap,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
+import { collectSkillEvidence } from "../codex/skill-evidence.js";
+import { cleanSessionTitle } from "../title.js";
 import type {
   HarnessDriver,
   ListTracesArgs,
@@ -126,15 +129,19 @@ export class PenguinDriver implements HarnessDriver {
     const rows = db === null ? [] : listPenguinSessions(db, this.options.projectId, agentId);
     const items = rows
       .filter((row) => body.workspace === undefined || row.workspace === body.workspace)
-      .map((row): TraceListItem => ({
-        session_id: row.sessionId,
-        source_id: this.options.sourceId,
-        harness_type: "penguin",
-        status: "idle",
-        started_at: row.createdAt,
-        source_updated_at: row.lastActiveAt,
-        ...(row.workspace !== "" ? { workspace: row.workspace } : {}),
-      }))
+      .map((row): TraceListItem => {
+        const title = cleanSessionTitle(row.title);
+        return {
+          session_id: row.sessionId,
+          source_id: this.options.sourceId,
+          harness_type: "penguin",
+          status: "idle",
+          started_at: row.createdAt,
+          source_updated_at: row.lastActiveAt,
+          ...(title !== undefined ? { title } : {}),
+          ...(row.workspace !== "" ? { workspace: row.workspace } : {}),
+        };
+      })
       .sort(
         (a, b) =>
           compareText(b.source_updated_at, a.source_updated_at) ||
@@ -228,7 +235,18 @@ export class PenguinDriver implements HarnessDriver {
       }
     }
 
-    const visibility = this.options.visibility;
+    const skillEvidence = collectSkillEvidence(records);
+    const activeSkills = [...new Set(skillEvidence.map((entry) => entry.name))].sort(compareText);
+    const baseVisibility = this.options.visibility;
+    let visibility = baseVisibility;
+    const gaps: VisibilityGap[] = [];
+    if (baseVisibility.skill_usage === "unknown" && skillEvidence.length > 0) {
+      visibility = { ...baseVisibility, skill_usage: "partial" };
+      gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
+    } else if (baseVisibility.skill_usage === "partial" && skillEvidence.length > 0) {
+      gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
+    }
+    const title = cleanSessionTitle(row.title);
     const isPreview = req.preview === true;
     const raw =
       !isPreview &&
@@ -241,6 +259,7 @@ export class PenguinDriver implements HarnessDriver {
       harness_type: "penguin",
       ...(this.harnessVersion !== undefined ? { harness_version: this.harnessVersion } : {}),
       normalization: "native",
+      ...(title !== undefined ? { title } : {}),
       ...(row.workspace !== "" ? { workspace: row.workspace } : {}),
       child_sessions: childrenOf(records, sessionId),
       started_at: row.createdAt,
@@ -249,6 +268,11 @@ export class PenguinDriver implements HarnessDriver {
       status,
       revision: 1,
       visibility,
+      ...(gaps.length > 0 ? { gaps } : {}),
+      ...(visibility.skill_usage === "available" || activeSkills.length > 0
+        ? { active_skills: activeSkills }
+        : {}),
+      ...(skillEvidence.length > 0 ? { skill_evidence: skillEvidence } : {}),
       integrity: { dropped_lines: dropped, torn_tail: torn },
       ...(raw ? { raw_path: shards.map((shard) => shard.filePath) } : {}),
       records,

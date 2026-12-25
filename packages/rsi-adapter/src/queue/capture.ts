@@ -22,6 +22,7 @@ import {
   type VisibilityGap,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
+import { cleanSessionTitle } from "../drivers/title.js";
 import {
   mergeLossInterval,
   type LossInterval,
@@ -50,6 +51,7 @@ export interface CaptureSessionInput {
   harnessType: HarnessType;
   harnessVersion?: string;
   normalization?: NormalizationKind;
+  title?: string;
   workspace?: string;
   parentSessionId?: string | null;
   forkedFromId?: string | null;
@@ -506,12 +508,14 @@ function buildRawSnapshot(
     records: readonly AmspRecord[];
   },
 ): SessionSnapshot {
+  const title = cleanSessionTitle(input.title);
   return {
     session_id: input.sessionId,
     source_id: input.sourceId,
     harness_type: input.harnessType,
     ...(input.harnessVersion !== undefined ? { harness_version: input.harnessVersion } : {}),
     ...(input.normalization !== undefined ? { normalization: input.normalization } : {}),
+    ...(title !== undefined ? { title } : {}),
     ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
     ...(input.parentSessionId !== undefined ? { parent_session_id: input.parentSessionId } : {}),
     ...(input.forkedFromId !== undefined ? { forked_from_id: input.forkedFromId } : {}),
@@ -626,6 +630,7 @@ function isUnchangedRevision(
 ): boolean {
   if (prev.contentSha256 !== contentSha256 || prev.metadataSha256 !== metadataSha256) return false;
   if (JSON.stringify(prev.visibility) !== JSON.stringify(nextHeader.visibility)) return false;
+  if ((prev.header.title ?? null) !== (nextHeader.title ?? null)) return false;
   if (
     JSON.stringify(prev.header.active_skills ?? null) !==
     JSON.stringify(nextHeader.active_skills ?? null)

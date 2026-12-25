@@ -26,7 +26,13 @@ import {
   type TokenCounts,
   type ToolStatus,
 } from "@prismshadow/amsp/records";
-import type { ChildRef, VisibilityGap, VisibilityMap } from "@prismshadow/rsi-protocol";
+import type {
+  ChildRef,
+  SkillEvidenceEntry,
+  VisibilityGap,
+  VisibilityMap,
+} from "@prismshadow/rsi-protocol";
+import { combineSkillEvidence } from "../codex/skill-evidence.js";
 import type { OpenCodeMessageRow, OpenCodePartRow, OpenCodeSessionRow } from "./reader.js";
 
 const EPOCH = new Date(0).toISOString();
@@ -36,6 +42,7 @@ export interface NormalizedOpenCodeSession {
   records: AmspRecord[];
   childSessions: ChildRef[];
   activeSkills: string[];
+  skillEvidence: SkillEvidenceEntry[];
   dropped: number;
   visibility: VisibilityMap;
   gaps: VisibilityGap[];
@@ -147,6 +154,12 @@ export function normalizeOpenCodeSession(input: NormalizeOpenCodeInput): Normali
     }
   }
 
+  const { activeSkills, skillEvidence, hasMetadataSkill } = combineSkillEvidence(skills, records);
+  const skillUsageVis: VisibilityMap["skill_usage"] = hasMetadataSkill
+    ? "available"
+    : skillEvidence.length > 0
+      ? "partial"
+      : "unknown";
   const gaps: VisibilityGap[] = [];
   if (unpaired) {
     gaps.push({
@@ -155,17 +168,21 @@ export function normalizeOpenCodeSession(input: NormalizeOpenCodeInput): Normali
       detail: { note: "missing_tool_output" },
     });
   }
+  if (skillUsageVis === "partial") {
+    gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
+  }
   return {
     records,
     childSessions: input.childIds
       .filter((id) => id !== input.session.id)
       .map((session_id) => ({ session_id, relation: "subagent", readable: true })),
-    activeSkills: [...skills].sort(),
+    activeSkills,
+    skillEvidence,
     dropped,
     visibility: {
       messages: "available",
       tool_calls: unpaired ? "partial" : sawTool ? "available" : "unknown",
-      skill_usage: skills.size > 0 ? "available" : "unknown",
+      skill_usage: skillUsageVis,
       subagents: "available",
       raw_log: "available",
     },

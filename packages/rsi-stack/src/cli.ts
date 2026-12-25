@@ -7,6 +7,13 @@ import {
   type BenchmarkImportOptions,
 } from "./benchmark-import.js";
 import {
+  DEFAULT_MAX_TOOL_CHARS,
+  DEFAULT_MAX_TOTAL_CHARS,
+  readSession,
+  type SessionReadFormat,
+  type SessionReadOptions,
+} from "./session-read.js";
+import {
   isImplementedDriverName,
   parseDriverPreference,
   realEffects,
@@ -378,5 +385,108 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
         err(io).write(`benchmark import failed: ${result.detail ?? "unknown error"}\n`);
       }
       if (!result.ok) setExit(io, 1);
+    });
+
+  const session = program.command("session").description("Session inspection utilities");
+  session
+    .command("read <source_id> <session_id>")
+    .description("Read redacted AMSP session records from the L3 console store or live preview")
+    .option(
+      "--max-tool-chars <chars>",
+      "Max characters per tool call argument or output",
+      String(DEFAULT_MAX_TOOL_CHARS),
+    )
+    .option(
+      "--max-total-chars <chars>",
+      "Max total characters in rendered output",
+      String(DEFAULT_MAX_TOTAL_CHARS),
+    )
+    .option("--format <format>", "Output format (markdown or json)", "markdown")
+    .option("--json", "Print JSON (sets format to json)", false)
+    .option("--l3-url <url>", "L3 rsi-server base URL")
+    .option("--handoff-file <path>", "Workbench handoff JSON path")
+    .action(async (sourceId: string, sessionId: string, flags: Record<string, unknown>) => {
+      const parsePositiveInt = (raw: unknown, flag: string, fallback: number): number | null => {
+        if (raw === undefined) return fallback;
+        const text = typeof raw === "string" ? raw.trim() : String(raw);
+        if (!/^\d+$/.test(text)) {
+          err(io).write(`invalid ${flag} ${text}; use a positive integer\n`);
+          return null;
+        }
+        const n = Number(text);
+        if (!Number.isSafeInteger(n) || n < 1) {
+          err(io).write(`invalid ${flag} ${text}; use a positive integer\n`);
+          return null;
+        }
+        return n;
+      };
+
+      const maxToolChars = parsePositiveInt(
+        flags.maxToolChars,
+        "--max-tool-chars",
+        DEFAULT_MAX_TOOL_CHARS,
+      );
+      if (maxToolChars === null) {
+        setExit(io, 2);
+        return;
+      }
+      const maxTotalChars = parsePositiveInt(
+        flags.maxTotalChars,
+        "--max-total-chars",
+        DEFAULT_MAX_TOTAL_CHARS,
+      );
+      if (maxTotalChars === null) {
+        setExit(io, 2);
+        return;
+      }
+      const rawFormat = typeof flags.format === "string" ? flags.format.trim() : "markdown";
+      if (rawFormat !== "markdown" && rawFormat !== "json") {
+        err(io).write(`invalid --format ${String(flags.format)}; use markdown or json\n`);
+        setExit(io, 2);
+        return;
+      }
+      const format: SessionReadFormat = flags.json === true ? "json" : rawFormat;
+
+      const readOpts: SessionReadOptions = {
+        maxToolChars,
+        maxTotalChars,
+        format,
+        ...(typeof flags.l3Url === "string" ? { l3_url: flags.l3Url } : {}),
+        ...(typeof flags.handoffFile === "string" ? { handoffFile: flags.handoffFile } : {}),
+      };
+      const fx = effects(io);
+      const result = await readSession(sourceId, sessionId, readOpts, {
+        fetch: fx.fetch,
+        readTextFile: fx.readTextFile,
+        env: fx.env,
+        homedir: fx.homedir,
+      });
+
+      if (!result.ok) {
+        if (format === "json") {
+          out(io).write(`${JSON.stringify(result)}\n`);
+        } else {
+          err(io).write(`session read failed: ${result.detail}\n`);
+        }
+        setExit(io, 1);
+        return;
+      }
+
+      if (format === "json") {
+        out(io).write(
+          `${JSON.stringify({
+            ok: true,
+            untrusted: result.untrusted,
+            warning: result.warning,
+            session: result.session,
+            truncated: result.truncated,
+            omitted_records: result.omitted_records,
+            skipped_binary_count: result.skipped_binary_count,
+            items: result.items,
+          })}\n`,
+        );
+      } else {
+        out(io).write(result.markdown);
+      }
     });
 }

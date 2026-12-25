@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { AmspRecord } from "@prismshadow/rsi-protocol";
+import { cleanSessionTitle } from "../title.js";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
 
@@ -17,6 +18,7 @@ export interface PenguinSessionRow {
   projectId: string;
   agentId: string;
   workspace: string;
+  title?: string;
   createdAt: string;
   lastActiveAt: string;
 }
@@ -42,16 +44,22 @@ export function openWebDb(penguinDataDir: string): DatabaseSync | null {
   return db;
 }
 
+function hasSessionTitleColumn(db: DatabaseSync): boolean {
+  const cols = db.prepare("PRAGMA table_info(sessions)").all() as { name?: unknown }[];
+  return cols.some((col) => col.name === "title");
+}
+
 export function listPenguinSessions(
   db: DatabaseSync,
   projectId: string,
   agentId: string | null,
 ): PenguinSessionRow[] {
+  const titleSelect = hasSessionTitleColumn(db) ? "title" : "NULL AS title";
   const sql =
     agentId === null
-      ? `SELECT session_id, project_id, agent_id, workspace, created_at, last_active_at
+      ? `SELECT session_id, project_id, agent_id, workspace, ${titleSelect}, created_at, last_active_at
            FROM sessions WHERE project_id = ?`
-      : `SELECT session_id, project_id, agent_id, workspace, created_at, last_active_at
+      : `SELECT session_id, project_id, agent_id, workspace, ${titleSelect}, created_at, last_active_at
            FROM sessions WHERE project_id = ? AND agent_id = ?`;
   const rows = (
     agentId === null ? db.prepare(sql).all(projectId) : db.prepare(sql).all(projectId, agentId)
@@ -60,9 +68,10 @@ export function listPenguinSessions(
 }
 
 export function findPenguinSession(db: DatabaseSync, sessionId: string): PenguinSessionRow | null {
+  const titleSelect = hasSessionTitleColumn(db) ? "title" : "NULL AS title";
   const row = db
     .prepare(
-      `SELECT session_id, project_id, agent_id, workspace, created_at, last_active_at
+      `SELECT session_id, project_id, agent_id, workspace, ${titleSelect}, created_at, last_active_at
          FROM sessions WHERE session_id = ?`,
     )
     .get(sessionId) as Record<string, unknown> | undefined;
@@ -153,11 +162,13 @@ export function readJsonlShard(filePath: string): ShardRead {
 function sessionOf(row: Record<string, unknown>): PenguinSessionRow {
   const createdAt = String(row.created_at);
   const last = row.last_active_at;
+  const title = cleanSessionTitle(row.title);
   return {
     sessionId: String(row.session_id),
     projectId: String(row.project_id),
     agentId: String(row.agent_id),
     workspace: typeof row.workspace === "string" ? row.workspace : "",
+    ...(title !== undefined ? { title } : {}),
     createdAt,
     lastActiveAt: typeof last === "string" && last !== "" ? last : createdAt,
   };

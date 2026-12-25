@@ -6,6 +6,7 @@ import type { AppEnv, SettingsGroupStatus } from "@prismshadow/penguin-server/pl
 import {
   createRsiBenchmarkImportCommand,
   createRsiDownCommand,
+  createRsiSessionReadCommand,
   createRsiStatusCommand,
   createRsiUpCommand,
 } from "./cli.js";
@@ -43,6 +44,11 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
         id: "rsi-experiment-workbench.skill.rsi-workbench",
         name: "rsi-workbench",
         path: "skills/rsi-workbench",
+      },
+      {
+        id: "rsi-experiment-workbench.skill.uep-benchmark-extract",
+        name: "uep-benchmark-extract",
+        path: "skills/uep-benchmark-extract",
       },
     ],
     "PluginLibraryModule.workbenches": [
@@ -170,6 +176,16 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
         access: "member",
         requiresProjectListing: true,
       },
+      {
+        id: "rsi-experiment-workbench.cli.session-read",
+        key: "rsi.session.read",
+        summary: {
+          en: "Read redacted AMSP session records from L3 or live preview",
+          zh: "从 L3 或实时预览读取脱敏后的 AMSP 会话记录",
+        },
+        access: "member",
+        requiresProjectListing: true,
+      },
     ],
   },
 })
@@ -180,6 +196,7 @@ export class RsiWorkbenchPlugin {
   @Bind("rsi-experiment-workbench.cli.status") statusCli!: CliCommandCode;
   @Bind("rsi-experiment-workbench.cli.down") downCli!: CliCommandCode;
   @Bind("rsi-experiment-workbench.cli.benchmark-import") benchmarkImportCli!: CliCommandCode;
+  @Bind("rsi-experiment-workbench.cli.session-read") sessionReadCli!: CliCommandCode;
 
   setup(ctx: ClassCtx) {
     const stack = stackServiceFor(this.config);
@@ -198,6 +215,7 @@ export class RsiWorkbenchPlugin {
     this.statusCli = createRsiStatusCommand(getStack);
     this.downCli = createRsiDownCommand(getStack);
     this.benchmarkImportCli = createRsiBenchmarkImportCommand(getStack);
+    this.sessionReadCli = createRsiSessionReadCommand(getStack);
   }
 }
 

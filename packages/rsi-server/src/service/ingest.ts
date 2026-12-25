@@ -37,6 +37,7 @@ export interface RsiPushAck extends TracesPushResponse {
 export interface IngestStore {
   getSession: RsiRepo["getSession"];
   commitRevision: RsiRepo["commitRevision"];
+  refreshSessionDisplayMetadata?: RsiRepo["refreshSessionDisplayMetadata"];
   updateSourceConnection: RsiRepo["updateSourceConnection"];
   isBlobReferenced: RsiRepo["isBlobReferenced"];
 }
@@ -124,6 +125,7 @@ function headerOf(v: unknown, where: string): SnapshotHeader {
   if (!isObject(v)) throw invalid(`${where} must be an object.`);
   str(v, "session_id", where);
   str(v, "source_id", where);
+  optionalStr(v, "title", where, 512);
   oneOf(v, "harness_type", HARNESS_TYPES, where);
   optionalStr(v, "harness_version", where, 128);
   if (v.normalization !== undefined) oneOf(v, "normalization", NORMALIZATION_KINDS, where);
@@ -379,11 +381,19 @@ export class RsiIngestService {
     const header = payload.mode === "snapshot" ? payload.snapshot : payload.header;
     const sessionId = header.session_id;
     for (let attempt = 0; ; attempt++) {
+      const existingRow = this.repo.getSession(source.sourceId, sessionId);
       const existing = await this.stored(source.sourceId, sessionId, payload.mode === "delta");
       const decision = arbitrateRevisionPush(existing, payload);
       switch (decision.kind) {
-        case "accepted_duplicate":
-          return this.ack("duplicate", source, sessionId, decision.stored_revision, payload);
+        case "accepted_duplicate": {
+          if (existingRow !== null) {
+            this.maybeRefreshDisplayMetadata(existingRow, header, payload.mode === "snapshot");
+          }
+          return this.ack("duplicate", source, sessionId, decision.stored_revision, payload, {
+            content_sha256: existingRow?.contentSha256 ?? header.content_sha256,
+            metadata_sha256: existingRow?.metadataSha256 ?? header.metadata_sha256,
+          });
+        }
         case "stale_ignored":
           return this.ack("stale_ignored", source, sessionId, decision.stored_revision, payload);
         case "stale_rejected":
@@ -411,6 +421,21 @@ export class RsiIngestService {
         case "invalid":
           throw invalid("The push contradicts itself or the rules.", { reason: decision.reason });
         case "accepted_new": {
+          if (
+            existingRow !== null &&
+            decision.header.content_sha256 === existingRow.contentSha256 &&
+            decision.header.metadata_sha256 === existingRow.metadataSha256
+          ) {
+            this.maybeRefreshDisplayMetadata(
+              existingRow,
+              decision.header,
+              payload.mode === "snapshot",
+            );
+            return this.ack("duplicate", source, sessionId, existingRow.storedRevision, payload, {
+              content_sha256: existingRow.contentSha256,
+              metadata_sha256: existingRow.metadataSha256,
+            });
+          }
           if (decision.records.length > MAX_SESSION_RECORDS) {
             throw new RsiError(
               "payload_too_large",
@@ -457,6 +482,41 @@ export class RsiIngestService {
         }
       }
     }
+  }
+
+  private maybeRefreshDisplayMetadata(
+    existing: NonNullable<ReturnType<IngestStore["getSession"]>>,
+    header: SnapshotHeader,
+    replaceMissing: boolean,
+  ): void {
+    if (!this.repo.refreshSessionDisplayMetadata) return;
+    const nextTitle =
+      header.title !== undefined ? header.title : replaceMissing ? null : (existing.title ?? null);
+    const nextActiveSkills =
+      header.active_skills !== undefined
+        ? header.active_skills
+        : replaceMissing
+          ? null
+          : existing.activeSkills;
+    const nextSkillEvidence =
+      header.skill_evidence !== undefined
+        ? header.skill_evidence
+        : replaceMissing
+          ? null
+          : existing.skillEvidence;
+    const changed =
+      (existing.title ?? null) !== nextTitle ||
+      JSON.stringify(existing.activeSkills) !== JSON.stringify(nextActiveSkills) ||
+      JSON.stringify(existing.skillEvidence) !== JSON.stringify(nextSkillEvidence);
+    if (!changed) return;
+    this.repo.refreshSessionDisplayMetadata({
+      sourceId: existing.sourceId,
+      sessionId: existing.sessionId,
+      title: nextTitle,
+      activeSkills: nextActiveSkills,
+      skillEvidence: nextSkillEvidence,
+      updatedAt: header.updated_at,
+    });
   }
 
   private ack(

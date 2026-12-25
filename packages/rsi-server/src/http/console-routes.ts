@@ -21,7 +21,14 @@ import {
 import type { AmspRecord } from "@prismshadow/amsp/records";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
-import { supportsPreview, listLiveSessions, previewSession, type PreviewRef } from "../client/live-sessions.js";
+import {
+  listLiveSessions,
+  normalizeTitle,
+  previewSession,
+  pullValidatedPreview,
+  supportsPreview,
+  type PreviewRef,
+} from "../client/live-sessions.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { parseEvalConcurrency } from "../experiments/verification.js";
@@ -137,8 +144,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
   if (deps.project) {
     // Dedicated local services only need session verification, benchmark import and project operations.
     app.use("*", async (c, next) => {
-      if ((c.req.method === "GET" && ["/console/v1/session", "/console/v1/sessions"].includes(c.req.path)) ||
-          (c.req.method === "POST" && c.req.path === "/console/v1/benchmarks/import")) return next();
+      if ((c.req.method === "GET" &&
+            (["/console/v1/session", "/console/v1/sessions"].includes(c.req.path) ||
+             /^\/console\/v1\/sessions\/[^/]+\/[^/]+$/.test(c.req.path))) ||
+          (c.req.method === "POST" &&
+            ["/console/v1/benchmarks/import", "/console/v1/sessions/materialize"].includes(c.req.path))) {
+        return next();
+      }
       throw new ConsoleError(403, "permission_denied", "Use the project interface.");
     });
   }
@@ -992,6 +1004,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           status: status as SnapshotHeader["status"],
           revision,
           visibility: source.defaultVisibility,
+          ...(typeof body.title === "string" && body.title.trim() !== ""
+            ? { title: body.title.trim().slice(0, 512) }
+            : {}),
           ...(typeof body.workspace === "string" ? { workspace: body.workspace } : {}),
           ...(typeof body.summary === "object" && body.summary !== null ? { summary: body.summary as SnapshotHeader["summary"] } : {}),
           ...(Array.isArray(body.active_skills) ? { active_skills: body.active_skills as string[] } : {}),
@@ -1027,6 +1042,207 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         details: { session_id: ack.session_id, stored_revision: ack.stored_revision },
       });
       return c.json(ack, 201);
+    },
+  );
+
+  app.post(
+    "/sessions/materialize",
+    limitJsonBody,
+    requireConsoleAuth(gateDeps, {
+      scope: "experiment:run",
+      onDenied: ({ token }) => {
+        recordAudit(repo, deps.now, {
+          projectId: token.projectId,
+          sourceId: null,
+          actor: `token:${token.tokenId}`,
+          tokenId: token.tokenId,
+          action: "session.materialize",
+          proofSha256: null,
+          backupId: null,
+          result: "denied",
+          details: { code: "permission_denied", scope: "experiment:run" },
+        });
+      },
+    }),
+    async (_c, next) => (deps.project ? deps.project.use(next) : next()),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      let source: RsiSourceRow;
+      let sessionIds: string[];
+      try {
+        const body = await readJsonObject(c, fail);
+        const sourceId = sourceIdValue(requireString(body, "source_id", fail, 128), fail);
+        const candidate = repo.getSource(sourceId);
+        assertConsoleSourceAccess(auth, candidate);
+        source = candidate;
+        if (!Array.isArray(body.session_ids) || body.session_ids.length < 1 || body.session_ids.length > 32) {
+          fail(400, "invalid_request", "session_ids must be an array of 1 to 32 session IDs.");
+        }
+        const seen = new Set<string>();
+        const parsedIds: string[] = [];
+        for (const rawId of body.session_ids) {
+          if (typeof rawId !== "string") {
+            fail(400, "invalid_request", "Each session_id must be a non-empty string.");
+          }
+          const trimmed = rawId.trim();
+          if (
+            trimmed === "" ||
+            trimmed.length > 256 ||
+            trimmed === "." ||
+            trimmed === ".." ||
+            /[\0\r\n]/.test(trimmed)
+          ) {
+            fail(400, "invalid_request", "Each session_id must be a valid non-empty string of at most 256 characters.");
+          }
+          if (!seen.has(trimmed)) {
+            seen.add(trimmed);
+            parsedIds.push(trimmed);
+          }
+        }
+        sessionIds = parsedIds;
+      } catch (err) {
+        recordAudit(repo, deps.now, {
+          projectId: auth.projectId,
+          sourceId: null,
+          actor: auth.actor,
+          tokenId: auth.token.tokenId,
+          action: "session.materialize",
+          proofSha256: null,
+          backupId: null,
+          result: "denied",
+          details: { code: errorCodeOf(err) },
+        });
+        throw err;
+      }
+
+      const live = await supportsPreview(deps.adapterClient, source);
+      const sessions: Array<ReturnType<typeof sessionView>> = [];
+      const failed: Array<{ source_id: string; session_id: string; code: string; message: string; status: number }> = [];
+
+      for (const sessionId of sessionIds) {
+        try {
+          if (live) {
+            const snapshot = await pullValidatedPreview(deps.adapterClient, source, sessionId);
+            const nextTitle = normalizeTitle(snapshot.title) ?? null;
+            const nextActiveSkills = snapshot.active_skills ?? null;
+            const nextSkillEvidence = snapshot.skill_evidence ?? null;
+            const existing = repo.getSession(source.sourceId, sessionId);
+            if (
+              existing !== null &&
+              existing.contentSha256 === snapshot.content_sha256 &&
+              existing.metadataSha256 === snapshot.metadata_sha256
+            ) {
+              const displayChanged =
+                (existing.title ?? null) !== nextTitle ||
+                JSON.stringify(existing.activeSkills) !== JSON.stringify(nextActiveSkills) ||
+                JSON.stringify(existing.skillEvidence) !== JSON.stringify(nextSkillEvidence);
+              const refreshed = displayChanged
+                ? repo.refreshSessionDisplayMetadata({
+                    sourceId: source.sourceId,
+                    sessionId,
+                    title: nextTitle,
+                    activeSkills: nextActiveSkills,
+                    skillEvidence: nextSkillEvidence,
+                    updatedAt: snapshot.updated_at,
+                  })
+                : existing;
+              sessions.push(sessionView(refreshed ?? existing));
+            } else {
+              const revision = (existing?.storedRevision ?? 0) + 1;
+              const snapshotPayload: Record<string, unknown> = {
+                ...snapshot,
+                revision,
+              };
+              if (nextTitle !== null) snapshotPayload.title = nextTitle;
+              else delete snapshotPayload.title;
+              await deps.ingest.ingestPush(source, {
+                protocol_version: "v1",
+                mode: "snapshot",
+                source_id: source.sourceId,
+                snapshot: snapshotPayload,
+              });
+              const stored = repo.getSession(source.sourceId, sessionId);
+              if (stored === null) {
+                throw new ConsoleError(500, "internal", "Materialized session could not be loaded.");
+              }
+              sessions.push(sessionView(stored));
+            }
+          } else {
+            const stored = repo.getSession(source.sourceId, sessionId);
+            if (stored === null) {
+              throw new ConsoleError(404, "session_not_found", "No such Session stored.");
+            }
+            sessions.push(sessionView(stored));
+          }
+        } catch (err) {
+          if (err instanceof ConsoleError) {
+            failed.push({
+              source_id: source.sourceId,
+              session_id: sessionId,
+              code: err.code,
+              message: err.message,
+              status: err.status,
+            });
+          } else if (err instanceof RsiError) {
+            failed.push({
+              source_id: source.sourceId,
+              session_id: sessionId,
+              code: err.code,
+              message: err.message,
+              status: err.status,
+            });
+          } else {
+            failed.push({
+              source_id: source.sourceId,
+              session_id: sessionId,
+              code: "source_unavailable",
+              message: err instanceof Error ? err.message : "Failed to materialize session.",
+              status: 502,
+            });
+          }
+        }
+      }
+
+      const publicFailed = failed.map(({ status: _status, ...entry }) => entry);
+      const result =
+        sessions.length === 0 ? "failed" : publicFailed.length > 0 ? "partial" : "materialized";
+      recordAudit(repo, deps.now, {
+        projectId: auth.projectId,
+        sourceId: source.sourceId,
+        actor: auth.actor,
+        tokenId: auth.token.tokenId,
+        action: "session.materialize",
+        proofSha256: null,
+        backupId: null,
+        result,
+        details: {
+          count: sessions.length,
+          failed_count: publicFailed.length,
+          session_ids: sessionIds,
+          ...(publicFailed.length > 0 ? { failed_ids: publicFailed.map((f) => f.session_id) } : {}),
+        },
+      });
+
+      if (sessions.length === 0) {
+        const first = failed[0]!;
+        return c.json(
+          {
+            error: {
+              code: first.code,
+              message: first.message,
+              details: { failed: publicFailed },
+            },
+            sessions: [],
+            failed: publicFailed,
+          },
+          first.status as ContentfulStatusCode,
+        );
+      }
+
+      return c.json({
+        sessions,
+        ...(publicFailed.length > 0 ? { failed: publicFailed } : {}),
+      });
     },
   );
 

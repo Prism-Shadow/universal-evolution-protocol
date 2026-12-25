@@ -4,6 +4,7 @@ import {
   canonicalize,
   RsiError,
   type PublishGrant,
+  type SnapshotHeader,
   type TargetsPushRequest,
   type TargetsRollbackRequest,
   type VerificationProof,
@@ -23,6 +24,7 @@ import {
   type PurgeExpiredResult,
   type PurgeRevisionResult,
   type RecordExperimentCandidateInput,
+  type RefreshSessionDisplayMetadataInput,
   type RsiAuditLogRow,
   type RsiExperimentRow,
   type RsiExperimentRunRow,
@@ -95,6 +97,7 @@ function sessionOf(r: Row): RsiSessionRow {
     sourceId: r.source_id as string,
     sessionId: r.session_id as string,
     projectId: r.project_id as string,
+    title: (r.title as string | null) ?? null,
     harnessType: r.harness_type as RsiSessionRow["harnessType"],
     harnessVersion: (r.harness_version as string | null) ?? null,
     normalization: (r.normalization as RsiSessionRow["normalization"]) ?? null,
@@ -670,14 +673,15 @@ export class RsiRepo {
       }
       this.run(
         `INSERT INTO rsi_sessions
-           (source_id, session_id, project_id, harness_type, harness_version, normalization,
+           (source_id, session_id, project_id, title, harness_type, harness_version, normalization,
             workspace, parent_session_id, forked_from_id, child_sessions_json, started_at,
             started_at_source, ended_at, status, stored_revision, sync_state, content_sha256,
             metadata_sha256, visibility_json, gaps_json, active_skills_json,
             skill_evidence_json, target_evidence_json, integrity_json, raw_path, record_count, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(source_id, session_id) DO UPDATE SET
-           project_id = excluded.project_id, harness_type = excluded.harness_type,
+           project_id = excluded.project_id, title = excluded.title,
+           harness_type = excluded.harness_type,
            harness_version = excluded.harness_version, normalization = excluded.normalization,
            workspace = excluded.workspace, parent_session_id = excluded.parent_session_id,
            forked_from_id = excluded.forked_from_id,
@@ -695,6 +699,7 @@ export class RsiRepo {
         header.source_id,
         header.session_id,
         projectId,
+        header.title ?? null,
         header.harness_type,
         header.harness_version ?? null,
         header.normalization ?? null,
@@ -736,6 +741,60 @@ export class RsiRepo {
         at,
       );
       return this.getSession(header.source_id, header.session_id)!;
+    });
+  }
+
+  refreshSessionDisplayMetadata(input: RefreshSessionDisplayMetadataInput): RsiSessionRow | null {
+    return this.atomically(() => {
+      const current = this.getSession(input.sourceId, input.sessionId);
+      if (current === null) return null;
+      const nextTitle = input.title === undefined ? (current.title ?? null) : input.title;
+      const nextActiveSkills =
+        input.activeSkills === undefined ? current.activeSkills : input.activeSkills;
+      const nextSkillEvidence =
+        input.skillEvidence === undefined ? current.skillEvidence : input.skillEvidence;
+      const nextUpdatedAt = input.updatedAt ?? current.updatedAt;
+      this.run(
+        `UPDATE rsi_sessions
+            SET title = ?,
+                active_skills_json = ?,
+                skill_evidence_json = ?,
+                updated_at = ?
+          WHERE source_id = ? AND session_id = ?`,
+        nextTitle,
+        toJson(nextActiveSkills),
+        toJson(nextSkillEvidence),
+        nextUpdatedAt,
+        input.sourceId,
+        input.sessionId,
+      );
+      const revRow = this.get(
+        `SELECT header_json FROM rsi_revisions
+          WHERE source_id = ? AND session_id = ? AND revision = ?`,
+        input.sourceId,
+        input.sessionId,
+        current.storedRevision,
+      );
+      if (revRow !== undefined) {
+        const header = JSON.parse(revRow.header_json as string) as SnapshotHeader;
+        if (nextTitle === null) delete header.title;
+        else header.title = nextTitle;
+        if (nextActiveSkills === null) delete header.active_skills;
+        else header.active_skills = nextActiveSkills;
+        if (nextSkillEvidence === null) delete header.skill_evidence;
+        else header.skill_evidence = nextSkillEvidence;
+        if (input.updatedAt !== undefined) header.updated_at = input.updatedAt;
+        this.run(
+          `UPDATE rsi_revisions
+              SET header_json = ?
+            WHERE source_id = ? AND session_id = ? AND revision = ?`,
+          JSON.stringify(header),
+          input.sourceId,
+          input.sessionId,
+          current.storedRevision,
+        );
+      }
+      return this.getSession(input.sourceId, input.sessionId)!;
     });
   }
 

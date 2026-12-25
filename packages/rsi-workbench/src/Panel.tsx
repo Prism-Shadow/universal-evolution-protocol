@@ -4,6 +4,7 @@ import { host } from './client';
 import { targetKey } from './selection';
 import { driverName, globalSources, sameSkillVersion, sectionLabel, selectSkill, skillSections, targetLabel, wholeSkillId } from './skillCatalog';
 import { SvgIcon } from './boardIcons';
+import AskPenguinHelp from './AskPenguinHelp';
 import Engine from './Engine';
 import Delivery from './Delivery';
 import Library from './Library';
@@ -18,7 +19,7 @@ export default function Panel(p: PanelProps) {
     </section>;
   }
   if (p.node === 'engine') return <Engine key={key} {...p}/>;
-  if (p.node === 'bench' && !p.experiment && !p.draft.benchmark) return null;
+  if (p.node === 'bench' && !p.experiment && !p.draft.benchmark && !p.draft.pendingNoticeBenchmark) return null;
   if (p.node === 'sessions' || p.node === 'bench') return <Library key={key} {...p}/>;
   if (p.experiment) {
     const target = p.draft.target?.target_id ?? p.experiment.target_id;
@@ -32,7 +33,7 @@ export default function Panel(p: PanelProps) {
   return <Selection key={key} {...p}/>;
 }
 
-function Selection({draft, overview, open, setDraft, node, api, refresh, scanSkills, scanError}: PanelProps) {
+function Selection({draft, overview, open, setDraft, node, api, refresh, scanSkills, scanError, host: propHost}: PanelProps) {
   const [error, fail] = useState('');
   const [busy, setBusy] = useState(false);
   const [search, filter] = useState('');
@@ -96,8 +97,30 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
       .join(' ').toLowerCase().includes(term));
     return byName || sections.length ? [{t, sections, byName}] : [];
   });
+  const effectiveHost = propHost ?? host;
+  const activeError = error || scanError;
+  const isImportWriteError = Boolean(error && other);
   return <section className="desktop-tools skill-picker" aria-busy={busy}>
-    {(error || scanError) && <p role="alert">{error || scanError}</p>}
+    {activeError && (
+      <div className="rsi-help-stack">
+        <p role="alert">{activeError}</p>
+        <AskPenguinHelp
+          host={effectiveHost}
+          overview={overview}
+          operation={isImportWriteError ? '导入项目 Skill 目标' : '扫描 Skill 目标'}
+          driver={other?.source.driver ?? draft.source?.driver}
+          sourceId={other?.source.source_id ?? draft.source?.source_id}
+          targetId={draft.target?.target_id}
+          error={activeError}
+          retryKind={isImportWriteError ? 'confirm' : 'readonly'}
+          onRetry={() => {
+            fail('');
+            if (!isImportWriteError) scanSkills?.();
+          }}
+          compact
+        />
+      </div>
+    )}
     {pending ? <>
       <h2>切换到 {targetLabel(pending.target.target_id)}？</h2>
       <p>切换后需重新导入会话和生成题库。已保存的题库仍会保留。</p>

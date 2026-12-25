@@ -105,6 +105,8 @@ describe("importBenchmarkDir", () => {
                 benchmark_id: "demo-bench",
                 content_sha256: "abc123",
                 case_ids: ["CASE-001-a"],
+                manifest: { title: "Demo (含合成测试集)" },
+                split: { diagnostic: ["CASE-001-a"], holdout: [] },
               },
             }),
             { status: 201 },
@@ -118,10 +120,13 @@ describe("importBenchmarkDir", () => {
     expect(result).toEqual({
       ok: true,
       benchmark_id: "demo-bench",
+      title: "Demo (含合成测试集)",
       content_sha256: "abc123",
       case_count: 1,
+      split: { diagnostic: ["CASE-001-a"], holdout: [] },
     });
     expect(posted).toMatchObject({ format: "official", benchmark_id: "demo-bench" });
+    expect((posted as Record<string, unknown>).split).toBeUndefined();
   });
 
   it("auto-detects Harbor datasets, ignores heavy/solution dirs, and filters by --tasks", async () => {

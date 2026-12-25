@@ -171,7 +171,7 @@ describe("schema", () => {
     const again = openRsiDatabase(dbPath);
     try {
       expect(again.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toMatchObject({
-        n: 6,
+        n: 7,
       });
     } finally {
       again.close();
@@ -368,6 +368,40 @@ describe("sessions and revisions", () => {
     expect(() => commit(repo, 2, "clash")).toThrow(RsiRevisionNotMonotonicError);
     expect(repo.getSession("src1", "s1")?.storedRevision).toBe(2);
     expect(repo.listRevisions("src1", "s1").map((r) => r.revision)).toEqual([1, 2]);
+  });
+
+  it("persists session title and refreshes display metadata only on the latest revision", async () => {
+    const { repo } = await openRepo();
+    repo.upsertSource(source());
+    const rev1 = commit(repo, 1, "one", { title: "Rev 1 Title", active_skills: ["s-a"] });
+    expect(rev1.title).toBe("Rev 1 Title");
+    const rev2 = commit(repo, 2, "two", { title: "Rev 2 Title", active_skills: ["s-b"] });
+    expect(rev2.title).toBe("Rev 2 Title");
+
+    const refreshed = repo.refreshSessionDisplayMetadata({
+      sourceId: "src1",
+      sessionId: "s1",
+      title: "Updated Rev 2 Title",
+      activeSkills: ["s-c"],
+      skillEvidence: [{ name: "s-c", layer: "used", method: "explicit_invocation", confidence: "deterministic" }],
+      updatedAt: "2026-12-25T01:00:00.000Z",
+    });
+    expect(refreshed).toMatchObject({
+      storedRevision: 2,
+      title: "Updated Rev 2 Title",
+      activeSkills: ["s-c"],
+      updatedAt: "2026-12-25T01:00:00.000Z",
+    });
+    expect(repo.getRevision("src1", "s1", 1)?.header).toMatchObject({
+      title: "Rev 1 Title",
+      active_skills: ["s-a"],
+    });
+    expect(repo.getRevision("src1", "s1", 2)?.header).toMatchObject({
+      title: "Updated Rev 2 Title",
+      active_skills: ["s-c"],
+      updated_at: "2026-12-25T01:00:00.000Z",
+    });
+    expect(repo.refreshSessionDisplayMetadata({ sourceId: "src1", sessionId: "missing" })).toBeNull();
   });
 
   it("rolls the session update back when the revision insert fails", async () => {

@@ -285,6 +285,7 @@ const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }>
   { name: "2026-12-08-m4-targets", sql: M4_TARGETS_DDL },
   { name: "2026-12-11-m5-target-replicas", sql: M5_TARGET_REPLICAS_DDL },
   { name: "2026-12-21-target-writes", sql: TARGET_WRITES_DDL },
+  { name: "2026-12-25-session-title", sql: "ALTER TABLE rsi_sessions ADD COLUMN title TEXT;\n" },
 ];
 
 function migrate(db: DatabaseSync): void {

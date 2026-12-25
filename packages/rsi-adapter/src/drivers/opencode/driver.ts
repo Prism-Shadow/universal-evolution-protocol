@@ -43,6 +43,7 @@ import type {
   RevisionAssigner,
   TargetRoots,
 } from "../types.js";
+import { cleanSessionTitle } from "../title.js";
 import { iso, normalizeOpenCodeSession } from "./normalize.js";
 import {
   findOpenCodeSession,
@@ -151,16 +152,20 @@ export class OpenCodeDriver implements HarnessDriver {
       }
     }
     const items = rows
-      .map((row): TraceListItem => ({
-        session_id: row.id,
-        source_id: this.options.sourceId,
-        harness_type: "opencode",
-        status: statusOf(row),
-        started_at: iso(row.timeCreated),
-        source_updated_at: iso(row.timeUpdated),
-        ...(row.parentId !== null ? { parent_session_id: row.parentId } : {}),
-        ...(row.directory !== "" ? { workspace: row.directory } : {}),
-      }))
+      .map((row): TraceListItem => {
+        const title = cleanSessionTitle(row.title);
+        return {
+          session_id: row.id,
+          source_id: this.options.sourceId,
+          harness_type: "opencode",
+          status: statusOf(row),
+          started_at: iso(row.timeCreated),
+          source_updated_at: iso(row.timeUpdated),
+          ...(title !== undefined ? { title } : {}),
+          ...(row.parentId !== null ? { parent_session_id: row.parentId } : {}),
+          ...(row.directory !== "" ? { workspace: row.directory } : {}),
+        };
+      })
       .sort(
         (a, b) =>
           compareText(b.source_updated_at, a.source_updated_at) ||
@@ -252,12 +257,14 @@ export class OpenCodeDriver implements HarnessDriver {
       this.options.dbPath !== null &&
       (visibility.raw_log === "available" || visibility.raw_log === "partial");
     const version = this.harnessVersion ?? (row.version !== "" ? row.version : undefined);
+    const title = cleanSessionTitle(row.title);
     const snapshot: SessionSnapshot = {
       session_id: row.id,
       source_id: this.options.sourceId,
       harness_type: "opencode",
       ...(version !== undefined ? { harness_version: version } : {}),
       normalization: "normalized",
+      ...(title !== undefined ? { title } : {}),
       ...(row.directory !== "" ? { workspace: row.directory } : {}),
       ...(row.parentId !== null ? { parent_session_id: row.parentId } : {}),
       ...(row.forkSessionId !== null ? { forked_from_id: row.forkSessionId } : {}),
@@ -269,7 +276,10 @@ export class OpenCodeDriver implements HarnessDriver {
       revision: 1,
       visibility,
       ...(normalized.gaps.length > 0 ? { gaps: normalized.gaps } : {}),
-      ...(normalized.activeSkills.length > 0 ? { active_skills: normalized.activeSkills } : {}),
+      ...(visibility.skill_usage === "available" || normalized.activeSkills.length > 0
+        ? { active_skills: normalized.activeSkills }
+        : {}),
+      ...(normalized.skillEvidence.length > 0 ? { skill_evidence: normalized.skillEvidence } : {}),
       integrity: { dropped_lines: normalized.dropped, torn_tail: false },
       ...(raw && this.options.dbPath !== null ? { raw_path: [this.options.dbPath] } : {}),
       records: normalized.records,

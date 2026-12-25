@@ -41,6 +41,7 @@ import {
   discoverRolloutFiles,
   listDiscoveredRollouts,
   readRolloutIncremental,
+  resolveCodexTitles,
   rolloutFileState,
 } from "./rollout.js";
 
@@ -194,6 +195,7 @@ export class CodexDriver implements HarnessDriver {
       status: "unknown",
       started_at: item.startedAt,
       source_updated_at: item.updatedAt,
+      ...(item.title !== undefined ? { title: item.title } : {}),
       ...(item.workspace !== null ? { workspace: item.workspace } : {}),
     }));
     return {
@@ -232,7 +234,12 @@ export class CodexDriver implements HarnessDriver {
           state.identity === existing.fileIdentity
         ) {
           const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
-          if (snapshot !== null) return { snapshot };
+          if (snapshot !== null) {
+            const latestTitle = (await resolveCodexTitles(config.codexHome, [req.session_id])).get(
+              req.session_id,
+            );
+            if ((snapshot.title ?? undefined) === latestTitle) return { snapshot };
+          }
         }
       }
     }
@@ -280,6 +287,7 @@ export class CodexDriver implements HarnessDriver {
         harnessType: "codex",
         ...(rollout.cliVersion !== null ? { harnessVersion: rollout.cliVersion } : {}),
         normalization: "normalized",
+        ...(rollout.title !== undefined ? { title: rollout.title } : {}),
         ...(rollout.workspace !== null ? { workspace: rollout.workspace } : {}),
         childSessions: normalized.childSessions,
         startedAt: rollout.startedAt,
@@ -307,6 +315,7 @@ export class CodexDriver implements HarnessDriver {
       harnessType: "codex",
       ...(rollout.cliVersion !== null ? { harnessVersion: rollout.cliVersion } : {}),
       normalization: "normalized",
+      ...(rollout.title !== undefined ? { title: rollout.title } : {}),
       ...(rollout.workspace !== null ? { workspace: rollout.workspace } : {}),
       childSessions: normalized.childSessions,
       startedAt: rollout.startedAt,

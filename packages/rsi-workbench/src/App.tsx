@@ -45,6 +45,12 @@ import { isDetailPage, PanelHost } from './canvasPanel.js';
 import { DiscoveryContext, useDiscovery } from './discovery.js';
 import { syncGlobalSkills, withCatalog } from './skillCatalog.js';
 import { generateFromSessions, generationIssue, sessionPage } from './sessionTasks.js';
+import {
+  buildExtractContextSignature,
+  startBenchmarkPolling,
+  type BenchmarkPollController,
+} from './penguinDispatch.js';
+import AskPenguinHelp from './AskPenguinHelp.js';
 import './style.css';
 
 export interface AppProps {
@@ -172,15 +178,21 @@ function ensureNonEmptyWorkspace(ws: WorkspaceState): WorkspaceState {
 export function SessionDegradationBanner({
   host,
   session,
+  overview,
   onRefresh,
   onConnectLocal,
   connectingLocal,
+  boundSessionId,
+  onBoundSessionChange,
 }: {
   host: 'penguin' | 'browser';
   session: Record<string, unknown> | null | undefined;
+  overview?: Pick<Overview, 'namespace' | 'session'> | null;
   onRefresh: () => void;
   onConnectLocal?: () => void;
   connectingLocal?: boolean;
+  boundSessionId?: string;
+  onBoundSessionChange?: (sessionId: string) => void;
 }): ReactElement | null {
   const notice = describeSessionDegradation(session);
   if (!notice) return null;
@@ -188,7 +200,21 @@ export function SessionDegradationBanner({
   return (
     <div className="inline-banner inline-banner--warn" role="status">
       <SvgIcon id="alert" size={14} />
-      <span>{notice}</span>
+      <div className="inline-banner__content">
+        <span>{notice}</span>
+        <AskPenguinHelp
+          host={host}
+          overview={overview ?? (session ? { namespace: '', session } : null)}
+          operation="检查工作台连接状态"
+          status={typeof session?.http_status === 'number' ? session.http_status : undefined}
+          error={notice}
+          retryKind="readonly"
+          onRetry={onRefresh}
+          boundSessionId={boundSessionId}
+          onBoundSessionChange={onBoundSessionChange}
+          compact
+        />
+      </div>
       {recoverableLocal && onConnectLocal ? (
         <button
           type="button"
@@ -223,8 +249,21 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const [drawer, setDrawer] = useState(false);
   const collapsed = narrow ? !drawer : prefs.collapsed;
 
+  const [boundSessionId, setBoundSessionId] = useState<string | undefined>(undefined);
+  const [pollingBenchmarkId, setPollingBenchmarkId] = useState<string | undefined>(undefined);
+  const [pollingStatus, setPollingStatus] = useState<string | undefined>(undefined);
+
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const pollRef = useRef<BenchmarkPollController | null>(null);
+  const overviewRef = useRef<Overview | null>(null);
+  const workspaceRef = useRef<WorkspaceState | null>(null);
+  overviewRef.current = overview;
+  workspaceRef.current = workspace;
+
+  useEffect(() => () => {
+    pollRef.current?.stop();
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -447,6 +486,17 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
               </button>
             )}
           </div>
+          <AskPenguinHelp
+            host={host}
+            overview={null}
+            operation="加载工作台总览"
+            error={error ?? '后端未返回有效数据'}
+            retryKind="readonly"
+            onRetry={() => void loadOverview(true)}
+            boundSessionId={boundSessionId}
+            onBoundSessionChange={setBoundSessionId}
+            compact
+          />
         </div>
       </div>
     );
@@ -455,10 +505,83 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const boundCanvasId = activeCanvas.id;
   const { draft } = activeCanvas;
   const states = computeNodeStates(activeCanvas, overview, activeExperiment);
+  const canOpenNoticeBench = (node: NodeId | null) =>
+    node === 'bench' && Boolean(draft.pendingNoticeBenchmark);
   const open = (node: NodeId | null) => {
-    if (node && states[node] === 'locked') return;
+    if (node && states[node] === 'locked' && !canOpenNoticeBench(node)) return;
     setScanError('');
     handleOpenNode(boundCanvasId, node);
+  };
+  const startPollingForCanvas = (benchmarkId: string, contextSignature: string) => {
+    const targetCanvasId = boundCanvasId;
+    pollRef.current?.stop();
+    setPollingBenchmarkId(benchmarkId);
+    setPollingStatus(`正在等待 Penguin 导入题库 ${benchmarkId}…`);
+    pollRef.current = startBenchmarkPolling({
+      api,
+      benchmarkId,
+      onStep: step => {
+        if (step.state === 'waiting') {
+          setPollingStatus(`正在等待 Penguin 导入题库 ${benchmarkId}（尚未就绪）…`);
+          return;
+        }
+        if (step.state === 'timeout') {
+          setPollingStatus(`等待 ${benchmarkId} 超时（10 分钟），可点击「立即检查」手动核对。`);
+          return;
+        }
+        if (step.state === 'auth_error') {
+          setPollingStatus(step.error);
+          setPollingBenchmarkId(undefined);
+          return;
+        }
+        if (step.state === 'error') {
+          setPollingStatus(`检查题库失败：${step.error}`);
+          return;
+        }
+        if (step.state === 'ready') {
+          refresh();
+          const curWs = workspaceRef.current;
+          const curOv = overviewRef.current;
+          const targetCanvas = curWs?.items.find(item => item.id === targetCanvasId);
+          const sameActive = curWs?.currentId === targetCanvasId;
+          const currentSig =
+            targetCanvas && curOv ? buildExtractContextSignature(targetCanvas.draft, curOv.namespace) : '';
+          if (!targetCanvas || !sameActive || currentSig !== contextSignature) {
+            setWorkspace(prev => {
+              if (!prev) return prev;
+              const existing = prev.items.find(item => item.id === targetCanvasId);
+              if (!existing) return prev;
+              return setCanvasDraft(prev, targetCanvasId, {
+                ...existing.draft,
+                pendingBenchmarkId: undefined,
+                pendingNoticeBenchmark: step.summary,
+              });
+            });
+            setPollingStatus(`新题库 ${step.summary.benchmark_id} 已导入（上下文已变更，未自动覆盖草稿）。`);
+          } else {
+            setWorkspace(prev => {
+              if (!prev) return prev;
+              const existing = prev.items.find(item => item.id === targetCanvasId);
+              if (!existing) return prev;
+              return setCanvasDraft(prev, targetCanvasId, {
+                ...existing.draft,
+                benchmark: step.summary,
+                pendingBenchmarkId: undefined,
+                pendingNoticeBenchmark: undefined,
+              });
+            });
+            setPollingStatus(`已选中新题库：${step.composition.displayTitle}。请前往自进化引擎确认后启动实验。`);
+          }
+          setPollingBenchmarkId(undefined);
+        }
+      },
+    });
+  };
+  const stopPollingForCanvas = () => {
+    pollRef.current?.stop();
+    pollRef.current = null;
+    setPollingBenchmarkId(undefined);
+    setPollingStatus('已停止等待题库轮询（不会取消 Penguin 已在执行的任务）。');
   };
   const finish = (next: Draft) => {
     handleSetDraft(boundCanvasId, next);
@@ -511,10 +634,12 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     setWorkspace(prev => prev ? addCanvas(prev) : prev);
   };
 
-  const panel = activeCanvas.openNode && states[activeCanvas.openNode] !== 'locked' && (
+  const panel = activeCanvas.openNode &&
+    (states[activeCanvas.openNode] !== 'locked' || canOpenNoticeBench(activeCanvas.openNode)) && (
     <PanelHost
       key={boundCanvasId}
       Panel={Panel}
+      host={host}
       refreshError={error}
       canvasName={activeCanvas.name}
       api={api}
@@ -534,6 +659,12 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       scanError={scanError}
       refresh={refresh}
       refreshKey={refreshKey}
+      boundSessionId={boundSessionId}
+      onBoundSessionChange={setBoundSessionId}
+      onStartPolling={startPollingForCanvas}
+      onStopPolling={stopPollingForCanvas}
+      pollingBenchmarkId={pollingBenchmarkId}
+      pollingStatus={pollingStatus}
     />
   );
   const detailPage = panel && isDetailPage(activeCanvas.openNode);
@@ -619,7 +750,20 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
         {error && (
           <div className="inline-banner" role="alert">
             <SvgIcon id="alert" size={14} />
-            <span>刷新失败：{error}</span>
+            <div className="inline-banner__content">
+              <span>刷新失败：{error}</span>
+              <AskPenguinHelp
+                host={host}
+                overview={overview}
+                operation="刷新工作台总览"
+                error={error}
+                retryKind="readonly"
+                onRetry={refresh}
+                boundSessionId={boundSessionId}
+                onBoundSessionChange={setBoundSessionId}
+                compact
+              />
+            </div>
             <button type="button" className="banner-retry" onClick={refresh}>
               重试
             </button>
@@ -630,10 +774,29 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           <SessionDegradationBanner
             host={host}
             session={overview.session}
+            overview={overview}
             onRefresh={refresh}
             onConnectLocal={onConnectLocal}
             connectingLocal={connectingLocal}
+            boundSessionId={boundSessionId}
+            onBoundSessionChange={setBoundSessionId}
           />
+        )}
+
+        {draft.pendingNoticeBenchmark && (
+          <div className="inline-banner inline-banner--warn" role="status">
+            <SvgIcon id="alert" size={14} />
+            <span>
+              新题库 {draft.pendingNoticeBenchmark.name}（{draft.pendingNoticeBenchmark.benchmark_id}）已就绪，因上下文已变更未自动覆盖当前草稿。
+            </span>
+            <button
+              type="button"
+              className="banner-retry"
+              onClick={() => open('bench')}
+            >
+              查看新题库
+            </button>
+          </div>
         )}
 
         {detailPage ? panel : <section id="canvasArea" aria-label="七节点进化画布">

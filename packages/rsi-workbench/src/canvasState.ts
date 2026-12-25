@@ -6,6 +6,7 @@ import type {
   Source,
 } from './contract.js';
 import type { NodeVisualMode, WireLiveState } from './canvasGeometry.js';
+import { inspectBenchmarkComposition } from './selection.js';
 import { driverName, sectionLabel, targetLabel } from './skillCatalog.js';
 import { generationIssue } from './sessionTasks.js';
 
@@ -75,6 +76,10 @@ function cloneDraft(draft: Draft): Draft {
   return {
     ...(draft.catalog ? { catalog: draft.catalog } : {}),
     ...(draft.sessionIndex ? { sessionIndex: draft.sessionIndex } : {}),
+    ...(draft.selectedSessions ? { selectedSessions: draft.selectedSessions.map(item => ({ ...item })) } : {}),
+    ...(draft.improvementGoal !== undefined ? { improvementGoal: draft.improvementGoal } : {}),
+    ...(draft.pendingBenchmarkId !== undefined ? { pendingBenchmarkId: draft.pendingBenchmarkId } : {}),
+    ...(draft.pendingNoticeBenchmark ? { pendingNoticeBenchmark: { ...draft.pendingNoticeBenchmark } } : {}),
     ...(draft.imported ? { imported: draft.imported.map(item => ({ ...item })) } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
     ...(draft.target ? { target: { ...draft.target } } : {}),
@@ -782,10 +787,15 @@ export function computeNodeContent(
     case 'bench': {
       const bench = canvas.draft.benchmark;
       if (bench) {
-        const counts = bench.diagnostic !== undefined && bench.holdout !== undefined;
+        const comp = inspectBenchmarkComposition(bench);
+        const detail = comp.isSingleRealDraft
+          ? '草稿 · 仅有 1 道真实题'
+          : comp.isSyntheticFourCase
+            ? `训练 ${bench.diagnostic} 题 · 测试 ${bench.holdout} 题（含合成测试集）`
+            : comp.breakdownLabel ?? bench.name;
         return {
           title: '测试题库',
-          detail: counts ? `训练 ${bench.diagnostic} 题 · 测试 ${bench.holdout} 题` : bench.name,
+          detail,
           action: '查看题库',
         };
       }

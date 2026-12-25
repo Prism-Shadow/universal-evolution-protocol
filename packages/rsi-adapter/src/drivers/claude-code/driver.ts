@@ -153,6 +153,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
       status: "unknown",
       started_at: new Date(item.session.mtimeMs).toISOString(),
       source_updated_at: new Date(item.session.mtimeMs).toISOString(),
+      ...(item.title !== undefined ? { title: item.title } : {}),
       ...(item.workspace !== null ? { workspace: item.workspace } : {}),
     }));
     return {
@@ -258,6 +259,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
           ? { harnessVersion: normalized.harnessVersion }
           : {}),
         normalization: "normalized",
+        ...(normalized.title !== undefined ? { title: normalized.title } : {}),
         ...(normalized.workspace !== undefined ? { workspace: normalized.workspace } : {}),
         childSessions: normalized.childSessions,
         startedAt,
@@ -267,6 +269,9 @@ export class ClaudeCodeDriver implements HarnessDriver {
         visibility,
         gaps: normalized.gaps,
         ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
+        ...(normalized.skillEvidence !== undefined
+          ? { skillEvidence: normalized.skillEvidence }
+          : {}),
         integrity: { dropped_lines: normalized.droppedLines, torn_tail: normalized.tornTail },
         homeRef: config.claudeConfigDir,
         rolloutPath: session.filePath,
@@ -285,6 +290,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
         ? { harnessVersion: normalized.harnessVersion }
         : {}),
       normalization: "normalized",
+      ...(normalized.title !== undefined ? { title: normalized.title } : {}),
       ...(normalized.workspace !== undefined ? { workspace: normalized.workspace } : {}),
       childSessions: normalized.childSessions,
       startedAt,
@@ -294,6 +300,9 @@ export class ClaudeCodeDriver implements HarnessDriver {
       visibility,
       gaps: normalized.gaps,
       ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
+      ...(normalized.skillEvidence !== undefined
+        ? { skillEvidence: normalized.skillEvidence }
+        : {}),
       integrity: { dropped_lines: normalized.droppedLines, torn_tail: normalized.tornTail },
       homeRef: config.claudeConfigDir,
       rolloutPath: session.filePath,
