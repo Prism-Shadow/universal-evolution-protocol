@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { host as defaultHost } from './client';
+import { inspectBenchmarkComposition } from './selection';
 import { driverName, targetLabel } from './skillCatalog';
-import type { Api, Benchmark, Draft, Experiment, Source, Target } from './contract';
+import type { Api, Benchmark, Draft, Experiment, Overview, Source, Target } from './contract';
+import AskPenguinHelp from './AskPenguinHelp';
 import {
   buildConfigSignature,
   canRunExperiment,
@@ -269,6 +272,8 @@ export async function startVerifiedRound(opts: {
 
 export interface EnginePlanProps {
   api: Api;
+  overview?: Overview;
+  host?: 'penguin' | 'browser';
   session: ParsedSession;
   draft: Draft;
   setDraft: (next: Draft) => void;
@@ -291,6 +296,8 @@ export interface EnginePlanProps {
 export default function EnginePlan(props: EnginePlanProps) {
   const {
     api,
+    overview,
+    host: propHost,
     session,
     draft,
     setDraft,
@@ -335,6 +342,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   const selectedAlgoInfo = algorithms.find((item) => item.algo.name === selectedAlgorithm);
 
   const splitCheck = validateBenchmarkSplit(benchmark, benchmarkDetail, mode);
+  const benchComp = benchmark ? inspectBenchmarkComposition(benchmark, benchmarkDetail) : undefined;
   const canRun = canRunExperiment(session);
 
   const currentSignature = buildConfigSignature({
@@ -514,6 +522,20 @@ export default function EnginePlan(props: EnginePlanProps) {
             {item.detail && <div className="rsi-engine-prereq-detail">{item.detail}</div>}
           </div>
         ))}
+        {healthError && (
+          <AskPenguinHelp
+            host={propHost ?? defaultHost}
+            overview={overview}
+            operation="检查来源健康状态"
+            driver={source?.driver}
+            sourceId={source?.source_id}
+            targetId={target?.target_id}
+            error={healthError}
+            retryKind="readonly"
+            onRetry={refresh}
+            compact
+          />
+        )}
       </details>
 
       {(!source || !target || !benchmark) && (
@@ -551,9 +573,18 @@ export default function EnginePlan(props: EnginePlanProps) {
               {benchmark
                 ? `${benchmark.name} · 训练集 ${splitCheck.diagnosticCount} 题 · 测试集 ${splitCheck.holdoutCount} 题`
                 : '未选定'}
+              {benchComp?.isSingleRealDraft && <span className="rsi-bench-badge rsi-bench-badge--draft">草稿</span>}
+              {benchComp?.isSyntheticFourCase && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
             </dd>
           </div>
         </dl>
+
+        {benchComp?.isSyntheticFourCase && (
+          <div className="rsi-bench-notice" role="status">
+            <strong>{benchComp.breakdownLabel}</strong>
+            <small>{benchComp.syntheticNotice}</small>
+          </div>
+        )}
 
         {benchmark && splitCheck.message && (
           <div className="rsi-engine-alert" role="alert">
@@ -759,6 +790,18 @@ export default function EnginePlan(props: EnginePlanProps) {
         <div className="rsi-engine-card danger-box" role="alert">
           <strong>无法完成操作</strong>
           <span>{actionError}</span>
+          <AskPenguinHelp
+            host={propHost ?? defaultHost}
+            overview={overview}
+            operation={isPlanValid ? '启动验证轮次' : '核对实验计划'}
+            driver={source?.driver}
+            sourceId={source?.source_id}
+            targetId={target?.target_id}
+            error={actionError}
+            retryKind="confirm"
+            onRetry={() => setActionError(null)}
+            compact
+          />
         </div>
       )}
 

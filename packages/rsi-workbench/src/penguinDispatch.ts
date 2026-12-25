@@ -1,0 +1,775 @@
+import type { Api, Benchmark, Draft, Overview, SessionItem } from './contract';
+import {
+  bankSummary,
+  inspectBenchmarkComposition,
+  type Bank,
+  type BenchmarkComposition,
+} from './selection';
+import { redactSessionText } from './sessionTasks';
+
+export const FOREGROUND_POLL_MS = 2_500;
+export const BACKGROUND_POLL_MS = 10_000;
+export const MAX_POLL_MS = 600_000;
+
+export type HostSessionStatus = 'idle' | 'running' | 'compacting';
+export type HostApprovalMode = 'allow-all' | 'deny-all' | 'read-only' | 'always-ask';
+
+export interface HostSessionInfo {
+  sessionId: string;
+  projectId?: string;
+  agentId?: string;
+  title?: string;
+  status?: HostSessionStatus | string;
+  approvalMode?: HostApprovalMode | string;
+}
+
+export type HostFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface WindowLocationLike {
+  origin: string;
+  href: string;
+}
+
+export interface WindowLike {
+  location: WindowLocationLike;
+  parent?: {
+    location: WindowLocationLike;
+  } | null;
+}
+
+export interface TargetResolution {
+  mode: 'bound' | 'inferred' | 'new_only' | 'unavailable';
+  sessionId?: string;
+  parentSessionId?: string;
+  conflict?: string;
+  crossOrigin?: boolean;
+}
+
+export interface VerifySessionResult {
+  ok: boolean;
+  reason?: 'busy' | 'restricted_approval' | 'project_conflict' | 'not_found' | 'unauthorized' | 'forbidden' | 'unavailable';
+  status?: number;
+  session?: HostSessionInfo;
+  error?: string;
+}
+
+export interface DispatchOutcome {
+  ok: boolean;
+  sessionId?: string;
+  queued?: boolean;
+  session?: HostSessionInfo;
+  reason?:
+    | 'busy'
+    | 'restricted_approval'
+    | 'project_conflict'
+    | 'missing_context'
+    | 'missing_skill'
+    | 'unauthorized'
+    | 'forbidden'
+    | 'not_found'
+    | 'unavailable'
+    | 'error';
+  status?: number;
+  error?: string;
+}
+
+export type PollBenchmarkStepResult =
+  | { state: 'waiting' }
+  | { state: 'timeout' }
+  | { state: 'auth_error'; status: number; error: string }
+  | { state: 'error'; status?: number; error: string }
+  | {
+      state: 'ready';
+      bank: Bank;
+      summary: Benchmark;
+      composition: BenchmarkComposition;
+    };
+
+export interface BenchmarkPollController {
+  checkNow: () => Promise<void>;
+  stop: () => void;
+}
+
+export function sanitizeSingleLine(raw: unknown, maxLen = 240): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = redactSessionText(
+    raw
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+export function sanitizePromptField(raw: unknown, fallback = ''): string {
+  const cleaned = sanitizeSingleLine(raw, 240);
+  return cleaned || fallback;
+}
+
+export function sanitizeDiagnosticError(raw: unknown): string {
+  const text = sanitizeSingleLine(
+    typeof raw === 'string'
+      ? raw.split(/\r?\n\s*at\s+/)[0] ?? raw
+      : raw instanceof Error
+        ? raw.message
+        : String(raw ?? ''),
+    220,
+  );
+  return text || '未知错误';
+}
+
+export function presetBenchmarkId(
+  skillTargetId?: string,
+  now = new Date(),
+  randomHex?: string,
+): string {
+  const rawName = (skillTargetId ?? '')
+    .replace(/^skill:/, '')
+    .split('#')[0] ?? '';
+  const slug = rawName
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'skill';
+  const yyyymmdd = now.toISOString().slice(0, 10).replace(/-/g, '');
+  let hex = (randomHex ?? '').toLowerCase().replace(/[^a-f0-9]/g, '').slice(0, 4);
+  if (hex.length < 4) {
+    const bytes = new Uint8Array(2);
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      bytes[0] = Math.floor(Math.random() * 256);
+      bytes[1] = Math.floor(Math.random() * 256);
+    }
+    hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `bench-${slug}-${yyyymmdd}-${hex}`;
+}
+
+export function buildExtractionBrief(params: {
+  targetLabel: string;
+  improvementGoal?: string;
+  benchmarkId: string;
+  sessions: Array<Pick<SessionItem, 'source_id' | 'session_id'>>;
+}): string {
+  const safeTarget = sanitizePromptField(params.targetLabel, '目标 Skill');
+  const safeGoal = sanitizePromptField(params.improvementGoal, '未指定');
+  const safeBenchId = sanitizePromptField(params.benchmarkId, 'bench-skill');
+  const sessionList = params.sessions
+    .map(s => `${sanitizePromptField(s.source_id, 'source')} / ${sanitizePromptField(s.session_id, 'session')}`)
+    .join('、');
+
+  return [
+    '[use_skills]',
+    'skills: uep-benchmark-extract',
+    '[/use_skills]',
+    `请为 ${safeTarget} 提题。改进目标：${safeGoal}。预设题库 ID：${safeBenchId}。`,
+    `所选会话：${sessionList}，逐条读取最新内容。`,
+    '请按四题规则导入，标明合成测试集并报告实际分组。不要改动当前工作区。',
+  ].join('\n');
+}
+
+function shellArg(raw: string): string {
+  const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, '');
+  return /^[A-Za-z0-9._:/-]+$/.test(clean) ? clean : `'${clean.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildExtractionCliExamples(
+  benchmarkId: string,
+  sessions: Array<Pick<SessionItem, 'source_id' | 'session_id'>>,
+): string {
+  const lines = sessions.map(
+    s =>
+      `penguin rsi session read ${shellArg(s.source_id)} ${shellArg(s.session_id)} --max-tool-chars 1200 --max-total-chars 80000 --format markdown`,
+  );
+  lines.push(`# 按四题规则在私有临时目录生成 ${sanitizePromptField(benchmarkId, 'bench-skill')} 后导入：`);
+  lines.push('penguin rsi benchmark import <临时目录> --json');
+  return lines.join('\n');
+}
+
+export function describeStackStatus(overview?: Pick<Overview, 'session'> | null): string {
+  const session = overview?.session;
+  if (!session || typeof session !== 'object') return 'unknown';
+  if (session.connected === false) {
+    return typeof session.code === 'string' ? `disconnected (${sanitizeSingleLine(session.code, 48)})` : 'disconnected';
+  }
+  if (session.degraded === true) {
+    return session.project_interface_only === true ? 'degraded (project_interface_only)' : 'degraded';
+  }
+  return session.configured === false ? 'unconfigured' : 'connected';
+}
+
+export function buildTroubleshootingBrief(params: {
+  operation: string;
+  driver?: string;
+  sourceId?: string;
+  status?: number;
+  error?: string;
+  stackStatus?: string;
+}): string {
+  const safeOp = sanitizePromptField(params.operation, '未知操作');
+  const safeDriver = sanitizePromptField(params.driver, '未指定');
+  const safeSource = sanitizePromptField(params.sourceId, '未指定');
+  const statusText = typeof params.status === 'number' && Number.isFinite(params.status) ? String(params.status) : '无';
+  const safeError = sanitizeDiagnosticError(params.error);
+  const safeStack = sanitizePromptField(params.stackStatus, 'unknown');
+
+  return [
+    '[use_skills]',
+    'skills: rsi-workbench',
+    '[/use_skills]',
+    '操作失败，需要协助排查：',
+    `- 操作：${safeOp}`,
+    `- Driver：${safeDriver}`,
+    `- 来源：${safeSource}`,
+    `- HTTP 状态：${statusText}`,
+    `- 错误摘要：${safeError}`,
+    `- 栈健康状态：${safeStack}`,
+    '请先运行 penguin rsi status --json 及只读检查定位原因；修改配置或重启服务前请先征得确认。',
+  ].join('\n');
+}
+
+export function isValidTargetSessionId(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'new' || /^draft-/i.test(trimmed)) return false;
+  return true;
+}
+
+export function extractSessionIdFromUrl(href: string): string | undefined {
+  try {
+    const parsed = new URL(href, 'http://localhost');
+    const beside = parsed.searchParams.get('beside');
+    if (isValidTargetSessionId(beside)) return beside.trim();
+    const chatMatch = parsed.pathname.match(/\/chat\/([^/?#]+)/);
+    if (chatMatch?.[1]) {
+      const decoded = decodeURIComponent(chatMatch[1]);
+      if (isValidTargetSessionId(decoded)) return decoded.trim();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveTargetSession(opts: {
+  host: 'penguin' | 'browser';
+  boundSessionId?: string;
+  win?: WindowLike | null;
+}): TargetResolution {
+  const { host, boundSessionId } = opts;
+  if (host !== 'penguin') {
+    return { mode: 'unavailable' };
+  }
+  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? (window as unknown as WindowLike) : null;
+  let parentSessionId: string | undefined;
+  let crossOrigin = false;
+
+  if (win?.parent && win.parent !== (win as unknown)) {
+    try {
+      const parentOrigin = win.parent.location.origin;
+      const ownOrigin = win.location.origin;
+      if (parentOrigin !== ownOrigin) {
+        crossOrigin = true;
+      } else {
+        parentSessionId = extractSessionIdFromUrl(win.parent.location.href);
+      }
+    } catch {
+      crossOrigin = true;
+    }
+  }
+
+  if (isValidTargetSessionId(boundSessionId)) {
+    const bound = boundSessionId.trim();
+    const conflict =
+      parentSessionId && parentSessionId !== bound
+        ? `当前停靠会话 (${parentSessionId}) 与已绑定会话 (${bound}) 不一致，请核对发送目标或新建会话。`
+        : undefined;
+    return {
+      mode: 'bound',
+      sessionId: bound,
+      ...(parentSessionId ? { parentSessionId } : {}),
+      ...(conflict ? { conflict } : {}),
+      ...(crossOrigin ? { crossOrigin: true } : {}),
+    };
+  }
+
+  if (crossOrigin) {
+    return { mode: 'unavailable', crossOrigin: true };
+  }
+
+  if (parentSessionId) {
+    return {
+      mode: 'inferred',
+      sessionId: parentSessionId,
+      parentSessionId,
+    };
+  }
+
+  return { mode: 'new_only' };
+}
+
+export function extractHostContext(
+  overview?: Pick<Overview, 'session'> | null,
+  hostSession?: HostSessionInfo | null,
+): { projectId?: string; agentId?: string } {
+  const sess = overview?.session;
+  const projectId =
+    (typeof hostSession?.projectId === 'string' && hostSession.projectId.trim()) ||
+    (typeof sess?.project_id === 'string' && sess.project_id.trim()) ||
+    undefined;
+  const agentId =
+    (typeof hostSession?.agentId === 'string' && hostSession.agentId.trim()) ||
+    (typeof sess?.agent_id === 'string' && sess.agent_id.trim()) ||
+    undefined;
+  return {
+    ...(projectId ? { projectId } : {}),
+    ...(agentId ? { agentId } : {}),
+  };
+}
+
+async function parseHostJson(res: Response): Promise<Record<string, unknown> | null> {
+  try {
+    const data = await res.json();
+    return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readHostError(data: Record<string, unknown> | null, status: number): { code?: string; message: string } {
+  const errObj = data?.error && typeof data.error === 'object' ? (data.error as Record<string, unknown>) : data;
+  const code = typeof errObj?.code === 'string' ? errObj.code : undefined;
+  const rawMessage =
+    typeof errObj?.message === 'string' && errObj.message.trim()
+      ? errObj.message
+      : `宿主请求失败 (${status})`;
+  return {
+    ...(code ? { code } : {}),
+    message: sanitizeDiagnosticError(rawMessage),
+  };
+}
+
+export async function fetchHostSession(
+  sessionId: string,
+  opts: { hostFetch?: HostFetch; signal?: AbortSignal } = {},
+): Promise<{ ok: true; session: HostSessionInfo } | { ok: false; status?: number; code?: string; error: string }> {
+  const doFetch = opts.hostFetch ?? globalThis.fetch;
+  if (typeof doFetch !== 'function') {
+    return { ok: false, error: '当前环境不支持宿主会话请求。' };
+  }
+  try {
+    const res = await doFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: opts.signal,
+    });
+    const data = await parseHostJson(res);
+    if (!res.ok) {
+      const err = readHostError(data, res.status);
+      return { ok: false, status: res.status, ...(err.code ? { code: err.code } : {}), error: err.message };
+    }
+    const rawSession = (data?.session && typeof data.session === 'object' ? data.session : data) as Record<string, unknown> | null;
+    const resolvedId = typeof rawSession?.sessionId === 'string' ? rawSession.sessionId : sessionId;
+    return {
+      ok: true,
+      session: {
+        sessionId: resolvedId,
+        ...(typeof rawSession?.projectId === 'string' ? { projectId: rawSession.projectId } : {}),
+        ...(typeof rawSession?.agentId === 'string' ? { agentId: rawSession.agentId } : {}),
+        ...(typeof rawSession?.title === 'string' ? { title: rawSession.title } : {}),
+        ...(typeof rawSession?.status === 'string' ? { status: rawSession.status } : {}),
+        ...(typeof rawSession?.approvalMode === 'string' ? { approvalMode: rawSession.approvalMode } : {}),
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: sanitizeDiagnosticError(err) };
+  }
+}
+
+export async function verifyTargetSession(opts: {
+  sessionId: string;
+  overviewProjectId?: string;
+  hostFetch?: HostFetch;
+  signal?: AbortSignal;
+}): Promise<VerifySessionResult> {
+  const fetched = await fetchHostSession(opts.sessionId, {
+    hostFetch: opts.hostFetch,
+    signal: opts.signal,
+  });
+  if (!fetched.ok) {
+    const reason =
+      fetched.status === 401
+        ? 'unauthorized'
+        : fetched.status === 403
+          ? 'forbidden'
+          : fetched.status === 404
+            ? 'not_found'
+            : 'unavailable';
+    return {
+      ok: false,
+      reason,
+      ...(fetched.status !== undefined ? { status: fetched.status } : {}),
+      error: fetched.error,
+    };
+  }
+
+  const { session } = fetched;
+  if (
+    opts.overviewProjectId &&
+    session.projectId &&
+    session.projectId !== opts.overviewProjectId
+  ) {
+    return {
+      ok: false,
+      reason: 'project_conflict',
+      session,
+      error: `目标会话所属项目 (${session.projectId}) 与当前工作台项目 (${opts.overviewProjectId}) 不一致，请核对或新建会话。`,
+    };
+  }
+
+  if (session.approvalMode === 'deny-all' || session.approvalMode === 'read-only') {
+    return {
+      ok: false,
+      reason: 'restricted_approval',
+      session,
+      error: `当前会话审批策略为 ${session.approvalMode}，请在宿主授权、新建会话或复制任务单。`,
+    };
+  }
+
+  if (session.status === 'running' || session.status === 'compacting') {
+    return {
+      ok: false,
+      reason: 'busy',
+      session,
+      error: `目标会话当前处于 ${session.status} 状态，可选择排队发送或新建会话。`,
+    };
+  }
+
+  return { ok: true, session };
+}
+
+function classifyTaskError(status: number, code: string | undefined, message: string): DispatchOutcome {
+  if (status === 409) return { ok: false, reason: 'busy', status, error: message };
+  if (status === 401) return { ok: false, reason: 'unauthorized', status, error: message };
+  if (status === 403) return { ok: false, reason: 'forbidden', status, error: message };
+  if (status === 404) return { ok: false, reason: 'not_found', status, error: message };
+  if ((code && /skill/i.test(code)) || /missing.*skill|skill.*not\s+found|uep-benchmark-extract|rsi-workbench/i.test(message)) {
+    return { ok: false, reason: 'missing_skill', status, error: message };
+  }
+  return { ok: false, reason: 'error', status, error: message };
+}
+
+async function postSessionTask(
+  sessionId: string,
+  prompt: string,
+  opts: { queueIfBusy?: boolean; hostFetch?: HostFetch; signal?: AbortSignal; session?: HostSessionInfo },
+): Promise<DispatchOutcome> {
+  const doFetch = opts.hostFetch ?? globalThis.fetch;
+  try {
+    const res = await doFetch(`/api/sessions/${encodeURIComponent(sessionId)}/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        input: [{ type: 'text', text: prompt }],
+        ...(opts.queueIfBusy ? { queueIfBusy: true } : {}),
+      }),
+      signal: opts.signal,
+    });
+    const data = await parseHostJson(res);
+    if (!res.ok) {
+      const err = readHostError(data, res.status);
+      return classifyTaskError(res.status, err.code, err.message);
+    }
+    return {
+      ok: true,
+      sessionId: typeof data?.sessionId === 'string' ? data.sessionId : sessionId,
+      queued: Boolean(data?.queued),
+      ...(opts.session ? { session: opts.session } : {}),
+    };
+  } catch (err) {
+    return { ok: false, reason: 'unavailable', error: sanitizeDiagnosticError(err) };
+  }
+}
+
+export async function dispatchToExistingSession(opts: {
+  sessionId: string;
+  prompt: string;
+  queueIfBusy?: boolean;
+  overviewProjectId?: string;
+  hostFetch?: HostFetch;
+  signal?: AbortSignal;
+}): Promise<DispatchOutcome> {
+  const verified = await verifyTargetSession({
+    sessionId: opts.sessionId,
+    overviewProjectId: opts.overviewProjectId,
+    hostFetch: opts.hostFetch,
+    signal: opts.signal,
+  });
+
+  if (!verified.ok) {
+    if (verified.reason === 'busy' && opts.queueIfBusy) {
+      return postSessionTask(opts.sessionId, opts.prompt, {
+        queueIfBusy: true,
+        hostFetch: opts.hostFetch,
+        signal: opts.signal,
+        session: verified.session,
+      });
+    }
+    return {
+      ok: false,
+      reason: verified.reason ?? 'error',
+      ...(verified.status !== undefined ? { status: verified.status } : {}),
+      ...(verified.session ? { session: verified.session } : {}),
+      error: verified.error ?? '目标会话校验未通过。',
+    };
+  }
+
+  return postSessionTask(opts.sessionId, opts.prompt, {
+    queueIfBusy: opts.queueIfBusy,
+    hostFetch: opts.hostFetch,
+    signal: opts.signal,
+    session: verified.session,
+  });
+}
+
+export async function createAndDispatchSession(opts: {
+  projectId?: string;
+  agentId?: string;
+  title?: string;
+  prompt: string;
+  hostFetch?: HostFetch;
+  signal?: AbortSignal;
+}): Promise<DispatchOutcome> {
+  if (!opts.projectId || !opts.agentId) {
+    return {
+      ok: false,
+      reason: 'missing_context',
+      error: '缺少项目或默认 Agent 信息，无法自动新建会话，请改用复制任务单或 CLI。',
+    };
+  }
+  const doFetch = opts.hostFetch ?? globalThis.fetch;
+  if (typeof doFetch !== 'function') {
+    return { ok: false, reason: 'unavailable', error: '当前环境不支持宿主会话请求。' };
+  }
+
+  try {
+    const createRes = await doFetch(
+      `/api/projects/${encodeURIComponent(opts.projectId)}/agents/${encodeURIComponent(opts.agentId)}/sessions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({}),
+        signal: opts.signal,
+      },
+    );
+    const createData = await parseHostJson(createRes);
+    if (!createRes.ok) {
+      const err = readHostError(createData, createRes.status);
+      return classifyTaskError(createRes.status, err.code, err.message);
+    }
+
+    const rawSession = (
+      createData?.session && typeof createData.session === 'object' ? createData.session : createData
+    ) as Record<string, unknown> | null;
+    const newSessionId = typeof rawSession?.sessionId === 'string' ? rawSession.sessionId.trim() : '';
+    if (!newSessionId) {
+      return { ok: false, reason: 'error', error: '宿主新建会话未返回 sessionId。' };
+    }
+
+    const createdSession: HostSessionInfo = {
+      sessionId: newSessionId,
+      projectId: typeof rawSession?.projectId === 'string' ? rawSession.projectId : opts.projectId,
+      agentId: typeof rawSession?.agentId === 'string' ? rawSession.agentId : opts.agentId,
+      ...(typeof rawSession?.status === 'string' ? { status: rawSession.status } : {}),
+      ...(typeof rawSession?.approvalMode === 'string' ? { approvalMode: rawSession.approvalMode } : {}),
+    };
+
+    if (opts.title?.trim()) {
+      const cleanTitle = sanitizeSingleLine(opts.title, 80);
+      if (cleanTitle) {
+        await doFetch(`/api/sessions/${encodeURIComponent(newSessionId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ title: cleanTitle }),
+          signal: opts.signal,
+        }).catch(() => undefined);
+      }
+    }
+
+    if (createdSession.approvalMode === 'deny-all' || createdSession.approvalMode === 'read-only') {
+      return {
+        ok: false,
+        reason: 'restricted_approval',
+        sessionId: newSessionId,
+        session: createdSession,
+        error: `新建会话审批策略为 ${createdSession.approvalMode}，请在宿主授权或复制任务单。`,
+      };
+    }
+
+    return postSessionTask(newSessionId, opts.prompt, {
+      hostFetch: opts.hostFetch,
+      signal: opts.signal,
+      session: createdSession,
+    });
+  } catch (err) {
+    return { ok: false, reason: 'unavailable', error: sanitizeDiagnosticError(err) };
+  }
+}
+
+export function buildExtractContextSignature(draft: Draft, namespace?: string): string {
+  return JSON.stringify([
+    namespace ?? '',
+    draft.source?.source_id ?? '',
+    draft.target?.source_id ?? '',
+    draft.target?.target_id ?? '',
+    draft.target?.scope ?? '',
+    draft.target?.version ?? '',
+    draft.benchmark?.benchmark_id ?? '',
+    draft.imported?.map(item => [item.session_id, item.statement, item.rubric]) ?? [],
+    draft.runs ?? '',
+    draft.algorithm ?? '',
+    draft.evidence ?? [],
+  ]);
+}
+
+export async function pollBenchmarkOnce(
+  api: Api,
+  benchmarkId: string,
+  signal?: AbortSignal,
+): Promise<PollBenchmarkStepResult> {
+  try {
+    const res = await api<{ benchmark?: Bank } | Bank>(
+      `/benchmarks/${encodeURIComponent(benchmarkId)}`,
+      undefined,
+      signal,
+    );
+    signal?.throwIfAborted();
+    const bank = res && typeof res === 'object' && 'benchmark' in res && res.benchmark ? res.benchmark : (res as Bank);
+    if (!bank || bank.benchmark_id !== benchmarkId) {
+      return { state: 'error', error: '服务端返回的题库与预设 ID 不一致。' };
+    }
+    const summary = bankSummary(bank);
+    const composition = inspectBenchmarkComposition(summary, bank);
+    return { state: 'ready', bank, summary, composition };
+  } catch (err) {
+    if (signal?.aborted) return { state: 'waiting' };
+    const status =
+      err && typeof err === 'object' && typeof (err as { status?: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : undefined;
+    if (status === 404) {
+      return { state: 'waiting' };
+    }
+    if (status === 401 || status === 403) {
+      return {
+        state: 'auth_error',
+        status,
+        error: status === 401 ? '工作台认证已失效，请重新连接后查看题库。' : '当前会话缺少读取题库的权限。',
+      };
+    }
+    return {
+      state: 'error',
+      ...(status !== undefined ? { status } : {}),
+      error: sanitizeDiagnosticError(err),
+    };
+  }
+}
+
+export function startBenchmarkPolling(opts: {
+  api: Api;
+  benchmarkId: string;
+  onStep: (res: PollBenchmarkStepResult) => void;
+  doc?: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'> | null;
+  setTimeoutFn?: typeof globalThis.setTimeout;
+  clearTimeoutFn?: typeof globalThis.clearTimeout;
+  nowFn?: () => number;
+}): BenchmarkPollController {
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const setTimer = opts.setTimeoutFn ?? globalThis.setTimeout;
+  const clearTimer = opts.clearTimeoutFn ?? globalThis.clearTimeout;
+  const nowFn = opts.nowFn ?? Date.now;
+
+  const startedAt = nowFn();
+  let stopped = false;
+  let checking = false;
+  let timerId: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let inflight: AbortController | null = null;
+
+  const currentDelay = () =>
+    doc?.visibilityState === 'hidden' ? BACKGROUND_POLL_MS : FOREGROUND_POLL_MS;
+
+  const clearScheduled = () => {
+    if (timerId !== null) {
+      clearTimer(timerId);
+      timerId = null;
+    }
+  };
+
+  const cleanup = () => {
+    stopped = true;
+    clearScheduled();
+    inflight?.abort();
+    inflight = null;
+    doc?.removeEventListener('visibilitychange', onVisibilityChange);
+  };
+
+  const scheduleNext = () => {
+    if (stopped) return;
+    clearScheduled();
+    const elapsed = nowFn() - startedAt;
+    const remaining = MAX_POLL_MS - elapsed;
+    if (remaining <= 0) {
+      cleanup();
+      opts.onStep({ state: 'timeout' });
+      return;
+    }
+    const delay = Math.min(currentDelay(), remaining);
+    timerId = setTimer(() => {
+      timerId = null;
+      void runCheck();
+    }, delay);
+  };
+
+  const runCheck = async () => {
+    if (stopped || checking) return;
+    if (nowFn() - startedAt >= MAX_POLL_MS) {
+      cleanup();
+      opts.onStep({ state: 'timeout' });
+      return;
+    }
+    checking = true;
+    clearScheduled();
+    const ac = new AbortController();
+    inflight = ac;
+    try {
+      const result = await pollBenchmarkOnce(opts.api, opts.benchmarkId, ac.signal);
+      if (stopped || ac.signal.aborted) return;
+      opts.onStep(result);
+      if (result.state === 'ready' || result.state === 'auth_error') {
+        cleanup();
+        return;
+      }
+      scheduleNext();
+    } finally {
+      if (inflight === ac) inflight = null;
+      checking = false;
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (stopped || checking) return;
+    scheduleNext();
+  };
+
+  doc?.addEventListener('visibilitychange', onVisibilityChange);
+  scheduleNext();
+
+  return {
+    checkNow: () => runCheck(),
+    stop: cleanup,
+  };
+}

@@ -2,7 +2,15 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { PanelProps } from './contract';
 import SessionLibrary from './SessionLibrary';
 import { saveBank } from './sessionTasks';
-import { bankPayload, bankSummary, filterBanks, validateBankSelection, type Bank, type Item } from './selection';
+import {
+  bankPayload,
+  bankSummary,
+  filterBanks,
+  inspectBenchmarkComposition,
+  validateBankSelection,
+  type Bank,
+  type Item,
+} from './selection';
 
 type Group = 'diagnostic' | 'holdout';
 const labels = {diagnostic:'训练集',holdout:'测试集'};
@@ -32,10 +40,11 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     catch(e) {if (!request.signal.aborted) fail((e as Error).message);}
     finally {if (!request.signal.aborted) {controller.current=null;setBusy(false);}}
   };
+  const initialInspectId = draft.benchmark?.benchmark_id ?? draft.pendingNoticeBenchmark?.benchmark_id;
   useLayoutEffect(()=>{
-    if (draft.benchmark) inspect(draft.benchmark.benchmark_id);
+    if (initialInspectId) inspect(initialInspectId);
     return ()=>{controller.current?.abort();controller.current=null;};
-  }, [draft.benchmark?.benchmark_id]);
+  }, [initialInspectId]);
   function inspect(id:string) {
     show(undefined);
     void task(async signal=>{
@@ -46,7 +55,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     });
   }
   function choose(bank:Bank) {
-    setDraft({...draft,benchmark:bankSummary(bank)});
+    setDraft({...draft,benchmark:bankSummary(bank),pendingNoticeBenchmark:undefined});
     open(null);
   }
   function add(group:Group,item=blank()) {
@@ -65,7 +74,8 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
   const byId = new Map(detail?.cases.map(item=>[item.case_id,item]));
   const statements = (g:Group)=>detail!.split[g].map(id=>byId.get(id)?.statement ?? '');
   const selectionCheck = detail ? validateBankSelection(statements('diagnostic'),statements('holdout')) : undefined;
-  const issue = selectionCheck?.error;
+  const detailComp = detail ? inspectBenchmarkComposition(bankSummary(detail), detail) : undefined;
+  const issue = detailComp?.draftReason ?? selectionCheck?.error;
   const notice = selectionCheck?.notice;
   return <section className="desktop-tools" aria-busy={busy}>
     {busy && <small role="status">正在读取题库…</small>}
@@ -74,11 +84,39 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
         <input type="search" aria-label="搜索题库" placeholder="搜索题库名称或 ID" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
         {!banks.length && <small>没有匹配的题库。</small>}
       </>}
-      {!busy && !detail && banks.map(b=><button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
-        {b.name}<small>{b.name!==b.benchmark_id && `${b.benchmark_id} · `}{b.diagnostic!=null && b.holdout!=null?`训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`:'查看题目和分组'}</small></button>)}
+      {!busy && !detail && banks.map(b=>{
+        const comp = inspectBenchmarkComposition(b);
+        return <button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
+          <span>{comp.displayTitle}{comp.isSingleRealDraft ? ' · 草稿' : ''}</span>
+          <small>
+            {b.name!==b.benchmark_id && `${b.benchmark_id} · `}
+            {comp.isSingleRealDraft
+              ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
+              : comp.isSyntheticFourCase
+                ? '1 道真实题 · 3 道合成题 · 合成测试集不等于独立真实会话验证。'
+                : comp.breakdownLabel ?? '查看题目和分组'}
+          </small>
+        </button>;
+      })}
 
-      {detail && <><div className="tool-line"><h3>{detail.manifest.title}</h3>
-        <button onClick={()=>show(undefined)}>管理题库</button></div>
+      {detail && <><div className="tool-line"><h3>{detailComp?.displayTitle ?? detail.manifest.title}</h3>
+        <div className="tool-line">
+          {detailComp?.isSingleRealDraft && <span className="rsi-bench-badge rsi-bench-badge--draft">草稿</span>}
+          {detailComp?.isSyntheticFourCase && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
+          <button onClick={()=>show(undefined)}>管理题库</button>
+        </div></div>
+        {detailComp?.isSyntheticFourCase && (
+          <div className="rsi-bench-notice" role="status">
+            <strong>{detailComp.breakdownLabel}</strong>
+            <small>{detailComp.syntheticNotice}</small>
+          </div>
+        )}
+        {detailComp?.isSingleRealDraft && (
+          <div className="rsi-bench-notice rsi-bench-notice--draft" role="status">
+            <strong>草稿</strong>
+            <small>{detailComp.draftReason}</small>
+          </div>
+        )}
         {groups.map(g=><section key={g}><strong>{labels[g]} · {detail.split[g].length} 题</strong>
           {detail.split[g].map(id=>{const item=byId.get(id);return item && <details key={id}>
             <summary>{item.statement.length > 90 ? `${item.statement.slice(0,90)}…` : item.statement}</summary>

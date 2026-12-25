@@ -44,8 +44,8 @@ export function computeSessionContentSha256(effectiveRecords: readonly AmspRecor
 
 /**
  * `hex(SHA-256("rsi-metadata-v1\0" || JCS(metadata_subset)))`. The subset is a fixed list, so a
- * retry that changes only `revision`, the digests, `updated_at`, `sync`, `summary`, `integrity`
- * or the skill fields keeps the same digest. Lists are sorted so that the order a source happened
+ * retry that changes only `revision`, the digests, `updated_at`, `sync`, `summary`, `integrity`,
+ * `title` or the skill fields keeps the same digest. Lists are sorted so that the order a source happened
  * to emit them in does not matter.
  */
 export function computeSessionMetadataSha256(snapshot: SnapshotHeader): string {

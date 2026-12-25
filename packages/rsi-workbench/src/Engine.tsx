@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { host as defaultHost } from './client';
 import type { Experiment, PanelProps } from './contract';
+import AskPenguinHelp from './AskPenguinHelp';
 import { driverName, targetLabel } from './skillCatalog';
 import { useBenchmarkDetail } from './useBenchmarkDetail';
 import { isRunningStatus, isUnstartedStatus } from './canvasState';
@@ -349,6 +351,18 @@ export default function Engine(props: PanelProps) {
         <div className="rsi-engine-card danger-box" role="alert">
           <strong>无法读取实验详情</strong>
           <span>{loadError}</span>
+          <AskPenguinHelp
+            host={props.host ?? defaultHost}
+            overview={overview}
+            operation="读取实验详情"
+            driver={activeSource?.driver}
+            sourceId={activeSource?.source_id}
+            targetId={experiment?.target_id ?? draft.target?.target_id}
+            error={loadError}
+            retryKind="readonly"
+            onRetry={refresh}
+            compact
+          />
         </div>
       )}
 
@@ -380,6 +394,8 @@ export default function Engine(props: PanelProps) {
         <EnginePlan
           key={activeRound}
           api={api}
+          overview={overview}
+          host={props.host}
           session={session}
           draft={draft}
           setDraft={setDraft}

@@ -14,18 +14,40 @@ export interface SkillCatalog {
   skills: Target[];
   issues: string[];
 }
+export interface SessionSkillEvidence {
+  name: string;
+  layer: "installed" | "loaded" | "used";
+  method: string;
+  confidence: "deterministic" | "heuristic";
+}
 export interface SessionItem {
   source_id: string;
   session_id: string;
   started_at?: string;
+  updated_at?: string;
+  status?: string;
   title?: string;
   workspace_name?: string;
+  active_skills?: string[];
+  skill_evidence?: SessionSkillEvidence[];
+  stored_revision?: number;
+  content_sha256?: string;
+  metadata_sha256?: string;
+  on_demand?: boolean;
 }
 export interface ImportedSession extends SessionItem {
   statement: string;
   rubric: string;
 }
-export interface Benchmark { benchmark_id: string; name: string; diagnostic?: number; holdout?: number; }
+export interface Benchmark {
+  benchmark_id: string;
+  name: string;
+  diagnostic?: number;
+  holdout?: number;
+  synthetic_holdout?: boolean;
+  draft_only?: boolean;
+  origin_kind?: string;
+}
 export interface Experiment {
   exp_id: string; source_id: string; current_round: number; name: string; status: string; run_id?: string;
   target_id?: string; scope?: string; benchmark_id?: string;
@@ -43,6 +65,10 @@ export interface Draft {
   catalog?: SkillCatalog;
   sessionIndex?: { items: SessionItem[]; next: number | null };
   imported?: ImportedSession[];
+  selectedSessions?: SessionItem[];
+  improvementGoal?: string;
+  pendingBenchmarkId?: string;
+  pendingNoticeBenchmark?: Benchmark;
   target?: Target;
   benchmark?: Benchmark;
   runs?: string;
@@ -51,6 +77,7 @@ export interface Draft {
 }
 export interface PanelProps {
   api: Api;
+  host?: 'penguin' | 'browser';
   overview: Overview;
   canvasId: string;
   node: NodeId;
@@ -67,4 +94,10 @@ export interface PanelProps {
   scanSessions?: () => void;
   generateBench?: () => void;
   scanError?: string;
+  boundSessionId?: string;
+  onBoundSessionChange?: (sessionId: string) => void;
+  onStartPolling?: (benchmarkId: string, contextSignature: string) => void;
+  onStopPolling?: () => void;
+  pollingBenchmarkId?: string;
+  pollingStatus?: string;
 }

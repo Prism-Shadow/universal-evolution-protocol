@@ -6,6 +6,8 @@ import type {
   RsiStatusResult,
   RsiUpOptions,
   RsiUpResult,
+  SessionReadOptions,
+  SessionReadResult,
 } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchSettings } from "./settings.js";
 
@@ -26,6 +28,11 @@ export interface RsiWorkbenchStack {
     dir: string,
     opts?: BenchmarkImportOptions,
   ): Promise<BenchmarkImportResult>;
+  readSession(
+    sourceId: string,
+    sessionId: string,
+    opts?: SessionReadOptions,
+  ): Promise<SessionReadResult>;
   cachedStatus(): RsiStatusResult | null;
   refreshStatus(): Promise<RsiStatusResult>;
   handleSaved(): Promise<void>;

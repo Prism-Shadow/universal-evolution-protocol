@@ -5,11 +5,15 @@ import type {
 } from "@prismshadow/penguin-core/cli";
 import type { Command } from "commander";
 import {
+  DEFAULT_MAX_TOOL_CHARS,
+  DEFAULT_MAX_TOTAL_CHARS,
   isImplementedDriverName,
   parseDriverPreference,
   type BenchmarkImportOptions,
   type DriverPreference,
   type RsiUpOptions,
+  type SessionReadFormat,
+  type SessionReadOptions,
 } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchStack } from "./config.js";
 
@@ -231,6 +235,119 @@ export function createRsiBenchmarkImportCommand(
             ctx.stderr.write(`benchmark import failed: ${result.detail ?? "unknown error"}\n`);
           }
           if (!result.ok) ctx.exit(1);
+        });
+    },
+  };
+}
+
+function parsePositiveInt(
+  raw: unknown,
+  flag: string,
+  fallback: number,
+  ctx: CliCommandContext,
+): number | null {
+  if (raw === undefined) return fallback;
+  const text = typeof raw === "string" ? raw.trim() : String(raw);
+  if (!/^\d+$/.test(text)) {
+    ctx.stderr.write(`invalid ${flag} ${text}; use a positive integer\n`);
+    return null;
+  }
+  const n = Number(text);
+  if (!Number.isSafeInteger(n) || n < 1) {
+    ctx.stderr.write(`invalid ${flag} ${text}; use a positive integer\n`);
+    return null;
+  }
+  return n;
+}
+
+export function createRsiSessionReadCommand(
+  getStack: StackGetter,
+  hooks?: RsiCliTestHooks,
+): CliCommandCode {
+  return {
+    register(command, ctx) {
+      asCommand(command)
+        .argument("<source_id>", "Source ID")
+        .argument("<session_id>", "Session ID")
+        .option(
+          "--max-tool-chars <chars>",
+          "Max characters per tool call argument or output",
+          String(DEFAULT_MAX_TOOL_CHARS),
+        )
+        .option(
+          "--max-total-chars <chars>",
+          "Max total characters in rendered output",
+          String(DEFAULT_MAX_TOTAL_CHARS),
+        )
+        .option("--format <format>", "Output format (markdown or json)", "markdown")
+        .option("--json", "Print JSON (sets format to json)", false)
+        .option("--l3-url <url>", "L3 rsi-server base URL")
+        .option("--handoff-file <path>", "Workbench handoff JSON path")
+        .action(async (sourceId: string, sessionId: string, opts: Record<string, unknown>) => {
+          const maxToolChars = parsePositiveInt(
+            opts.maxToolChars,
+            "--max-tool-chars",
+            DEFAULT_MAX_TOOL_CHARS,
+            ctx,
+          );
+          if (maxToolChars === null) {
+            ctx.exit(2);
+            return;
+          }
+          const maxTotalChars = parsePositiveInt(
+            opts.maxTotalChars,
+            "--max-total-chars",
+            DEFAULT_MAX_TOTAL_CHARS,
+            ctx,
+          );
+          if (maxTotalChars === null) {
+            ctx.exit(2);
+            return;
+          }
+          const rawFormat = typeof opts.format === "string" ? opts.format.trim() : "markdown";
+          if (rawFormat !== "markdown" && rawFormat !== "json") {
+            ctx.stderr.write(`invalid --format ${String(opts.format)}; use markdown or json\n`);
+            ctx.exit(2);
+            return;
+          }
+          const format: SessionReadFormat = opts.json === true ? "json" : rawFormat;
+
+          const readOpts: SessionReadOptions = {
+            maxToolChars,
+            maxTotalChars,
+            format,
+            ...(typeof opts.l3Url === "string" ? { l3_url: opts.l3Url } : {}),
+            ...(typeof opts.handoffFile === "string" ? { handoffFile: opts.handoffFile } : {}),
+          };
+          const stack = hooks?.stack ?? getStack();
+          const result = await stack.readSession(sourceId, sessionId, readOpts);
+
+          if (!result.ok) {
+            if (format === "json") {
+              ctx.stdout.write(`${JSON.stringify(result)}\n`);
+            } else {
+              ctx.stderr.write(`session read failed: ${result.detail}\n`);
+            }
+            ctx.exit(1);
+            return;
+          }
+
+          if (format === "json") {
+            ctx.stdout.write(
+              `${JSON.stringify({
+                ok: true,
+                untrusted: result.untrusted,
+                warning: result.warning,
+                session: result.session,
+                truncated: result.truncated,
+                omitted_records: result.omitted_records,
+                skipped_binary_count: result.skipped_binary_count,
+                items: result.items,
+              })}\n`,
+            );
+          } else {
+            ctx.stdout.write(result.markdown);
+          }
         });
     },
   };

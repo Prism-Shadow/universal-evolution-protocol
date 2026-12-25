@@ -43,8 +43,10 @@ export interface BenchmarkImportEffects {
 export interface BenchmarkImportResult {
   ok: boolean;
   benchmark_id?: string;
+  title?: string;
   content_sha256?: string;
   case_count?: number;
+  split?: { diagnostic: string[]; holdout: string[] };
   detail?: string;
 }
 
@@ -510,17 +512,33 @@ export async function importBenchmarkDir(
         benchmark_id?: string;
         content_sha256?: string;
         case_ids?: string[];
+        manifest?: { title?: string };
+        split?: { diagnostic?: unknown; holdout?: unknown };
       };
     };
     const bench = body.benchmark;
     if (bench === undefined) {
       return { ok: false, detail: "Import response missing benchmark field." };
     }
+    const split =
+      bench.split &&
+      Array.isArray(bench.split.diagnostic) &&
+      Array.isArray(bench.split.holdout) &&
+      bench.split.diagnostic.every((x): x is string => typeof x === "string") &&
+      bench.split.holdout.every((x): x is string => typeof x === "string")
+        ? { diagnostic: bench.split.diagnostic, holdout: bench.split.holdout }
+        : undefined;
+    const title =
+      typeof bench.manifest?.title === "string" && bench.manifest.title.trim() !== ""
+        ? bench.manifest.title
+        : undefined;
     return {
       ok: true,
       benchmark_id: bench.benchmark_id,
+      ...(title !== undefined ? { title } : {}),
       content_sha256: bench.content_sha256,
       case_count: Array.isArray(bench.case_ids) ? bench.case_ids.length : undefined,
+      ...(split !== undefined ? { split } : {}),
     };
   } catch (err) {
     if (err instanceof BenchmarkError) {

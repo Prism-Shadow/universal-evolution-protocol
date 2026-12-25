@@ -16,6 +16,7 @@
  *   every latest and pinned revision.
  * - Given startRsiServer with master.key creation, runGcNow() runs cleanly and close() stops timers.
  */
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -23,6 +24,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { AdapterClient } from "../src/client/adapter-client.js";
+import { ProjectLifetime } from "../src/project/lifecycle.js";
 import { runRevisionGcOnce } from "../src/service/gc.js";
 import { DEFAULT_WORKBENCH_CONSOLE_SCOPES } from "../src/service/keys.js";
 import { startRsiServer } from "../src/server.js";
@@ -507,5 +510,415 @@ describe("revision TTL GC and server wiring", () => {
     await started.close();
     // Keep TS aware of NOW import used for deterministic test clocks.
     expect(NOW.getUTCFullYear()).toBe(2026);
+  });
+});
+
+describe("session materialization and dedicated project routes", () => {
+  const stacks: Array<{ close: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    while (stacks.length > 0) await stacks.pop()!.close();
+  });
+
+  it("enforces auth, tenant isolation, batch limits, binding verification, idempotent display updates, partial failures, and audit privacy", async () => {
+    type TraceSnapshot = ReturnType<typeof snapshotPush> extends infer P
+      ? P extends { mode: "snapshot"; snapshot: infer S }
+        ? S
+        : never
+      : never;
+
+    const snapshots = new Map<string, TraceSnapshot>();
+    const setSnapshot = (
+      sessionId: string,
+      text: string,
+      over: Parameters<typeof sealedHeader>[1] = {},
+    ) => {
+      const payload = snapshotPush(recordsOf(text), {
+        source_id: "src-live",
+        session_id: sessionId,
+        ...over,
+      });
+      if (payload.mode !== "snapshot") throw new Error("expected snapshot");
+      snapshots.set(sessionId, payload.snapshot);
+    };
+
+    const evidence1 = [
+      {
+        name: "skill-a",
+        layer: "used" as const,
+        method: "explicit_invocation" as const,
+        confidence: "deterministic" as const,
+      },
+    ];
+    setSnapshot("ses-titled", "SECRET_RECORD_BODY_ONE", {
+      title: "  Debug materialize flow  ",
+      workspace: "/Users/private/work/alpha-repo",
+      active_skills: ["skill-a"],
+      skill_evidence: evidence1,
+      status: "completed",
+    });
+    setSnapshot("ses-untitled", "SECRET_RECORD_BODY_TWO", {
+      title: "   ",
+      status: "idle",
+    });
+    setSnapshot("ses-tampered", "SECRET_TAMPERED", {
+      title: "Tampered session",
+    });
+
+    const adapterClient = {
+      getInfo: async (src: { sourceId: string }) => ({
+        source_id: src.sourceId,
+        extensions: { workbench_preview: true },
+      }),
+      previewTrace: async (_src: unknown, sessionId: string) => {
+        const snap = snapshots.get(sessionId);
+        if (!snap) throw new Error(`missing trace ${sessionId}`);
+        if (sessionId === "ses-tampered") {
+          return {
+            snapshot: {
+              ...snap,
+              content_sha256: "f".repeat(64),
+            },
+          };
+        }
+        return { snapshot: snap };
+      },
+      listTraces: async () => ({ sessions: [], has_more: false }),
+    } as unknown as AdapterClient;
+
+    const stack = await openStack(() => NOW, {
+      masterKey: randomBytes(32),
+      adapterClient,
+    });
+    stacks.push(stack);
+
+    // Sources: live pull (p1, agent-a), push-only (p1, agent-a), cross-agent (p1, agent-b), cross-project (p2, agent-a)
+    for (const body of [
+      {
+        source_id: "src-live",
+        project_id: "p1",
+        agent_id: "agent-a",
+        harness_type: "codex",
+        connection_modes: ["pull"],
+        endpoint_url: "http://127.0.0.1:7374",
+        control_token: "live-ctl-secret-xyz",
+      },
+      {
+        source_id: "src-push",
+        project_id: "p1",
+        agent_id: "agent-a",
+        harness_type: "codex",
+        connection_modes: ["push"],
+      },
+      {
+        source_id: "src-other-agent",
+        project_id: "p1",
+        agent_id: "agent-b",
+        harness_type: "codex",
+        connection_modes: ["push"],
+      },
+      {
+        source_id: "src-other-proj",
+        project_id: "p2",
+        agent_id: "agent-a",
+        harness_type: "codex",
+        connection_modes: ["push"],
+      },
+    ]) {
+      expect(
+        (await admin(stack.app, "/admin/v1/sources", { method: "POST", body: JSON.stringify(body) })).status,
+      ).toBe(201);
+    }
+
+    // Store one session in push-only source
+    expect(
+      (
+        await admin(stack.app, "/admin/v1/sessions/import", {
+          method: "POST",
+          body: JSON.stringify(
+            snapshotPush(recordsOf("push-body"), {
+              source_id: "src-push",
+              session_id: "ses-push-1",
+              title: "Push Stored Title",
+            }),
+          ),
+        })
+      ).status,
+    ).toBe(200);
+
+    const readOnlyRes = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: "p1",
+        agent_id: "agent-a",
+        name: "read-only",
+        scopes: ["experiment:read"],
+      }),
+    });
+    const readOnlyToken = ((await readOnlyRes.json()) as { secret: string }).secret;
+
+    const runRes = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: "p1",
+        agent_id: "agent-a",
+        name: "runner",
+        scopes: ["experiment:read", "experiment:run"],
+      }),
+    });
+    const runToken = ((await runRes.json()) as { secret: string }).secret;
+
+    const materialize = (token: string, body: unknown) =>
+      stack.app.request("/console/v1/sessions/materialize", {
+        method: "POST",
+        headers: bearerHeaders(token, true),
+        body: JSON.stringify(body),
+      });
+
+    // 1. Scope & tenant isolation
+    expect((await materialize(readOnlyToken, { source_id: "src-live", session_ids: ["ses-titled"] })).status).toBe(403);
+    expect((await materialize(runToken, { source_id: "src-other-agent", session_ids: ["x"] })).status).toBe(403);
+    expect((await materialize(runToken, { source_id: "src-other-proj", session_ids: ["x"] })).status).toBe(404);
+
+    // 2. Batch validation
+    expect((await materialize(runToken, { source_id: "src-live", session_ids: [] })).status).toBe(400);
+    expect(
+      (
+        await materialize(runToken, {
+          source_id: "src-live",
+          session_ids: Array.from({ length: 33 }, (_, i) => `s-${i}`),
+        })
+      ).status,
+    ).toBe(400);
+    expect((await materialize(runToken, { source_id: "src-live", session_ids: [".."] })).status).toBe(400);
+
+    // 3. Tampered / mismatched preview returns 502 source_unavailable
+    const tamperedRes = await materialize(runToken, {
+      source_id: "src-live",
+      session_ids: ["ses-tampered"],
+    });
+    expect(tamperedRes.status).toBe(502);
+    expect(await tamperedRes.json()).toMatchObject({
+      error: { code: "source_unavailable" },
+      sessions: [],
+      failed: [{ source_id: "src-live", session_id: "ses-tampered", code: "source_unavailable" }],
+    });
+
+    // 4. Live materialize (including deduplicated session_ids and untitled session)
+    const firstMat = await materialize(runToken, {
+      source_id: "src-live",
+      session_ids: ["ses-titled", "ses-untitled", "ses-titled"],
+    });
+    expect(firstMat.status).toBe(200);
+    const firstJson = (await firstMat.json()) as {
+      sessions: Array<Record<string, unknown>>;
+      failed?: unknown[];
+    };
+    expect(firstJson.failed).toBeUndefined();
+    expect(firstJson.sessions).toHaveLength(2);
+    expect(firstJson.sessions[0]).toMatchObject({
+      source_id: "src-live",
+      session_id: "ses-titled",
+      title: "Debug materialize flow",
+      workspace_name: "alpha-repo",
+      active_skills: ["skill-a"],
+      skill_evidence: evidence1,
+      stored_revision: 1,
+    });
+    expect(firstJson.sessions[1]).toMatchObject({
+      source_id: "src-live",
+      session_id: "ses-untitled",
+      stored_revision: 1,
+    });
+    expect(firstJson.sessions[1]).not.toHaveProperty("title");
+
+    // 5. Repeat materialize unchanged -> stored_revision stays 1
+    const secondMat = await materialize(runToken, {
+      source_id: "src-live",
+      session_ids: ["ses-titled"],
+    });
+    expect(secondMat.status).toBe(200);
+    expect(((await secondMat.json()) as { sessions: Array<{ stored_revision: number }> }).sessions[0]?.stored_revision).toBe(1);
+    expect(stack.repo.listRevisions("src-live", "ses-titled")).toHaveLength(1);
+
+    // 6. Metadata-only (status) change -> increments revision to 2, keeps rev 1 intact
+    setSnapshot("ses-titled", "SECRET_RECORD_BODY_ONE", {
+      title: "Debug materialize flow",
+      workspace: "/Users/private/work/alpha-repo",
+      active_skills: ["skill-a"],
+      skill_evidence: evidence1,
+      status: "idle",
+    });
+    const statusBump = await materialize(runToken, {
+      source_id: "src-live",
+      session_ids: ["ses-titled"],
+    });
+    expect(statusBump.status).toBe(200);
+    expect(((await statusBump.json()) as { sessions: Array<{ stored_revision: number }> }).sessions[0]?.stored_revision).toBe(2);
+    expect(stack.repo.listRevisions("src-live", "ses-titled")).toHaveLength(2);
+
+    // 7. Title / active_skills / skill_evidence only change -> updates stored session in place without incrementing stored_revision or mutating rev 1
+    const evidence2 = [
+      {
+        name: "skill-b",
+        layer: "loaded" as const,
+        method: "prompt_roster" as const,
+        confidence: "heuristic" as const,
+      },
+    ];
+    setSnapshot("ses-titled", "SECRET_RECORD_BODY_ONE", {
+      title: "Renamed materialize title",
+      workspace: "/Users/private/work/alpha-repo",
+      active_skills: ["skill-b"],
+      skill_evidence: evidence2,
+      status: "idle",
+      updated_at: "2026-12-25T05:00:00.000Z",
+    });
+    const displayOnly = await materialize(runToken, {
+      source_id: "src-live",
+      session_ids: ["ses-titled"],
+    });
+    expect(displayOnly.status).toBe(200);
+    const displayBody = (await displayOnly.json()) as { sessions: Array<Record<string, unknown>> };
+    expect(displayBody.sessions[0]).toMatchObject({
+      stored_revision: 2,
+      title: "Renamed materialize title",
+      active_skills: ["skill-b"],
+      skill_evidence: evidence2,
+    });
+    expect(stack.repo.listRevisions("src-live", "ses-titled")).toHaveLength(2);
+    expect(stack.repo.getRevision("src-live", "ses-titled", 1)?.header.title).toBe("Debug materialize flow");
+    expect(stack.repo.getRevision("src-live", "ses-titled", 2)?.header.title).toBe("Renamed materialize title");
+
+    // 8. Push-only source: reuses stored session and reports 404 on missing session
+    const pushOk = await materialize(runToken, {
+      source_id: "src-push",
+      session_ids: ["ses-push-1"],
+    });
+    expect(pushOk.status).toBe(200);
+    expect(((await pushOk.json()) as { sessions: Array<{ title: string }> }).sessions[0]?.title).toBe("Push Stored Title");
+
+    const pushMissing = await materialize(runToken, {
+      source_id: "src-push",
+      session_ids: ["ses-does-not-exist"],
+    });
+    expect(pushMissing.status).toBe(404);
+    expect(await pushMissing.json()).toMatchObject({
+      error: { code: "session_not_found" },
+      sessions: [],
+      failed: [{ source_id: "src-push", session_id: "ses-does-not-exist", code: "session_not_found" }],
+    });
+
+    // 9. Partial failure: one valid + one missing returns 200 with both sessions and failed
+    const partialRes = await materialize(runToken, {
+      source_id: "src-live",
+      session_ids: ["ses-untitled", "ses-missing"],
+    });
+    expect(partialRes.status).toBe(200);
+    expect(await partialRes.json()).toMatchObject({
+      sessions: [{ session_id: "ses-untitled", stored_revision: 1 }],
+      failed: [{ source_id: "src-live", session_id: "ses-missing", code: "source_unavailable" }],
+    });
+
+    // 10. Audit log contains session.materialize entries with zero session records or secrets
+    const auditRes = await admin(stack.app, "/admin/v1/audit-logs?project_id=p1&limit=50");
+    expect(auditRes.status).toBe(200);
+    const auditBody = await auditRes.json() as {
+      audit_logs: Array<{ action: string; result: string; details: Record<string, unknown> | null }>;
+    };
+    const matAudits = auditBody.audit_logs.filter((a) => a.action === "session.materialize");
+    expect(matAudits.map((a) => a.result)).toEqual(
+      expect.arrayContaining(["materialized", "partial", "failed", "denied"]),
+    );
+    const auditSerialized = JSON.stringify(matAudits);
+    expect(auditSerialized).not.toContain("SECRET_RECORD_BODY");
+    expect(auditSerialized).not.toContain("live-ctl-secret-xyz");
+    expect(auditSerialized).not.toContain(runToken);
+  });
+
+  it("allows session preview and materialize routes on a dedicated project server", async () => {
+    const projectId = "tree_" + "b".repeat(32);
+    const sourceId = "codex:demo:abcdef";
+    const payload = snapshotPush(recordsOf("proj-body"), {
+      source_id: sourceId,
+      session_id: "ses-proj-1",
+      title: "Project Session",
+    });
+    if (payload.mode !== "snapshot") throw new Error("expected snapshot");
+
+    const adapterClient = {
+      getInfo: async () => ({ source_id: sourceId, extensions: { workbench_preview: true } }),
+      previewTrace: async () => ({ snapshot: payload.snapshot }),
+      listTraces: async () => ({ sessions: [], has_more: false }),
+    } as unknown as AdapterClient;
+
+    const project = new ProjectLifetime(
+      {
+        instance: "22222222-2222-2222-2222-222222222222",
+        projectId,
+        sourceId,
+        name: "demo",
+        idleMs: 60_000,
+      },
+      () => false,
+      { runner: "codex", provider: "openai", model_id: "gpt-5", revision: "1" },
+    );
+
+    const stack = await openStack(() => NOW, {
+      masterKey: randomBytes(32),
+      adapterClient,
+      project,
+    });
+    stacks.push(stack);
+
+    expect(
+      (
+        await admin(stack.app, "/admin/v1/sources", {
+          method: "POST",
+          body: JSON.stringify({
+            source_id: sourceId,
+            project_id: projectId,
+            harness_type: "codex",
+            connection_modes: ["pull"],
+            endpoint_url: "http://127.0.0.1:7374",
+            control_token: "proj-ctl",
+          }),
+        })
+      ).status,
+    ).toBe(201);
+
+    const tokRes = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: projectId,
+        name: "proj-tok",
+        scopes: ["experiment:read", "experiment:run", "project:run"],
+      }),
+    });
+    const token = ((await tokRes.json()) as { secret: string }).secret;
+
+    const previewRes = await stack.app.request(`/console/v1/sessions/${sourceId}/ses-proj-1`, {
+      headers: bearerHeaders(token),
+    });
+    expect(previewRes.status).toBe(200);
+    expect(await previewRes.json()).toMatchObject({
+      session: { session_id: "ses-proj-1", title: "Project Session" },
+    });
+
+    const matRes = await stack.app.request("/console/v1/sessions/materialize", {
+      method: "POST",
+      headers: bearerHeaders(token, true),
+      body: JSON.stringify({ source_id: sourceId, session_ids: ["ses-proj-1"] }),
+    });
+    expect(matRes.status).toBe(200);
+    expect(await matRes.json()).toMatchObject({
+      sessions: [{ session_id: "ses-proj-1", title: "Project Session", stored_revision: 1 }],
+    });
+
+    // Unrelated console route remains blocked on dedicated project server.
+    const blockedRes = await stack.app.request("/console/v1/sources", {
+      headers: bearerHeaders(token),
+    });
+    expect(blockedRes.status).toBe(403);
   });
 });

@@ -77,6 +77,7 @@ export interface RsiSessionRow {
   sourceId: string;
   sessionId: string;
   projectId: string;
+  title?: string | null;
   harnessType: HarnessType;
   harnessVersion: string | null;
   normalization: NormalizationKind | null;
@@ -121,6 +122,15 @@ export interface CommitRevisionInput {
   recordCount: number;
   at: string;
   syncState?: RsiSyncState;
+}
+
+export interface RefreshSessionDisplayMetadataInput {
+  sourceId: string;
+  sessionId: string;
+  title?: string | null;
+  activeSkills?: string[] | null;
+  skillEvidence?: SkillEvidenceEntry[] | null;
+  updatedAt?: string;
 }
 
 export class RsiRevisionNotMonotonicError extends Error {

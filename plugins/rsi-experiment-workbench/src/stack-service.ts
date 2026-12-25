@@ -5,6 +5,7 @@ import {
   chooseWorkspace,
   openBrowser,
   importBenchmarkDir,
+  readSession,
   realEffects,
   resolveNodeExecutable,
   rsiDown,
@@ -17,6 +18,8 @@ import {
   type RsiStatusResult,
   type RsiUpOptions,
   type RsiUpResult,
+  type SessionReadOptions,
+  type SessionReadResult,
 } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchConfigReader, RsiWorkbenchStack } from "./config.js";
 
@@ -454,6 +457,19 @@ export class RsiStackService implements RsiWorkbenchStack {
       fetch: this.fx.fetch,
       readTextFile: this.fx.readTextFile,
       env: this.fx.env,
+    });
+  }
+
+  async readSession(
+    sourceId: string,
+    sessionId: string,
+    opts?: SessionReadOptions,
+  ): Promise<SessionReadResult> {
+    return readSession(sourceId, sessionId, opts ?? {}, {
+      fetch: this.fx.fetch,
+      readTextFile: this.fx.readTextFile,
+      env: this.fx.env,
+      homedir: this.fx.homedir,
     });
   }
 

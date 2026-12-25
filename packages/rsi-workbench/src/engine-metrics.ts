@@ -321,6 +321,7 @@ export function validateBenchmarkSplit(
     };
   }
   if (!nonEmpty) {
+    const isSingleDraft = Boolean(benchmark.draft_only || (diagnosticCount === 1 && holdoutCount === 0));
     return {
       diagnosticCount,
       holdoutCount,
@@ -328,7 +329,9 @@ export function validateBenchmarkSplit(
       nonEmpty,
       canRunMode: false,
       errorCode: 'missing_checks',
-      message: explainReason('missing_checks'),
+      message: isSingleDraft
+        ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
+        : explainReason('missing_checks'),
     };
   }
   if (mode !== 'comparison' && !balanced) {

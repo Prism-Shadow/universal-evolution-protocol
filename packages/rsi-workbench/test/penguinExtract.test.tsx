@@ -1,0 +1,536 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Api, Overview, SessionItem } from '../src/contract';
+import { computeNodeContent, createCanvas, setCanvasDraft } from '../src/canvasState';
+import EnginePlan from '../src/engine-plan';
+import { parseSession, validateBenchmarkSplit } from '../src/engine-metrics';
+import Library from '../src/Library';
+import {
+  buildExtractContextSignature,
+  buildExtractionBrief,
+  buildExtractionCliExamples,
+  createAndDispatchSession,
+  dispatchToExistingSession,
+  presetBenchmarkId,
+  resolveTargetSession,
+  startBenchmarkPolling,
+  type PollBenchmarkStepResult,
+} from '../src/penguinDispatch';
+import { inspectBenchmarkComposition } from '../src/selection';
+import SessionLibrary from '../src/SessionLibrary';
+import {
+  MAX_SELECTED_SESSIONS,
+  cleanSessionTitle,
+  materializeSelections,
+  sessionDisplayTitle,
+  sessionKey,
+} from '../src/sessionTasks';
+
+function makeOverview(overrides: Partial<Overview> = {}): Overview {
+  return {
+    namespace: 'ns-p1',
+    sources: [{ source_id: 'src_1', name: 'local-codex', driver: 'codex' }],
+    targets: [{ source_id: 'src_1', target_id: 'skill:my-skill', scope: 'default', version: 'v1' }],
+    benchmarks: [],
+    experiments: [],
+    session: {
+      project_id: 'proj-1',
+      agent_id: 'agent-1',
+      scopes: ['experiment:read', 'experiment:run', 'skills:deploy_approved'],
+      features: {
+        experiment_stages: { auto: true },
+        experiment_runtime: { runner: 'codex', model_id: 'gpt-5', available: true },
+        verification: { version: 1, diagnostic_policy: 'auto' },
+      },
+    },
+    ...overrides,
+  };
+}
+
+describe('Step 1 & 2: session titles, composite key, 32-limit, and materialize', () => {
+  it('strips harness boilerplate and secrets from titles and follows display priority', () => {
+    expect(
+      cleanSessionTitle(
+        '# CLAUDE.md instructions\n<system-reminder>secret</system-reminder>\n[use_skills]\nskills: foo\n[/use_skills]\n修复 Bearer abc12345 的报错',
+      ),
+    ).toBe('修复 Bearer [已隐藏] 的报错');
+
+    const base: SessionItem = {
+      source_id: 'src-a',
+      session_id: 'sess-01',
+      title: '原生有效标题',
+      workspace_name: 'repo-x',
+      started_at: '2026-12-20T10:00:00Z',
+    };
+    expect(sessionDisplayTitle(base, '预览首问', '已导入题干', 1)).toBe('原生有效标题');
+    expect(
+      sessionDisplayTitle({ ...base, title: '<environment_context>cwd</environment_context>' }, '预览首问', '已导入题干', 1),
+    ).toBe('预览首问');
+    expect(sessionDisplayTitle({ ...base, title: '' }, undefined, '已导入题干', 1)).toBe('已导入题干');
+    expect(sessionDisplayTitle({ source_id: 'src-a', session_id: '1234567890abcdef', workspace_name: 'my-repo' })).toBe(
+      'my-repo',
+    );
+    expect(sessionDisplayTitle({ source_id: 'src-a', session_id: '1234567890abcdef' })).toContain('90abcdef');
+  });
+
+  it('uses composite source_id + session_id key and batches materialize by source with explicit partial failures', async () => {
+    expect(sessionKey({ source_id: 'codex', session_id: 's1' })).not.toBe(
+      sessionKey({ source_id: 'claude', session_id: 's1' }),
+    );
+    expect(MAX_SELECTED_SESSIONS).toBe(32);
+
+    const api = vi.fn(async (path: string, body?: unknown) => {
+      expect(path).toBe('/sessions/materialize');
+      const req = body as { source_id: string; session_ids: string[] };
+      if (req.source_id === 's1') {
+        return {
+          sessions: [{ source_id: 's1', session_id: 'a' }],
+          failed: [{ source_id: 's1', session_id: 'b', error: '会话文件已损坏' }],
+        };
+      }
+      throw new Error('来源 s2 不可用');
+    }) as unknown as Api;
+
+    const result = await materializeSelections(api, [
+      { source_id: 's1', session_id: 'a' },
+      { source_id: 's1', session_id: 'b' },
+      { source_id: 's2', session_id: 'c' },
+    ]);
+
+    expect(result.succeeded).toEqual([{ source_id: 's1', session_id: 'a' }]);
+    expect(result.failed).toEqual([
+      { source_id: 's1', session_id: 'b', error: '会话文件已损坏' },
+      { source_id: 's2', session_id: 'c', error: '来源 s2 不可用' },
+    ]);
+  });
+});
+
+describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and polling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('builds exact extraction brief template with preset ID and redacted fields', () => {
+    const id = presetBenchmarkId('skill:my-skill#rules', new Date('2026-12-25T00:00:00Z'), 'ab12');
+    expect(id).toBe('bench-my-skill-20261225-ab12');
+
+    const brief = buildExtractionBrief({
+      targetLabel: 'my-skill',
+      improvementGoal: '避免泄露 Bearer secret_xyz',
+      benchmarkId: id,
+      sessions: [{ source_id: 'codex:local', session_id: 'sess-1' }],
+    });
+    expect(brief).toBe(
+      [
+        '[use_skills]',
+        'skills: uep-benchmark-extract',
+        '[/use_skills]',
+        `请为 my-skill 提题。改进目标：避免泄露 Bearer [已隐藏]。预设题库 ID：${id}。`,
+        '所选会话：codex:local / sess-1，逐条读取最新内容。',
+        '请按四题规则导入，标明合成测试集并报告实际分组。不要改动当前工作区。',
+      ].join('\n'),
+    );
+
+    const blankGoalBrief = buildExtractionBrief({
+      targetLabel: 'my-skill',
+      improvementGoal: '   ',
+      benchmarkId: id,
+      sessions: [{ source_id: 'codex:local', session_id: 'sess-1' }],
+    });
+    expect(blankGoalBrief).toContain('改进目标：未指定。');
+
+    const cli = buildExtractionCliExamples(id, [{ source_id: 'codex:local', session_id: 'sess-1' }]);
+    expect(cli).toContain('penguin rsi session read codex:local sess-1');
+    expect(cli).toContain('penguin rsi benchmark import <临时目录> --json');
+  });
+
+  it('resolves same-origin parent URL, flags conflicts, and falls back on cross-origin or browser host', () => {
+    expect(resolveTargetSession({ host: 'browser', boundSessionId: 's-1' })).toEqual({ mode: 'unavailable' });
+
+    const sameOriginBeside = {
+      location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/workbench' },
+      parent: { location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/chat/old?beside=sess-beside' } },
+    };
+    expect(resolveTargetSession({ host: 'penguin', win: sameOriginBeside })).toEqual({
+      mode: 'inferred',
+      sessionId: 'sess-beside',
+      parentSessionId: 'sess-beside',
+    });
+
+    const draftUrl = {
+      location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/workbench' },
+      parent: { location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/chat/draft-123' } },
+    };
+    expect(resolveTargetSession({ host: 'penguin', win: draftUrl })).toEqual({ mode: 'new_only' });
+
+    const newUrl = {
+      location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/workbench' },
+      parent: { location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/chat/new' } },
+    };
+    expect(resolveTargetSession({ host: 'penguin', win: newUrl })).toEqual({ mode: 'new_only' });
+
+    const conflict = resolveTargetSession({ host: 'penguin', boundSessionId: 'sess-bound', win: sameOriginBeside });
+    expect(conflict.mode).toBe('bound');
+    expect(conflict.sessionId).toBe('sess-bound');
+    expect(conflict.conflict).toContain('sess-beside');
+
+    const crossOrigin = {
+      location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/workbench' },
+      parent: {
+        get location(): never {
+          throw new DOMException('Blocked a frame', 'SecurityError');
+        },
+      },
+    };
+    expect(resolveTargetSession({ host: 'penguin', win: crossOrigin })).toEqual({
+      mode: 'unavailable',
+      crossOrigin: true,
+    });
+  });
+
+  it('verifies busy, restricted approvalMode, project conflict, and new session creation without mutating approvalMode', async () => {
+    const busyFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/sessions/s-busy' && init?.method === 'GET') {
+        return new Response(JSON.stringify({ session: { sessionId: 's-busy', projectId: 'proj-1', status: 'running', approvalMode: 'allow-all' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ sessionId: 's-busy', queued: true }), { status: 202 });
+    });
+
+    const busyStop = await dispatchToExistingSession({
+      sessionId: 's-busy',
+      prompt: 'hi',
+      overviewProjectId: 'proj-1',
+      hostFetch: busyFetch,
+    });
+    expect(busyStop).toMatchObject({ ok: false, reason: 'busy' });
+
+    const busyQueued = await dispatchToExistingSession({
+      sessionId: 's-busy',
+      prompt: 'hi',
+      queueIfBusy: true,
+      overviewProjectId: 'proj-1',
+      hostFetch: busyFetch,
+    });
+    expect(busyQueued).toMatchObject({ ok: true, sessionId: 's-busy', queued: true });
+    expect(JSON.parse(String(busyFetch.mock.calls[2]?.[1]?.body))).toMatchObject({ queueIfBusy: true });
+
+    const restrictedFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ session: { sessionId: 's-ro', projectId: 'proj-1', status: 'idle', approvalMode: 'read-only' } }), { status: 200 }),
+    );
+    const restricted = await dispatchToExistingSession({
+      sessionId: 's-ro',
+      prompt: 'hi',
+      overviewProjectId: 'proj-1',
+      hostFetch: restrictedFetch,
+    });
+    expect(restricted).toMatchObject({ ok: false, reason: 'restricted_approval' });
+    expect(restrictedFetch).toHaveBeenCalledTimes(1);
+
+    const projectConflict = await dispatchToExistingSession({
+      sessionId: 's-other-proj',
+      prompt: 'hi',
+      overviewProjectId: 'proj-1',
+      hostFetch: async () =>
+        new Response(JSON.stringify({ session: { sessionId: 's-other-proj', projectId: 'proj-2', status: 'idle', approvalMode: 'allow-all' } }), { status: 200 }),
+    });
+    expect(projectConflict).toMatchObject({ ok: false, reason: 'project_conflict' });
+
+    const createCalls: Array<{ url: string; method?: string; body?: string }> = [];
+    const createFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      createCalls.push({ url, method: init?.method, body: init?.body ? String(init.body) : undefined });
+      if (url === '/api/projects/proj-1/agents/agent-1/sessions') {
+        return new Response(JSON.stringify({ session: { sessionId: 's-new-1', projectId: 'proj-1', agentId: 'agent-1' } }), { status: 201 });
+      }
+      if (url === '/api/sessions/s-new-1' && init?.method === 'PATCH') {
+        return new Response(JSON.stringify({ session: { sessionId: 's-new-1', title: '提题' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ sessionId: 's-new-1' }), { status: 202 });
+    });
+
+    const created = await createAndDispatchSession({
+      projectId: 'proj-1',
+      agentId: 'agent-1',
+      title: '提题：my-skill',
+      prompt: 'extract prompt',
+      hostFetch: createFetch,
+    });
+    expect(created).toMatchObject({ ok: true, sessionId: 's-new-1' });
+    expect(createCalls[0]).toEqual({
+      url: '/api/projects/proj-1/agents/agent-1/sessions',
+      method: 'POST',
+      body: '{}',
+    });
+    expect(createCalls.some(c => c.body?.includes('approvalMode'))).toBe(false);
+    expect(createCalls[1]).toEqual({
+      url: '/api/sessions/s-new-1',
+      method: 'PATCH',
+      body: JSON.stringify({ title: '提题：my-skill' }),
+    });
+  });
+
+  it('polls at 2.5s foreground / 10s background, handles 404/401/200 and 10min timeout', async () => {
+    let visibility: DocumentVisibilityState = 'visible';
+    const listeners = new Set<() => void>();
+    const doc = {
+      get visibilityState() {
+        return visibility;
+      },
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    };
+
+    let attempt = 0;
+    const api = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw Object.assign(new Error('not found'), { status: 404 });
+      return {
+        benchmark: {
+          benchmark_id: 'bench-1',
+          manifest: { title: 'my-skill · 提题', origin: { kind: 'agent' } },
+          split: { diagnostic: ['d1', 'd2'], holdout: ['h1', 'h2'] },
+          cases: [
+            { case_id: 'd1', statement: 'real', rubric: 'r' },
+            { case_id: 'd2', statement: 'synth1', rubric: 'r', origin: 'synthetic' },
+            { case_id: 'h1', statement: 'synth2', rubric: 'r', origin: 'synthetic' },
+            { case_id: 'h2', statement: 'synth3', rubric: 'r', origin: 'synthetic' },
+          ],
+        },
+      };
+    }) as unknown as Api;
+
+    const steps: PollBenchmarkStepResult[] = [];
+    const ctrl = startBenchmarkPolling({
+      api,
+      benchmarkId: 'bench-1',
+      onStep: step => steps.push(step),
+      doc: doc as unknown as Document,
+    });
+
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(api).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(steps[0]).toEqual({ state: 'waiting' });
+
+    visibility = 'hidden';
+    listeners.forEach(fn => fn());
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(api).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(7500);
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(steps[1]).toMatchObject({
+      state: 'ready',
+      composition: {
+        isSyntheticFourCase: true,
+        breakdownLabel: '1 道真实题 · 3 道合成题',
+      },
+    });
+    ctrl.stop();
+
+    // 401 stops polling immediately
+    visibility = 'visible';
+    const authSteps: PollBenchmarkStepResult[] = [];
+    const authApi = vi.fn(async () => {
+      throw Object.assign(new Error('Unauthorized'), { status: 401 });
+    }) as unknown as Api;
+    startBenchmarkPolling({
+      api: authApi,
+      benchmarkId: 'bench-auth',
+      onStep: s => authSteps.push(s),
+      doc: doc as unknown as Document,
+    });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(authSteps[0]).toMatchObject({ state: 'auth_error', status: 401 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(authApi).toHaveBeenCalledTimes(1);
+
+    // 10 min timeout stops polling
+    const timeoutSteps: PollBenchmarkStepResult[] = [];
+    const slowApi = vi.fn(async () => {
+      throw Object.assign(new Error('missing'), { status: 404 });
+    }) as unknown as Api;
+    startBenchmarkPolling({
+      api: slowApi,
+      benchmarkId: 'bench-timeout',
+      onStep: s => timeoutSteps.push(s),
+      doc: doc as unknown as Document,
+    });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(timeoutSteps.at(-1)).toEqual({ state: 'timeout' });
+  });
+});
+
+describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLibrary, and canvasState', () => {
+  it('detects and renders 4-case synthetic benchmarks and 1-real-case draft blocking in Library and EnginePlan', () => {
+    const synthSummary = {
+      benchmark_id: 'b-synth',
+      name: 'my-skill 提题',
+      diagnostic: 2,
+      holdout: 2,
+      synthetic_holdout: true,
+      origin_kind: 'agent' as const,
+    };
+    const draftSummary = {
+      benchmark_id: 'b-draft',
+      name: 'my-skill 草稿',
+      diagnostic: 1,
+      holdout: 0,
+      draft_only: true,
+      origin_kind: 'agent' as const,
+    };
+
+    expect(inspectBenchmarkComposition(synthSummary)).toMatchObject({
+      isSyntheticFourCase: true,
+      breakdownLabel: '1 道真实题 · 3 道合成题',
+      syntheticNotice: '合成测试集不等于独立真实会话验证。',
+    });
+    expect(inspectBenchmarkComposition(draftSummary)).toMatchObject({
+      isSingleRealDraft: true,
+      draftBadge: '草稿',
+      draftReason: '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。',
+    });
+
+    expect(validateBenchmarkSplit(draftSummary, null, 'evolve')).toMatchObject({
+      canRunMode: false,
+      errorCode: 'missing_checks',
+      message: '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。',
+    });
+
+    const ov = makeOverview({ benchmarks: [synthSummary, draftSummary] });
+    const libraryHtml = renderToStaticMarkup(
+      <Library
+        api={vi.fn() as unknown as Api}
+        overview={ov}
+        canvasId="c1"
+        node="bench"
+        draft={{}}
+        setDraft={vi.fn()}
+        bind={vi.fn()}
+        round={1}
+        setRound={vi.fn()}
+        open={vi.fn()}
+        refresh={vi.fn()}
+      />,
+    );
+    expect(libraryHtml).toContain('含合成测试集');
+    expect(libraryHtml).toContain('1 道真实题 · 3 道合成题');
+    expect(libraryHtml).toContain('草稿');
+    expect(libraryHtml).toContain('测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。');
+
+    const draftEngineHtml = renderToStaticMarkup(
+      <EnginePlan
+        api={vi.fn() as unknown as Api}
+        overview={ov}
+        host="penguin"
+        session={parseSession(ov.session)}
+        draft={{ source: ov.sources[0], target: ov.targets[0], benchmark: draftSummary }}
+        setDraft={vi.fn()}
+        source={ov.sources[0]}
+        target={ov.targets[0]}
+        benchmark={draftSummary}
+        benchmarkDetail={null}
+        health={{ ok: true }}
+        healthError={null}
+        round={1}
+        experimentDetail={null}
+        bind={vi.fn()}
+        setRound={vi.fn()}
+        refresh={vi.fn()}
+        onStarted={vi.fn()}
+        open={vi.fn()}
+      />,
+    );
+    expect(draftEngineHtml).toContain('草稿');
+    expect(draftEngineHtml).toContain('测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。');
+    expect(draftEngineHtml).toMatch(/<button[^>]*disabled[^>]*>核对计划<\/button>/);
+
+    const synthEngineHtml = renderToStaticMarkup(
+      <EnginePlan
+        api={vi.fn() as unknown as Api}
+        overview={ov}
+        host="penguin"
+        session={parseSession(ov.session)}
+        draft={{ source: ov.sources[0], target: ov.targets[0], benchmark: synthSummary }}
+        setDraft={vi.fn()}
+        source={ov.sources[0]}
+        target={ov.targets[0]}
+        benchmark={synthSummary}
+        benchmarkDetail={null}
+        health={{ ok: true }}
+        healthError={null}
+        round={1}
+        experimentDetail={null}
+        bind={vi.fn()}
+        setRound={vi.fn()}
+        refresh={vi.fn()}
+        onStarted={vi.fn()}
+        open={vi.fn()}
+      />,
+    );
+    expect(synthEngineHtml).toContain('含合成测试集');
+    expect(synthEngineHtml).toContain('1 道真实题 · 3 道合成题');
+    expect(synthEngineHtml).toContain('合成测试集不等于独立真实会话验证。');
+
+    // Canvas node + cloneDraft persistence
+    const canvas = createCanvas('c');
+    const updated = setCanvasDraft(
+      { namespace: 'ns', currentId: canvas.id, items: [canvas], boundExperiments: {} },
+      canvas.id,
+      {
+        selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+        improvementGoal: '提升边界处理',
+        pendingBenchmarkId: 'bench-1',
+        pendingNoticeBenchmark: synthSummary,
+        benchmark: synthSummary,
+      },
+    ).items[0]!;
+    expect(updated.draft.improvementGoal).toBe('提升边界处理');
+    expect(updated.draft.pendingNoticeBenchmark?.benchmark_id).toBe('b-synth');
+    expect(computeNodeContent(updated, ov, 'bench').detail).toContain('含合成测试集');
+    const draftCanvas = { ...updated, draft: { ...updated.draft, benchmark: draftSummary } };
+    expect(computeNodeContent(draftCanvas, ov, 'bench').detail).toBe('草稿 · 仅有 1 道真实题');
+    expect(buildExtractContextSignature(updated.draft, 'ns')).not.toBe(
+      buildExtractContextSignature({ ...updated.draft, target: ov.targets[0] }, 'ns'),
+    );
+  });
+
+  it('renders SessionLibrary extraction controls and context-change notice banner', () => {
+    const ov = makeOverview();
+    const html = renderToStaticMarkup(
+      <SessionLibrary
+        api={vi.fn() as unknown as Api}
+        overview={ov}
+        host="penguin"
+        canvasId="c1"
+        node="sessions"
+        draft={{
+          source: ov.sources[0],
+          target: ov.targets[0],
+          sessionIndex: {
+            items: [
+              { source_id: 'src_1', session_id: 's1', title: '<system-reminder>x</system-reminder>修复测试' },
+            ],
+            next: null,
+          },
+          selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+          improvementGoal: '减少误报',
+          pendingNoticeBenchmark: { benchmark_id: 'b-new', name: '新提题集', diagnostic: 2, holdout: 2 },
+        }}
+        setDraft={vi.fn()}
+        bind={vi.fn()}
+        round={1}
+        setRound={vi.fn()}
+        open={vi.fn()}
+        refresh={vi.fn()}
+      />,
+    );
+    expect(html).toContain('修复测试');
+    expect(html).toContain('让 Penguin 提题');
+    expect(html).toContain('改进目标（选填）');
+    expect(html).toContain('已选 1 / 32 条');
+    expect(html).toContain('查看新题库');
+  });
+});

@@ -9,6 +9,22 @@ export {
 export { runProjectCommand } from "./project.js";
 export { registerRsiStackCommands, type RsiStackIo } from "./cli.js";
 export {
+  DEFAULT_MAX_TOOL_CHARS,
+  DEFAULT_MAX_TOTAL_CHARS,
+  UNTRUSTED_JSON_WARNING,
+  UNTRUSTED_MARKDOWN_WARNING,
+  readSession,
+  redactSensitiveText,
+  type SessionReadEffects,
+  type SessionReadFailure,
+  type SessionReadFormat,
+  type SessionReadItem,
+  type SessionReadMeta,
+  type SessionReadOptions,
+  type SessionReadResult,
+  type SessionReadSuccess,
+} from "./session-read.js";
+export {
   realEffects,
   resolveNodeExecutable,
   resolveRsiBinary,

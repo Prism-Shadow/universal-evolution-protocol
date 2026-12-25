@@ -3,18 +3,104 @@ import type { Benchmark, Target } from './contract';
 export interface Question { case_id: string; workspace_files?:string[]; statement: string; rubric: string }
 export interface Bank {
   benchmark_id: string;
-  manifest: { title: string };
+  manifest: { title: string; origin?: { kind?: string } };
   split: { diagnostic: string[]; holdout: string[] };
   cases: Question[];
+  origin_kind?: string;
+  synthetic_holdout?: boolean;
+  draft_only?: boolean;
 }
+export interface BenchmarkComposition {
+  diagnosticCount: number;
+  holdoutCount: number;
+  originKind?: string;
+  isSyntheticFourCase: boolean;
+  isSingleRealDraft: boolean;
+  displayTitle: string;
+  breakdownLabel?: string;
+  syntheticNotice?: string;
+  draftBadge?: string;
+  draftReason?: string;
+  splitBlockingReason?: string;
+}
+
 export const targetKey = (t: Target) => JSON.stringify([t.source_id,t.scope,t.target_id]);
 export function filterBanks(banks: Benchmark[], filter: string): Benchmark[] {
   const term = filter.trim().toLowerCase();
   return banks.filter(b => b.name.toLowerCase().includes(term) || b.benchmark_id.toLowerCase().includes(term));
 }
+
+export function inspectBenchmarkComposition(
+  benchmark?: Benchmark | null,
+  detail?: {
+    benchmark_id?: string;
+    manifest?: { title?: string; origin?: { kind?: string } };
+    split?: { diagnostic: string[]; holdout: string[] };
+    origin_kind?: string;
+    synthetic_holdout?: boolean;
+    draft_only?: boolean;
+    name?: string;
+  } | null,
+): BenchmarkComposition {
+  const diagnosticCount = detail?.split?.diagnostic?.length ?? benchmark?.diagnostic ?? 0;
+  const holdoutCount = detail?.split?.holdout?.length ?? benchmark?.holdout ?? 0;
+  const rawTitle = detail?.manifest?.title ?? detail?.name ?? benchmark?.name ?? benchmark?.benchmark_id ?? '';
+  const originKind = benchmark?.origin_kind ?? detail?.origin_kind ?? detail?.manifest?.origin?.kind;
+  const isSingleRealDraft = Boolean(
+    benchmark?.draft_only || detail?.draft_only || (diagnosticCount === 1 && holdoutCount === 0),
+  );
+  const isSyntheticFourCase = Boolean(
+    !isSingleRealDraft &&
+      diagnosticCount === 2 &&
+      holdoutCount === 2 &&
+      (benchmark?.synthetic_holdout ||
+        detail?.synthetic_holdout ||
+        originKind === 'agent' ||
+        rawTitle.includes('含合成测试集')),
+  );
+  const displayTitle = isSyntheticFourCase && rawTitle && !rawTitle.includes('含合成测试集')
+    ? `${rawTitle}（含合成测试集）`
+    : rawTitle;
+  const splitBlockingReason = isSingleRealDraft
+    ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
+    : diagnosticCount === 0 || holdoutCount === 0
+      ? '训练集和测试集都需要至少 1 道题目，当前不可开始优化。'
+      : undefined;
+
+  return {
+    diagnosticCount,
+    holdoutCount,
+    ...(originKind ? { originKind } : {}),
+    isSyntheticFourCase,
+    isSingleRealDraft,
+    displayTitle,
+    ...(isSyntheticFourCase
+      ? {
+          breakdownLabel: '1 道真实题 · 3 道合成题',
+          syntheticNotice: '合成测试集不等于独立真实会话验证。',
+        }
+      : {}),
+    ...(isSingleRealDraft
+      ? {
+          draftBadge: '草稿',
+          draftReason: '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。',
+        }
+      : {}),
+    ...(splitBlockingReason ? { splitBlockingReason } : {}),
+  };
+}
+
 export function bankSummary(bank: Bank): Benchmark {
-  return { benchmark_id: bank.benchmark_id, name: bank.manifest.title || bank.benchmark_id,
-    diagnostic: bank.split.diagnostic.length, holdout: bank.split.holdout.length };
+  const comp = inspectBenchmarkComposition(undefined, bank);
+  return {
+    benchmark_id: bank.benchmark_id,
+    name: bank.manifest.title || bank.benchmark_id,
+    diagnostic: bank.split.diagnostic.length,
+    holdout: bank.split.holdout.length,
+    ...(comp.originKind ? { origin_kind: comp.originKind } : {}),
+    ...(comp.isSyntheticFourCase ? { synthetic_holdout: true } : {}),
+    ...(comp.isSingleRealDraft ? { draft_only: true } : {}),
+  };
 }
 export function validateBankSelection(training: string[], test: string[]): { error?: string; notice?: string } {
   if (!training.length || !test.length) {

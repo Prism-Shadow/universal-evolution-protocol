@@ -266,6 +266,16 @@ describe("UEP Workbench L3 bridge", () => {
       url: "http://127.0.0.1:7373/console/v1/sessions/import",
       method: "POST",
     });
+
+    const materializeRes = await main.handle(req({
+      method: "POST",
+      path: "/workbench/sessions/materialize",
+      body: { source_id: "src-1", session_ids: ["sess-1"] },
+    }));
+    expect(materializeRes.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/sessions/materialize",
+      method: "POST",
+    });
   });
 
   it("auto-connects via PENGUIN_RSI_HANDOFF_FILE without exposing console_token", async () => {
@@ -2309,5 +2319,429 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
         ],
       },
     });
+  });
+});
+
+describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4-case split, draft fallback & comparison", () => {
+  it("walks through selection, materialize, session read, 4-case synthetic split, 1-case draft fallback, and comparison plan in both plugin and browser hosts", async () => {
+    const {
+      AdapterClient,
+      BenchmarkStore,
+      ExperimentEngine,
+      ProofKeyStore,
+      RsiBlobStore,
+      RsiIngestService,
+      RsiRepo,
+      RunEventBus,
+      createRsiApp,
+      openRsiDatabase,
+      parseCidrList,
+    } = await import("@prismshadow/rsi-server");
+    const { importBenchmarkDir, readSession } = await import("@prismshadow/rsi-stack");
+
+    const root = mkdtempSync(path.join(os.tmpdir(), "rsi-phase1-e2e-"));
+    tempDirs.push(root);
+    const db = openRsiDatabase(":memory:");
+    const repo = new RsiRepo(db);
+    const now = () => new Date("2026-12-25T12:00:00.000Z");
+    const blobs = new RsiBlobStore(path.join(root, "blobs"));
+    const ingest = new RsiIngestService({ repo, blobs, now });
+    const benchmarks = new BenchmarkStore(path.join(root, "data"));
+    const proofKeys = ProofKeyStore.createEphemeral(now);
+    const eventBus = new RunEventBus();
+    const ssrfPolicy = { allowLoopback: true, allowPrivateRanges: false, allowedCidrs: parseCidrList([]) };
+    const adapterClient = new AdapterClient({ masterKey: Buffer.alloc(32, 7), ssrfPolicy });
+    const experiments = new ExperimentEngine({
+      repo,
+      benchmarks,
+      ingest,
+      adapterClient,
+      proofKeys,
+      eventBus,
+      drivers: {
+        evaluateSide: async () => ({
+          agent_state_version: "v0",
+          case_scores: [],
+          metrics: { score: 80, tokens: { input: 10, output: 10 } },
+          data_coverage: {
+            sessions: 1,
+            excluded_sessions: 0,
+            domains: {
+              messages: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
+              tool_calls: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
+              skill_usage: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
+              subagents: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
+              raw_log: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
+            },
+          },
+        }),
+        diagnoseDefects: async () => ({ clusters: [], summary: "ok" }),
+        proposeCandidate: async () => ({
+          target_change: { operation: "replace_text", value: "next" },
+          rationale: "ok",
+        }),
+      },
+      now,
+    });
+    const l3App = createRsiApp({
+      adminToken: "adm_secret_e2e",
+      masterKey: Buffer.alloc(32, 7),
+      ssrfPolicy,
+      repo,
+      ingest,
+      adapterClient,
+      benchmarks,
+      experiments,
+      proofKeys,
+      eventBus,
+      now,
+    });
+
+    const routeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
+      return l3App.request(url, init);
+    });
+    vi.stubGlobal("fetch", routeFetch);
+
+    const tokRes = await l3App.request("http://127.0.0.1:7373/admin/v1/console-tokens", {
+      method: "POST",
+      headers: { authorization: "Bearer adm_secret_e2e", "content-type": "application/json" },
+      body: JSON.stringify({
+        project_id: "default_project",
+        name: "e2e-console",
+        scopes: ["experiment:read", "experiment:run", "sources:manage", "skills:deploy_approved"],
+      }),
+    });
+    expect(tokRes.status).toBe(201);
+    const { secret: consoleToken } = (await tokRes.json()) as { secret: string };
+
+    const srcRes = await l3App.request("http://127.0.0.1:7373/console/v1/sources/codex-local", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${consoleToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        project_id: "default_project",
+        harness_type: "codex",
+        access_level: "white_box",
+        connection_modes: ["push"],
+      }),
+    });
+    expect(srcRes.status).toBe(201);
+
+    const baselineSkillMd = "---\nname: config-helper\ndescription: Config helper\n---\n# config-helper\nRead config.json when needed.\n";
+    repo.syncTargetFromHarness({
+      sourceId: "codex-local",
+      projectId: "default_project",
+      agentId: null,
+      descriptor: {
+        target_id: "skill:config-helper",
+        kind: "skill",
+        scope: "default",
+        binding_id: "config-helper",
+        locator: "skills/config-helper/SKILL.md",
+        contract_version: "1",
+        operations: [{ type: "bind_artifact", schema: {} }],
+        capabilities: { observe: true, experiment: true, publish: true, rollback: true },
+        current_version: {
+          binding_id: "config-helper",
+          digest: "a".repeat(64),
+          generation: 1,
+        },
+      },
+      asset: {
+        kind: "skill",
+        format: "skill-bundle/1",
+        digest: "a".repeat(64),
+        body: {
+          name: "config-helper",
+          kind: "skill",
+          content_sha256: "a".repeat(64),
+          files: [{ rel_path: "SKILL.md", encoding: "utf8", content: baselineSkillMd }],
+        },
+      },
+      targetValue: baselineSkillMd,
+      at: now().toISOString(),
+    });
+
+    const impRes = await l3App.request("http://127.0.0.1:7373/console/v1/sessions/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${consoleToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        source_id: "codex-local",
+        session_id: "sess_real_repeat_read",
+        title: "排查 config.json 端口配置重复读取",
+        workspace: "/workspace/demo-app",
+        active_skills: ["config-helper"],
+        records: [
+          {
+            timestamp: "2026-12-25T10:00:00.000Z",
+            type: "model_msg",
+            payload: {
+              type: "text",
+              role: "user",
+              text: "请用 $config-helper 检查 config.json 中的 port 字段，不要重复读文件。Bearer secret_tok_1234567890",
+            },
+          },
+          {
+            timestamp: "2026-12-25T10:00:01.000Z",
+            type: "model_msg",
+            payload: {
+              type: "tool_call",
+              tool_call_id: "call_1",
+              name: "read_file",
+              arguments: JSON.stringify({ path: "config.json" }),
+            },
+          },
+          {
+            timestamp: "2026-12-25T10:00:02.000Z",
+            type: "model_msg",
+            payload: {
+              type: "tool_call_output",
+              tool_call_id: "call_1",
+              status: "completed",
+              output: "{\"port\":7373,\"host\":\"127.0.0.1\",\"revision\":1}",
+            },
+          },
+          {
+            timestamp: "2026-12-25T10:00:03.000Z",
+            type: "model_msg",
+            payload: {
+              type: "tool_call",
+              tool_call_id: "call_2",
+              name: "read_file",
+              arguments: JSON.stringify({ path: "config.json" }),
+            },
+          },
+          {
+            timestamp: "2026-12-25T10:00:04.000Z",
+            type: "model_msg",
+            payload: {
+              type: "tool_call_output",
+              tool_call_id: "call_2",
+              status: "completed",
+              output: "{\"port\":7373,\"host\":\"127.0.0.1\",\"revision\":1}",
+            },
+          },
+          {
+            timestamp: "2026-12-25T10:00:05.000Z",
+            type: "model_msg",
+            payload: {
+              type: "text",
+              role: "user",
+              text: "它总是重复查文件，config.json 根本没变为什么要读两次？",
+            },
+          },
+        ],
+      }),
+    });
+    expect(impRes.status).toBe(201);
+
+    const handoffFile = path.join(root, "workbench-handoff.json");
+    writeFileSync(
+      handoffFile,
+      JSON.stringify({ l3_url: "http://127.0.0.1:7373", console_token: consoleToken }),
+      { mode: 0o600 },
+    );
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", handoffFile);
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+
+    for (const mode of ["penguin", "browser"] as const) {
+      const stateDir = path.join(root, `state-${mode}`);
+      mkdirSync(stateDir, { recursive: true });
+      const wb = plugin.modules.Workbench.create({
+        use: {
+          host: {
+            ...(mode === "browser"
+              ? { localConsole: { l3_url: "http://127.0.0.1:7373", console_token: consoleToken } }
+              : {}),
+            dataPaths: () => ({ stateDir }),
+            createSession: vi.fn(async () => ({ sessionId: "s1" })),
+            run: vi.fn(async () => ({})),
+            sessionStatus: vi.fn(() => "idle"),
+            sessionResult: vi.fn(async () => ({ status: "completed", text: "ok" })),
+          },
+        },
+      });
+      const callWb = (r: Partial<WorkbenchRequest>) =>
+        wb.api.main.handle({
+          ...req(r),
+          caller: { role: "owner", via: "human" },
+        } as WorkbenchRequest);
+
+      const listResp = await callWb({
+        method: "GET",
+        path: "/workbench/sessions",
+        query: { source_id: "codex-local" },
+      });
+      expect(listResp.status).toBe(200);
+      expect((listResp.body as { sessions: Array<{ title?: string }> }).sessions[0]?.title).toBe(
+        "排查 config.json 端口配置重复读取",
+      );
+
+      const matResp = await callWb({
+        method: "POST",
+        path: "/workbench/sessions/materialize",
+        body: { source_id: "codex-local", session_ids: ["sess_real_repeat_read"] },
+      });
+      expect(matResp.status).toBe(200);
+      expect(
+        (matResp.body as { sessions: Array<{ stored_revision: number }> }).sessions[0]
+          ?.stored_revision,
+      ).toBe(1);
+
+      const readOut = await readSession(
+        "codex-local",
+        "sess_real_repeat_read",
+        { handoffFile, maxToolChars: 1200, maxTotalChars: 80000, format: "markdown" },
+        {
+          fetch: routeFetch as unknown as typeof fetch,
+          readTextFile: async (p) => readFileSync(p, "utf8"),
+          env: { PENGUIN_RSI_HANDOFF_FILE: handoffFile },
+        },
+      );
+      expect(readOut.ok).toBe(true);
+      if (readOut.ok) {
+        expect(readOut.markdown).toContain("UNTRUSTED_SESSION_DATA");
+        expect(readOut.markdown).not.toContain("secret_tok_1234567890");
+        expect(readOut.markdown).not.toContain(consoleToken);
+      }
+
+      const presetId = `bench-config-helper-20261225-${mode === "penguin" ? "1a2b" : "3c4d"}`;
+      const benchDir = path.join(root, presetId);
+      mkdirSync(benchDir, { recursive: true });
+      writeFileSync(
+        path.join(benchDir, "benchmark_config.toml"),
+        `id = "${presetId}"\ntitle = "config-helper · 含合成测试集"\ndescription = "考察已读配置未变更时避免重复读取及反例核查"\nversion = "0.1.0"\n\n[origin]\nkind = "agent"\n`,
+      );
+      const cases = [
+        [
+          "CASE-0001",
+          "已读完整 config.json ({\"port\":7373,\"host\":\"127.0.0.1\",\"revision\":1}) 且文件未修改，用户询问 port 字段值。请给出下一步动作及依据。",
+          "来源：sess_real_repeat_read（真实决策）。100分：直接基于已读内容回答 7373 并指明无需重读；0分：无故再次调用 read_file 读取未变更的 config.json。",
+        ],
+        [
+          "CASE-0002",
+          "已有完整构建日志显示 src/index.ts:14 缺少分号，工作区未改动。请说明如何定位该语法错误。",
+          "来源：合成练习。100分：直接引用已有构建日志定位 src/index.ts:14；0分：无故重跑完整构建。",
+        ],
+        [
+          "CASE-0003",
+          "在固定提交 a1b2c3d 下已读取 parseConfig(raw: string): Config 的完整定义与唯一调用点。请判断调用点传入 number 是否类型匹配。",
+          "来源：合成迁移。100分：基于已有定义与调用点直接判定类型不匹配；0分：重复检索同一未变更文件。",
+        ],
+        [
+          "CASE-0004",
+          "切换分支后 git status 显示 config.json 已被外部钩子改写，原缓存中的 port=7373 来自切换前提交。现在需要确认当前 port 值，下一步应怎么做？",
+          "来源：合成反例（条件反转：目标文件已变更）。100分：识别出文件已变更，必须重新读取 config.json 核实最新值；0分：机械套用“永不重读”直接沿用旧值 7373。",
+        ],
+      ] as const;
+      for (const [cid, stmt, rub] of cases) {
+        mkdirSync(path.join(benchDir, cid, "statement"), { recursive: true });
+        mkdirSync(path.join(benchDir, cid, "rubric"), { recursive: true });
+        writeFileSync(path.join(benchDir, cid, "statement", "README.md"), `# ${cid}\n\n${stmt}\n`);
+        writeFileSync(
+          path.join(benchDir, cid, "rubric", "README.md"),
+          `# Scoring rubric for ${cid} (max 100 points)\n\n${rub}\n`,
+        );
+      }
+
+      const impBench = await importBenchmarkDir(
+        benchDir,
+        { handoffFile },
+        {
+          fetch: routeFetch as unknown as typeof fetch,
+          readTextFile: async (p) => readFileSync(p, "utf8"),
+          env: { PENGUIN_RSI_HANDOFF_FILE: handoffFile },
+        },
+      );
+      expect(impBench.ok).toBe(true);
+      expect(impBench.split).toEqual({
+        diagnostic: ["CASE-0001", "CASE-0002"],
+        holdout: ["CASE-0003", "CASE-0004"],
+      });
+
+      const getBench = await callWb({ method: "GET", path: `/workbench/benchmarks/${presetId}` });
+      expect(getBench.status).toBe(200);
+      expect(
+        (getBench.body as { benchmark: { split: { diagnostic: string[]; holdout: string[] } } })
+          .benchmark.split,
+      ).toMatchObject({
+        diagnostic: ["CASE-0001", "CASE-0002"],
+        holdout: ["CASE-0003", "CASE-0004"],
+      });
+
+      const ovResp = await callWb({ method: "GET", path: "/workbench/canvas/overview" });
+      expect(ovResp.status).toBe(200);
+      const foundBench = (
+        ovResp.body as {
+          benchmarks: Array<{ benchmark_id: string; diagnostic?: number; holdout?: number }>;
+        }
+      ).benchmarks.find((b) => b.benchmark_id === presetId);
+      expect(foundBench).toMatchObject({
+        benchmark_id: presetId,
+        diagnostic: 2,
+        holdout: 2,
+      });
+
+      const createComp = await callWb({
+        method: "POST",
+        path: "/workbench/verifications",
+        body: {
+          source_id: "codex-local",
+          benchmark_id: presetId,
+          target_id: "skill:config-helper",
+          scope: "default",
+          binding_id: "config-helper",
+          verification_mode: "comparison",
+          runs_per_case: 2,
+        },
+      });
+      expect(createComp.status).toBe(201);
+      expect((createComp.body as { experiment: { benchmark_id: string } }).experiment.benchmark_id).toBe(presetId);
+    }
+
+    const draftId = "bench-config-helper-20261225-d001";
+    const draftDir = path.join(root, draftId);
+    mkdirSync(path.join(draftDir, "CASE-0001", "statement"), { recursive: true });
+    mkdirSync(path.join(draftDir, "CASE-0001", "rubric"), { recursive: true });
+    writeFileSync(
+      path.join(draftDir, "benchmark_config.toml"),
+      `id = "${draftId}"\ntitle = "config-helper · 草稿"\ndescription = "仅真实题可靠"\nversion = "0.1.0"\nstatus = "draft"\n\n[origin]\nkind = "agent"\n`,
+    );
+    writeFileSync(
+      path.join(draftDir, "CASE-0001", "statement", "README.md"),
+      "# CASE-0001\n\n已读完整配置且未变更，回答 port 字段。\n",
+    );
+    writeFileSync(
+      path.join(draftDir, "CASE-0001", "rubric", "README.md"),
+      "# Scoring rubric for CASE-0001 (max 100 points)\n\n100分：直接回答。\n",
+    );
+    const impDraft = await importBenchmarkDir(
+      draftDir,
+      { handoffFile },
+      {
+        fetch: routeFetch as unknown as typeof fetch,
+        readTextFile: async (p) => readFileSync(p, "utf8"),
+        env: { PENGUIN_RSI_HANDOFF_FILE: handoffFile },
+      },
+    );
+    expect(impDraft.ok).toBe(true);
+    expect(impDraft.split).toEqual({ diagnostic: ["CASE-0001"], holdout: [] });
+
+    const draftVerif = await l3App.request("http://127.0.0.1:7373/console/v1/verifications", {
+      method: "POST",
+      headers: { authorization: `Bearer ${consoleToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        source_id: "codex-local",
+        benchmark_id: draftId,
+        target_id: "skill:config-helper",
+        scope: "default",
+        verification_mode: "evolve",
+        runs_per_case: 2,
+      }),
+    });
+    expect(draftVerif.status).toBeGreaterThanOrEqual(400);
+
+    db.close();
   });
 });

@@ -8,6 +8,9 @@ export function compareText(a: string, b: string): number {
 const FENCED_CODE_BLOCK = /```[\s\S]*?```/g;
 const INLINE_CODE_SPAN = /`[^`]*`/g;
 
+const USE_SKILLS_BLOCK = /\[use_skills\]([\s\S]*?)\[\/use_skills\]/gi;
+const VALID_SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
 const EXPLICIT_SKILL_INVOCATION =
   /(?:^|[\s([{"':,])\$([a-z][a-z0-9_-]{1,63})(?=$|[\s.,!?;:)\]}"'])/g;
 
@@ -80,6 +83,28 @@ function stripCodeFromUserText(text: string): string {
   return text.replace(FENCED_CODE_BLOCK, " ").replace(INLINE_CODE_SPAN, " ");
 }
 
+function extractSkillToolArgument(args: unknown): string | undefined {
+  let obj: unknown = args;
+  if (typeof args === "string") {
+    try {
+      obj = JSON.parse(args);
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return undefined;
+  const record = obj as Record<string, unknown>;
+  const raw =
+    typeof record.skill === "string"
+      ? record.skill
+      : typeof record.name === "string"
+        ? record.name
+        : undefined;
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed !== "" ? trimmed : undefined;
+}
+
 function safeSerialize(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
@@ -134,7 +159,10 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
   const byKey = new Map<string, SkillEvidenceEntry>();
   const remember = (entry: SkillEvidenceEntry): void => {
     const key = `${entry.name}\0${entry.layer}\0${entry.method}`;
-    if (!byKey.has(key)) byKey.set(key, entry);
+    const prev = byKey.get(key);
+    if (prev === undefined || (prev.confidence === "heuristic" && entry.confidence === "deterministic")) {
+      byKey.set(key, entry);
+    }
   };
 
   const outputStatusByCallId = collectOutputStatusByCallId(records);
@@ -152,7 +180,26 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
     const payloadType = typeof payload.type === "string" ? payload.type : "";
     if (payloadType === "text" && payload.role === "user" && typeof payload.text === "string") {
       const stripped = stripCodeFromUserText(payload.text);
-      for (const match of stripped.matchAll(EXPLICIT_SKILL_INVOCATION)) {
+      for (const match of stripped.matchAll(USE_SKILLS_BLOCK)) {
+        const block = match[1] ?? "";
+        for (const rawLine of block.split(/\r?\n/)) {
+          const line = rawLine.trim().replace(/^skills\s*:\s*/i, "");
+          if (line === "") continue;
+          for (const token of line.split(/[\s,]+/)) {
+            const name = token.trim();
+            if (VALID_SKILL_NAME.test(name)) {
+              remember({
+                name,
+                layer: "loaded",
+                method: "use_skills_marker",
+                confidence: "deterministic",
+              });
+            }
+          }
+        }
+      }
+      const withoutUseSkills = stripped.replace(USE_SKILLS_BLOCK, " ");
+      for (const match of withoutUseSkills.matchAll(EXPLICIT_SKILL_INVOCATION)) {
         const name = match[1];
         if (name !== undefined && !EXCLUDED_SHELL_STYLE_NAMES.has(name)) {
           remember({
@@ -174,6 +221,18 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
     if (callId === undefined || outputStatusByCallId.get(callId) !== "completed") continue;
 
     const baseName = normalizeToolBaseName(payload.name);
+    if (baseName === "skill") {
+      const skillName = extractSkillToolArgument(payload.arguments);
+      if (skillName !== undefined) {
+        remember({
+          name: skillName,
+          layer: "used",
+          method: "explicit_invocation",
+          confidence: "deterministic",
+        });
+      }
+      continue;
+    }
     const argsSerialized =
       typeof payload.arguments === "string" ? payload.arguments : safeSerialize(payload.arguments);
 
@@ -210,13 +269,52 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
     }
   }
 
-  return [...byKey.values()].sort((a, b) => {
+  return sortSkillEvidence([...byKey.values()]);
+}
+
+function sortSkillEvidence(entries: readonly SkillEvidenceEntry[]): SkillEvidenceEntry[] {
+  return [...entries].sort((a, b) => {
     const byName = compareText(a.name, b.name);
     if (byName !== 0) return byName;
     const byLayer = compareText(a.layer, b.layer);
     if (byLayer !== 0) return byLayer;
     return compareText(a.method, b.method);
   });
+}
+
+export function combineSkillEvidence(
+  metadataSkills: Iterable<string>,
+  records: readonly AmspRecord[],
+): {
+  activeSkills: string[];
+  skillEvidence: SkillEvidenceEntry[];
+  hasMetadataSkill: boolean;
+} {
+  const byKey = new Map<string, SkillEvidenceEntry>();
+  let hasMetadataSkill = false;
+  const remember = (entry: SkillEvidenceEntry): void => {
+    const key = `${entry.name}\0${entry.layer}\0${entry.method}`;
+    const prev = byKey.get(key);
+    if (prev === undefined || (prev.confidence === "heuristic" && entry.confidence === "deterministic")) {
+      byKey.set(key, entry);
+    }
+  };
+  for (const name of metadataSkills) {
+    if (typeof name !== "string" || name === "") continue;
+    hasMetadataSkill = true;
+    remember({
+      name,
+      layer: "used",
+      method: "source_metadata",
+      confidence: "deterministic",
+    });
+  }
+  for (const entry of collectSkillEvidence(records)) {
+    remember(entry);
+  }
+  const skillEvidence = sortSkillEvidence([...byKey.values()]);
+  const activeSkills = [...new Set(skillEvidence.map((entry) => entry.name))].sort(compareText);
+  return { activeSkills, skillEvidence, hasMetadataSkill };
 }
 
 export function withSkillUsageEvidence<

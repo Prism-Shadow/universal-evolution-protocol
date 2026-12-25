@@ -103,6 +103,67 @@ describe("traces.push arbitration", () => {
     ]);
   });
 
+  it("validates title and updates display metadata in place without creating redundant revisions", async () => {
+    const badTitle = await push(
+      stack.app,
+      snapshotPush(recordsOf("one"), { session_id: "s-title", title: "" }),
+      secret,
+    );
+    expect(badTitle.status).toBe(400);
+
+    const first = recordsOf("one");
+    const stored = await push(
+      stack.app,
+      snapshotPush(first, { session_id: "s-title", title: "Initial title", active_skills: ["sk1"] }),
+      secret,
+    );
+    expect(stored.status).toBe(200);
+    expect(stack.repo.getSession("src1", "s-title")?.title).toBe("Initial title");
+
+    // Same revision & digests, updated title/skills/evidence -> updates in place, still rev 1.
+    const evidence = [{ name: "sk2", layer: "used" as const, method: "explicit_invocation" as const, confidence: "deterministic" as const }];
+    const dupDisplay = await push(
+      stack.app,
+      snapshotPush(first, {
+        session_id: "s-title",
+        revision: 1,
+        title: "Refined title",
+        active_skills: ["sk2"],
+        skill_evidence: evidence,
+      }),
+      secret,
+    );
+    expect(dupDisplay.status).toBe(200);
+    expect(await dupDisplay.json()).toMatchObject({ accepted: "duplicate", stored_revision: 1 });
+    expect(stack.repo.getSession("src1", "s-title")).toMatchObject({
+      storedRevision: 1,
+      title: "Refined title",
+      activeSkills: ["sk2"],
+      skillEvidence: evidence,
+    });
+    expect(stack.repo.listRevisions("src1", "s-title")).toHaveLength(1);
+
+    // Higher revision number with identical content & metadata digests -> refreshes display fields without creating revision 2.
+    const bumpDisplay = await push(
+      stack.app,
+      snapshotPush(first, {
+        session_id: "s-title",
+        revision: 2,
+        title: "Latest title",
+        active_skills: ["sk3"],
+      }),
+      secret,
+    );
+    expect(bumpDisplay.status).toBe(200);
+    expect(await bumpDisplay.json()).toMatchObject({ accepted: "duplicate", stored_revision: 1 });
+    expect(stack.repo.getSession("src1", "s-title")).toMatchObject({
+      storedRevision: 1,
+      title: "Latest title",
+      activeSkills: ["sk3"],
+    });
+    expect(stack.repo.listRevisions("src1", "s-title")).toHaveLength(1);
+  });
+
   it("ignores an older revision unless the push is strict", async () => {
     const first = recordsOf("one");
     await push(stack.app, snapshotPush(first), secret);

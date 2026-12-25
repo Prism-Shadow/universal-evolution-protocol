@@ -56,11 +56,6 @@ export interface OpenCodePartRow {
   dropped: boolean;
 }
 
-const SESSION_SQL = `SELECT id, directory, version, title, parent_id, fork_session_id, model,
-  tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
-  time_created, time_updated, time_busy, time_idle, time_archived
-  FROM session_v2`;
-
 export function openOpenCodeDb(dbPath: string | null): DatabaseSync | null {
   if (dbPath === null || !existsSync(dbPath)) return null;
   const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -75,15 +70,25 @@ function hasSessionTable(db: DatabaseSync): boolean {
   return row !== undefined;
 }
 
+function sessionSql(db: DatabaseSync): string {
+  const cols = db.prepare("PRAGMA table_info(session_v2)").all() as { name?: unknown }[];
+  const hasTitle = cols.some((col) => col.name === "title");
+  const titleSelect = hasTitle ? "title" : "'' AS title";
+  return `SELECT id, directory, version, ${titleSelect}, parent_id, fork_session_id, model,
+  tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
+  time_created, time_updated, time_busy, time_idle, time_archived
+  FROM session_v2`;
+}
+
 export function listOpenCodeSessions(db: DatabaseSync): OpenCodeSessionRow[] {
   if (!hasSessionTable(db)) return [];
-  const rows = db.prepare(SESSION_SQL).all() as Record<string, unknown>[];
+  const rows = db.prepare(sessionSql(db)).all() as Record<string, unknown>[];
   return rows.map(sessionOf);
 }
 
 export function findOpenCodeSession(db: DatabaseSync, sessionId: string): OpenCodeSessionRow | null {
   if (!hasSessionTable(db)) return null;
-  const row = db.prepare(`${SESSION_SQL} WHERE id = ?`).get(sessionId) as
+  const row = db.prepare(`${sessionSql(db)} WHERE id = ?`).get(sessionId) as
     | Record<string, unknown>
     | undefined;
   return row === undefined ? null : sessionOf(row);

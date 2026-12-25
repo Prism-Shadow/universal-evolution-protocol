@@ -23,6 +23,7 @@ import {
   type ClaudeSessionFile,
 } from "../claude-code/transcript.js";
 import { iso } from "../opencode/normalize.js";
+import { ClaudeTitleTracker } from "../title.js";
 import {
   findOpenCodeSession,
   listOpenCodeMessages,
@@ -227,11 +228,28 @@ export interface ClaudeSessionHead {
   workspace: string | null;
   startedAt: string;
   updatedAt: string;
+  title?: string;
+}
+
+async function readWindow(
+  handle: Awaited<ReturnType<typeof open>>,
+  start: number,
+  length: number,
+): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buf, offset, length - offset, start + offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return buf.subarray(0, offset);
 }
 
 /**
- * Bounded head-only metadata reader for Claude Code transcripts (`<= 64 KiB` and at most the
- * first 16 lines). Never reads the full transcript body during session listing or catalog discovery.
+ * Bounded metadata reader for Claude Code transcripts: reads the head window (`<= 64 KiB`, with
+ * `startedAt`/`workspace` from the first 16 lines) and, for larger files, a bounded tail window
+ * (`<= 64 KiB`, complete lines only) to pick up appended `custom-title` / `ai-title` / `summary`.
  */
 export async function readClaudeSessionHead(
   session: ClaudeSessionFile,
@@ -241,37 +259,32 @@ export async function readClaudeSessionHead(
   if (handle === null) return null;
   try {
     const stat = await handle.stat({ bigint: true });
-    const cap = Math.min(Number(stat.size), CLAUDE_HEAD_MAX_BYTES);
+    const fileSize = Number(stat.size);
+    const cap = Math.min(fileSize, CLAUDE_HEAD_MAX_BYTES);
     const mtimeMs = Number(stat.mtimeMs);
     const mtimeIso = new Date(mtimeMs).toISOString();
     if (cap <= 0) {
       return { session, workspace: null, startedAt: mtimeIso, updatedAt: mtimeIso };
     }
-    const buf = Buffer.allocUnsafe(cap);
-    let offset = 0;
-    while (offset < cap) {
-      const { bytesRead } = await handle.read(buf, offset, cap - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    const text = buf.subarray(0, offset).toString("utf8");
+    const headBuf = await readWindow(handle, 0, cap);
+    const text = headBuf.toString("utf8");
     const lines = text.split("\n");
-    if (offset === CLAUDE_HEAD_MAX_BYTES && !text.endsWith("\n")) {
+    if (fileSize > CLAUDE_HEAD_MAX_BYTES && !text.endsWith("\n")) {
       lines.pop();
     }
     let workspace: string | null = null;
     let startedAt: string | undefined;
-    const limit = Math.min(lines.length, CLAUDE_HEAD_MAX_LINES);
-    for (let i = 0; i < limit; i++) {
-      const line = lines[i]?.trim() ?? "";
-      if (!line) continue;
+    const titleTracker = new ClaudeTitleTracker();
+    const absorbLine = (rawLine: string, allowHeadFields: boolean): boolean => {
+      const line = rawLine.trim();
+      if (!line) return true;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
-        continue;
+        return true;
       }
-      if (!isRecord(parsed)) continue;
+      if (!isRecord(parsed)) return true;
       const entrySessionId =
         typeof parsed.sessionId === "string" && parsed.sessionId !== ""
           ? parsed.sessionId
@@ -279,16 +292,47 @@ export async function readClaudeSessionHead(
             ? parsed.session_id
             : undefined;
       if (entrySessionId !== undefined && entrySessionId !== session.sessionId) {
+        return false;
+      }
+      if (allowHeadFields) {
+        if (startedAt === undefined) {
+          startedAt = claudeTimestamp(parsed);
+        }
+        if (workspace === null && typeof parsed.cwd === "string" && parsed.cwd !== "") {
+          workspace = parsed.cwd;
+        }
+      }
+      titleTracker.absorb(parsed);
+      return true;
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      if (!absorbLine(lines[i] ?? "", i < CLAUDE_HEAD_MAX_LINES)) {
         return null;
       }
-      if (startedAt === undefined) {
-        startedAt = claudeTimestamp(parsed);
-      }
-      if (workspace === null && typeof parsed.cwd === "string" && parsed.cwd !== "") {
-        workspace = parsed.cwd;
-      }
-      if (workspace !== null && startedAt !== undefined) break;
     }
+
+    if (fileSize > CLAUDE_HEAD_MAX_BYTES) {
+      const tailStart = fileSize - CLAUDE_HEAD_MAX_BYTES;
+      const tailWithPrev = await readWindow(handle, tailStart - 1, CLAUDE_HEAD_MAX_BYTES + 1);
+      if (tailWithPrev.length > 1) {
+        const startsOnLineBoundary = tailWithPrev[0] === 0x0a;
+        let tailText = tailWithPrev.subarray(1).toString("utf8");
+        if (!startsOnLineBoundary) {
+          const firstNl = tailText.indexOf("\n");
+          tailText = firstNl === -1 ? "" : tailText.slice(firstNl + 1);
+        }
+        if (tailText !== "") {
+          for (const tailLine of tailText.split("\n")) {
+            if (!absorbLine(tailLine, false)) {
+              return null;
+            }
+          }
+        }
+      }
+    }
+
+    const title = titleTracker.resolve();
     const resolvedStarted = startedAt ?? mtimeIso;
     const startedMs = Date.parse(resolvedStarted);
     const updatedAt =
@@ -298,6 +342,7 @@ export async function readClaudeSessionHead(
       workspace,
       startedAt: resolvedStarted,
       updatedAt,
+      ...(title !== undefined ? { title } : {}),
     };
   } finally {
     await handle.close();

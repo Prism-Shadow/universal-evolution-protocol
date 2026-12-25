@@ -197,6 +197,7 @@ export type {
   ListSourcesOptions,
   PurgeExpiredResult,
   PurgeRevisionResult,
+  RefreshSessionDisplayMetadataInput,
   RsiAuditLogRow,
   RsiExperimentRow,
   RsiExperimentRunRow,

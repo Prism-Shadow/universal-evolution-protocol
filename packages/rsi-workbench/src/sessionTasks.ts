@@ -1,6 +1,83 @@
-import type { Api, Draft, ImportedSession, SessionItem } from './contract';
+import type { Api, Draft, ImportedSession, SessionItem, SessionSkillEvidence } from './contract';
 import { bankPayload, bankSummary, prompts, type Bank } from './selection';
 import { wholeSkillId } from './skillCatalog';
+
+export const MAX_SELECTED_SESSIONS = 32;
+
+export function sessionKey(row: Pick<SessionItem, 'source_id' | 'session_id'>): string {
+  return `${row.source_id}\0${row.session_id}`;
+}
+
+export function extractErrorDetails(err: unknown): { status?: number; code?: string; message: string } {
+  if (err && typeof err === 'object') {
+    const rec = err as { status?: unknown; code?: unknown; message?: unknown };
+    return {
+      ...(typeof rec.status === 'number' ? { status: rec.status } : {}),
+      ...(typeof rec.code === 'string' ? { code: rec.code } : {}),
+      message: typeof rec.message === 'string' && rec.message.trim() ? rec.message.trim() : '请求失败',
+    };
+  }
+  return { message: typeof err === 'string' && err.trim() ? err.trim() : '请求失败' };
+}
+
+export function redactSessionText(text: string): string {
+  return text
+    .replace(/\b(?:rsi_(?:con|ctl|ing)_|sk-|gh[pousr]_)[\w-]{6,}/g, '[已隐藏]')
+    .replace(/\bBearer\s+[\w./+=-]+/gi, 'Bearer [已隐藏]')
+    .replace(/(\b(?:password|api[_-]?key|access[_-]?token|token|secret|authorization)\s*[=:]\s*)[^\s,;]+/gi, '$1[已隐藏]');
+}
+
+const SYSTEM_TAG_NAMES =
+  'environment_context|permissions instructions|system-reminder|turn_aborted|skill|user_instructions|INSTRUCTIONS';
+
+export function cleanSessionTitle(raw?: string | null): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw
+    .replace(/^# (?:AGENTS|CLAUDE)\.md instructions\b[^\r\n]*(?:\r?\n|$)/i, ' ')
+    .replace(/\[use_skills\][\s\S]*?(?:\[\/use_skills\]|$)/gi, ' ')
+    .replace(new RegExp(`<(?:${SYSTEM_TAG_NAMES})\\b[^>]*>[\\s\\S]*?(?:<\\/(?:${SYSTEM_TAG_NAMES})>|$)`, 'gi'), ' ')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .trim();
+  if (/^(?:# (?:AGENTS|CLAUDE)\.md instructions\b|<\/?(?:environment_context|permissions instructions|system-reminder|turn_aborted|skill|user_instructions|INSTRUCTIONS)\b)/i.test(text)) {
+    return '';
+  }
+  text = redactSessionText(text).replace(/\s+/g, ' ').trim();
+  return text;
+}
+
+export function formatSessionDate(row: Pick<SessionItem, 'started_at' | 'updated_at'>): string {
+  const time = Date.parse(row.started_at ?? row.updated_at ?? '');
+  return Number.isFinite(time) && time > 0
+    ? new Date(time).toLocaleString('zh-CN', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    : '';
+}
+
+export function sessionDisplayTitle(
+  row: SessionItem,
+  previewQuestion?: string,
+  importedStatement?: string,
+  fallbackOrder?: number,
+): string {
+  const nativeTitle = cleanSessionTitle(row.title);
+  if (nativeTitle) return nativeTitle;
+  const previewTitle = cleanSessionTitle(previewQuestion);
+  if (previewTitle) return previewTitle;
+  const importedTitle = cleanSessionTitle(importedStatement);
+  if (importedTitle) return importedTitle;
+
+  const shortId = row.session_id.length > 18 ? `…${row.session_id.slice(-8)}` : row.session_id;
+  const when = formatSessionDate(row);
+  const workspace = row.workspace_name?.trim();
+  if (workspace) return when ? `${workspace} · ${when}` : workspace;
+  if (when) return `会话 ${shortId} · ${when}`;
+  return `会话 ${fallbackOrder ?? shortId}`;
+}
 
 export async function sessionPage(api: Api, source: string, offset: number, signal: AbortSignal) {
   const { sessions, total, has_more } = await api<{
@@ -17,11 +94,11 @@ export async function sessionPage(api: Api, source: string, offset: number, sign
 // Work with user tasks only. In particular, the Codex harness wraps its
 // workspace instructions in user records before the actual first turn.
 export function taskTexts(records: Parameters<typeof prompts>[0]) {
-  return prompts(records).map(text => text.trim())
-    .filter(text => !/^(?:# AGENTS\.md instructions\b|<(?:environment_context|permissions instructions|system-reminder|turn_aborted|skill|user_instructions)\b)/i.test(text))
-    .map(text => text.replace(/\b(?:rsi_(?:con|ctl|ing)_|sk-|gh[pousr]_)[\w-]{12,}/g, '[已隐藏]')
-      .replace(/\bBearer\s+[\w./+=-]+/gi, 'Bearer [已隐藏]')
-      .replace(/(\b(?:password|api[_-]?key|access[_-]?token)\s*[=:]\s*)[^\s,;]+/gi, '$1[已隐藏]'));
+  return prompts(records)
+    .map(text => text.replace(/\[use_skills\][\s\S]*?\[\/use_skills\]/gi, '').trim())
+    .filter(text => text.length > 0)
+    .filter(text => !/^(?:# (?:AGENTS|CLAUDE)\.md instructions\b|<(?:environment_context|permissions instructions|system-reminder|turn_aborted|skill|user_instructions)\b)/i.test(text))
+    .map(text => redactSessionText(text));
 }
 
 export async function sessionTasks(api: Api, row: SessionItem, signal: AbortSignal) {
@@ -32,6 +109,126 @@ export async function sessionTasks(api: Api, row: SessionItem, signal: AbortSign
     throw new Error('会话来源变化，请重新扫描。');
   }
   return taskTexts(records);
+}
+
+export interface MaterializedSessionItem {
+  source_id: string;
+  session_id: string;
+  stored_revision?: number;
+  content_sha256?: string;
+  metadata_sha256?: string;
+  title?: string;
+  active_skills?: string[];
+  skill_evidence?: SessionSkillEvidence[];
+}
+
+export interface MaterializeFailure {
+  source_id: string;
+  session_id: string;
+  error: string;
+  status?: number;
+  code?: string;
+}
+
+export interface MaterializeBatchResult {
+  succeeded: MaterializedSessionItem[];
+  failed: MaterializeFailure[];
+}
+
+interface MaterializeApiResponse {
+  sessions?: MaterializedSessionItem[];
+  failed?: Array<{
+    source_id?: string;
+    session_id: string;
+    error?: string;
+    reason?: string;
+    message?: string;
+    code?: string;
+    status?: number;
+  }>;
+}
+
+export async function materializeSelections(
+  api: Api,
+  rows: SessionItem[],
+  signal?: AbortSignal,
+): Promise<MaterializeBatchResult> {
+  if (!rows.length) {
+    throw new Error('请至少选择 1 条会话。');
+  }
+  if (rows.length > MAX_SELECTED_SESSIONS) {
+    throw new Error(`单次最多选择 ${MAX_SELECTED_SESSIONS} 条会话。`);
+  }
+
+  const bySource = new Map<string, SessionItem[]>();
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const key = sessionKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const list = bySource.get(row.source_id);
+    if (list) list.push(row);
+    else bySource.set(row.source_id, [row]);
+  }
+
+  const succeeded: MaterializedSessionItem[] = [];
+  const failed: MaterializeFailure[] = [];
+
+  for (const [source_id, group] of bySource.entries()) {
+    const session_ids = group.map(item => item.session_id);
+    try {
+      const res = await api<MaterializeApiResponse>(
+        '/sessions/materialize',
+        { source_id, session_ids },
+        signal,
+      );
+      signal?.throwIfAborted();
+      const returned = Array.isArray(res?.sessions) ? res.sessions : [];
+      const failedList = Array.isArray(res?.failed) ? res.failed : [];
+      const returnedIds = new Set<string>();
+      for (const item of returned) {
+        if (!item?.session_id) continue;
+        const itemSource = item.source_id || source_id;
+        returnedIds.add(item.session_id);
+        succeeded.push({ ...item, source_id: itemSource });
+      }
+      const failedIds = new Set<string>();
+      for (const f of failedList) {
+        if (!f?.session_id) continue;
+        failedIds.add(f.session_id);
+        failed.push({
+          source_id: f.source_id || source_id,
+          session_id: f.session_id,
+          error: redactSessionText(f.error || f.message || f.reason || '保存会话失败'),
+          ...(typeof f.status === 'number' ? { status: f.status } : {}),
+          ...(typeof f.code === 'string' ? { code: f.code } : {}),
+        });
+      }
+      for (const sid of session_ids) {
+        if (!returnedIds.has(sid) && !failedIds.has(sid)) {
+          failed.push({
+            source_id,
+            session_id: sid,
+            error: '服务端未返回该会话的保存结果。',
+          });
+        }
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      const detail = extractErrorDetails(err);
+      for (const sid of session_ids) {
+        failed.push({
+          source_id,
+          session_id: sid,
+          error: redactSessionText(detail.message),
+          ...(detail.status !== undefined ? { status: detail.status } : {}),
+          ...(detail.code !== undefined ? { code: detail.code } : {}),
+        });
+      }
+    }
+  }
+
+  return { succeeded, failed };
 }
 
 const taskKey = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();

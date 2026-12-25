@@ -15,15 +15,16 @@ import {
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
 import { MAX_SESSION_BYTES, MAX_SESSION_RECORDS } from "../queue/capture.js";
+import { cleanSessionTitle } from "./title.js";
 import type { HarnessDriver, RevisionAssigner } from "./types.js";
 
 export type TraceSummary = Pick<
   TraceListItem,
-  "session_id" | "status" | "started_at" | "source_updated_at"
+  "session_id" | "status" | "started_at" | "source_updated_at" | "title"
 >;
 export type TraceData = Pick<
   SessionSnapshot,
-  "started_at" | "started_at_source" | "updated_at" | "status" | "records" | "gaps"
+  "started_at" | "started_at_source" | "updated_at" | "status" | "records" | "gaps" | "title"
 >;
 
 export interface TraceAdapter {
@@ -93,14 +94,17 @@ export function createTraceDriver(
     if (closed) throw traceError("source_unavailable", "Adapter closed.");
     if (data === null) throw traceError("session_not_found", "Unknown session.");
     // Only return the declared metadata, even if the native source has extra fields.
-    const { started_at, started_at_source, updated_at, status, records, gaps } = data ?? {};
+    const { started_at, started_at_source, updated_at, status, records, gaps, title } = data ?? {};
     if (!validHeader(status, started_at, started_at_source, updated_at) ||
+        (title !== undefined && typeof title !== "string") ||
         !Array.isArray(records) || (gaps !== undefined && !Array.isArray(gaps))) {
       throw traceError("source_unavailable", "Invalid session data.");
     }
+    const cleanTitle = cleanSessionTitle(title);
     const snapshot = filterSnapshotByVisibility({
       ...identity,
       session_id,
+      ...(cleanTitle !== undefined ? { title: cleanTitle } : {}),
       started_at,
       started_at_source,
       updated_at,
@@ -167,11 +171,21 @@ export function createTraceDriver(
       return {
         page, page_size, has_more: hasMore,
         sessions: Array.from(sessions, (entry) => {
-          const { session_id, status, started_at, source_updated_at } = entry ?? {};
-          if (!validSessionId(session_id) || !validHeader(status, started_at, source_updated_at)) {
+          const { session_id, status, started_at, source_updated_at, title } = entry ?? {};
+          if (!validSessionId(session_id) ||
+              !validHeader(status, started_at, source_updated_at) ||
+              (title !== undefined && typeof title !== "string")) {
             throw traceError("source_unavailable", "Invalid session summary.");
           }
-          return { ...identity, session_id, status, started_at, source_updated_at };
+          const cleanTitle = cleanSessionTitle(title);
+          return {
+            ...identity,
+            session_id,
+            status,
+            started_at,
+            source_updated_at,
+            ...(cleanTitle !== undefined ? { title: cleanTitle } : {}),
+          };
         }),
       };
     },

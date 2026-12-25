@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { host as defaultHost } from './client';
 import type { PanelProps } from './contract';
+import AskPenguinHelp from './AskPenguinHelp';
 import { targetLabel } from './skillCatalog';
 import { isPlanningRound } from './canvasState';
 import { caseTitles, useBenchmarkDetail } from './useBenchmarkDetail';
@@ -196,6 +198,7 @@ function WriteConfirmation({ title, target, busy, onCancel, children }: {
 
 export default function Delivery(props: PanelProps) {
   const { api, overview, experiment, round, setRound, bind, open, refresh } = props;
+  const effectiveHost = props.host ?? defaultHost;
   const expId = experiment?.exp_id ?? null;
 
   const permissions = useMemo(
@@ -686,7 +689,21 @@ export default function Delivery(props: PanelProps) {
 
       {loadError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
-          <span>加载报告失败：{loadError}</span>
+          <div>
+            <span>加载报告失败：{loadError}</span>
+            <AskPenguinHelp
+              host={effectiveHost}
+              overview={overview}
+              operation="加载验证报告"
+              driver={targetInfo.driver}
+              sourceId={detail?.source_id ?? experiment?.source_id}
+              targetId={detail?.target_id ?? experiment?.target_id}
+              error={loadError}
+              retryKind="readonly"
+              onRetry={() => void loadRoundData(expId, activeRound)}
+              compact
+            />
+          </div>
           <button
             type="button"
             className="rsi-delivery__btn"
@@ -735,6 +752,20 @@ export default function Delivery(props: PanelProps) {
               {pendingDeploy.message}
               {pendingDeploy.lastCheckedAt ? `（上次查单：${pendingDeploy.lastCheckedAt}）` : ''}
             </div>
+            {pendingDeploy.message && pendingDeploy.phase !== 'reconciling' && (
+              <AskPenguinHelp
+                host={effectiveHost}
+                overview={overview}
+                operation="应用候选 Skill 到目标"
+                driver={targetInfo.driver}
+                sourceId={detail?.source_id ?? experiment?.source_id}
+                targetId={targetInfo.targetId}
+                error={pendingDeploy.message}
+                retryKind="confirm"
+                onRetry={() => setPendingDeploy(null)}
+                compact
+              />
+            )}
           </div>
           <div className="rsi-delivery__action-group">
             <button
@@ -785,6 +816,20 @@ export default function Delivery(props: PanelProps) {
                   : '回滚状态待确认'}
             </strong>
             <div className="rsi-delivery__hint">{pendingRollback.message}</div>
+            {pendingRollback.message && pendingRollback.phase !== 'reconciling' && (
+              <AskPenguinHelp
+                host={effectiveHost}
+                overview={overview}
+                operation="回滚 Skill 到上一版本"
+                driver={targetInfo.driver}
+                sourceId={detail?.source_id ?? experiment?.source_id}
+                targetId={targetInfo.targetId}
+                error={pendingRollback.message}
+                retryKind="confirm"
+                onRetry={() => setPendingRollback(null)}
+                compact
+              />
+            )}
           </div>
           <div className="rsi-delivery__action-group">
             <button
@@ -1225,7 +1270,21 @@ export default function Delivery(props: PanelProps) {
 
       {proofError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
-          <span>导出 Proof Bundle 失败：{proofError}</span>
+          <div>
+            <span>导出 Proof Bundle 失败：{proofError}</span>
+            <AskPenguinHelp
+              host={effectiveHost}
+              overview={overview}
+              operation="导出 Proof Bundle"
+              driver={targetInfo.driver}
+              sourceId={detail?.source_id ?? experiment?.source_id}
+              targetId={targetInfo.targetId}
+              error={proofError}
+              retryKind="readonly"
+              onRetry={() => void handleExportProofBundle()}
+              compact
+            />
+          </div>
         </div>
       ) : null}
 
@@ -1238,7 +1297,21 @@ export default function Delivery(props: PanelProps) {
 
       {nextRoundError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
-          <span>开启下一轮失败：{nextRoundError}</span>
+          <div>
+            <span>开启下一轮失败：{nextRoundError}</span>
+            <AskPenguinHelp
+              host={effectiveHost}
+              overview={overview}
+              operation="开启下一轮实验"
+              driver={targetInfo.driver}
+              sourceId={detail?.source_id ?? experiment?.source_id}
+              targetId={targetInfo.targetId}
+              error={nextRoundError}
+              retryKind="confirm"
+              onRetry={() => setNextRoundError(null)}
+              compact
+            />
+          </div>
         </div>
       ) : null}
 

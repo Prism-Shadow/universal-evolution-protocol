@@ -6,10 +6,13 @@
  */
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, open, readdir, stat as fsStat } from "node:fs/promises";
+import { lstat, open, readdir, readFile, stat as fsStat } from "node:fs/promises";
 import path from "node:path";
 import { createZstdDecompress } from "node:zlib";
 import type { AmspRecord } from "@prismshadow/amsp/records";
+import { cleanSessionTitle } from "../title.js";
+
+const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
 
 export interface RolloutRawEntry {
   timestamp: string;
@@ -25,6 +28,7 @@ export interface DiscoveredRollout {
   startedAt: string;
   updatedAt: string;
   cliVersion: string | null;
+  title?: string;
   sizeBytes: number;
   fileIdentity: string;
 }
@@ -355,7 +359,123 @@ export async function discoverRolloutFiles(
       bySession.set(meta.sessionId, nextItem);
     }
   }
-  return [...bySession.values()];
+  const rollouts = [...bySession.values()];
+  if (rollouts.length > 0) {
+    const titles = await resolveCodexTitles(
+      resolvedHome,
+      rollouts.map((item) => item.sessionId),
+    );
+    for (const item of rollouts) {
+      const title = titles.get(item.sessionId);
+      if (title !== undefined) item.title = title;
+    }
+  }
+  return rollouts;
+}
+
+const STATE_SQLITE_VERSIONED = /^state_(\d+)\.sqlite$/;
+const SQLITE_IN_BATCH_SIZE = 500;
+
+export async function resolveCodexTitles(
+  codexHome: string,
+  sessionIds: readonly string[],
+): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  if (sessionIds.length === 0) return titles;
+
+  const resolvedHome = path.resolve(codexHome);
+  const uniqueIds = [...new Set(sessionIds)];
+  const entries = await readdir(resolvedHome, { withFileTypes: true }).catch(() => []);
+  const versioned: Array<{ filePath: string; version: number }> = [];
+  let hasUnversioned = false;
+
+  for (const entry of entries) {
+    if (entry.name === "state.sqlite") {
+      hasUnversioned = true;
+      continue;
+    }
+    const match = STATE_SQLITE_VERSIONED.exec(entry.name);
+    if (match !== null) {
+      versioned.push({
+        filePath: path.join(resolvedHome, entry.name),
+        version: Number(match[1]),
+      });
+    }
+  }
+  versioned.sort((a, b) => b.version - a.version);
+  const candidates = versioned.map((c) => c.filePath);
+  if (hasUnversioned) candidates.push(path.join(resolvedHome, "state.sqlite"));
+
+  for (const dbPath of candidates) {
+    const remaining = uniqueIds.filter((id) => !titles.has(id));
+    if (remaining.length === 0) break;
+    const info = await lstat(dbPath).catch(() => null);
+    if (info === null || info.isSymbolicLink() || !info.isFile()) continue;
+
+    let db: InstanceType<typeof sqlite.DatabaseSync> | undefined;
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      db.exec("PRAGMA busy_timeout = 1000;");
+      const cols = db.prepare("PRAGMA table_info(threads)").all() as { name?: unknown }[];
+      const colNames = new Set(cols.map((col) => String(col.name ?? "")));
+      if (!colNames.has("id")) continue;
+      const hasName = colNames.has("name");
+      const hasTitle = colNames.has("title");
+      if (!hasName && !hasTitle) continue;
+
+      const selectCols =
+        hasName && hasTitle ? "id, name, title" : hasName ? "id, name" : "id, title";
+      for (let i = 0; i < remaining.length; i += SQLITE_IN_BATCH_SIZE) {
+        const batch = remaining.slice(i, i + SQLITE_IN_BATCH_SIZE);
+        const placeholders = batch.map(() => "?").join(", ");
+        const rows = db
+          .prepare(`SELECT ${selectCols} FROM threads WHERE id IN (${placeholders})`)
+          .all(...batch) as Record<string, unknown>[];
+        for (const row of rows) {
+          const id = typeof row.id === "string" ? row.id : "";
+          if (id === "") continue;
+          const resolved =
+            (hasName ? cleanSessionTitle(row.name) : undefined) ??
+            (hasTitle ? cleanSessionTitle(row.title) : undefined);
+          if (resolved !== undefined) titles.set(id, resolved);
+        }
+      }
+    } catch {
+      // Fall back to next SQLite candidate or session_index.jsonl when missing/locked/corrupt.
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close errors on failed read-only handles.
+      }
+    }
+  }
+
+  const missingIds = new Set(uniqueIds.filter((id) => !titles.has(id)));
+  if (missingIds.size === 0) return titles;
+
+  const indexPath = path.join(resolvedHome, "session_index.jsonl");
+  const indexInfo = await lstat(indexPath).catch(() => null);
+  if (indexInfo === null || indexInfo.isSymbolicLink() || !indexInfo.isFile()) return titles;
+
+  const text = await readFile(indexPath, "utf8").catch(() => null);
+  if (text === null) return titles;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (line === "") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.id !== "string" || !missingIds.has(obj.id)) continue;
+    const resolved = cleanSessionTitle(obj.thread_name) ?? cleanSessionTitle(obj.title);
+    if (resolved !== undefined) titles.set(obj.id, resolved);
+  }
+  return titles;
 }
 
 export function listDiscoveredRollouts(

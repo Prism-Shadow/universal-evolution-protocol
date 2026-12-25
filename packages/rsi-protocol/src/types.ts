@@ -417,6 +417,7 @@ export interface SnapshotHeader {
   harness_type: HarnessType;
   harness_version?: string;
   normalization?: NormalizationKind;
+  title?: string;
   workspace?: string;
   parent_session_id?: string | null;
   forked_from_id?: string | null;
@@ -465,8 +466,11 @@ export interface TraceListItem {
   status: SessionStatus;
   started_at: string;
   source_updated_at: string;
+  title?: string;
   workspace?: string;
   parent_session_id?: string | null;
+  active_skills?: string[];
+  skill_evidence?: SkillEvidenceEntry[];
 }
 
 export interface TracesListResponse {

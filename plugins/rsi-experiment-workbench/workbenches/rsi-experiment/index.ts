@@ -1943,6 +1943,13 @@ export default {
                   });
                 }
 
+                if (request.method === "POST" && route === "/sessions/materialize") {
+                  return forwardL3(cfg, "POST", "/sessions/materialize", {
+                    body: request.body,
+                    timeoutMs: 60_000,
+                  });
+                }
+
                 if (
                   request.method === "GET" &&
                   (match = route.match(/^\/sessions\/([^/]+)\/([^/]+)$/)) !== null

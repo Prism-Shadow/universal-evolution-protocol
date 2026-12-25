@@ -70,35 +70,43 @@ export const tokenView = (t: RsiTokenRow) => ({
   last_used_at: t.lastUsedAt,
 });
 
-export const sessionView = (s: RsiSessionRow) => ({
-  source_id: s.sourceId,
-  session_id: s.sessionId,
-  project_id: s.projectId,
-  harness_type: s.harnessType,
-  harness_version: s.harnessVersion,
-  normalization: s.normalization,
-  workspace: s.workspace,
-  parent_session_id: s.parentSessionId,
-  forked_from_id: s.forkedFromId,
-  child_sessions: s.childSessions,
-  started_at: s.startedAt,
-  started_at_source: s.startedAtSource,
-  ended_at: s.endedAt,
-  status: s.status,
-  stored_revision: s.storedRevision,
-  sync_state: s.syncState,
-  content_sha256: s.contentSha256,
-  metadata_sha256: s.metadataSha256,
-  visibility: s.visibility,
-  gaps: s.gaps,
-  active_skills: s.activeSkills,
-  skill_evidence: s.skillEvidence,
-  target_evidence: s.targetEvidence ?? null,
-  integrity: s.integrity,
-  raw_path: s.rawPath,
-  record_count: s.recordCount,
-  updated_at: s.updatedAt,
-});
+export const sessionView = (s: RsiSessionRow) => {
+  const workspaceName =
+    typeof s.workspace === "string"
+      ? s.workspace.split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 100)
+      : undefined;
+  return {
+    source_id: s.sourceId,
+    session_id: s.sessionId,
+    project_id: s.projectId,
+    ...(s.title ? { title: s.title } : {}),
+    harness_type: s.harnessType,
+    harness_version: s.harnessVersion,
+    normalization: s.normalization,
+    workspace: s.workspace,
+    ...(workspaceName ? { workspace_name: workspaceName } : {}),
+    parent_session_id: s.parentSessionId,
+    forked_from_id: s.forkedFromId,
+    child_sessions: s.childSessions,
+    started_at: s.startedAt,
+    started_at_source: s.startedAtSource,
+    ended_at: s.endedAt,
+    status: s.status,
+    stored_revision: s.storedRevision,
+    sync_state: s.syncState,
+    content_sha256: s.contentSha256,
+    metadata_sha256: s.metadataSha256,
+    visibility: s.visibility,
+    gaps: s.gaps,
+    active_skills: s.activeSkills,
+    skill_evidence: s.skillEvidence,
+    target_evidence: s.targetEvidence ?? null,
+    integrity: s.integrity,
+    raw_path: s.rawPath,
+    record_count: s.recordCount,
+    updated_at: s.updatedAt,
+  };
+};
 
 export const revisionView = (r: RsiRevisionRow) => ({
   source_id: r.sourceId,
