@@ -13,6 +13,16 @@ Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`
 - `workbenches/rsi-experiment/` — experiment UI (connects to L3 `/console/v1`)
 - `ifaces.json` — generated contribution manifest (zero runtime npm dependencies)
 
+## Update an installed workbench
+
+`penguin plugin link` updates the server library. Each agent uses a separate workbench copy. Once tasks are idle and local customizations are backed up, sync the plugin on each agent using it, then close and reopen the workbench tab.
+
+```sh
+penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id <agent-id>
+```
+
+The desktop entry loads `desktop.js` and `desktop.css`. A running library module alone does not verify the agent copy.
+
 ## Open the desktop workbench
 
 Open **UEP Workbench** in Penguin. Use the Agent node to select a registered source or authorize a project directory. Use **在浏览器打开** to open the same workspace in a browser. External agents can run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.

@@ -13,6 +13,16 @@
 - `workbenches/rsi-experiment/` — 实验 UI（对接 L3 `/console/v1`）
 - `ifaces.json` — 生成的贡献清单（**零**运行时 npm 依赖）
 
+## 更新已安装的工作台
+
+`penguin plugin link` 更新服务器插件库。Agent 使用独立的工作台副本。确认没有运行中的任务、已备份本地定制后，在使用该工作台的 Agent 上同步新版，并关闭旧标签重新打开。
+
+```sh
+penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id <agent-id>
+```
+
+新版入口加载 `desktop.js` 和 `desktop.css`。插件库显示 running 不能证明 Agent 已更新。
+
 ## 打开桌面工作台
 
 在 Penguin 中打开 **UEP 工作台**，点击 Agent 节点，选择已授权的来源或使用系统目录选择器。点击 **在浏览器打开** 可切换到独立页面。外部 Agent 也可以在项目目录执行 `uep-rsi open --cwd .`。不要分享含一次性票据的链接。
