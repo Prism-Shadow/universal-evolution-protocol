@@ -117,6 +117,7 @@ export interface RunStreamControllerOptions {
   debounceMs?: number;
   pollIntervalMs?: number;
   backoffBaseMs?: number;
+  terminalSyncMaxAttempts?: number;
   onEvent: (event: RunEventItem) => void;
   onSync: (payload: { experiment?: ExperimentDetail; report?: VerificationReport }) => void;
   onConnectionChange: (state: StreamConnectionState, note?: string) => void;
@@ -148,6 +149,14 @@ function getHttpStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+type SyncOutcome =
+  | { kind: 'aborted' }
+  | { kind: 'terminal' }
+  | { kind: 'active' }
+  | { kind: 'unauthorized'; status: 401 }
+  | { kind: 'unreadable'; status: 403 | 404 }
+  | { kind: 'transient_error'; status?: number };
+
 export function startRunStream(opts: RunStreamControllerOptions): () => void {
   const controller = new AbortController();
   const { signal } = controller;
@@ -155,14 +164,17 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
   const debounceMs = opts.debounceMs ?? 150;
   const pollIntervalMs = opts.pollIntervalMs ?? 2000;
   const backoffBaseMs = opts.backoffBaseMs ?? 500;
+  const terminalSyncMaxAttempts = Math.max(1, opts.terminalSyncMaxAttempts ?? 4);
 
   let lastSeq = opts.initialLastSeq ?? '';
   let fallbackSeq = Number(lastSeq || '0') || 0;
   let currentStage: string | undefined;
-  let terminal = false;
+  let sawTerminalEvent = false;
+  let terminalConfirmed = false;
+  let terminalReportSynced = false;
   let useProgressPath = Boolean(opts.observeOnly);
   let debounceTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  let refreshInFlight: Promise<boolean> | null = null;
+  let refreshInFlight: Promise<SyncOutcome> | null = null;
   let pendingRefreshAfter = false;
   const seenKeys = new Set<string>();
 
@@ -179,46 +191,114 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
     }
   };
 
-  async function syncNow(): Promise<boolean> {
-    if (signal.aborted) return true;
+  async function syncNow(syncOpts?: { requireTerminalReport?: boolean; fresh?: boolean }): Promise<SyncOutcome> {
+    if (signal.aborted) return { kind: 'aborted' };
+    if (opts.observeOnly) return { kind: 'unreadable', status: 403 };
     if (refreshInFlight) {
-      pendingRefreshAfter = true;
-      return refreshInFlight;
-    }
-    refreshInFlight = (async () => {
-      try {
-        const expPath = `/experiments/${encodeURIComponent(opts.expId)}`;
-        const reportPath = `${expPath}/rounds/${opts.round}/report`;
-        const [expRes, reportRes] = await Promise.all([
-          opts.api<{ experiment?: ExperimentDetail }>(expPath, undefined, signal).catch(() => null),
-          opts.api<VerificationReport>(reportPath, undefined, signal).catch(() => null),
-        ]);
-        if (signal.aborted) return true;
-        if (expRes?.experiment || reportRes) {
-          opts.onSync({
-            ...(expRes?.experiment ? { experiment: expRes.experiment } : {}),
-            ...(reportRes ? { report: reportRes } : {}),
-          });
+      if (syncOpts?.fresh) {
+        const prev = await refreshInFlight;
+        if (signal.aborted) return { kind: 'aborted' };
+        if (prev.kind === 'terminal' && (!syncOpts.requireTerminalReport || terminalReportSynced)) {
+          return prev;
         }
-        const status = reportRes?.status ?? expRes?.experiment?.latest_run?.status;
-        if (status && TERMINAL_RUN_STATUSES.has(status)) {
-          terminal = true;
-          return true;
+        if (prev.kind === 'unauthorized' || prev.kind === 'unreadable') {
+          return prev;
         }
-        return false;
-      } finally {
-        refreshInFlight = null;
-        if (pendingRefreshAfter && !signal.aborted) {
-          pendingRefreshAfter = false;
-          void syncNow();
-        }
+      } else {
+        pendingRefreshAfter = true;
+        return refreshInFlight;
       }
+    }
+
+    const run = (async (): Promise<SyncOutcome> => {
+      type ReadAttempt<T> = { ok: true; data: T } | { ok: false; status?: number; error: unknown };
+      const safeGet = async <T>(path: string): Promise<ReadAttempt<T>> => {
+        try {
+          return { ok: true, data: await opts.api<T>(path, undefined, signal) };
+        } catch (error) {
+          return { ok: false, status: getHttpStatus(error), error };
+        }
+      };
+
+      const expPath = `/experiments/${encodeURIComponent(opts.expId)}`;
+      const reportPath = `${expPath}/rounds/${opts.round}/report`;
+      const [expAttempt, reportAttempt] = await Promise.all([
+        safeGet<{ experiment?: ExperimentDetail }>(expPath),
+        safeGet<VerificationReport>(reportPath),
+      ]);
+      if (signal.aborted) return { kind: 'aborted' };
+
+      if (
+        (!expAttempt.ok && expAttempt.status === 401) ||
+        (!reportAttempt.ok && reportAttempt.status === 401)
+      ) {
+        return { kind: 'unauthorized', status: 401 };
+      }
+
+      const exp = expAttempt.ok ? expAttempt.data?.experiment : undefined;
+      const rep = reportAttempt.ok ? reportAttempt.data : undefined;
+
+      if (exp || rep) {
+        opts.onSync({
+          ...(exp ? { experiment: exp } : {}),
+          ...(rep ? { report: rep } : {}),
+        });
+      }
+
+      const reportIsTerminal = Boolean(rep?.status && TERMINAL_RUN_STATUSES.has(rep.status));
+      if (reportIsTerminal) {
+        terminalReportSynced = true;
+      }
+      const status = rep?.status ?? exp?.latest_run?.status;
+      if (syncOpts?.requireTerminalReport) {
+        if (reportIsTerminal) {
+          terminalConfirmed = true;
+          return { kind: 'terminal' };
+        }
+      } else if (status && TERMINAL_RUN_STATUSES.has(status)) {
+        terminalConfirmed = true;
+        return { kind: 'terminal' };
+      }
+
+      if (
+        (!expAttempt.ok && expAttempt.status === 403) ||
+        (!reportAttempt.ok && reportAttempt.status === 403)
+      ) {
+        return { kind: 'unreadable', status: 403 };
+      }
+      if (
+        (!expAttempt.ok && expAttempt.status === 404) ||
+        (!reportAttempt.ok && reportAttempt.status === 404)
+      ) {
+        return { kind: 'unreadable', status: 404 };
+      }
+      if (!expAttempt.ok || !reportAttempt.ok) {
+        return {
+          kind: 'transient_error',
+          status: (!reportAttempt.ok ? reportAttempt.status : undefined) ?? (!expAttempt.ok ? expAttempt.status : undefined),
+        };
+      }
+      return { kind: 'active' };
     })();
-    return refreshInFlight;
+
+    refreshInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (refreshInFlight === run) {
+        refreshInFlight = null;
+      }
+      if (pendingRefreshAfter && !signal.aborted && !sawTerminalEvent && !terminalConfirmed) {
+        pendingRefreshAfter = false;
+        void syncNow();
+      } else {
+        pendingRefreshAfter = false;
+      }
+    }
   }
 
   function scheduleSync() {
-    if (signal.aborted) return;
+    if (signal.aborted || opts.observeOnly || sawTerminalEvent) return;
     if (debounceTimer !== undefined) return;
     debounceTimer = globalThis.setTimeout(() => {
       debounceTimer = undefined;
@@ -226,30 +306,87 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
     }, debounceMs);
   }
 
-  async function pollLoop(note: string) {
-    opts.onConnectionChange('polling', note);
-    while (!signal.aborted && !terminal) {
-      const done = await syncNow();
-      if (done || signal.aborted) break;
-      await sleep(pollIntervalMs, signal);
+  function emitSyncStopError(outcome: Extract<SyncOutcome, { kind: 'unauthorized' | 'unreadable' }>) {
+    if (outcome.kind === 'unauthorized') {
+      opts.onConnectionChange('error', '认证已失效，请重新打开工作台。');
+      return;
     }
-    if (!signal.aborted && terminal) {
+    opts.onConnectionChange(
+      'error',
+      outcome.status === 404
+        ? '未找到该实验或轮次报告，已停止同步。'
+        : '当前连接缺少读取权限，无法轮询同步。',
+    );
+  }
+
+  async function syncTerminalWithRetry() {
+    if (signal.aborted) return;
+    if (opts.observeOnly) {
+      terminalConfirmed = true;
       opts.onConnectionChange('closed');
+      return;
+    }
+    for (let attempt = 0; attempt < terminalSyncMaxAttempts; attempt += 1) {
+      if (signal.aborted) return;
+      const outcome = await syncNow({ requireTerminalReport: true, fresh: true });
+      if (signal.aborted) return;
+      if (outcome.kind === 'terminal') {
+        opts.onConnectionChange('closed');
+        return;
+      }
+      if (outcome.kind === 'unauthorized' || outcome.kind === 'unreadable') {
+        emitSyncStopError(outcome);
+        return;
+      }
+      if (attempt + 1 < terminalSyncMaxAttempts) {
+        const delay = Math.min(4000, backoffBaseMs * 2 ** attempt);
+        await sleep(delay, signal);
+      }
+    }
+    if (!signal.aborted) {
+      opts.onConnectionChange('error', '运行已结束，但最终报告同步失败，请点击重新同步。');
+    }
+  }
+
+  async function pollLoop(note: string) {
+    clearDebounce();
+    if (opts.observeOnly) {
+      opts.onConnectionChange('error', '摘要事件流不可用，当前仅观测权限不支持轮询同步。');
+      return;
+    }
+    opts.onConnectionChange('polling', note);
+    while (!signal.aborted && !terminalConfirmed) {
+      const outcome = await syncNow();
+      if (signal.aborted) break;
+      if (outcome.kind === 'terminal') {
+        opts.onConnectionChange('closed');
+        return;
+      }
+      if (outcome.kind === 'unauthorized' || outcome.kind === 'unreadable') {
+        emitSyncStopError(outcome);
+        return;
+      }
+      await sleep(pollIntervalMs, signal);
     }
   }
 
   async function runLoop() {
     let retryCount = 0;
+    let stoppedWithError = false;
 
-    while (!signal.aborted && !terminal) {
+    while (!signal.aborted && !sawTerminalEvent && !terminalConfirmed) {
       const streamPath = useProgressPath
         ? `/runs/${encodeURIComponent(opts.runId)}/progress`
         : `/runs/${encodeURIComponent(opts.runId)}/events`;
 
       opts.onConnectionChange(retryCount === 0 ? 'connecting' : 'reconnecting');
 
+      const streamController = new AbortController();
+      const onParentAbort = () => streamController.abort();
+      signal.addEventListener('abort', onParentAbort, { once: true });
+
       try {
-        await subscribe(streamPath, lastSeq, signal, (id, event, data) => {
+        await subscribe(streamPath, lastSeq, streamController.signal, (id, event, data) => {
           if (signal.aborted) return;
           retryCount = 0;
           opts.onConnectionChange('live');
@@ -273,9 +410,9 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
           opts.onEvent(item);
 
           if (TERMINAL_RUN_EVENTS.has(item.event)) {
-            terminal = true;
+            sawTerminalEvent = true;
             clearDebounce();
-            void syncNow();
+            streamController.abort();
             return;
           }
           if (
@@ -286,7 +423,7 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
             item.event === 'run.resumed'
           ) {
             clearDebounce();
-            void syncNow();
+            if (!opts.observeOnly) void syncNow();
             return;
           }
           if (
@@ -300,14 +437,24 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
           }
         });
 
-        if (signal.aborted || terminal) break;
-        const done = await syncNow();
-        if (done || signal.aborted) break;
+        if (signal.aborted || sawTerminalEvent || terminalConfirmed) break;
+        if (!opts.observeOnly) {
+          const outcome = await syncNow();
+          if (signal.aborted) break;
+          if (outcome.kind === 'terminal') break;
+          if (outcome.kind === 'unauthorized' || outcome.kind === 'unreadable') {
+            emitSyncStopError(outcome);
+            stoppedWithError = true;
+            break;
+          }
+        }
       } catch (err) {
         if (signal.aborted) break;
+        if (sawTerminalEvent) break;
         const status = getHttpStatus(err);
         if (status === 401) {
           opts.onConnectionChange('error', '认证已失效，请重新打开工作台。');
+          stoppedWithError = true;
           break;
         }
         if (status === 403 && !useProgressPath) {
@@ -320,13 +467,23 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
               ? '当前桥接暂未开放摘要事件流，已切换为定时轮询同步。'
               : '事件流受限，已切换为定时轮询同步。',
           );
-          break;
+          return;
         }
-        const done = await syncNow();
-        if (done || signal.aborted) break;
+        if (!opts.observeOnly) {
+          const outcome = await syncNow();
+          if (signal.aborted) break;
+          if (outcome.kind === 'terminal') break;
+          if (outcome.kind === 'unauthorized' || outcome.kind === 'unreadable') {
+            emitSyncStopError(outcome);
+            stoppedWithError = true;
+            break;
+          }
+        }
+      } finally {
+        signal.removeEventListener('abort', onParentAbort);
       }
 
-      if (signal.aborted || terminal) break;
+      if (signal.aborted || sawTerminalEvent || terminalConfirmed || stoppedWithError) break;
       retryCount += 1;
       const delay = Math.min(8000, backoffBaseMs * 2 ** Math.min(4, retryCount - 1));
       opts.onConnectionChange('reconnecting', '连接中断，正在携带断点序号重连…');
@@ -334,7 +491,12 @@ export function startRunStream(opts: RunStreamControllerOptions): () => void {
     }
 
     clearDebounce();
-    if (!signal.aborted && terminal) {
+    if (signal.aborted || stoppedWithError) return;
+    if (sawTerminalEvent) {
+      await syncTerminalWithRetry();
+      return;
+    }
+    if (terminalConfirmed) {
       opts.onConnectionChange('closed');
     }
   }

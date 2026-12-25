@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { PanelProps } from './contract';
 import SessionLibrary from './SessionLibrary';
 import { saveBank } from './sessionTasks';
-import { bankPayload, bankSummary, filterBanks, validateGroups, type Bank, type Item } from './selection';
+import { bankPayload, bankSummary, filterBanks, validateBankSelection, type Bank, type Item } from './selection';
 
 type Group = 'diagnostic' | 'holdout';
 const labels = {diagnostic:'训练集',holdout:'测试集'};
@@ -64,7 +64,9 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
   const banks = filterBanks(overview.benchmarks,filter);
   const byId = new Map(detail?.cases.map(item=>[item.case_id,item]));
   const statements = (g:Group)=>detail!.split[g].map(id=>byId.get(id)?.statement ?? '');
-  const issue = detail && validateGroups(statements('diagnostic'),statements('holdout'));
+  const selectionCheck = detail ? validateBankSelection(statements('diagnostic'),statements('holdout')) : undefined;
+  const issue = selectionCheck?.error;
+  const notice = selectionCheck?.notice;
   return <section className="desktop-tools" aria-busy={busy}>
     {busy && <small role="status">正在读取题库…</small>}
     {!busy && !detail && <h3>管理已有题库</h3>}
@@ -87,6 +89,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
             {editing && !item.workspace_files?.length && <button onClick={()=>add(g,{statement:item.statement,rubric:item.rubric})}>添加至新题库{labels[g]}</button>}
           </details>;})}</section>)}
         {issue && <p role="alert">{issue}</p>}
+        {!issue && notice && <small role="status">{notice}</small>}
         {!locked && !editing && draft.benchmark?.benchmark_id!==detail.benchmark_id && <button className="primary" disabled={!!issue||busy} onClick={()=>choose(detail)}>使用此题库</button>}</>}
       {!busy && !detail && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>compose(true)}>新建题库</button>
         <button onClick={()=>open('sessions')}>从会话重新生成</button></div>}

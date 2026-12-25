@@ -16,6 +16,20 @@ export function bankSummary(bank: Bank): Benchmark {
   return { benchmark_id: bank.benchmark_id, name: bank.manifest.title || bank.benchmark_id,
     diagnostic: bank.split.diagnostic.length, holdout: bank.split.holdout.length };
 }
+export function validateBankSelection(training: string[], test: string[]): { error?: string; notice?: string } {
+  if (!training.length || !test.length) {
+    return { error: '训练集和测试集都需要至少 1 道题目。' };
+  }
+  const texts = [...training, ...test].map(t => t.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase());
+  if (texts.includes('')) return { error: '请补全题干。' };
+  if (new Set(texts).size !== texts.length) return { error: '有重复的题干，请替换后再继续。' };
+  if (Math.abs(training.length - test.length) > 1) {
+    return {
+      notice: `训练集 ${training.length} 题与测试集 ${test.length} 题数量差超过 1，可选用并用于「固定版本复验」模式。`,
+    };
+  }
+  return {};
+}
 export function validateGroups(training: string[], test: string[]) {
   if (!training.length || !test.length || Math.abs(training.length-test.length)>1)
     return '训练集和测试集都需要题目，题数最多相差 1。';

@@ -6,6 +6,7 @@ import type {
   LegacySkillRollbackRequestBody,
   NextRoundGate,
   PendingDeployState,
+  PendingRollbackState,
   RollbackEligibility,
   TargetRollbackRequestBody,
 } from './deliveryTypes';
@@ -295,8 +296,11 @@ export function evaluateRollbackEligibility(
 
   const useTargetsMode = Boolean(
     roundSummary?.write_receipt?.restore_ref ||
+    roundSummary?.deployed?.restore_ref ||
     (detail?.scope && detail.scope !== 'default') ||
-    (detail?.target_kind && detail.target_kind !== 'skill'),
+    (detail?.target_kind && detail.target_kind !== 'skill') ||
+    (detail?.operation && detail.operation !== 'bind_artifact') ||
+    detail?.target_id?.includes('#'),
   );
   const mode: 'targets' | 'skills' = useTargetsMode ? 'targets' : 'skills';
 
@@ -329,6 +333,10 @@ export function evaluateRollbackEligibility(
     restoreRef,
     reason: null,
   };
+}
+
+export function rollbackRetryLabel(mode: 'targets' | 'skills'): string {
+  return mode === 'skills' ? '重新尝试回滚' : '用原请求号重试回滚';
 }
 
 export function buildRollbackPayload(
@@ -380,11 +388,13 @@ export function buildRollbackPayload(
 
 export function evaluateNextRoundGate(
   detail: ExperimentDetail | null | undefined,
+  report: RoundReport | null | undefined,
   round: number,
   permissions: SessionPermissions,
   status: ReportStatusView,
   applyEligibility: ApplyEligibility,
   pendingDeploy: PendingDeployState | null | undefined,
+  pendingRollback?: PendingRollbackState | null,
 ): NextRoundGate {
   const isProjectPlan = isProjectExperiment(detail);
   if (isProjectPlan) {
@@ -392,6 +402,14 @@ export function evaluateNextRoundGate(
       allowed: false,
       isProjectPlan: true,
       reason: '专用项目计划仅对应第 1 轮，如需继续优化请新建下一轮计划（自动保留历史关联）',
+    };
+  }
+
+  if (!detail || !report) {
+    return {
+      allowed: false,
+      isProjectPlan: false,
+      reason: '正在等待实验详情与本轮报告加载完成，暂不可开启下一轮',
     };
   }
 
@@ -403,7 +421,7 @@ export function evaluateNextRoundGate(
     };
   }
 
-  if (detail && round !== detail.current_round) {
+  if (round !== detail.current_round) {
     return {
       allowed: false,
       isProjectPlan: false,
@@ -418,6 +436,14 @@ export function evaluateNextRoundGate(
       reason: status.isPaused
         ? '当前轮次处于暂停状态，请先恢复或中止后再开启下一轮'
         : '当前轮次仍在运行中，暂不可开启下一轮',
+    };
+  }
+
+  if (status.verdictKind === 'untested') {
+    return {
+      allowed: false,
+      isProjectPlan: false,
+      reason: '当前轮次尚未完成验证，暂不可开启下一轮',
     };
   }
 
@@ -440,6 +466,20 @@ export function evaluateNextRoundGate(
       allowed: false,
       isProjectPlan: false,
       reason: '当前写回确认或超时查单尚未结束，暂不可开启下一轮',
+    };
+  }
+
+  if (
+    pendingRollback &&
+    (pendingRollback.phase === 'submitting' ||
+      pendingRollback.phase === 'reconciling' ||
+      pendingRollback.phase === 'uncertain' ||
+      pendingRollback.phase === 'conflict')
+  ) {
+    return {
+      allowed: false,
+      isProjectPlan: false,
+      reason: '当前回滚确认或查单尚未结束，暂不可开启下一轮',
     };
   }
 
@@ -626,10 +666,20 @@ export function reconcileRollbackFromState(
     };
   }
 
+  const expId = detail?.exp_id ?? null;
+  const restoreRef =
+    roundSummary?.write_receipt?.restore_ref ??
+    roundSummary?.deployed?.restore_ref ??
+    roundSummary?.deployed?.backup_id ??
+    null;
+
   if (Array.isArray(targetVersions)) {
-    const hit = targetVersions.some(
-      (row) => row.round === round && row.status === 'rolled_back',
-    );
+    const hit = targetVersions.some((row) => {
+      if (row.status !== 'rolled_back') return false;
+      if (restoreRef && row.restore_ref === restoreRef) return true;
+      if (expId && row.exp_id === expId && row.round === round) return true;
+      return false;
+    });
     if (hit) {
       return {
         settled: true,
@@ -639,9 +689,19 @@ export function reconcileRollbackFromState(
     }
   }
 
-  const replicaDigest = detail?.target_replica?.current_version?.digest;
+  const replica = detail?.target_replica?.current_version;
+  const appliedVersion = roundSummary?.write_receipt?.applied_version;
   const baseDigest = roundSummary?.base_binding?.digest;
-  if (replicaDigest && baseDigest && replicaDigest === baseDigest) {
+  if (
+    appliedVersion &&
+    replica?.digest &&
+    baseDigest &&
+    appliedVersion.digest !== baseDigest &&
+    replica.digest === baseDigest &&
+    typeof replica.generation === 'number' &&
+    typeof appliedVersion.generation === 'number' &&
+    replica.generation > appliedVersion.generation
+  ) {
     return {
       settled: true,
       outcome: 'confirmed',

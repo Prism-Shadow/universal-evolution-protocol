@@ -240,5 +240,22 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain('继续验证');
     expect(html).toContain('结束任务');
     expect(html).toContain('当前权限或进度仅开放分组汇总摘要');
+
+    const errorHtml = renderToStaticMarkup(
+      <EngineDashboard
+        api={vi.fn(async () => null) as unknown as Api}
+        session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: 'exp_2', source_id: 'src_1', current_round: 1, status: 'running' }}
+        report={{ ...pausedReport, status: 'running' }}
+        events={[]}
+        connectionState="error"
+        connectionNote="运行已结束，但最终报告同步失败，请点击重新同步。"
+        observeOnly={false}
+        onSync={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(errorHtml).toContain('最终报告同步失败');
+    expect(errorHtml).toContain('重新同步');
   });
 });

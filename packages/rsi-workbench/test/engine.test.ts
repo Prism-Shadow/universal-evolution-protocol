@@ -185,6 +185,168 @@ describe('A2 plan verification and timeout recovery', () => {
       expect(api).toHaveBeenCalledTimes(1);
     },
   );
+  it('accepts legacy generation 0 fallback when digest matches, but rejects digest drift and generation mismatch > 0', async () => {
+    const baseDraft = {
+      source: { source_id: 's', name: 'Codex', driver: 'codex' },
+      target: { source_id: 's', target_id: 'skill:review', scope: 'default', version: 'abc123:1' },
+      benchmark: { benchmark_id: 'bank', name: 'Demo' },
+    };
+    const makePlan = (version: { digest: string; generation: number }) => ({
+      plan_id: 'plan_1',
+      mode: 'evolve' as const,
+      algorithm: 'skillopt',
+      target: { scope: 'default', target_id: 'skill:review', version },
+      before: '# skill',
+      benchmark_id: 'bank',
+      runs_per_case: 2,
+      diagnostic: 2,
+      holdout: 2,
+      retry_trials: 4,
+      max_trials: 20,
+      max_model_retries: 2,
+    });
+
+    // Legacy L3 fallback: generation === 0 with matching digest succeeds.
+    const legacyMatch = await runPlanVerification({
+      api: vi.fn(async () => makePlan({ digest: 'abc123', generation: 0 })) as never,
+      existingExpId: 'exp_1',
+      draft: baseDraft,
+      round: 1,
+      mode: 'evolve',
+      runsPerCase: 2,
+      algorithm: 'skillopt',
+      candidateText: '',
+      signature: 'sig',
+    });
+    expect(legacyMatch.confirmed?.plan.plan_id).toBe('plan_1');
+
+    // Legacy L3 fallback: generation === 0 with different digest is rejected.
+    const legacyMismatch = await runPlanVerification({
+      api: vi.fn(async () => makePlan({ digest: 'def456', generation: 0 })) as never,
+      existingExpId: 'exp_1',
+      draft: baseDraft,
+      round: 1,
+      mode: 'evolve',
+      runsPerCase: 2,
+      algorithm: 'skillopt',
+      candidateText: '',
+      signature: 'sig',
+    });
+    expect(legacyMismatch.confirmed).toBeUndefined();
+    expect(legacyMismatch.error).toContain('Skill 已在外部更新');
+
+    // Strict check: generation > 0 must match both digest and generation.
+    const strictGenMismatch = await runPlanVerification({
+      api: vi.fn(async () => makePlan({ digest: 'abc123', generation: 2 })) as never,
+      existingExpId: 'exp_1',
+      draft: baseDraft,
+      round: 1,
+      mode: 'evolve',
+      runsPerCase: 2,
+      algorithm: 'skillopt',
+      candidateText: '',
+      signature: 'sig',
+    });
+    expect(strictGenMismatch.confirmed).toBeUndefined();
+    expect(strictGenMismatch.error).toContain('Skill 已在外部更新');
+  });
+
+  it('defers onCreatedExperiment until POST /plan succeeds so rejected plans do not lock the canvas', async () => {
+    const onCreated = vi.fn();
+    const createdExp = { exp_id: 'exp_defer', source_id: 's', current_round: 1, name: 'exp', status: 'draft' };
+    const draft = {
+      source: { source_id: 's', name: 'Codex', driver: 'codex' },
+      target: { source_id: 's', target_id: 'skill:a', scope: 'default', version: 'abc:1' },
+      benchmark: { benchmark_id: 'b1', name: 'Demo' },
+    };
+
+    // Plan HTTP failure must NOT invoke onCreatedExperiment, while returning experiment for reuse.
+    const failApi = vi.fn(async (path: string) => {
+      if (path === '/verifications') return { experiment: createdExp };
+      throw Object.assign(new Error('plan rejected'), { status: 422 });
+    });
+    const failedOutcome = await runPlanVerification({
+      api: failApi as never,
+      draft,
+      round: 1,
+      mode: 'evolve',
+      runsPerCase: 2,
+      algorithm: 'skillopt',
+      candidateText: '',
+      signature: 'sig',
+      onCreatedExperiment: onCreated,
+    });
+    expect(failedOutcome.confirmed).toBeUndefined();
+    expect(failedOutcome.experiment?.exp_id).toBe('exp_defer');
+    expect(onCreated).not.toHaveBeenCalled();
+
+    // Plan validation rejection also must NOT invoke onCreatedExperiment.
+    const mismatchApi = vi.fn(async (path: string) => {
+      if (path === '/verifications') return { experiment: createdExp };
+      return {
+        plan_id: 'p1',
+        mode: 'evolve',
+        algorithm: 'skillopt',
+        target: { scope: 'default', target_id: 'skill:a', version: { digest: 'other', generation: 2 } },
+        before: '# before',
+        benchmark_id: 'b1',
+        runs_per_case: 2,
+        diagnostic: 2,
+        holdout: 2,
+        retry_trials: 4,
+        max_trials: 20,
+        max_model_retries: 2,
+      };
+    });
+    const rejectedOutcome = await runPlanVerification({
+      api: mismatchApi as never,
+      draft,
+      round: 1,
+      mode: 'evolve',
+      runsPerCase: 2,
+      algorithm: 'skillopt',
+      candidateText: '',
+      signature: 'sig',
+      onCreatedExperiment: onCreated,
+    });
+    expect(rejectedOutcome.confirmed).toBeUndefined();
+    expect(rejectedOutcome.experiment?.exp_id).toBe('exp_defer');
+    expect(onCreated).not.toHaveBeenCalled();
+
+    // Plan success invokes onCreatedExperiment once with the created experiment.
+    const okApi = vi.fn(async (path: string) => {
+      if (path === '/verifications') return { experiment: createdExp };
+      return {
+        plan_id: 'p_ok',
+        mode: 'evolve',
+        algorithm: 'skillopt',
+        target: { scope: 'default', target_id: 'skill:a', version: { digest: 'abc', generation: 1 } },
+        before: '# before',
+        benchmark_id: 'b1',
+        runs_per_case: 2,
+        diagnostic: 2,
+        holdout: 2,
+        retry_trials: 4,
+        max_trials: 20,
+        max_model_retries: 2,
+      };
+    });
+    const okOutcome = await runPlanVerification({
+      api: okApi as never,
+      draft,
+      round: 1,
+      mode: 'evolve',
+      runsPerCase: 2,
+      algorithm: 'skillopt',
+      candidateText: '',
+      signature: 'sig',
+      onCreatedExperiment: onCreated,
+    });
+    expect(okOutcome.confirmed?.plan.plan_id).toBe('p_ok');
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledWith(createdExp);
+  });
+
   it('submits the exact section and refuses a whole-Skill response with the same version', async () => {
     const api = vi.fn(async (path:string, body?:unknown) => path === '/verifications'
       ? {experiment:{exp_id:'exp_1',current_round:1}}

@@ -157,23 +157,28 @@ export function detectRolledBackFromVersions(
   roundSummary: ExperimentRoundSummary | undefined,
   targetVersions: TargetVersionRow[] | undefined,
   targetReplica: TargetReplicaView | undefined,
+  expId?: string | null,
+  expectedRestoreRef?: string | null,
 ): boolean {
-  if (!roundSummary) return false;
+  if (!roundSummary || (!roundSummary.deployed && !roundSummary.write_receipt)) {
+    return false;
+  }
   const deployedHash =
     roundSummary.candidate_hash ??
     roundSummary.candidate_binding?.digest ??
     roundSummary.write_receipt?.applied_version?.digest ??
     null;
   const restoreRef =
-    roundSummary.deployed?.restore_ref ??
+    expectedRestoreRef ??
     roundSummary.write_receipt?.restore_ref ??
+    roundSummary.deployed?.restore_ref ??
+    roundSummary.deployed?.backup_id ??
     null;
 
   if (Array.isArray(targetVersions) && targetVersions.length > 0) {
     const matching = targetVersions.filter((row) => {
-      if (row.round != null && row.round === roundSummary.round) return true;
-      if (restoreRef && row.restore_ref && row.restore_ref === restoreRef) return true;
-      if (deployedHash && row.asset_digest && row.asset_digest === deployedHash) return true;
+      if (restoreRef && row.restore_ref === restoreRef) return true;
+      if (expId && row.exp_id === expId && row.round === roundSummary.round) return true;
       return false;
     });
     if (matching.some((row) => row.status === 'rolled_back')) {
@@ -181,13 +186,18 @@ export function detectRolledBackFromVersions(
     }
   }
 
+  const appliedVersion = roundSummary.write_receipt?.applied_version;
+  const replicaVersion = targetReplica?.current_version;
   if (
-    targetReplica?.current_version?.digest &&
-    roundSummary.deployed &&
+    appliedVersion &&
+    replicaVersion?.digest &&
     roundSummary.base_binding?.digest &&
     deployedHash &&
     deployedHash !== roundSummary.base_binding.digest &&
-    targetReplica.current_version.digest === roundSummary.base_binding.digest
+    replicaVersion.digest === roundSummary.base_binding.digest &&
+    typeof replicaVersion.generation === 'number' &&
+    typeof appliedVersion.generation === 'number' &&
+    replicaVersion.generation > appliedVersion.generation
   ) {
     return true;
   }
@@ -315,10 +325,22 @@ export function deriveReportStatus(
     report?.diagnostic_policy === 'observe' ||
     detail?.verification_mode === 'observe';
 
+  const expectedRestoreRef =
+    roundSummary?.write_receipt?.restore_ref ??
+    roundSummary?.deployed?.restore_ref ??
+    roundSummary?.deployed?.backup_id ??
+    null;
+
   const isRolledBack =
     Boolean(report?.rolled_back) ||
-    (roundSummary?.round === detail?.current_round && detail?.status === 'rolled_back') ||
-    detectRolledBackFromVersions(roundSummary, targetVersions, detail?.target_replica);
+    (roundSummary != null && roundSummary.round === detail?.current_round && detail?.status === 'rolled_back') ||
+    detectRolledBackFromVersions(
+      roundSummary,
+      targetVersions,
+      detail?.target_replica,
+      detail?.exp_id,
+      expectedRestoreRef,
+    );
 
   const isApplied =
     !isRolledBack &&

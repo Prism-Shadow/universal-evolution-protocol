@@ -16,8 +16,10 @@ import {
   evaluateApplyEligibility,
   evaluateNextRoundGate,
   evaluateRollbackEligibility,
+  reconcileRollbackFromState,
   resolveConfirmationTargetInfo,
   resolveCandidateHash,
+  rollbackRetryLabel,
   stableDeployRequestId,
   stableRollbackRequestId,
 } from '../src/deliveryModel';
@@ -336,13 +338,84 @@ describe('rollback & scope isolation', () => {
     }
   });
 
+  it('routes sectioned skills, non-bind operations, and restore_ref deploys to targets mode without legacy fallback', () => {
+    const perms = extractPermissions({ scopes: ['experiment:run', 'skills:rollback'] });
+    const report = makeReport({ applied: true });
+
+    const sectionDetail = makeDetail({
+      target_id: 'skill:review#rules',
+      scope: 'default',
+      target_kind: 'skill',
+      operation: 'replace_text',
+      rounds: [
+        {
+          round: 1,
+          status: 'completed',
+          gate_status: 'approved',
+          candidate_hash: 'cand_sec',
+          deployed: { backup_id: 'bak_sec' },
+        },
+      ],
+    });
+    const secSummary = findRoundSummary(sectionDetail, 1);
+    const secStatus = deriveReportStatus(sectionDetail, report, secSummary);
+    const secElig = evaluateRollbackEligibility(sectionDetail, secSummary, perms, secStatus);
+    expect(secElig.mode).toBe('targets');
+    expect(secElig.allowed).toBe(false);
+
+    const refOnlyDetail = makeDetail({
+      target_id: 'skill:review',
+      scope: 'default',
+      target_kind: 'skill',
+      rounds: [
+        {
+          round: 1,
+          status: 'completed',
+          gate_status: 'approved',
+          candidate_hash: 'cand_ref',
+          deployed: { restore_ref: 'ref_only_1' },
+        },
+      ],
+    });
+    const refSummary = findRoundSummary(refOnlyDetail, 1);
+    const refElig = evaluateRollbackEligibility(
+      refOnlyDetail,
+      refSummary,
+      perms,
+      deriveReportStatus(refOnlyDetail, report, refSummary),
+    );
+    expect(refElig.mode).toBe('targets');
+    expect(refElig.allowed).toBe(false);
+
+    expect(rollbackRetryLabel('skills')).toBe('重新尝试回滚');
+    expect(rollbackRetryLabel('skills')).not.toContain('原请求号');
+    expect(rollbackRetryLabel('targets')).toBe('用原请求号重试回滚');
+  });
+
   it('queries targetVersions with scope during rollback reconciliation', async () => {
+    const deployedDetail = makeDetail({
+      rounds: [
+        {
+          round: 1,
+          status: 'completed',
+          gate_status: 'approved',
+          candidate_hash: 'cand_digest_222',
+          base_binding: { binding_id: 'bind_a', digest: 'base_digest_1', generation: 1 },
+          write_receipt: {
+            restore_ref: 'ref_1',
+            binding_id: 'bind_a',
+            applied_version: { binding_id: 'bind_a', digest: 'cand_digest_222', generation: 2 },
+            previous_version: { binding_id: 'bind_a', digest: 'base_digest_1', generation: 1 },
+          },
+        },
+      ],
+    });
     const api: Api = vi.fn(async (path: string) => {
-      if (path === '/experiments/exp_001') return { experiment: makeDetail() } as never;
+      if (path === '/experiments/exp_001') return { experiment: deployedDetail } as never;
       if (path === '/experiments/exp_001/rounds/1/report') return makeReport({ applied: true }) as never;
       if (path.startsWith('/sources/src_1/targets/skill-a/versions')) {
         return {
-          versions: [{ round: 1, status: 'rolled_back', asset_digest: 'cand_digest_222' }],
+          versions: [{ exp_id: 'exp_001', round: 1, status: 'rolled_back', asset_digest: 'cand_digest_222', restore_ref: 'ref_1' }],
         } as never;
       }
       throw new Error(`Unexpected path: ${path}`);
@@ -357,33 +430,103 @@ describe('rollback & scope isolation', () => {
       undefined,
     );
   });
+
+  it('rejects cross-experiment targetVersions and stale replica digest during rollback reconciliation', () => {
+    const detail = makeDetail({
+      exp_id: 'exp_002',
+      target_replica: {
+        target_id: 'skill-a',
+        scope: 'workspace:app',
+        binding_id: 'bind_a',
+        current_version: { binding_id: 'bind_a', digest: 'base_digest_1', generation: 1 },
+      },
+      rounds: [
+        {
+          round: 1,
+          status: 'completed',
+          gate_status: 'approved',
+          candidate_hash: 'cand_digest_222',
+          base_binding: { binding_id: 'bind_a', digest: 'base_digest_1', generation: 1 },
+          write_receipt: {
+            restore_ref: 'ref_exp2',
+            binding_id: 'bind_a',
+            applied_version: { binding_id: 'bind_a', digest: 'cand_digest_222', generation: 2 },
+            previous_version: { binding_id: 'bind_a', digest: 'base_digest_1', generation: 1 },
+          },
+        },
+      ],
+    });
+    const report = makeReport({ exp_id: 'exp_002', applied: true, rolled_back: false });
+
+    // Other experiment's rolled_back row + stale replica (gen 1 <= applied gen 2) -> must NOT confirm.
+    const crossExp = reconcileRollbackFromState(detail, report, 1, [
+      { exp_id: 'exp_001', round: 1, status: 'rolled_back', restore_ref: 'ref_exp1' },
+    ]);
+    expect(crossExp.settled).toBe(false);
+    expect(crossExp.outcome).toBe('not_found_yet');
+
+    // Replica digest matches baseDigest AND generation > appliedVersion.generation -> confirms.
+    const advancedDetail = makeDetail({
+      ...detail,
+      target_replica: {
+        target_id: 'skill-a',
+        scope: 'workspace:app',
+        binding_id: 'bind_a',
+        current_version: { binding_id: 'bind_a', digest: 'base_digest_1', generation: 3 },
+      },
+    });
+    const advanced = reconcileRollbackFromState(advancedDetail, report, 1, []);
+    expect(advanced.settled).toBe(true);
+    expect(advanced.outcome).toBe('confirmed');
+  });
 });
 
 describe('next-round gate & bridge POST calls', () => {
   const permsRun = extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] });
 
-  it('blocks next round when running, paused, pending apply, reconciling, historical round, or project plan', () => {
+  it('blocks next round when running, paused, pending apply, reconciling, historical round, missing data, untested, pending rollback, or project plan', () => {
     const detail = makeDetail();
     const summary = findRoundSummary(detail, 1);
+    const readyReport = makeReport();
+
+    // Missing detail or report
+    const untestedStatus = deriveReportStatus(null, null, undefined);
+    const untestedApply = evaluateApplyEligibility(null, null, undefined, permsRun, untestedStatus);
+    expect(evaluateNextRoundGate(null, null, 1, permsRun, untestedStatus, untestedApply, null).allowed).toBe(false);
+    expect(evaluateNextRoundGate(detail, null, 1, permsRun, untestedStatus, untestedApply, null).allowed).toBe(false);
+
+    // Untested status even when detail & report are present
+    const draftDetail = makeDetail({
+      status: 'draft',
+      rounds: [{ round: 1, status: 'draft', gate_status: null }],
+    });
+    const draftSummary = findRoundSummary(draftDetail, 1);
+    const draftReport = makeReport({ status: 'draft', gate: null, holdout: { baseline: null, candidate: null } });
+    const draftStatus = deriveReportStatus(draftDetail, draftReport, draftSummary);
+    expect(draftStatus.verdictKind).toBe('untested');
+    expect(evaluateNextRoundGate(draftDetail, draftReport, 1, permsRun, draftStatus, untestedApply, null).allowed).toBe(false);
 
     // Pending apply (approved + unapplied)
-    const readyStatus = deriveReportStatus(detail, makeReport(), summary);
-    const readyApply = evaluateApplyEligibility(detail, makeReport(), summary, permsRun, readyStatus);
-    expect(evaluateNextRoundGate(detail, 1, permsRun, readyStatus, readyApply, null).allowed).toBe(false);
+    const readyStatus = deriveReportStatus(detail, readyReport, summary);
+    const readyApply = evaluateApplyEligibility(detail, readyReport, summary, permsRun, readyStatus);
+    expect(evaluateNextRoundGate(detail, readyReport, 1, permsRun, readyStatus, readyApply, null).allowed).toBe(false);
 
     // Running
-    const runningStatus = deriveReportStatus(detail, makeReport({ status: 'running' }), summary);
-    const noApply = evaluateApplyEligibility(detail, makeReport({ status: 'running' }), summary, permsRun, runningStatus);
-    expect(evaluateNextRoundGate(detail, 1, permsRun, runningStatus, noApply, null).allowed).toBe(false);
+    const runningReport = makeReport({ status: 'running' });
+    const runningStatus = deriveReportStatus(detail, runningReport, summary);
+    const noApply = evaluateApplyEligibility(detail, runningReport, summary, permsRun, runningStatus);
+    expect(evaluateNextRoundGate(detail, runningReport, 1, permsRun, runningStatus, noApply, null).allowed).toBe(false);
 
     // Paused
-    const pausedStatus = deriveReportStatus(detail, makeReport({ status: 'paused' }), summary);
-    expect(evaluateNextRoundGate(detail, 1, permsRun, pausedStatus, noApply, null).allowed).toBe(false);
+    const pausedReport = makeReport({ status: 'paused' });
+    const pausedStatus = deriveReportStatus(detail, pausedReport, summary);
+    expect(evaluateNextRoundGate(detail, pausedReport, 1, permsRun, pausedStatus, noApply, null).allowed).toBe(false);
 
-    // Reconciling
-    const appliedStatus = deriveReportStatus(detail, makeReport({ applied: true }), summary);
+    // Reconciling deploy
+    const appliedReport = makeReport({ applied: true });
+    const appliedStatus = deriveReportStatus(detail, appliedReport, summary);
     expect(
-      evaluateNextRoundGate(detail, 1, permsRun, appliedStatus, noApply, {
+      evaluateNextRoundGate(detail, appliedReport, 1, permsRun, appliedStatus, noApply, {
         phase: 'reconciling',
         requestId: 'dep-1',
         expId: 'exp_001',
@@ -394,13 +537,29 @@ describe('next-round gate & bridge POST calls', () => {
       }).allowed,
     ).toBe(false);
 
+    // Pending rollback in submitting / reconciling / uncertain / conflict
+    for (const phase of ['submitting', 'reconciling', 'uncertain', 'conflict'] as const) {
+      expect(
+        evaluateNextRoundGate(detail, appliedReport, 1, permsRun, appliedStatus, noApply, null, {
+          phase,
+          requestId: 'rbk-1',
+          expId: 'exp_001',
+          round: 1,
+          restoreRef: 'ref_1',
+          mode: 'targets',
+          message: null,
+          lastCheckedAt: null,
+        }).allowed,
+      ).toBe(false);
+    }
+
     // Historical round
     const detailRound2 = makeDetail({ current_round: 2 });
-    expect(evaluateNextRoundGate(detailRound2, 1, permsRun, appliedStatus, noApply, null).allowed).toBe(false);
+    expect(evaluateNextRoundGate(detailRound2, appliedReport, 1, permsRun, appliedStatus, noApply, null).allowed).toBe(false);
 
     // Dedicated project plan
     const projDetail = makeDetail({ exp_id: 'exp_p_123', project: { id: 'proj_1' } });
-    const projGate = evaluateNextRoundGate(projDetail, 1, permsRun, appliedStatus, noApply, null);
+    const projGate = evaluateNextRoundGate(projDetail, appliedReport, 1, permsRun, appliedStatus, noApply, null);
     expect(projGate.allowed).toBe(false);
     expect(projGate.isProjectPlan).toBe(true);
   });
@@ -418,7 +577,7 @@ describe('next-round gate & bridge POST calls', () => {
     ]) {
       const status = deriveReportStatus(detail, report, summary);
       const apply = evaluateApplyEligibility(detail, report, summary, permsRun, status);
-      expect(evaluateNextRoundGate(detail, 1, permsRun, status, apply, null).allowed).toBe(true);
+      expect(evaluateNextRoundGate(detail, report, 1, permsRun, status, apply, null).allowed).toBe(true);
     }
   });
 
@@ -473,6 +632,21 @@ describe('Delivery component SSR smoke check', () => {
     );
     expect(withExpHtml).toContain('只读摘要模式');
     expect(withExpHtml).toContain('独立测试是否通过');
+
+    const withRunPermsHtml = renderToStaticMarkup(
+      createElement(Delivery, {
+        ...baseProps,
+        overview: makeOverview({ scopes: ['experiment:read', 'experiment:run'] }),
+        experiment: {
+          exp_id: 'exp_001',
+          source_id: 'src_1',
+          current_round: 1,
+          name: 'skill-a',
+          status: 'completed',
+        },
+      }),
+    );
+    expect(withRunPermsHtml).toMatch(/<button[^>]*disabled=""[^>]*>开启下一轮<\/button>/);
   });
 });
 

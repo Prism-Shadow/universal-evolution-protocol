@@ -3,6 +3,7 @@ import { computeLineDiff } from '../src/reportDiff';
 import {
   buildCaseRows,
   deriveReportStatus,
+  detectRolledBackFromVersions,
   extractPermissions,
   findRoundSummary,
   formatRate,
@@ -201,6 +202,91 @@ describe('deriveReportStatus', () => {
     expect(status.isApplied).toBe(false);
     expect(status.verdictKind).toBe('rolled_back');
     expect(status.skillState).toBe('rolled_back');
+  });
+
+  it('does not contaminate unapplied or other experiments with rolled_back targetVersions or stale replicas', () => {
+    // 1. Unapplied round must never be marked rolled_back even when targetVersions has matching exp/round.
+    const unappliedDetail = makeDetail();
+    const unappliedVersions: TargetVersionRow[] = [
+      { exp_id: 'exp_001', round: 1, status: 'rolled_back', asset_digest: 'hash_cand_123', restore_ref: 'ref_x' },
+    ];
+    expect(
+      detectRolledBackFromVersions(findRoundSummary(unappliedDetail, 1), unappliedVersions, undefined, 'exp_001', null),
+    ).toBe(false);
+    expect(
+      deriveReportStatus(unappliedDetail, makeReport(), findRoundSummary(unappliedDetail, 1), unappliedVersions).verdictKind,
+    ).toBe('ready_apply');
+
+    // 2. Another experiment's rollback on the same target/round/digest must not taint exp_002.
+    const exp2Detail = makeDetail({
+      exp_id: 'exp_002',
+      target_replica: {
+        target_id: 'skill-a',
+        scope: 'default',
+        binding_id: 'bind_1',
+        // Stale replica at generation 1 (<= applied generation 2) must not trigger rollback.
+        current_version: { binding_id: 'bind_1', digest: 'hash_base_000', generation: 1 },
+      },
+      rounds: [
+        {
+          round: 1,
+          status: 'completed',
+          gate_status: 'approved',
+          candidate_hash: 'hash_cand_123',
+          base_binding: { binding_id: 'bind_1', digest: 'hash_base_000', generation: 1 },
+          deployed: { restore_ref: 'ref_exp2' },
+          write_receipt: {
+            restore_ref: 'ref_exp2',
+            binding_id: 'bind_1',
+            applied_version: { binding_id: 'bind_1', digest: 'hash_cand_123', generation: 2 },
+            previous_version: { binding_id: 'bind_1', digest: 'hash_base_000', generation: 1 },
+          },
+        },
+      ],
+    });
+    const otherExpVersions: TargetVersionRow[] = [
+      { exp_id: 'exp_001', round: 1, status: 'rolled_back', asset_digest: 'hash_cand_123', restore_ref: 'ref_exp1' },
+    ];
+    const exp2Status = deriveReportStatus(
+      exp2Detail,
+      makeReport({ exp_id: 'exp_002', applied: true }),
+      findRoundSummary(exp2Detail, 1),
+      otherExpVersions,
+    );
+    expect(exp2Status.isRolledBack).toBe(false);
+    expect(exp2Status.verdictKind).toBe('applied');
+
+    // 3. Matching exp_id + round (without restore_ref on row) DOES detect rollback.
+    const sameExpVersions: TargetVersionRow[] = [
+      { exp_id: 'exp_002', round: 1, status: 'rolled_back' },
+    ];
+    expect(
+      deriveReportStatus(
+        exp2Detail,
+        makeReport({ exp_id: 'exp_002', applied: true }),
+        findRoundSummary(exp2Detail, 1),
+        sameExpVersions,
+      ).verdictKind,
+    ).toBe('rolled_back');
+
+    // 4. Replica digest match with advanced generation (> applied generation 2) DOES detect rollback.
+    const advancedReplicaDetail = makeDetail({
+      ...exp2Detail,
+      target_replica: {
+        target_id: 'skill-a',
+        scope: 'default',
+        binding_id: 'bind_1',
+        current_version: { binding_id: 'bind_1', digest: 'hash_base_000', generation: 3 },
+      },
+    });
+    expect(
+      deriveReportStatus(
+        advancedReplicaDetail,
+        makeReport({ exp_id: 'exp_002', applied: true }),
+        findRoundSummary(advancedReplicaDetail, 1),
+        [],
+      ).verdictKind,
+    ).toBe('rolled_back');
   });
 });
 

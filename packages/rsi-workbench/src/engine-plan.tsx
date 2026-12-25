@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { driverName, targetLabel } from './skillCatalog';
 import type { Api, Benchmark, Draft, Experiment, Source, Target } from './contract';
 import {
@@ -108,7 +108,6 @@ export async function runPlanVerification(opts: {
       }
       expId = created.experiment.exp_id;
       boundExperiment = created.experiment;
-      opts.onCreatedExperiment?.(created.experiment);
     } catch (err) {
       const parsed = extractApiError(err);
       if (isAmbiguousFailure(parsed)) {
@@ -152,16 +151,33 @@ export async function runPlanVerification(opts: {
     const version = plan.target?.version;
     if (plan.target?.target_id !== draft.target.target_id || plan.target.scope !== draft.target.scope ||
         (version?.binding_id && draft.target.binding_id && version.binding_id !== draft.target.binding_id)) {
-      return { error: '计划中的优化范围已变化，请重新选择目标。' };
+      return {
+        ...(boundExperiment ? { experiment: boundExperiment } : {}),
+        error: '计划中的优化范围已变化，请重新选择目标。',
+      };
     }
-    if (planRound === 1 && draft.target.version?.includes(":") &&
-        `${version?.digest}:${version?.generation}` !== draft.target.version) {
-      return { error: "Skill 已在外部更新，请重新扫描并确认版本。" };
+    if (planRound === 1 && draft.target.version?.includes(':')) {
+      const expectedDigest = draft.target.version.slice(0, draft.target.version.lastIndexOf(':'));
+      const stale = version?.generation === 0
+        ? version.digest !== expectedDigest
+        : `${version?.digest}:${version?.generation}` !== draft.target.version;
+      if (stale) {
+        return {
+          ...(boundExperiment ? { experiment: boundExperiment } : {}),
+          error: 'Skill 已在外部更新，请重新扫描并确认版本。',
+        };
+      }
     }
     if (plan.benchmark_id !== draft.benchmark.benchmark_id || plan.mode !== mode ||
         plan.runs_per_case !== runsPerCase || (concurrency !== undefined && plan.concurrency !== concurrency) ||
         (mode !== 'comparison' && algorithm && algorithm !== 'default' && plan.algorithm !== algorithm)) {
-      return { error: '服务端计划与所选题库或实验设置不一致。请刷新页面，重新核对后再启动。' };
+      return {
+        ...(boundExperiment ? { experiment: boundExperiment } : {}),
+        error: '服务端计划与所选题库或实验设置不一致。请刷新页面，重新核对后再启动。',
+      };
+    }
+    if (boundExperiment) {
+      opts.onCreatedExperiment?.(boundExperiment);
     }
     return {
       ...(boundExperiment ? { experiment: boundExperiment } : {}),
@@ -308,6 +324,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   const [startPending, setStartPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [createdExp, setCreatedExp] = useState<{ exp: Experiment; signature: string } | null>(null);
+  const draftExpRef = useRef<{ exp: Experiment; signature: string } | null>(null);
 
   const runsRaw = fixed?.runs_per_case?.toString() ?? draft.runs ?? '2';
   const runsCheck = validateRunsPerCase(runsRaw);
@@ -386,8 +403,11 @@ export default function EnginePlan(props: EnginePlanProps) {
   function resolveReusableExpId(): string | undefined {
     // If an experiment is already bound from an earlier round (> 1), reuse it.
     if (experiment && round > 1) return experiment.exp_id;
-    if (createdExp) {
-      if (createdExp.signature === currentSignature) return createdExp.exp.exp_id;
+    if (createdExp && createdExp.signature === currentSignature) {
+      return createdExp.exp.exp_id;
+    }
+    if (draftExpRef.current && draftExpRef.current.signature === currentSignature) {
+      return draftExpRef.current.exp.exp_id;
     }
     if (
       experiment &&
@@ -423,20 +443,30 @@ export default function EnginePlan(props: EnginePlanProps) {
       algorithm: selectedAlgorithm,
       candidateText,
       signature: currentSignature,
-      onCreatedExperiment: (created) => {
-        setCreatedExp({ exp: created, signature: currentSignature });
-        bind(created);
-        setRound(created.current_round || 1);
-        refresh();
-      },
     });
 
     setPlanPending(false);
+    if (outcome.experiment) {
+      draftExpRef.current = { exp: outcome.experiment, signature: currentSignature };
+    }
     if (outcome.error) {
       setActionError(outcome.error);
       return;
     }
     if (outcome.confirmed) {
+      const expToBind =
+        outcome.experiment ??
+        (draftExpRef.current?.exp.exp_id === outcome.confirmed.expId
+          ? draftExpRef.current.exp
+          : undefined);
+      if (expToBind) {
+        setCreatedExp({ exp: expToBind, signature: currentSignature });
+        if (experiment?.exp_id !== expToBind.exp_id) {
+          bind(expToBind);
+          setRound(expToBind.current_round || 1);
+          refresh();
+        }
+      }
       setConfirmed(outcome.confirmed);
     }
   }

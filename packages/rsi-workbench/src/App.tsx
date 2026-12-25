@@ -52,6 +52,94 @@ export interface AppProps {
   host: 'penguin' | 'browser';
   Panel: ComponentType<PanelProps>;
   openBrowser: () => void;
+  onConnectLocal?: () => void;
+  connectingLocal?: boolean;
+}
+
+const DEGRADED_RESOURCE_LABELS: Record<string, string> = {
+  sources: '来源',
+  targets: 'Skill 目标',
+  benchmarks: '题库',
+  experiments: '实验记录',
+};
+
+export function sanitizeSessionError(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
+    .replace(/(token|secret|authorization|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > 240 ? `${cleaned.slice(0, 239)}…` : cleaned;
+}
+
+export function isRecoverableLocalOffline(
+  host: 'penguin' | 'browser',
+  session: Record<string, unknown> | null | undefined,
+): boolean {
+  if (host !== 'penguin' || !session) return false;
+  if (session.source === 'local_handoff' && session.connected === false) return true;
+  return !session.configured && !['saved', 'env'].includes(String(session.source));
+}
+
+export function formatSessionError(session: Record<string, unknown> | null | undefined): string {
+  const detail = sanitizeSessionError(session?.error);
+  if (detail) return detail;
+  if (session?.code === 'unauthorized' || session?.http_status === 401) {
+    return '连接认证已失效，请从原入口重新连接。';
+  }
+  if (session?.code === 'permission_denied' || session?.http_status === 403) {
+    return '当前连接权限不足，请检查工作台访问授权。';
+  }
+  return '连接已失效，请从原入口重新连接。';
+}
+
+export function describeSessionDegradation(
+  session: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!session || session.degraded !== true) return null;
+  const rawResources = Array.isArray(session.degraded_resources)
+    ? session.degraded_resources
+    : [];
+  const labels: string[] = [];
+  let allPermissionDenied = rawResources.length > 0;
+  for (const item of rawResources) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { resource?: unknown; code?: unknown; status?: unknown };
+    if (rec.code !== 'permission_denied' && rec.status !== 403) {
+      allPermissionDenied = false;
+    }
+    if (typeof rec.resource === 'string' && rec.resource.trim()) {
+      const label = DEGRADED_RESOURCE_LABELS[rec.resource] ?? rec.resource;
+      if (!labels.includes(label)) labels.push(label);
+    }
+  }
+
+  if (session.project_interface_only === true) {
+    const scopeText = labels.length > 0 ? `（${labels.join('、')}）` : '';
+    return `当前连接仅开放专用项目接口，通用列表${scopeText}已降级展示，空白项不代表无数据。`;
+  }
+
+  if (session.connected === false) {
+    const detail = sanitizeSessionError(session.error);
+    return detail
+      ? `本机工作台服务暂不可达（${detail}），当前列表可能不完整。`
+      : '本机工作台服务暂不可达，请重新连接本机工作台。';
+  }
+
+  if (labels.length > 0) {
+    if (allPermissionDenied) {
+      return `当前会话缺少读取权限，以下数据未加载：${labels.join('、')}（空白不代表无数据）。`;
+    }
+    return `部分后端数据读取失败（${labels.join('、')}），空白列表不代表无数据，可点击刷新重试。`;
+  }
+
+  const detail = sanitizeSessionError(session.error);
+  return detail
+    ? `后端返回部分降级状态（${detail}），空白列表不代表无数据。`
+    : '后端数据读取部分降级，空白列表不代表无数据，可点击刷新重试。';
 }
 
 function nextTheme(current: ThemeMode): ThemeMode {
@@ -81,7 +169,45 @@ function ensureNonEmptyWorkspace(ws: WorkspaceState): WorkspaceState {
   };
 }
 
-export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
+export function SessionDegradationBanner({
+  host,
+  session,
+  onRefresh,
+  onConnectLocal,
+  connectingLocal,
+}: {
+  host: 'penguin' | 'browser';
+  session: Record<string, unknown> | null | undefined;
+  onRefresh: () => void;
+  onConnectLocal?: () => void;
+  connectingLocal?: boolean;
+}): ReactElement | null {
+  const notice = describeSessionDegradation(session);
+  if (!notice) return null;
+  const recoverableLocal = isRecoverableLocalOffline(host, session);
+  return (
+    <div className="inline-banner inline-banner--warn" role="status">
+      <SvgIcon id="alert" size={14} />
+      <span>{notice}</span>
+      {recoverableLocal && onConnectLocal ? (
+        <button
+          type="button"
+          className="banner-retry"
+          disabled={connectingLocal}
+          onClick={onConnectLocal}
+        >
+          {connectingLocal ? '连接中…' : '连接本机工作台'}
+        </button>
+      ) : (
+        <button type="button" className="banner-retry" onClick={onRefresh}>
+          重试
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingLocal }: AppProps): ReactElement {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
@@ -498,6 +624,16 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
               重试
             </button>
           </div>
+        )}
+
+        {!error && (
+          <SessionDegradationBanner
+            host={host}
+            session={overview.session}
+            onRefresh={refresh}
+            onConnectLocal={onConnectLocal}
+            connectingLocal={connectingLocal}
+          />
         )}
 
         {detailPage ? panel : <section id="canvasArea" aria-label="七节点进化画布">

@@ -583,6 +583,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   const cancelDialog = useRef<HTMLDialogElement>(null);
   const [controlPending, setControlPending] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
+  const [syncPending, setSyncPending] = useState(false);
 
   const canRun = canRunExperiment(session);
   const status = report?.status ?? experiment.active_run?.status ?? experiment.latest_run?.status ?? experiment.status;
@@ -651,6 +652,28 @@ export default function EngineDashboard(props: EngineDashboardProps) {
       onRefresh();
     }
     setControlPending(null);
+  }
+
+  async function handleManualSync() {
+    if (syncPending || !report || observeOnly) return;
+    setSyncPending(true);
+    setControlError(null);
+    try {
+      const expPath = `/experiments/${encodeURIComponent(experiment.exp_id)}`;
+      const [expRes, reportRes] = await Promise.all([
+        api<{ experiment?: ExperimentDetail }>(expPath),
+        api<VerificationReport>(`${expPath}/rounds/${report.round}/report`),
+      ]);
+      onSync({
+        ...(expRes?.experiment ? { experiment: expRes.experiment } : {}),
+        ...(reportRes ? { report: reportRes } : {}),
+      });
+      onRefresh();
+    } catch (err) {
+      setControlError(err instanceof Error ? err.message : '重新同步失败，请稍后重试。');
+    } finally {
+      setSyncPending(false);
+    }
   }
 
   if (!report || !metrics || !decision) {
@@ -784,8 +807,24 @@ export default function EngineDashboard(props: EngineDashboardProps) {
         )}
 
         {(controlError || connectionNote) && (
-          <div className={controlError ? 'rsi-engine-alert' : 'rsi-engine-sub'} role={controlError ? 'alert' : 'status'}>
-            {controlError ?? connectionNote}
+          <div
+            className={controlError || connectionState === 'error' ? 'rsi-engine-alert' : 'rsi-engine-sub'}
+            role={controlError || connectionState === 'error' ? 'alert' : 'status'}
+          >
+            <span>{controlError ?? connectionNote}</span>
+            {!controlError && connectionState === 'error' && !observeOnly && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="rsi-engine-btn sm"
+                  disabled={syncPending}
+                  onClick={() => void handleManualSync()}
+                >
+                  {syncPending ? '同步中…' : '重新同步'}
+                </button>
+              </>
+            )}
           </div>
         )}
 

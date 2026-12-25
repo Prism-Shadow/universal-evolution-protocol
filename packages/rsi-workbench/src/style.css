@@ -975,12 +975,18 @@ body,
   z-index: 15;
 }
 
+.inline-banner--warn {
+  background: var(--apricot);
+  border-bottom-color: var(--signal-border);
+  color: var(--hot);
+}
+
 .banner-retry {
   margin-left: auto;
   padding: 2px 8px;
   border-radius: 5px;
-  border: 1px solid var(--danger-border);
-  color: var(--danger);
+  border: 1px solid currentColor;
+  color: inherit;
   font-size: 12px;
 }
 

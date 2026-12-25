@@ -21,6 +21,7 @@ import {
   evaluateNextRoundGate,
   evaluateRollbackEligibility,
   resolveConfirmationTargetInfo,
+  rollbackRetryLabel,
   stableDeployRequestId,
   stableRollbackRequestId,
 } from './deliveryModel';
@@ -335,13 +336,15 @@ export default function Delivery(props: PanelProps) {
     () =>
       evaluateNextRoundGate(
         detail,
+        report,
         activeRound,
         permissions,
         statusView,
         applyEligibility,
         pendingDeploy,
+        pendingRollback,
       ),
-    [detail, activeRound, permissions, statusView, applyEligibility, pendingDeploy],
+    [detail, report, activeRound, permissions, statusView, applyEligibility, pendingDeploy, pendingRollback],
   );
 
   const targetInfo = useMemo(
@@ -569,7 +572,7 @@ export default function Delivery(props: PanelProps) {
   };
 
   const handleNextRound = async () => {
-    if (!expId || !nextRoundGate.allowed) return;
+    if (!expId || !nextRoundGate.allowed || loading || loadError) return;
     setNextRoundBusy(true);
     setNextRoundError(null);
     try {
@@ -798,7 +801,7 @@ export default function Delivery(props: PanelProps) {
                 className="rsi-delivery__btn rsi-delivery__btn--warn"
                 onClick={() => void executeRollback(pendingRollback)}
               >
-                用原请求号重试回滚
+                {rollbackRetryLabel(pendingRollback.mode)}
               </button>
             ) : null}
             <button
@@ -1289,7 +1292,7 @@ export default function Delivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn"
-              disabled={!nextRoundGate.allowed || nextRoundBusy}
+              disabled={!nextRoundGate.allowed || nextRoundBusy || loading || Boolean(loadError)}
               title={nextRoundGate.reason ?? undefined}
               onClick={() => void handleNextRound()}
             >
@@ -1375,7 +1378,7 @@ export default function Delivery(props: PanelProps) {
             <div>来源 {targetInfo.driver} · {targetInfo.scope} · {targetInfo.bindingId}</div>
             <div>恢复点 {pendingRollback.restoreRef}</div>
             <div>回滚通道 {pendingRollback.mode === 'targets' ? 'targets/rollback' : 'skills/rollback'}</div>
-            <div>请求号 {pendingRollback.requestId}</div>
+            {pendingRollback.mode === 'targets' ? <div>请求号 {pendingRollback.requestId}</div> : null}
           </details>
           <div className="rsi-confirm-dialog__field">
             <label htmlFor="rsi-rollback-reason" className="rsi-report__q-label">

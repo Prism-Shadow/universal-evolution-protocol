@@ -125,6 +125,199 @@ describe('run-stream SSE reconnection, deduplication, and observe degradation', 
     expect(states).toContain('polling');
   });
 
+  it.each([401, 403, 404])('aborts polling with error when read endpoints return HTTP %d', async (status) => {
+    const states: string[] = [];
+    const subscribeEvents = vi.fn(async () => {
+      throw Object.assign(new Error('not found'), { status: 404 });
+    });
+    const api = vi.fn(async () => {
+      throw Object.assign(new Error(`HTTP ${status}`), { status });
+    });
+
+    const stop = startRunStream({
+      api: api as never,
+      expId: 'exp_err',
+      round: 1,
+      runId: 'run_err',
+      pollIntervalMs: 10,
+      subscribeEvents,
+      onEvent: () => {},
+      onSync: () => {},
+      onConnectionChange: (s) => states.push(s),
+    });
+
+    await vi.waitFor(() => {
+      expect(states.at(-1)).toBe('error');
+    });
+    stop();
+    expect(api.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it('aborts without polling when observeOnly progress stream returns 403 or 404', async () => {
+    const states: string[] = [];
+    const subscribeEvents = vi.fn(async () => {
+      throw Object.assign(new Error('not found'), { status: 404 });
+    });
+    const api = vi.fn(async () => ({}));
+
+    const stop = startRunStream({
+      api: api as never,
+      expId: 'exp_obs',
+      round: 1,
+      runId: 'run_obs',
+      observeOnly: true,
+      pollIntervalMs: 10,
+      subscribeEvents,
+      onEvent: () => {},
+      onSync: () => {},
+      onConnectionChange: (s) => states.push(s),
+    });
+
+    await vi.waitFor(() => {
+      expect(states.at(-1)).toBe('error');
+    });
+    stop();
+    expect(states).not.toContain('polling');
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it('retries final syncNow after terminal SSE event until a terminal report arrives', async () => {
+    const states: string[] = [];
+    const syncedStatuses: string[] = [];
+    let reportCalls = 0;
+
+    const subscribeEvents = vi.fn(
+      async (
+        _path: string,
+        _after: string,
+        _signal: AbortSignal,
+        receive: (id: string, event: string, data: unknown) => void,
+      ) => {
+        receive('1', 'run.completed', { stage: 'holdout_eval' });
+      },
+    );
+
+    const api = vi.fn(async (path: string) => {
+      if (path.endsWith('/report')) {
+        reportCalls += 1;
+        if (reportCalls === 1) {
+          throw Object.assign(new Error('transient 502'), { status: 502 });
+        }
+        if (reportCalls === 2) {
+          return { exp_id: 'exp_t', round: 1, run_id: 'run_t', status: 'running', runs_per_case: 2, completed: 3 };
+        }
+        return { exp_id: 'exp_t', round: 1, run_id: 'run_t', status: 'completed', runs_per_case: 2, completed: 4 };
+      }
+      return { experiment: { exp_id: 'exp_t', source_id: 's1', current_round: 1, status: 'running' } };
+    });
+
+    const stop = startRunStream({
+      api: api as never,
+      expId: 'exp_t',
+      round: 1,
+      runId: 'run_t',
+      backoffBaseMs: 5,
+      terminalSyncMaxAttempts: 4,
+      subscribeEvents,
+      onEvent: () => {},
+      onSync: (payload) => {
+        if (payload.report?.status) syncedStatuses.push(payload.report.status);
+      },
+      onConnectionChange: (s) => states.push(s),
+    });
+
+    await vi.waitFor(() => {
+      expect(states.at(-1)).toBe('closed');
+    });
+    stop();
+
+    expect(reportCalls).toBe(3);
+    expect(syncedStatuses).toContain('completed');
+    expect(states.filter((s) => s === 'closed')).toHaveLength(1);
+  });
+
+  it('emits error instead of closed when terminal sync retries exhaust', async () => {
+    const states: string[] = [];
+    let reportCalls = 0;
+
+    const subscribeEvents = vi.fn(
+      async (
+        _path: string,
+        _after: string,
+        _signal: AbortSignal,
+        receive: (id: string, event: string, data: unknown) => void,
+      ) => {
+        receive('1', 'run.completed', { stage: 'holdout_eval' });
+      },
+    );
+
+    const api = vi.fn(async (path: string) => {
+      if (path.endsWith('/report')) {
+        reportCalls += 1;
+        throw Object.assign(new Error('gateway down'), { status: 503 });
+      }
+      return { experiment: { exp_id: 'exp_fail', source_id: 's1', current_round: 1, status: 'running' } };
+    });
+
+    const stop = startRunStream({
+      api: api as never,
+      expId: 'exp_fail',
+      round: 1,
+      runId: 'run_fail',
+      backoffBaseMs: 5,
+      terminalSyncMaxAttempts: 3,
+      subscribeEvents,
+      onEvent: () => {},
+      onSync: () => {},
+      onConnectionChange: (s) => states.push(s),
+    });
+
+    await vi.waitFor(() => {
+      expect(states.at(-1)).toBe('error');
+    });
+    stop();
+
+    expect(reportCalls).toBe(3);
+    expect(states).not.toContain('closed');
+  });
+
+  it('closes cleanly in observeOnly mode on terminal SSE event without hitting read endpoints', async () => {
+    const states: string[] = [];
+    const seen: RunEventItem[] = [];
+    const subscribeEvents = vi.fn(
+      async (
+        path: string,
+        _after: string,
+        _signal: AbortSignal,
+        receive: (id: string, event: string, data: unknown) => void,
+      ) => {
+        expect(path).toBe('/runs/run_obs_ok/progress');
+        receive('1', 'run.completed', { stage: 'holdout_eval' });
+      },
+    );
+    const api = vi.fn(async () => ({}));
+
+    const stop = startRunStream({
+      api: api as never,
+      expId: 'exp_obs_ok',
+      round: 1,
+      runId: 'run_obs_ok',
+      observeOnly: true,
+      subscribeEvents,
+      onEvent: (ev) => seen.push(ev),
+      onSync: () => {},
+      onConnectionChange: (s) => states.push(s),
+    });
+
+    await vi.waitFor(() => {
+      expect(states.at(-1)).toBe('closed');
+    });
+    stop();
+
+    expect(seen.map((e) => e.event)).toEqual(['run.completed']);
+    expect(api).not.toHaveBeenCalled();
+  });
+
   it('merges timeline history with live events and formats Chinese descriptions', () => {
     const merged = mergeRunEvents(
       [{ run_id: 'r1', seq: 2, ts: 't2', event: 'stage.started', stage: 'propose', attempt: 1 }],

@@ -38,17 +38,117 @@ export async function connectLocal() {
   await api('/connection/use-local', {});
 }
 
-export function maintainLease() {
-  const beat = () => void api('/stack/heartbeat', { clientId }).catch(() => {});
+export interface LeaseController {
+  setActive: (active: boolean) => void;
+  dispose: () => void;
+}
+
+export interface MaintainLeaseOptions {
+  send?: Api;
+  hostType?: 'penguin' | 'browser';
+  initiallyActive?: boolean;
+  intervalMs?: number;
+  win?: Pick<Window, 'addEventListener' | 'removeEventListener' | 'setInterval' | 'clearInterval'>;
+  doc?: Pick<Document, 'readyState'>;
+}
+
+export function shouldMaintainLocalLease(
+  hostType: 'penguin' | 'browser',
+  session?: Record<string, unknown> | null,
+): boolean {
+  if (hostType === 'browser') {
+    if (!session) return true;
+    if (session.connected === false) return false;
+    if (['saved', 'env'].includes(String(session.source))) return false;
+    return true;
+  }
+  return Boolean(session && session.connected === true && session.source === 'local_handoff');
+}
+
+export function maintainLease(options: MaintainLeaseOptions = {}): LeaseController {
+  const send = options.send ?? api;
+  const leaseHost = options.hostType ?? host;
+  const intervalMs = options.intervalMs ?? 10_000;
+  const win = options.win ?? window;
+  const doc = options.doc ?? document;
+
+  let active = options.initiallyActive ?? (leaseHost === 'browser');
   let timer: number | undefined;
-  window.addEventListener('pageshow', () => {
+  let authFailed = false;
+  let disposed = false;
+  let pageLoaded = doc.readyState === 'complete';
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      win.clearInterval(timer);
+      timer = undefined;
+    }
+  };
+
+  const beat = () => {
+    if (disposed || !active || authFailed) return;
+    void send('/stack/heartbeat', { clientId }).catch((err: unknown) => {
+      const status =
+        err && typeof err === 'object' && 'status' in err
+          ? (err as { status?: unknown }).status
+          : undefined;
+      if (status === 401 || status === 403) {
+        authFailed = true;
+        clearTimer();
+      }
+    });
+  };
+
+  const startLoop = () => {
+    if (disposed || !active || authFailed) return;
+    clearTimer();
     beat();
-    timer = window.setInterval(beat, 10_000);
-  });
-  window.addEventListener('pagehide', () => {
-    clearInterval(timer);
-    void api('/stack/release', { clientId }).catch(() => {});
-  });
+    timer = win.setInterval(beat, intervalMs);
+  };
+
+  const onPageShow = () => {
+    pageLoaded = true;
+    if (active && !authFailed) startLoop();
+  };
+
+  const onPageHide = () => {
+    clearTimer();
+    if (active && !authFailed) {
+      void send('/stack/release', { clientId }).catch(() => {});
+    }
+  };
+
+  win.addEventListener('pageshow', onPageShow);
+  win.addEventListener('pagehide', onPageHide);
+
+  if (pageLoaded && active) {
+    startLoop();
+  }
+
+  return {
+    setActive(next: boolean) {
+      if (disposed) return;
+      if (next === active) return;
+      active = next;
+      if (!active) {
+        clearTimer();
+        return;
+      }
+      authFailed = false;
+      if (doc.readyState === 'complete' || pageLoaded) {
+        pageLoaded = true;
+        startLoop();
+      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      active = false;
+      clearTimer();
+      win.removeEventListener('pageshow', onPageShow);
+      win.removeEventListener('pagehide', onPageHide);
+    },
+  };
 }
 
 export async function events(path: string, after: string, signal: AbortSignal,

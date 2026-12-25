@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
+import {
+  describeSessionDegradation,
+  formatSessionError,
+  isRecoverableLocalOffline,
+  SessionDegradationBanner,
+} from '../src/App';
 import { Board } from '../src/board';
 import { CompactRail, Overlay } from '../src/sidebar';
 import { computeNodeContent, computeNodeStates, computeWireLiveState, createCanvas } from '../src/canvasState';
@@ -107,4 +113,86 @@ it('aligns the collapsed rail header bar and ring with the topbar', () => {
   const ringBlock = css.match(/\.rail-ring\s*\{[^}]*\}/)?.[0] ?? '';
   expect(ringBlock).toContain('width: 100%;');
   expect(ringBlock).toContain('height: 100%;');
+});
+
+it('handles Penguin local_handoff offline recovery, sanitized session errors, and degraded banners', () => {
+  // Penguin local_handoff disconnected is recoverable local-offline (not a dead-end error).
+  expect(
+    isRecoverableLocalOffline('penguin', {
+      configured: true,
+      connected: false,
+      source: 'local_handoff',
+      code: 'l3_unreachable',
+    }),
+  ).toBe(true);
+  expect(
+    isRecoverableLocalOffline('penguin', {
+      configured: true,
+      connected: false,
+      source: 'saved',
+    }),
+  ).toBe(false);
+  expect(
+    isRecoverableLocalOffline('browser', {
+      configured: true,
+      connected: false,
+      source: 'local_handoff',
+    }),
+  ).toBe(false);
+
+  // Sanitized session.error surfaces instead of being discarded behind a hardcoded message.
+  expect(
+    formatSessionError({
+      connected: false,
+      error: 'Unable to reach L3: Bearer super_secret_token_value',
+    }),
+  ).toBe('Unable to reach L3: Bearer [redacted]');
+
+  // Degraded resources & project_interface_only render clear non-blocking banners.
+  const partialHtml = renderToStaticMarkup(
+    <SessionDegradationBanner
+      host="penguin"
+      session={{
+        connected: true,
+        degraded: true,
+        degraded_resources: [{ resource: 'benchmarks', status: 500 }],
+      }}
+      onRefresh={() => {}}
+    />,
+  );
+  expect(partialHtml).toContain('题库');
+  expect(partialHtml).toContain('空白列表不代表无数据');
+
+  const projOnlyHtml = renderToStaticMarkup(
+    <SessionDegradationBanner
+      host="penguin"
+      session={{
+        connected: true,
+        degraded: true,
+        project_interface_only: true,
+        degraded_resources: [{ resource: 'sources', status: 403 }],
+      }}
+      onRefresh={() => {}}
+    />,
+  );
+  expect(projOnlyHtml).toContain('专用项目接口');
+  expect(projOnlyHtml).toContain('来源');
+
+  const localOfflineHtml = renderToStaticMarkup(
+    <SessionDegradationBanner
+      host="penguin"
+      session={{
+        configured: true,
+        connected: false,
+        source: 'local_handoff',
+        degraded: true,
+        error: 'Unable to reach L3 Server: ECONNREFUSED',
+      }}
+      onRefresh={() => {}}
+      onConnectLocal={() => {}}
+    />,
+  );
+  expect(localOfflineHtml).toContain('连接本机工作台');
+  expect(localOfflineHtml).toContain('ECONNREFUSED');
+  expect(describeSessionDegradation({ connected: true, degraded: false })).toBeNull();
 });
