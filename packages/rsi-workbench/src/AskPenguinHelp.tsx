@@ -106,10 +106,47 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
     [operation, driver, sourceId, status, error, overview],
   );
 
-  const targetResolution = useMemo(
-    () => resolveTargetSession({ host, boundSessionId, win }),
-    [host, boundSessionId, win],
-  );
+  const [targetTick, setTargetTick] = useState(0);
+  const targetResolution = useMemo(() => {
+    void targetTick;
+    return resolveTargetSession({ host, boundSessionId, win });
+  }, [host, boundSessionId, win, targetTick]);
+
+  useEffect(() => {
+    if (host !== 'penguin' || win !== undefined || typeof window === 'undefined') return;
+    let lastKey = JSON.stringify(resolveTargetSession({ host, boundSessionId }));
+    const sync = () => {
+      const nextKey = JSON.stringify(resolveTargetSession({ host, boundSessionId }));
+      if (nextKey !== lastKey) {
+        lastKey = nextKey;
+        setTargetTick(t => t + 1);
+      }
+    };
+    window.addEventListener('focus', sync);
+    window.addEventListener('pointerdown', sync, true);
+    document.addEventListener('visibilitychange', sync);
+    let parentWin: Window | null = null;
+    try {
+      if (window.parent && window.parent !== window && window.parent.location.origin === window.location.origin) {
+        parentWin = window.parent;
+        parentWin.addEventListener('popstate', sync);
+        parentWin.addEventListener('hashchange', sync);
+      }
+    } catch {}
+    const timer = window.setInterval(sync, 500);
+    return () => {
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('pointerdown', sync, true);
+      document.removeEventListener('visibilitychange', sync);
+      if (parentWin) {
+        try {
+          parentWin.removeEventListener('popstate', sync);
+          parentWin.removeEventListener('hashchange', sync);
+        } catch {}
+      }
+      window.clearInterval(timer);
+    };
+  }, [host, boundSessionId, win]);
 
   const hostContext = useMemo(() => extractHostContext(overview, null, win), [overview, win]);
   const canCreateNew = Boolean(host === 'penguin' && !targetResolution.crossOrigin && hostContext.projectId && hostContext.agentId);
@@ -124,26 +161,28 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
     setDispatching(true);
     setOutcome(null);
     try {
-      const shouldNew = opts.forceNew || useNewSession || !targetResolution.sessionId;
+      const liveTarget = resolveTargetSession({ host, boundSessionId, win });
+      const liveHostContext = extractHostContext(overview, null, win);
+      const shouldNew = opts.forceNew || useNewSession || !liveTarget.sessionId;
       const result = shouldNew
         ? await createAndDispatchSession({
-            projectId: hostContext.projectId,
-            agentId: hostContext.agentId,
+            projectId: liveHostContext.projectId,
+            agentId: liveHostContext.agentId,
             title: `排查：${operation}`,
             prompt: brief,
             hostFetch,
-            apiBase: hostContext.apiBase,
+            apiBase: liveHostContext.apiBase,
           })
         : await dispatchToExistingSession({
-            sessionId: targetResolution.sessionId!,
+            sessionId: liveTarget.sessionId!,
             prompt: brief,
             queueIfBusy: opts.queueIfBusy,
-            overviewProjectId: hostContext.projectId,
+            overviewProjectId: liveHostContext.projectId,
             hostFetch,
-            apiBase: hostContext.apiBase,
+            apiBase: liveHostContext.apiBase,
           });
       setOutcome(result);
-      if (result.ok && result.sessionId) {
+      if (result.ok && result.sessionId && (!liveTarget.parentSessionId || result.sessionId !== liveTarget.parentSessionId)) {
         onBoundSessionChange?.(result.sessionId);
       }
     } finally {

@@ -167,10 +167,48 @@ export default function SessionLibrary(props: SessionExtractProps) {
     }
   };
 
-  const targetResolution = useMemo(
-    () => resolveTargetSession({ host: effectiveHost, boundSessionId, win }),
-    [effectiveHost, boundSessionId, win],
-  );
+  const [targetTick, setTargetTick] = useState(0);
+  const targetResolution = useMemo(() => {
+    void targetTick;
+    return resolveTargetSession({ host: effectiveHost, boundSessionId, win });
+  }, [effectiveHost, boundSessionId, win, targetTick]);
+
+  useEffect(() => {
+    if (effectiveHost !== 'penguin' || win !== undefined || typeof window === 'undefined') return;
+    let lastKey = JSON.stringify(resolveTargetSession({ host: effectiveHost, boundSessionId }));
+    const sync = () => {
+      const nextKey = JSON.stringify(resolveTargetSession({ host: effectiveHost, boundSessionId }));
+      if (nextKey !== lastKey) {
+        lastKey = nextKey;
+        setTargetTick(t => t + 1);
+      }
+    };
+    window.addEventListener('focus', sync);
+    window.addEventListener('pointerdown', sync, true);
+    document.addEventListener('visibilitychange', sync);
+    let parentWin: Window | null = null;
+    try {
+      if (window.parent && window.parent !== window && window.parent.location.origin === window.location.origin) {
+        parentWin = window.parent;
+        parentWin.addEventListener('popstate', sync);
+        parentWin.addEventListener('hashchange', sync);
+      }
+    } catch {}
+    const timer = window.setInterval(sync, 500);
+    return () => {
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('pointerdown', sync, true);
+      document.removeEventListener('visibilitychange', sync);
+      if (parentWin) {
+        try {
+          parentWin.removeEventListener('popstate', sync);
+          parentWin.removeEventListener('hashchange', sync);
+        } catch {}
+      }
+      window.clearInterval(timer);
+    };
+  }, [effectiveHost, boundSessionId, win]);
+
   const hostContext = useMemo(() => extractHostContext(overview, null, win), [overview, win]);
   const canCreateNewSession = Boolean(
     effectiveHost === 'penguin' &&
@@ -347,6 +385,15 @@ export default function SessionLibrary(props: SessionExtractProps) {
     benchmarkId: string,
     opts: { forceNew?: boolean; queueIfBusy?: boolean } = {},
   ) {
+    const liveTarget = resolveTargetSession({ host: effectiveHost, boundSessionId, win });
+    const liveHostContext = extractHostContext(overviewRef.current, null, win);
+    const canCreateLive = Boolean(
+      effectiveHost === 'penguin' &&
+        !liveTarget.crossOrigin &&
+        liveTarget.mode !== 'unavailable' &&
+        liveHostContext.projectId &&
+        liveHostContext.agentId,
+    );
     const prompt = buildExtractionBrief({
       targetLabel: draft.target ? targetLabel(draft.target.target_id) : '目标 Skill',
       improvementGoal: draft.improvementGoal,
@@ -356,10 +403,10 @@ export default function SessionLibrary(props: SessionExtractProps) {
     const contextSig = buildExtractContextSignature(draftRef.current, overviewRef.current.namespace);
     const canHostDispatch =
       effectiveHost === 'penguin' &&
-      !targetResolution.crossOrigin &&
-      targetResolution.mode !== 'unavailable' &&
-      (Boolean(targetResolution.sessionId && !useNewSession && !opts.forceNew) ||
-        canCreateNewSession);
+      !liveTarget.crossOrigin &&
+      liveTarget.mode !== 'unavailable' &&
+      (Boolean(liveTarget.sessionId && !useNewSession && !opts.forceNew) ||
+        canCreateLive);
 
     if (!canHostDispatch) {
       setShowCliFallback(true);
@@ -372,21 +419,21 @@ export default function SessionLibrary(props: SessionExtractProps) {
       return;
     }
 
-    const shouldNew = opts.forceNew || useNewSession || !targetResolution.sessionId;
+    const shouldNew = opts.forceNew || useNewSession || !liveTarget.sessionId;
     const result = shouldNew
       ? await createAndDispatchSession({
-          projectId: hostContext.projectId,
-          agentId: hostContext.agentId,
+          projectId: liveHostContext.projectId,
+          agentId: liveHostContext.agentId,
           title: `提题：${draft.target ? targetLabel(draft.target.target_id) : 'Skill'}`,
           prompt,
-          apiBase: hostContext.apiBase,
+          apiBase: liveHostContext.apiBase,
         })
       : await dispatchToExistingSession({
-          sessionId: targetResolution.sessionId!,
+          sessionId: liveTarget.sessionId!,
           prompt,
           queueIfBusy: opts.queueIfBusy,
-          overviewProjectId: hostContext.projectId,
-          apiBase: hostContext.apiBase,
+          overviewProjectId: liveHostContext.projectId,
+          apiBase: liveHostContext.apiBase,
         });
 
     setDispatchOutcome(result);
@@ -402,7 +449,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       return;
     }
 
-    if (result.sessionId) {
+    if (result.sessionId && (!liveTarget.parentSessionId || result.sessionId !== liveTarget.parentSessionId)) {
       onBoundSessionChange?.(result.sessionId);
     }
     setDraft({ ...draftRef.current, pendingBenchmarkId: benchmarkId });
@@ -889,7 +936,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
                     {targetResolution.crossOrigin
                       ? '当前面板为跨域嵌入，请使用复制任务单或 CLI 示例。'
                       : targetResolution.sessionId && !useNewSession
-                        ? `将发送至会话 ${targetResolution.sessionId}（${targetResolution.mode === 'bound' ? '已绑定' : '同源推算'}）`
+                        ? targetResolution.parentSessionId
+                          ? `将发送至当前停靠会话 ${targetResolution.sessionId}`
+                          : `将发送至会话 ${targetResolution.sessionId}（已绑定）`
                         : canCreateNewSession
                           ? '将自动新建会话发送提题任务'
                           : '未检测到同源 Penguin 宿主项目/Agent，将提供任务单与 CLI 示例'}
@@ -942,7 +991,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       ? `有 ${hidden} 条不在当前结果中`
                       : draft.benchmark
                         ? '更换会话后需重新生成题库'
-                        : '选 1–32 条可让 Penguin 提题，或手动导入'}
+                        : effectiveHost === 'penguin' && targetResolution.parentSessionId && !useNewSession
+                          ? '将发送至当前会话 · 选 1–32 条可让 Penguin 提题'
+                          : '选 1–32 条可让 Penguin 提题，或手动导入'}
                 </small>
               </div>
               {!!imported.length && (

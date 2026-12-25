@@ -1257,7 +1257,19 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         if (!auth.scopes.includes("experiment:run")) {
           fail(403, "permission_denied", "Missing preview permission.");
         }
-        return c.json(await previewSession(deps.adapterClient, source, c.req.param("sessionId") ?? ""));
+        const sessionId = c.req.param("sessionId") ?? "";
+        const preview = await previewSession(deps.adapterClient, source, sessionId);
+        const stored = repo.getSession(source.sourceId, sessionId);
+        if (
+          stored !== null &&
+          preview.session.preview_digest === `${stored.contentSha256}:${stored.metadataSha256}`
+        ) {
+          return c.json({
+            ...preview,
+            session: { ...preview.session, stored_revision: stored.storedRevision },
+          });
+        }
+        return c.json(preview);
       }
       const session = repo.getSession(source.sourceId, c.req.param("sessionId") ?? "");
       if (session === null) fail(404, "session_not_found", "No such Session stored.");

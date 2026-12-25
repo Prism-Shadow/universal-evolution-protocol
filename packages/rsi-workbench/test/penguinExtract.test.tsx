@@ -12,6 +12,7 @@ import {
   createAndDispatchSession,
   dispatchToExistingSession,
   extractHostContext,
+  extractSessionIdFromWorkspacePageId,
   navigateHostToSession,
   parseWorkbenchMount,
   presetBenchmarkId,
@@ -176,9 +177,36 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
     expect(resolveTargetSession({ host: 'penguin', win: newUrl })).toEqual({ mode: 'new_only' });
 
     const conflict = resolveTargetSession({ host: 'penguin', boundSessionId: 'sess-bound', win: sameOriginBeside });
-    expect(conflict.mode).toBe('bound');
-    expect(conflict.sessionId).toBe('sess-bound');
-    expect(conflict.conflict).toContain('sess-beside');
+    expect(conflict.mode).toBe('inferred');
+    expect(conflict.sessionId).toBe('sess-beside');
+    expect(conflict.parentSessionId).toBe('sess-beside');
+    expect(conflict.conflict).toContain('sess-bound');
+
+    // Right-pane DOM detection works even when parent URL hasn't added ?beside= yet
+    expect(extractSessionIdFromWorkspacePageId('chat:sess-left-1')).toBe('sess-left-1');
+    expect(extractSessionIdFromWorkspacePageId('scoped-chat:["default_project",null,"sess-scoped-2"]')).toBe('sess-scoped-2');
+    expect(extractSessionIdFromWorkspacePageId('chat:new')).toBeUndefined();
+    const rightPaneWin = {
+      location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/api/projects/default_project/agents/default_agent/workbenches/rsi-experiment/ui/index.html' },
+      frameElement: {
+        getAttribute: () => null,
+        closest: (sel: string) => (sel === '[data-pane]' ? { getAttribute: (a: string) => (a === 'data-pane' ? 'right' : null) } : null),
+      },
+      parent: {
+        location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment' },
+        document: {
+          querySelector: (sel: string) =>
+            sel === '[data-pane="left"][data-workspace-page]'
+              ? { getAttribute: (a: string) => (a === 'data-workspace-page' ? 'chat:sess-left-pane' : null) }
+              : null,
+        },
+      },
+    };
+    expect(resolveTargetSession({ host: 'penguin', boundSessionId: 'sess-old-standalone', win: rightPaneWin })).toMatchObject({
+      mode: 'inferred',
+      sessionId: 'sess-left-pane',
+      parentSessionId: 'sess-left-pane',
+    });
 
     const crossOrigin = {
       location: { origin: 'http://127.0.0.1:4100', href: 'http://127.0.0.1:4100/workbench' },
@@ -678,6 +706,41 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
     expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeLessThan(
       standalonePenguinHtml.indexOf('picker-group'),
     );
+
+    // Docked on the right side of an active chat session -> targets that current chat session even with stale boundSessionId
+    const dockedRightHtml = renderToStaticMarkup(
+      <SessionLibrary
+        api={vi.fn() as unknown as Api}
+        overview={l3NullAgentOv}
+        host="penguin"
+        boundSessionId="sess-old-standalone"
+        win={{
+          ...penguinAppWin,
+          parent: {
+            location: {
+              origin: 'http://127.0.0.1:4100',
+              href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment&beside=sess-current-chat',
+            },
+          },
+        }}
+        canvasId="c1"
+        node="sessions"
+        draft={{
+          source: l3NullAgentOv.sources[0],
+          target: l3NullAgentOv.targets[0],
+          sessionIndex: { items: [{ source_id: 'src_1', session_id: 's1', title: '第一条会话' }], next: null },
+          selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+        }}
+        setDraft={vi.fn()}
+        bind={vi.fn()}
+        round={1}
+        setRound={vi.fn()}
+        open={vi.fn()}
+        refresh={vi.fn()}
+      />,
+    );
+    expect(dockedRightHtml).toContain('将发送至当前停靠会话 sess-current-chat');
+    expect(dockedRightHtml).toContain('将发送至当前会话 · 选 1–32 条可让 Penguin 提题');
 
     const missingMountHtml = renderToStaticMarkup(
       <SessionLibrary

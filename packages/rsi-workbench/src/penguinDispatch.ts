@@ -25,6 +25,15 @@ export interface HostSessionInfo {
 
 export type HostFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+export interface DomElementLike {
+  getAttribute(name: string): string | null;
+  closest?(selector: string): DomElementLike | null;
+}
+
+export interface ParentDocumentLike {
+  querySelector?(selector: string): DomElementLike | null;
+}
+
 export interface WindowLocationLike {
   origin: string;
   href: string;
@@ -33,9 +42,13 @@ export interface WindowLocationLike {
 
 export interface WindowLike {
   location: WindowLocationLike;
+  frameElement?: DomElementLike | null;
   parent?: {
     location: WindowLocationLike;
+    document?: ParentDocumentLike | null;
     postMessage?: (message: unknown, targetOrigin: string) => void;
+    addEventListener?: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
   } | null;
   document?: {
     documentElement?: {
@@ -274,6 +287,38 @@ export function extractSessionIdFromUrl(href: string): string | undefined {
   }
 }
 
+export function extractSessionIdFromWorkspacePageId(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('chat:')) {
+    const id = trimmed.slice('chat:'.length).trim();
+    return isValidTargetSessionId(id) ? id : undefined;
+  }
+  if (trimmed.startsWith('scoped-chat:')) {
+    try {
+      const parsed = JSON.parse(trimmed.slice('scoped-chat:'.length));
+      if (Array.isArray(parsed) && isValidTargetSessionId(parsed[2])) {
+        return parsed[2].trim();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function extractSessionIdFromParentPane(win: WindowLike): string | undefined {
+  try {
+    const ownPane = win.frameElement?.closest?.('[data-pane]')?.getAttribute('data-pane');
+    if (ownPane !== 'right') return undefined;
+    const leftPane = win.parent?.document?.querySelector?.('[data-pane="left"][data-workspace-page]');
+    return extractSessionIdFromWorkspacePageId(leftPane?.getAttribute('data-workspace-page'));
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveTargetSession(opts: {
   host: 'penguin' | 'browser';
   boundSessionId?: string;
@@ -294,38 +339,37 @@ export function resolveTargetSession(opts: {
       if (parentOrigin !== ownOrigin) {
         crossOrigin = true;
       } else {
-        parentSessionId = extractSessionIdFromUrl(win.parent.location.href);
+        parentSessionId =
+          extractSessionIdFromParentPane(win) ?? extractSessionIdFromUrl(win.parent.location.href);
       }
     } catch {
       crossOrigin = true;
     }
   }
 
-  if (isValidTargetSessionId(boundSessionId)) {
-    const bound = boundSessionId.trim();
-    const conflict =
-      parentSessionId && parentSessionId !== bound
-        ? `当前停靠会话 (${parentSessionId}) 与已绑定会话 (${bound}) 不一致，请核对发送目标或新建会话。`
-        : undefined;
+  const bound = isValidTargetSessionId(boundSessionId) ? boundSessionId.trim() : undefined;
+
+  if (parentSessionId) {
+    return {
+      mode: bound === parentSessionId ? 'bound' : 'inferred',
+      sessionId: parentSessionId,
+      parentSessionId,
+      ...(bound && bound !== parentSessionId
+        ? { conflict: `当前停靠会话已切换为 ${parentSessionId}（此前会话为 ${bound}），将发送至当前会话。` }
+        : {}),
+    };
+  }
+
+  if (bound) {
     return {
       mode: 'bound',
       sessionId: bound,
-      ...(parentSessionId ? { parentSessionId } : {}),
-      ...(conflict ? { conflict } : {}),
       ...(crossOrigin ? { crossOrigin: true } : {}),
     };
   }
 
   if (crossOrigin) {
     return { mode: 'unavailable', crossOrigin: true };
-  }
-
-  if (parentSessionId) {
-    return {
-      mode: 'inferred',
-      sessionId: parentSessionId,
-      parentSessionId,
-    };
   }
 
   return { mode: 'new_only' };

@@ -732,7 +732,7 @@ describe("session materialization and dedicated project routes", () => {
     });
     expect(firstJson.sessions[1]).not.toHaveProperty("title");
 
-    // 5. Repeat materialize unchanged -> stored_revision stays 1
+    // 5. Repeat materialize unchanged -> stored_revision stays 1, and GET preview surfaces stored_revision
     const secondMat = await materialize(runToken, {
       source_id: "src-live",
       session_ids: ["ses-titled"],
@@ -740,6 +740,11 @@ describe("session materialization and dedicated project routes", () => {
     expect(secondMat.status).toBe(200);
     expect(((await secondMat.json()) as { sessions: Array<{ stored_revision: number }> }).sessions[0]?.stored_revision).toBe(1);
     expect(stack.repo.listRevisions("src-live", "ses-titled")).toHaveLength(1);
+    const previewAfterMat = await stack.app.request("/console/v1/sessions/src-live/ses-titled", {
+      headers: { Authorization: `Bearer ${runToken}` },
+    });
+    expect(previewAfterMat.status).toBe(200);
+    expect(((await previewAfterMat.json()) as { session: { stored_revision?: number } }).session.stored_revision).toBe(1);
 
     // 6. Metadata-only (status) change -> increments revision to 2, keeps rev 1 intact
     setSnapshot("ses-titled", "SECRET_RECORD_BODY_ONE", {
