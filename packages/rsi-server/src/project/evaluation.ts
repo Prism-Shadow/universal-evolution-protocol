@@ -1,5 +1,5 @@
 import {
-  DOMAIN_NAMES, DOMAIN_STATES, RsiError, validateAndDecodeSkillBundle, type ProjectExcerpt, type ProjectCatalog, type SkillBundle,
+  applyTargetChange, DOMAIN_NAMES, DOMAIN_STATES, RsiError, validateAndDecodeSkillBundle, type ProjectExcerpt, type ProjectCatalog, type SkillBundle,
 } from "@prismshadow/rsi-protocol";
 import type { ExperimentDrivers, ExperimentRoundState, SideEvalOutput, StageSlotName } from "../experiments/engine.js";
 import { buildValidatedSkillBundle } from "../experiments/drivers/reference.js";
@@ -168,7 +168,17 @@ export async function evaluateProject(
   if (sides.includes("candidate")) {
     if (round.candidate_binding?.candidate_digest !== round.candidate_hash) conflict();
     check(round.candidate_bundle, round.candidate_hash);
-    check(round.candidate_binding?.change.value, round.candidate_hash);
+    const candidate = round.candidate_binding;
+    if (exp.operation === "replace_text") {
+      // A section change carries only replacement text. Verify the complete
+      // reconstructed bundle against the candidate used for every trial.
+      if (!round.base_asset || !candidate || candidate.change.operation !== "replace_text" ||
+          candidate.target_id !== plan.target.target_id || candidate.target_id !== exp.targetId ||
+          candidate.binding_id !== plan.target.version.binding_id || candidate.base.digest !== round.base_hash ||
+          candidate.base.generation !== plan.target.version.generation) conflict();
+      const updated = applyTargetChange(round.base_asset, candidate.target_id, candidate.change);
+      check(updated.body, round.candidate_hash);
+    } else check(candidate?.change.value, round.candidate_hash);
   }
   function validate(part: SideEvalOutput, side: Side, id: string) {
     const result = part.case_scores[0];

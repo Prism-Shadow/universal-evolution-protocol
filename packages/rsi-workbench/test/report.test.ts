@@ -6,6 +6,8 @@ import {
   extractPermissions,
   findRoundSummary,
   formatRate,
+  hasKnownFullRate,
+  versionLabel,
 } from '../src/reportModel';
 import type { ExperimentDetail, RoundReport, TargetVersionRow } from '../src/reportTypes';
 
@@ -203,6 +205,14 @@ describe('deriveReportStatus', () => {
 });
 
 describe('buildCaseRows & precision formatting', () => {
+  it('distinguishes a known zero full rate from ambiguous rounded full scores', () => {
+    const stats = { count: 2, mean: 92, sample_variance: 0, sample_stddev: 0, precise: false };
+    expect(hasKnownFullRate({ ...stats, perfect: 0, full_rate: 0 })).toBe(true);
+    expect(hasKnownFullRate({ ...stats, mean: 100, perfect: null, full_rate: null })).toBe(false);
+    expect(versionLabel(0)).toBe('原版');
+    expect(versionLabel(1)).toBe('候选 V1');
+  });
+
   it('hides full_rate as 未知 when precise is false and preserves conflict/missing flags', () => {
     expect(formatRate(1, false)).toBe('未知');
     expect(formatRate(0.75, true)).toBe('75%');

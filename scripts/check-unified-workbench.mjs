@@ -36,12 +36,23 @@ for (const dir of ['.agents','.claude','.opencode']) {
   writeFileSync(join(skill,'SKILL.md'),'---\nname: report\ndescription: Summarize results\n---\nLocal instructions\n');
 }
 for (const dir of [env.CODEX_HOME,env.CLAUDE_CONFIG_DIR,join(env.XDG_DATA_HOME,'opencode')]) mkdirSync(dir,{recursive:true});
+writeFileSync(join(home,'codex'), '#!/bin/sh\n[ "$1" = "--version" ] && echo codex-fixture\n',{mode:0o700});
+const globalSkill = join(env.CODEX_HOME,'skills','orders','SKILL.md');
+mkdirSync(join(env.CODEX_HOME,'skills','orders'),{recursive:true});
+const originalSkill = '---\nname: orders\ndescription: Reconcile orders\n---\n## Rules\nCheck totals\n\n## Output format\nKeep report files unchanged.\n';
+writeFileSync(globalSkill, originalSkill);
 writeFileSync(join(home,process.platform === 'darwin' ? 'open':'xdg-open'), '#!/bin/sh\numask 077\nprintf %s "$1" > "$HOME/url"\n',{mode:0o700});
 const primaryHome = env.CODEX_HOME;
 const serverLock = join(home,'.penguin','rsi-server','server.lock');
 try {
+  // A failed first probe would otherwise look like a handoff error on reopen.
+  assert.equal(execFileSync('codex',['--version'],{cwd,env,encoding:'utf8',timeout:10000}).trim(),'codex-fixture');
   env.RSI_RELEASE_GRACE_MS = '250';
   assert.deepEqual(JSON.parse(run('open')), {ok:true});
+  const handoff = () => JSON.parse(readFileSync(join(home,'.penguin','rsi-server','workbench-handoff.json'),'utf8'));
+  const firstBinding = handoff();
+  assert.equal(firstBinding.driver,'codex','Auto-detection must select the fixture on the first launch');
+  assert.equal(firstBinding.l3_url,origin);
   const launch = new URL(readFileSync(join(home,'url'),'utf8'));
   const access = await fetch(origin+'/workbench/redeem',{method:'POST',headers:{origin,'x-uep-ticket':launch.hash.slice(1)}});
   const leaseRoot = `${origin}/workbench/${(await access.json()).page}/api/main/workbench/stack/`;
@@ -57,11 +68,15 @@ try {
   await delay(500);
   assert.ok(existsSync(serverLock));
   await lease('release','client-two');
-  const adapterLock = join(home,'.penguin','rsi-adapter',JSON.parse(readFileSync(join(home,'.penguin','rsi-server','workbench-handoff.json'))).source_id,'adapter.lock');
+  const adapterLock = join(home,'.penguin','rsi-adapter',firstBinding.source_id,'adapter.lock');
   for (let i=0;i<120 && (existsSync(serverLock)||existsSync(adapterLock));i++) await delay(100);
   assert(!existsSync(serverLock) && !existsSync(adapterLock),'Both managed processes must exit after the final lease');
   delete env.RSI_RELEASE_GRACE_MS;
   assert.deepEqual(JSON.parse(run('open','--cwd',cwd,'--concurrency','2')), {ok:true});
+  const reopened = handoff();
+  for (const key of ['driver','source_id','l3_url','agent_id','project_id']) {
+    assert.equal(reopened[key],firstBinding[key],`Unexpected ${key} change on reopen`);
+  }
   const url = new URL(readFileSync(join(home,'url'),'utf8'));
   assert.equal(url.origin,origin);
   const redeem = () => fetch(origin+'/workbench/redeem',{method:'POST',headers:{origin,'x-uep-ticket':url.hash.slice(1)}});
@@ -72,11 +87,43 @@ try {
   const root = `${origin}/workbench/${(await auth.json()).page}/`;
   const headers = {cookie,origin,'x-uep-client':'check-desktop'};
   const html = await (await fetch(root,{headers})).text();
-  assert.match(html,/diagram\.js/);
-  assert.doesNotMatch(html,/id="assistant"|agent\.js/);
+  assert.match(html,/<link[^>]*data-workbench-base[^>]*href="\.\/desktop\.css"/);
+  assert.match(html,/<script[^>]*src="\.\/desktop\.js"/);
+  assert.doesNotMatch(html,/id="assistant"|agent\.js|diagram\.js|workbench\.js/);
+  assert.equal((await fetch(origin+'/workbench-ui.css',{method:'HEAD'})).status,404);
+  for (const file of ['desktop.js','desktop.css']) {
+    const asset = await fetch(root+file,{headers});
+    assert.equal(asset.status,200,file);
+    const built = readFileSync(new URL('../packages/rsi-workbench/dist/'+file,import.meta.url));
+    assert.ok(built.equals(Buffer.from(await asset.arrayBuffer())), 'Stale browser asset: '+file);
+  }
   const api = root+'api/main/workbench/';
+  const call = async (path, body) => {
+    const response = await fetch(api+path, body === undefined ? {headers} : {
+      method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.ok(response.ok, path+' failed ('+response.status+'): '+data.error?.code);
+    return data;
+  };
   assert.equal((await fetch(api+'state')).status,401);
   const state = async () => (await fetch(api+'state',{headers})).json();
+  // Exercise the desktop routes before legacy /state, which syncs the active targets.
+  const overview = await call('canvas/overview');
+  const globalSources = overview.sources.filter(s => s.global_skills);
+  assert.deepEqual(globalSources.map(s => s.driver), ['codex']);
+  const globalId = encodeURIComponent(globalSources[0].source_id);
+  const prefix = 'sources/'+globalId+'/targets/';
+  assert.deepEqual(overview.targets,[]);
+  const {targets} = await call(prefix+'preview',{scope:'default',kind:'skill',include_sections:true});
+  assert.deepEqual(targets.map(t => [t.scope,t.target_id]), [['default','skill:orders']]);
+  assert.deepEqual(targets[0].sections, ['body','output_format','rules']);
+  const {scope:globalScope,target_id:globalTarget,version} = targets[0];
+  const {target} = await call(prefix+'import',{scope:globalScope,target_id:globalTarget,version});
+  assert.equal(target.version,version);
+  assert.equal((await call('canvas/overview')).targets.find(t=>t.target_id===globalTarget)?.version,version);
+  assert.equal(readFileSync(globalSkill,'utf8'),originalSkill);
+  assert.deepEqual((await call('sessions?source_id='+globalId)).sessions,[]);
   const first = await state();
   assert.equal(first.configured,true);
   assert(!/"(console_token|control_token|ingest_token)":/.test(JSON.stringify(first)), 'A secret field reached the page');
@@ -102,6 +149,13 @@ try {
     {type:'session_meta',payload:{id:'local',cwd}},
     {type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:'Keep totals'}]}},
   ].map(item=>JSON.stringify(item)).join('\n')+'\n');
+  const metadata = (await call('sessions?source_id='+globalId)).sessions;
+  assert.equal(metadata.length,1);
+  assert.equal(metadata[0].on_demand,true);
+  assert.ok(!JSON.stringify(metadata).includes('Keep totals'));
+  const preview = await call('sessions/'+globalId+'/'+encodeURIComponent(metadata[0].session_id));
+  assert.ok(JSON.stringify(preview.records).includes('Keep totals'));
+  assert.ok(preview.session.preview_digest);
   const catalog = project('catalog');
   const primary = env.CODEX_HOME;
   env.CODEX_HOME = join(home,'.codex-alt');

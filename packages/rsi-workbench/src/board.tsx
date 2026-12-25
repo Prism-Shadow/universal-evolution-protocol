@@ -1,5 +1,6 @@
 import {
   memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -12,7 +13,6 @@ import {
 import type { Experiment, NodeId, Overview } from './contract.js';
 import {
   NODE_ART_ID,
-  NODE_HINTS,
   NODE_LABELS,
   NODE_ORDER,
   PHASES,
@@ -41,6 +41,65 @@ import {
 } from './canvasState.js';
 import { Art, Glyph, SvgIcon } from './boardIcons.js';
 import { Engine } from './boardMotor.js';
+import { DiscoveryContext, scanText, type ScanFrame } from './discovery.js';
+import { globalSources } from './skillCatalog.js';
+import { ScanField } from './ScanField.js';
+
+// Tween only toward observed counts. The response controls completion.
+function ScanReadout({ scan, quiet, sources }: { scan: ScanFrame; quiet: boolean; sources: number }) {
+  const value = scan.node === 'agent' ? sources : scan.progress?.completed;
+  const [shown, setShown] = useState(0);
+  const previous = useRef(0);
+  useEffect(() => {
+    if (quiet || !value || scan.count !== undefined) return;
+    const from = previous.current;
+    const duration = from === 0 ? 640 : 170;
+    const started = performance.now();
+    let raf: number;
+    const update = (now: number) => {
+      const t = Math.max(0, Math.min(1, (now - started) / duration));
+      previous.current = from + Math.round((value - from) * (1 - (1 - t) ** 2));
+      setShown(previous.current);
+      if (t < 1) raf = requestAnimationFrame(update);
+    };
+    raf = requestAnimationFrame(update);
+    return () => cancelAnimationFrame(raf);
+  }, [value, quiet, scan.count]);
+  if (quiet || scan.count !== undefined || !value) return <span>{scanText(scan)}</span>;
+  if (scan.node === 'agent') return <span>发现 {shown} 个 Agent</span>;
+  if (scan.node === 'sessions') return <span>已读取 {shown} 条会话</span>;
+  return <span>同步 Skill · {shown} / {scan.progress?.total}</span>;
+}
+
+function useBoardState(canvas: CanvasItem, overview: Overview, experiment?: Experiment) {
+  const discovery = useContext(DiscoveryContext);
+  const scan = discovery?.canvasId === canvas.id ? discovery.frame : null;
+  const states = computeNodeStates(canvas, overview, experiment);
+  const live = computeWireLiveState(canvas, states, experiment);
+  const badge = statusLabel(canvas, overview, experiment);
+  if (scan) {
+    // Keep discovery separate from selection, evidence and experiment progress.
+    states[scan.node] = scan.count === undefined ? 'seeking' : 'found';
+    if (scan.target !== scan.node && states[scan.target] === 'current') states[scan.target] = 'available';
+    if (scan.target === 'skill' && scan.node !== 'agent') {
+      states.agent = 'complete';
+      live.source = true;
+      if (scan.node === 'skill') {
+        states.adapter = scan.ready || scan.progress ? 'complete' : 'available';
+        live.get = true;
+      }
+    }
+    if (scan.target === 'sessions' && scan.node === 'sessions') live.collect = true;
+    if (scan.target === 'bench' && scan.node === 'bench') {
+      states.sessions = 'complete';
+      live.samples = true;
+    }
+    badge.text = scan.target === 'bench' ? (scan.count === undefined ? '生成题库中' : '题库已生成')
+      : scan.count === undefined ? '扫描中' : '扫描完成';
+    badge.tone = scan.count === undefined ? 'live' : 'ok';
+  }
+  return { states, live, badge, scan };
+}
 
 interface WiresProps {
   live: WireLiveState;
@@ -49,6 +108,7 @@ interface WiresProps {
   mini?: boolean;
   squash?: number;
   hoveredNode?: NodeId | null;
+  scan?: ScanFrame | null;
 }
 
 function Wires({
@@ -58,8 +118,13 @@ function Wires({
   mini = false,
   squash = 1,
   hoveredNode = null,
+  scan,
 }: WiresProps): ReactElement {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const pulse = !scan ? null
+    : scan.target === 'bench' ? (scan.count !== undefined ? 'benchmark' : 'samples')
+    : scan.target === 'sessions' ? 'collect'
+    : scan.node === 'agent' ? 'source' : 'get';
 
   const normalizedHeights = useMemo(() => {
     const out = {} as Record<NodeId, number>;
@@ -104,8 +169,8 @@ function Wires({
         const related = hoveredNode !== null && (wire.from === hoveredNode || wire.to === hoveredNode);
         const edgeClass = [
           'edge',
-          wire.nextBench ? 'next-bench' : '',
           related ? 'related' : '',
+          wire.id === pulse ? 'scanning' : '',
         ]
           .filter(Boolean)
           .join(' ');
@@ -125,6 +190,12 @@ function Wires({
                 className={`wire flow${wire.flowTone ? ` ${wire.flowTone}` : ''}`}
                 d={wire.d}
               />
+            )}
+            {!mini && wire.id === pulse && (
+              <g key={scan?.node} className="scan-pulse">
+                <path pathLength="100" d={wire.d} />
+                <path pathLength="100" d={wire.d} />
+              </g>
             )}
             <path
               className="tipArrow"
@@ -178,24 +249,20 @@ export const Thumbnail = memo(function Thumbnail({
   overview,
   experiment,
 }: ThumbnailProps): ReactElement {
-  const states = computeNodeStates(canvas, overview, experiment);
+  const { states, live, badge, scan } = useBoardState(canvas, overview, experiment);
   const heights = computeNodeHeights(states, false, true);
-  const live = computeWireLiveState(canvas, states, experiment);
-  const badge = statusLabel(canvas, overview, experiment);
   const running = Boolean(experiment && isRunningStatus(experiment.status));
   const showStatus = Boolean(experiment) || badge.tone !== 'idle';
 
   return (
     <div className="mini" aria-hidden="true">
       <div className="mini-board">
-        <Wires live={live} heights={heights} mini />
+        <Wires live={live} heights={heights} scan={scan} mini />
         {NODE_ORDER.map((id) => {
           const [x, y, w] = wideLayout[id];
-          const optional = id === 'sessions' && states.sessions === 'available';
           const cls = [
             'mini-card',
             states[id],
-            optional ? 'optional' : '',
             running && id === 'engine' ? 'anim' : '',
           ]
             .filter(Boolean)
@@ -217,7 +284,7 @@ export const Thumbnail = memo(function Thumbnail({
         })}
       </div>
       {showStatus && (
-        <span className={`mini-status${running ? ' running' : ''}`}>
+        <span className={`mini-status${running || scan ? ' running' : ''}`}>
           {badge.tone === 'ok' ? (
             <SvgIcon id="check" size={11} />
           ) : (
@@ -231,6 +298,7 @@ export const Thumbnail = memo(function Thumbnail({
 });
 
 interface CanvasNodeProps {
+  scan: ScanFrame | null;
   canvas: CanvasItem;
   overview: Overview;
   experiment?: Experiment;
@@ -238,13 +306,14 @@ interface CanvasNodeProps {
   mode: NodeVisualMode;
   box: readonly [number, number, number];
   height: number;
-  open: (node: NodeId) => void;
+  open: (node: NodeId, action?: boolean) => void;
   quiet: boolean;
   hovered: boolean;
   onHover: (id: NodeId | null) => void;
 }
 
 function CanvasNode({
+  scan,
   canvas,
   overview,
   experiment,
@@ -262,15 +331,14 @@ function CanvasNode({
 
   useLayoutEffect(() => {
     const el = nodeRef.current;
-    if (!quiet && el && (mode === 'current' || mode === 'complete')) {
-      animateNode(id, el, { scale: 1, liftY: 0, impulse: mode === 'complete' ? 1.85 : 0.88, stiffness: 400, damping: 22 });
+    if (!quiet && el && ['current', 'complete', 'seeking', 'found'].includes(mode)) {
+      animateNode(id, el, { scale: 1, liftY: 0, impulse: mode === 'complete' || mode === 'seeking' ? 1.85 : 0.88, stiffness: 400, damping: 22 });
     }
   }, [mode, quiet, id]);
 
   const content = computeNodeContent(canvas, overview, id, experiment);
   const locked = mode === 'locked';
   const primary = mode === 'current';
-  const optional = id === 'sessions' && Boolean(content.optional);
   const failed = mode === 'fault';
   const artId = NODE_ART_ID[id];
 
@@ -284,7 +352,6 @@ function CanvasNode({
     'node',
     'node-demo',
     mode,
-    optional ? 'optional' : '',
     locked ? 'empty' : '',
     failed ? 'fault' : '',
     hovered ? 'is-hovered' : '',
@@ -297,8 +364,9 @@ function CanvasNode({
     className,
     'data-node': id,
     style: { left: x, top: y, width: w, height },
-    title: locked ? NODE_HINTS[id] : sourceName ?? `${content.title} · ${content.detail}`,
+    title: locked ? content.detail : sourceName ?? `${content.title} · ${content.detail}`,
     onPointerEnter: (ev: ReactPointerEvent<HTMLElement>) => {
+      if (locked) return;
       onHover(id);
       spring(ev.currentTarget, {
         scale: 1.016,
@@ -357,7 +425,7 @@ function CanvasNode({
           className={engineClass}
           onClick={() => open(id)}
           onKeyDown={(ev: ReactKeyboardEvent<HTMLDivElement>) => {
-            if (ev.key === 'Enter' || ev.key === ' ') {
+            if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
               ev.preventDefault();
               open(id);
             }
@@ -387,6 +455,7 @@ function CanvasNode({
         aria-label={`${content.title} · ${content.detail}`}
         {...commonHandlers}
         className={engineClass}
+        disabled={locked}
         onClick={() => open(id)}
       >
         {engineHead}
@@ -394,19 +463,38 @@ function CanvasNode({
     );
   }
 
+  if (scan?.node === id) {
+    const title = NODE_LABELS[id];
+    return (
+      <div {...commonHandlers} ref={el => { nodeRef.current = el; }} title={undefined}>
+        <div className="n-head">
+          <Art id={artId} />
+          <div className="n-titles"><div className="n-name">{title}</div></div>
+          {mode === 'seeking' ? (
+            <span aria-hidden="true" className="scan-symbol"><SvgIcon id="scan" size={15} /></span>
+          ) : <SvgIcon id="check" size={17} />}
+        </div>
+        <div className="detail-text scan-readout"><ScanReadout key={scan.node} scan={scan} quiet={quiet} sources={globalSources(overview).length} /></div>
+      </div>
+    );
+  }
+
+  const inTransit = scan?.target === 'skill' && !canvas.draft.source;
+  const detail = inTransit && id === 'agent' ? `发现 ${globalSources(overview).length} 个 Agent`
+    : inTransit && id === 'sessions' ? '等待扫描完成'
+    : scan?.node === 'skill' && id === 'adapter' ? (mode === 'complete' ? '连接器已就绪' : '正在等待响应')
+    : content.detail;
   const head = (
     <div className="n-head">
       <Art id={artId} />
       <div className="n-titles">
         <div className="n-name">{locked ? NODE_LABELS[id] : content.title}</div>
       </div>
-      {optional ? (
-        <small className="optional-note">可选</small>
-      ) : locked ? (
+      {locked ? (
         <SvgIcon id="lock" size={16} />
       ) : failed ? (
         <SvgIcon id="alert" size={17} />
-      ) : mode === 'complete' && id !== 'agent' ? (
+      ) : mode === 'complete' && (id !== 'agent' || inTransit) ? (
         <SvgIcon id="check" size={17} />
       ) : !primary ? (
         <SvgIcon id="chevronRight" size={16} />
@@ -428,23 +516,23 @@ function CanvasNode({
         {...commonHandlers}
         onClick={() => open(id)}
         onKeyDown={(ev: ReactKeyboardEvent<HTMLDivElement>) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
+          if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
             ev.preventDefault();
             open(id);
           }
         }}
       >
         {head}
-        <div className="detail-text">{content.detail}</div>
+        <div className="detail-text">{detail}</div>
         <button
           type="button"
           className="primary"
           onClick={(ev) => {
             ev.stopPropagation();
-            open(id);
+            open(id, true);
           }}
         >
-          {id === 'agent' && overview.sources.length === 0 ? (
+          {id === 'agent' || (id === 'sessions' && !canvas.draft.imported?.length) ? (
             <span className="start-icon">
               <SvgIcon id="scan" size={15} />
             </span>
@@ -461,12 +549,14 @@ function CanvasNode({
         nodeRef.current = el;
       }}
       type="button"
-      aria-label={`${NODE_LABELS[id]}${optional ? ' · 可选' : ''} · ${content.detail}`}
+      disabled={locked}
+      aria-label={locked || content.title === NODE_LABELS[id]
+        ? `${NODE_LABELS[id]} · ${detail}` : `${NODE_LABELS[id]} · ${content.title} · ${detail}`}
       {...commonHandlers}
       onClick={() => open(id)}
     >
       {head}
-      <div className="detail-text">{content.detail}</div>
+      <div className="detail-text">{detail}</div>
     </button>
   );
 }
@@ -476,7 +566,7 @@ export interface BoardProps {
   overview: Overview;
   experiment?: Experiment;
   onCameraChange: (camera: CameraState) => void;
-  open: (node: NodeId) => void;
+  open: (node: NodeId, action?: boolean) => void;
   quiet: boolean;
 }
 
@@ -517,6 +607,8 @@ export function Board({
 
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [hoveredNode, setHoveredNode] = useState<NodeId | null>(null);
+  // A scanning card replaces the hovered element before pointerleave can fire.
+  useLayoutEffect(() => { setHoveredNode(null); }, [canvas.id, canvas.openNode]);
 
   useLayoutEffect(() => {
     const el = viewportRef.current;
@@ -548,9 +640,8 @@ export function Board({
   const squash = short ? boardH / 800 : 1;
   const cam = canvas.camera;
   const zoom = fit * cam.zoom;
-  const states = computeNodeStates(canvas, overview, experiment);
+  const { states, live, badge, scan } = useBoardState(canvas, overview, experiment);
   const heights = computeNodeHeights(states, portrait, false, short);
-  const live = computeWireLiveState(canvas, states, experiment);
 
   const tx = (size.w - boardW * zoom) / 2 + cam.x * size.w;
   const ty = (size.h - boardH * zoom) / 2 + cam.y * size.h;
@@ -682,8 +773,7 @@ export function Board({
     onCameraChange({ x: 0, y: 0, zoom: 1 });
   };
 
-  const badge = statusLabel(canvas, overview, experiment);
-  const currentStage = stageIndex(canvas, overview, experiment);
+  const currentStage = scan?.target === 'skill' ? (scan.node === 'skill' ? 1 : 0) : stageIndex(canvas, overview, experiment);
   const layout = portrait ? tallLayout : wideLayout;
   const running = Boolean(experiment && isRunningStatus(experiment.status));
 
@@ -692,7 +782,7 @@ export function Board({
     fit < 0.86 ? 'small' : '',
     short ? 'compact-board' : '',
     fit < 0.67 ? 'tighter' : '',
-    hoveredNode ? 'focusing' : '',
+    scan ? 'discovering' : hoveredNode ? 'focusing' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -733,6 +823,9 @@ export function Board({
         </div>
       </div>
 
+      {scan && !quiet && size.w > 0 && (
+        <ScanField frame={scan} camera={cameraRigRef} viewport={viewportRef} portrait={portrait} squash={squash} />
+      )}
       <div
         ref={viewportRef}
         id="viewport"
@@ -748,6 +841,7 @@ export function Board({
       >
         <div
           id="board"
+          inert={!!scan}
           className={boardClass}
           ref={boardRef}
           style={{
@@ -761,13 +855,15 @@ export function Board({
             portrait={portrait}
             heights={heights}
             squash={squash}
-            hoveredNode={hoveredNode}
+            hoveredNode={scan ? null : hoveredNode}
+            scan={quiet ? null : scan}
           />
           {NODE_ORDER.map((id) => {
             const [nx, ny, nw] = layout[id];
             return (
               <CanvasNode
                 key={id}
+                scan={scan}
                 canvas={canvas}
                 overview={overview}
                 experiment={experiment}

@@ -1,6 +1,7 @@
 import type { PluginConfiguration, SettingsGroupStatus } from "@prismshadow/penguin-server/plugin";
 import { chooseWorkspace, openBrowser, type RsiStatusResult } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchStack } from "./config.js";
+import { isLegacyWorkbench } from "./stack-service.js";
 function tierHealthy(healthy: boolean): "ok" | "action" {
   return healthy ? "ok" : "action";
 }
@@ -180,6 +181,13 @@ export function createRsiWorkbenchStatus(
           }
           const result = await stack.up({ installHooks: false, ...(cwd ? { cwd } : {}) });
           if (!result.ok) throw new Error("Stack unavailable.");
+          if (action === "open-browser" && await isLegacyWorkbench(result)) {
+            return {
+              ok: false,
+              message: "The local server still serves the old workbench. Once all runs finish, restart the local RSI stack and try again.",
+              messageZh: "本机服务仍在提供旧版工作台。请在实验结束后重启本地 RSI 栈，再打开浏览器。",
+            };
+          }
           if (action === "open-browser") await desktop.openBrowser(result, stack.settings().concurrency);
           await stack.refreshStatus();
           return cwd ? { ok: true, message: "Project connected.", messageZh: "已连接本机项目。" }

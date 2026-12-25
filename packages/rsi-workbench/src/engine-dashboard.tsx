@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react';
-import type { Api } from './contract';
+import { useMemo, useRef, useState } from 'react';
+import type { Api, Benchmark } from './contract';
+import { caseTitles } from './useBenchmarkDetail';
 import { computeLineDiff } from './engine-diff';
+import { formatScore, formatSignedDelta } from './reportModel';
 import {
   canRunExperiment,
   computeDashboardMetrics,
@@ -13,6 +15,7 @@ import {
 } from './engine-metrics';
 import type {
   AttemptView,
+  BenchmarkDetail,
   CaseComparisonRow,
   ExperimentDetail,
   ParsedSession,
@@ -85,7 +88,8 @@ export function decisionSummary(report: VerificationReport): { label: string; to
   }
   if (report.diagnostic_policy === 'observe' || report.mode === 'observe') {
     return {
-      label: report.holdout?.candidate ? '只观测完成 · 已记录测试集对照（不写回）' : '只观测结束 · 未取得有效候选',
+      label: report.holdout?.candidate || report.statistics?.holdout?.comparisons.some(c => c.paired_cases > 0)
+        ? '已完成测试集对照 · 只观测' : '只观测结束 · 尚无测试集对照',
       tone: 'neutral',
     };
   }
@@ -96,10 +100,10 @@ export function decisionSummary(report: VerificationReport): { label: string; to
     return { label: '保留原版 · 缺少执行器使用该 Skill 的证据', tone: 'neutral' };
   }
   if (report.gate === 'approved' && report.proof_valid !== false) {
-    return { label: '验证通过 · 已达到写回门禁标准', tone: 'signal' };
+    return { label: '验证通过 · 等待确认应用', tone: 'signal' };
   }
   if (report.gate === 'rejected') {
-    return { label: '保留原版 · 未通过验证门禁', tone: 'neutral' };
+    return { label: '验证未通过 · 保留原版', tone: 'neutral' };
   }
   return { label: '本轮已完成', tone: 'neutral' };
 }
@@ -162,10 +166,16 @@ export async function controlRoundAction(opts: {
 
 function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
   const { trajectory } = props;
-  const knownPoints = trajectory.filter((p) => p.actualPp !== null || p.bestPp !== null);
-  const useMeanFallback =
-    trajectory.length > 1 && trajectory.slice(1).every((p) => p.actualPp === null);
+  const candidates = trajectory.slice(1);
+  const useMeanFallback = candidates.length > 0 && candidates.every(p => !p.actualPp) &&
+    (candidates.every(p => p.actualPp == null) || candidates.some(p => p.meanDelta != null && p.meanDelta !== 0));
 
+  if (!candidates.some(p => p.actualPp != null || p.meanDelta != null)) {
+    return <div>
+      <strong>训练集对照</strong>
+      <p className="rsi-engine-sub">候选版本完成评测后，这里会显示它与原版的分差。</p>
+    </div>;
+  }
   const values = trajectory.flatMap((p) =>
     useMeanFallback
       ? [p.meanDelta ?? 0]
@@ -209,22 +219,20 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
     <div style={{ display: 'grid', gap: 6 }}>
       <div className="rsi-engine-header">
         <span style={{ fontWeight: 600 }}>
-          {useMeanFallback ? '训练集均分变化曲线（不含测试集）' : '训练集提升曲线（不含测试集）'}
+          {useMeanFallback ? '训练集均分变化曲线' : '训练集提升曲线'}
         </span>
-        <div className="rsi-engine-actions-group" style={{ fontSize: 11.5, color: 'var(--eng-sub)' }}>
-          {!useMeanFallback && <span>实线：累计最佳 (pp)</span>}
-          <span>虚线：{useMeanFallback ? '均分 Δ (分)' : '当版实测 (pp)'}</span>
-        </div>
+        {useMeanFallback ? <span className="rsi-engine-sub">相对原版 · 不含测试集</span> :
+          <div className="rsi-engine-actions-group" style={{ fontSize: 11.5, color: 'var(--eng-sub)' }}>
+            <span>实线 · 累计最佳 (pp)</span>
+            <span>虚线 · 当版实测 (pp)</span>
+          </div>}
       </div>
 
-      {knownPoints.length === 0 ? (
-        <p className="rsi-engine-sub">暂无训练集演化数据。</p>
-      ) : (
         <svg
           className="rsi-engine-chart"
           viewBox={`0 0 ${width} ${height}`}
           role="img"
-          aria-label="训练集提升曲线"
+          aria-label={useMeanFallback ? '训练集均分变化曲线' : '训练集提升曲线'}
         >
           <line
             x1={padL}
@@ -237,16 +245,12 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
           <text x={padL - 6} y={zeroY + 4} textAnchor="end" fontSize="10" fill="var(--eng-sub)">
             0
           </text>
-          <text x={padL - 6} y={padT + 8} textAnchor="end" fontSize="10" fill="var(--eng-sub)">
-            {useMeanFallback ? `${Math.round(maxY)}分` : `${Math.round(maxY)}pp`}
-          </text>
-
           {actualCoords.length > 1 && (
             <polyline
               fill="none"
-              stroke="var(--eng-graphite)"
-              strokeWidth="1.5"
-              strokeDasharray="4 3"
+              stroke={useMeanFallback ? 'var(--eng-signal)' : 'var(--eng-graphite)'}
+              strokeWidth={useMeanFallback ? 2 : 1.5}
+              strokeDasharray={useMeanFallback ? undefined : '4 3'}
               points={actualCoords.join(' ')}
             />
           )}
@@ -274,13 +278,19 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
                     cy={yOf(val)}
                     r={idx === 0 ? 3.5 : 4}
                     fill="var(--eng-surface)"
-                    stroke="var(--eng-graphite)"
+                    stroke={useMeanFallback ? 'var(--eng-signal)' : 'var(--eng-graphite)'}
                     strokeWidth="2"
                   >
                     <title>
                       {p.label}: {useMeanFallback ? formatScoreDelta(p.meanDelta) : formatPp(p.actualPp)}
                     </title>
                   </circle>
+                )}
+                {idx > 0 && val != null && (
+                  <text x={x} y={yOf(val) - 10} fontSize="12" fill="var(--eng-ink)"
+                    textAnchor={idx === trajectory.length - 1 ? 'end' : 'middle'}>
+                    {useMeanFallback ? `${formatSignedDelta(val)} 分` : formatPp(val)}
+                  </text>
                 )}
                 {bestVal !== null && (
                   <circle
@@ -307,7 +317,6 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
             );
           })}
         </svg>
-      )}
     </div>
   );
 }
@@ -320,6 +329,8 @@ const TRIAL_STATUS_LABEL: Record<string, string> = {
 };
 
 function CaseListPanel(props: {
+  planned: Pick<Benchmark, 'diagnostic' | 'holdout'>;
+  titles: Map<string, string>;
   report: VerificationReport;
   split: SplitName;
   onChangeSplit: (split: SplitName) => void;
@@ -345,7 +356,7 @@ function CaseListPanel(props: {
             className={`rsi-engine-btn sm ${split === 'diagnostic' ? 'active' : ''}`}
             onClick={() => onChangeSplit('diagnostic')}
           >
-            训练集（{report.statistics?.diagnostic?.planned_cases ?? 0}）
+            训练集（{report.statistics?.diagnostic?.planned_cases ?? props.planned.diagnostic ?? '—'}）
           </button>
           <button
             type="button"
@@ -354,7 +365,7 @@ function CaseListPanel(props: {
             className={`rsi-engine-btn sm ${split === 'holdout' ? 'active' : ''}`}
             onClick={() => onChangeSplit('holdout')}
           >
-            测试集（{report.statistics?.holdout?.planned_cases ?? 0}）
+            测试集（{report.statistics?.holdout?.planned_cases ?? props.planned.holdout ?? '—'}）
           </button>
         </div>
         <span className="rsi-engine-sub">
@@ -420,8 +431,10 @@ function CaseListPanel(props: {
                   aria-expanded={isOpen}
                   onClick={() => setExpandedCase(isOpen ? null : row.case_id)}
                 >
-                  <span className="rsi-engine-mono">{row.case_id}</span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span className="rsi-engine-question" title={row.case_id}>
+                    {props.titles.get(row.case_id) ?? row.case_id}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                     {latestVer && latestVer.attempt > 0 && (
                       <span
                         className={`rsi-engine-badge ${
@@ -487,7 +500,7 @@ function CaseListPanel(props: {
                       ) : null,
                     )}
 
-                    {row.versions.some((v) => v.statistics && !v.statistics.precise) && (
+                    {row.versions.some((v) => v.statistics && v.statistics.perfect == null) && (
                       <p className="rsi-engine-sub">
                         部分试次缺少未舍入原始分数，无法确认精确满分标记的通过率记为「未知」。
                       </p>
@@ -537,6 +550,8 @@ function CaseListPanel(props: {
 }
 
 export interface EngineDashboardProps {
+  benchmark?: Benchmark;
+  benchmarkDetail?: BenchmarkDetail | null;
   api: Api;
   session: ParsedSession;
   experiment: ExperimentDetail;
@@ -565,14 +580,21 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
   const [splitTab, setSplitTab] = useState<SplitName>('diagnostic');
   const [showDiff, setShowDiff] = useState(false);
-  const [confirmCancel, setConfirmCancel] = useState(false);
+  const cancelDialog = useRef<HTMLDialogElement>(null);
   const [controlPending, setControlPending] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
 
   const canRun = canRunExperiment(session);
   const status = report?.status ?? experiment.active_run?.status ?? experiment.latest_run?.status ?? experiment.status;
   const activeStageIndex = resolveActiveStageIndex(report, events);
-  const metrics = useMemo(() => (report ? computeDashboardMetrics(report) : null), [report]);
+  const split = experiment.split ?? props.benchmarkDetail?.split;
+  const planned = useMemo(() => ({
+    diagnostic: split?.diagnostic.length ?? props.benchmark?.diagnostic,
+    holdout: split?.holdout.length ?? props.benchmark?.holdout,
+  }), [split, props.benchmark]);
+  const titles = useMemo(() => caseTitles(observeOnly || !canRun ? null : props.benchmarkDetail),
+    [observeOnly, canRun, props.benchmarkDetail]);
+  const metrics = useMemo(() => (report ? computeDashboardMetrics(report, planned) : null), [report, planned]);
   const decision = useMemo(() => (report ? decisionSummary(report) : null), [report]);
 
   const isRunning = status === 'running' || status === 'queued';
@@ -591,7 +613,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
     const attempt = report?.attempt ?? experiment.active_run?.attempt;
     if (attempt && attempt > 0) return `候选 V${attempt}`;
     if ((report?.attempts?.length ?? 0) > 0) return `候选 V${report!.attempts!.length}`;
-    return '原版基线';
+    return '原版';
   })();
 
   const connLabel: Record<StreamConnectionState, string> = {
@@ -608,7 +630,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
     if (controlPending || !canRun || !report) return;
     setControlPending(action);
     setControlError(null);
-    if (action === 'cancel') setConfirmCancel(false);
+    if (action === 'cancel') cancelDialog.current?.close();
 
     const outcome = await controlRoundAction({
       api,
@@ -646,6 +668,11 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           report.algorithm_version ?? experiment.algorithm_version,
         )
       : null;
+  const comparison = report.statistics?.diagnostic?.comparisons.find(c => c.attempt === metrics.candidateImprovement.attempt);
+  // Partial credit can change even when neither version obtains full marks.
+  const showScores = comparison?.mean_delta != null && comparison.paired_cases > 0 &&
+    (metrics.candidateImprovement.pp == null || (metrics.candidateImprovement.pp === 0 && comparison.mean_delta !== 0)) &&
+    comparison.baseline?.mean != null && comparison.candidate?.mean != null;
 
   return (
     <div style={{ display: 'grid', gap: 12 }}>
@@ -662,14 +689,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               已完成 {metrics.trialAccounting.completedCases} / {metrics.trialAccounting.plannedCases || '—'} 题
             </span>
             <span className="rsi-engine-chip">
-              已记录 {metrics.trialAccounting.recorded} 次 · {metrics.budget.label}
+              {metrics.trialAccounting.recorded !== report.completed && `已记录 ${metrics.trialAccounting.recorded} 次 · `}{metrics.budget.label}
             </span>
           </div>
 
           <div className="rsi-engine-actions-group">
-            <span className="rsi-engine-sub" title={connectionNote}>
+            {(isRunning || isPausing) && connectionState !== 'live' && <span className="rsi-engine-sub" title={connectionNote}>
               {connLabel[connectionState]}
-            </span>
+            </span>}
 
             {canRun && (isRunning || isPausing) && (
               <button
@@ -694,16 +721,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
                     继续验证
                   </button>
                 )}
-                {!confirmCancel && (
-                  <button
-                    type="button"
-                    className="rsi-engine-btn sm danger"
-                    disabled={controlPending !== null}
-                    onClick={() => setConfirmCancel(true)}
-                  >
-                    结束任务
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="rsi-engine-btn sm danger"
+                  disabled={controlPending !== null}
+                  onClick={() => cancelDialog.current?.showModal()}
+                >
+                  结束任务
+                </button>
               </>
             )}
           </div>
@@ -732,10 +757,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           })}
         </div>
 
-        {confirmCancel && (
-          <div className="rsi-engine-card danger-box" role="alertdialog" aria-label="确认结束任务">
-            <span>确认结束第 {report.round} 轮验证？已完成的得分与退步记录会保留，但无法继续本轮。</span>
+        {canRun && isPaused && (
+          <dialog ref={cancelDialog} className="rsi-engine-end" aria-label="确认结束任务">
+            <strong>结束第 {report.round} 轮验证？</strong>
+            <p>已完成的得分与退步记录会保留。结束后无法继续本轮。</p>
             <div className="rsi-engine-actions-group">
+              <button type="button" className="rsi-engine-btn sm" onClick={() => cancelDialog.current?.close()}>
+                取消
+              </button>
               <button
                 type="button"
                 className="rsi-engine-btn sm danger"
@@ -744,15 +773,8 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               >
                 {controlPending === 'cancel' ? '正在结束…' : '确认结束'}
               </button>
-              <button
-                type="button"
-                className="rsi-engine-btn sm"
-                onClick={() => setConfirmCancel(false)}
-              >
-                取消
-              </button>
             </div>
-          </div>
+          </dialog>
         )}
 
         {isPaused && evaluationUnconfirmed && (
@@ -767,12 +789,10 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           </div>
         )}
 
-        <div className="rsi-engine-sub">
+        <div className="rsi-engine-sub" title={[report.algorithm_version, report.benchmark_id ?? experiment.benchmark_id, report.run_id].filter(Boolean).join(' · ')}>
           {[
-            report.benchmark_id ?? experiment.benchmark_id,
             report.mode === 'comparison' ? '固定版本复验' : algoLabel ? `优化器 ${algoLabel}` : null,
             `每题 ${report.runs_per_case} 次`,
-            report.run_id ? `run ${report.run_id}` : null,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -781,6 +801,29 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
       {/* KPI Cards */}
       <div className="rsi-engine-kpis" aria-label="关键指标">
+        {showScores ? <>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">原版均分</span>
+            <span className="rsi-engine-kpi-value">{formatScore(comparison.baseline?.mean)}</span>
+            <span className="rsi-engine-kpi-note">训练集配对 {comparison.paired_cases} 题</span>
+          </div>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">候选均分</span>
+            <span className="rsi-engine-kpi-value">{formatScore(comparison.candidate?.mean)}</span>
+            <span className="rsi-engine-kpi-note">{metrics.candidateImprovement.pp == null
+              ? '当前精度无法判定满分率' : `稳定通过率 ${formatPct(comparison.candidate?.all_perfect_rate)}，与原版持平`}</span>
+          </div>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">均分变化</span>
+            <span className="rsi-engine-kpi-value">{formatSignedDelta(comparison.mean_delta)}</span>
+            <span className="rsi-engine-kpi-note">提升 {comparison.improved} 题 · 退步 {comparison.regressed} 题</span>
+          </div>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">已生成候选</span>
+            <span className="rsi-engine-kpi-value">{metrics.generatedVersions} 版</span>
+            <span className="rsi-engine-kpi-note">{metrics.budget.detail}</span>
+          </div>
+        </> : <>
         <div className="rsi-engine-kpi">
           <span className="rsi-engine-kpi-label">稳定通过率</span>
           <span className="rsi-engine-kpi-value">{metrics.stablePassRate.label}</span>
@@ -812,14 +855,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
                   : ''
             }`}
           >
-            {metrics.candidateImprovement.label}
+            {metrics.candidateImprovement.pairedCases > 0 ? metrics.candidateImprovement.label : '—'}
           </span>
           <span className="rsi-engine-kpi-note">
             {metrics.candidateImprovement.pairedCases > 0
               ? metrics.candidateImprovement.pp === null
                 ? `配对 ${metrics.candidateImprovement.pairedCases} 题 · 均分 ${metrics.candidateImprovement.meanLabel}`
                 : `${metrics.candidateImprovement.baselineAllPerfect ?? '—'}/${metrics.candidateImprovement.pairedCases} → ${metrics.candidateImprovement.candidateAllPerfect ?? '—'}/${metrics.candidateImprovement.pairedCases} 题 · 均分 ${metrics.candidateImprovement.meanLabel}`
-              : '暂无配对诊断对比'}
+              : '等待原版与候选成绩'}
           </span>
         </div>
 
@@ -836,11 +879,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
             已生成 {metrics.generatedVersions} 版 · {metrics.budget.detail}
           </span>
         </div>
+        </>}
       </div>
 
       {/* Row 2: Case List + Trajectory & Candidate Diff */}
       <div className="rsi-engine-split-grid">
         <CaseListPanel
+          planned={planned}
+          titles={titles}
           report={report}
           split={splitTab}
           onChangeSplit={setSplitTab}
@@ -857,15 +903,15 @@ export default function EngineDashboard(props: EngineDashboardProps) {
                 <strong>独立测试集对照</strong>
                 <span className="rsi-engine-sub">
                   {metrics.holdoutImprovement
-                    ? `${metrics.holdoutImprovement.label} · 均分 ${metrics.holdoutImprovement.meanLabel}`
+                    ? `${metrics.holdoutImprovement.pp == null ? '' : metrics.holdoutImprovement.label + ' · '}均分 ${metrics.holdoutImprovement.meanLabel}`
                     : '尚未完成测试集对照'}
                 </span>
               </div>
               {metrics.holdoutImprovement && metrics.holdoutImprovement.pairedCases > 0 && (
                 <span className="rsi-engine-sub">
-                  完整配对 {metrics.holdoutImprovement.pairedCases} 题 · 原版{' '}
-                  {metrics.holdoutImprovement.baselineAllPerfect ?? '未知'} → 候选{' '}
-                  {metrics.holdoutImprovement.candidateAllPerfect ?? '未知'} 题每次满分
+                  完整配对 {metrics.holdoutImprovement.pairedCases} 题
+                  {metrics.holdoutImprovement.pp != null &&
+                    ` · 原版 ${metrics.holdoutImprovement.baselineAllPerfect} → 候选 ${metrics.holdoutImprovement.candidateAllPerfect} 题每次满分`}
                 </span>
               )}
             </div>

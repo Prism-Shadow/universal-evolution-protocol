@@ -8,6 +8,7 @@ import {
   computePlannedBudget,
   evaluatePrerequisites,
   parseSession,
+  pickDefaultAlgorithm,
   resolveAlgorithms,
   validateBenchmarkSplit,
   validateConcurrency,
@@ -102,6 +103,16 @@ describe('A2 config validation and algorithm compatibility', () => {
     expect(list[1]?.compatible).toBe(false);
   });
 
+  it('selects an optimizer that accepts the section operation instead of the whole-Skill recommendation', () => {
+    const session = parseSession({features:{experiment_algorithms:[
+      {name:'default'}, {name:'skillopt',recommended:true,supported_operations:['bind_artifact']},
+      {name:'gepa',supported_operations:['bind_artifact','replace_text']},
+    ]}});
+    const list = resolveAlgorithms(session,{source_id:'s',target_id:'skill:a#rules',scope:'default'});
+    expect(list.map(row => [row.algo.name, row.compatible])).toEqual([['gepa',true],['skillopt',false]]);
+    expect(pickDefaultAlgorithm(list,'skillopt')).toBe('gepa');
+  });
+
   it('validates benchmark splits and invalidates confirmed plans on config change', () => {
     expect(
       validateBenchmarkSplit(
@@ -156,6 +167,38 @@ describe('A2 config validation and algorithm compatibility', () => {
 });
 
 describe('A2 plan verification and timeout recovery', () => {
+  it.each([{ runs_per_case: 3 }, { algorithm: 'gepa' }, { mode: 'observe' }, { benchmark_id: 'other' }])(
+    'does not confirm a plan with different round settings: %j', async changed => {
+      const api = vi.fn(async () => ({
+        plan_id: 'plan2', mode: 'evolve', algorithm: 'skillopt', target: { scope: 'default', target_id: 'skill:a' },
+        benchmark_id: 'b1', runs_per_case: 2, ...changed,
+      }));
+      const result = await runPlanVerification({
+        api: api as never, existingExpId: 'exp_1', round: 2, runsPerCase: 2, mode: 'evolve',
+        algorithm: 'skillopt', candidateText: '', signature: 'sig2',
+        draft: { source: { source_id: 's', driver: 'codex', name: 'Codex' },
+          target: { source_id: 's', target_id: 'skill:a', scope: 'default' },
+          benchmark: { benchmark_id: 'b1', name: 'Demo' } },
+      });
+      expect(result.confirmed).toBeUndefined();
+      expect(result.error).toContain('不一致');
+      expect(api).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('submits the exact section and refuses a whole-Skill response with the same version', async () => {
+    const api = vi.fn(async (path:string, body?:unknown) => path === '/verifications'
+      ? {experiment:{exp_id:'exp_1',current_round:1}}
+      : {target:{scope:'default',target_id:'skill:review',version:{digest:'abc',generation:1}}});
+    const outcome = await runPlanVerification({
+      api:api as never, draft:{source:{source_id:'s',name:'Codex',driver:'codex'},
+        target:{source_id:'s',target_id:'skill:review#rules',scope:'default',binding_id:'review',version:'abc:1'},
+        benchmark:{benchmark_id:'bank',name:'Demo'}},
+      round:1,mode:'evolve',runsPerCase:2,algorithm:'gepa',candidateText:'',signature:'sig',
+    });
+    expect(api.mock.calls[0]![1]).toMatchObject({target_id:'skill:review#rules',binding_id:'review',operation:'replace_text',algorithm:'gepa'});
+    expect(outcome.confirmed).toBeUndefined();
+    expect(outcome.error).toMatch(/优化范围/);
+  });
   it('omits seed_session_ids when evidence is empty and starts exact plan_id', async () => {
     const calls: Array<{ path: string; body: unknown }> = [];
     const api = vi.fn(async (path: string, body?: unknown) => {
@@ -293,6 +336,16 @@ describe('A2 plan verification and timeout recovery', () => {
 });
 
 describe('A3 metrics, budget, diff, and dashboard mode', () => {
+  it('uses the plan before test results exist and does not create a zero improvement', () => {
+    const metrics = computeDashboardMetrics({
+      exp_id: 'exp', round: 1, runs_per_case: 2, completed: 0, status: 'running',
+    }, { diagnostic: 2, holdout: 2 });
+    expect(metrics.trialAccounting.plannedCases).toBe(4);
+    expect(metrics.cumulativeBestLabel).toBe('—');
+    expect(metrics.extremePassRate.label).toBe('—');
+    expect(metrics.trajectory).toEqual([]);
+  });
+
   it('computes budget, stable/extreme pass rates, diagnostic-only trajectory, and version counts', () => {
     expect(computePlannedBudget(4, 4, 2, 'evolve')).toEqual({
       initialTrials: 32,

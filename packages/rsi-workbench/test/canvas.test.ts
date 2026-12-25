@@ -16,6 +16,7 @@ import {
   completionRatio,
   loadWorkspace,
   motorStageFromStatus,
+  openRunRecord,
   reconcileOverview,
   removeLocalCanvas,
   renameCanvas,
@@ -108,6 +109,72 @@ describe('canvasState reconciliation & 0-source onboarding', () => {
     expect(statusLabel(canvas, overview).text).toBe('待接入来源');
   });
 
+  it('restores only the bound experiment’s target and bank before visiting the engine', () => {
+    const ov = populatedOverview();
+    const exp = { ...ov.experiments[0]!, benchmark_id: 'bm-1', target_id: 'skill:review', scope: 'default' };
+    ov.experiments = [exp];
+    ov.benchmarks.unshift({benchmark_id:'other', name:'Other bank'});
+    const ws = reconcileOverview(null, ov);
+    const bound = ws.items[0]!;
+    expect(bound.draft.benchmark?.benchmark_id).toBe('bm-1');
+    expect(computeNodeContent(bound, ov, 'skill', exp).title).toBe('review');
+    expect(computeNodeStates(bound, ov, exp)).toMatchObject({skill:'complete',bench:'complete'});
+    const fresh = addCanvas(ws).items[0]!;
+    expect(fresh.draft).toEqual({});
+    expect(computeNodeStates(fresh, ov).bench).toBe('locked');
+  });
+
+  it.each([
+    ['gate_rejected', '未通过'], ['compared', '已对照'],
+    ['diagnosis_only', '仅诊断'], ['rolled_back', '已回滚'],
+  ])('shows the final result for %s on the canvas', (status, label) => {
+    const ov = populatedOverview();
+    const exp = { ...ov.experiments[0]!, status };
+    const canvas = reconcileOverview(null, { ...ov, experiments: [exp] }).items[0]!;
+    expect(statusLabel(canvas, ov, exp).text).toBe(label);
+    expect(computeNodeStates(canvas, ov, exp)).toMatchObject({ engine: 'complete', delivery: 'current' });
+    expect(stageIndex(canvas, ov, exp)).toBe(3);
+  });
+
+  it.each(['ready', 'created', 'pending', 'draft'])('keeps %s rounds in planning without hiding prior reports', (status) => {
+    const ov = populatedOverview();
+    const exp = { ...ov.experiments[0]!, status, run_id: undefined };
+    const canvas = reconcileOverview(null, { ...ov, experiments: [exp] }).items[0]!;
+    expect(statusLabel(canvas, ov, exp).text).toBe('待启动');
+    expect(computeNodeStates(canvas, ov, exp)).toMatchObject({ engine: 'current', delivery: 'locked' });
+    expect(stageIndex(canvas, ov, exp)).toBe(2);
+    expect(computeNodeContent(canvas, ov, 'delivery', exp).detail).toBe('等待第 2 轮验证');
+    const previous = { ...canvas, round: 1 };
+    expect(statusLabel(previous, ov, exp).text).toBe('历史记录');
+    expect(computeNodeStates(previous, ov, exp).delivery).toBe('available');
+    expect(stageIndex(previous, ov, exp)).toBe(3);
+  });
+
+  it('shows a voluntarily ended round as stopped rather than a failed execution', () => {
+    const ov = populatedOverview();
+    const exp = { ...ov.experiments[0]!, status: 'cancelled' };
+    const canvas = reconcileOverview(null, ov).items[0]!;
+    expect(statusLabel(canvas, ov, exp).text).toBe('已结束');
+    expect(computeNodeStates(canvas, ov, exp)).toMatchObject({ engine: 'complete', delivery: 'available' });
+    expect(computeNodeContent(canvas, ov, 'delivery', exp).detail).toBe('验证已提前结束');
+  });
+
+  it.each([['ready', 'engine'], ['running', 'engine'], ['paused', 'engine'],
+    ['rolled_back', 'delivery'], ['awaiting_deploy', 'delivery'], ['cancelled', 'delivery']])(
+    'opens the latest %s run from history even if a previous round was selected', (status, page) => {
+      const ov = populatedOverview();
+      const exp = { ...ov.experiments[0]!, status, target_id: 'skill:orders#query_rules', name: 'orders' };
+      const ws = reconcileOverview(null, { ...ov, experiments: [exp] });
+      const item = ws.items[0]!;
+      const old = { ...ws, items: [{ ...item, archived: true, round: 1 }] };
+      const opened = openRunRecord(old, exp);
+      expect(opened.currentId).toBe(item.id);
+      expect(opened.items).toHaveLength(1);
+      expect(opened.items[0]).toMatchObject({ round: 2, archived: false, name: 'orders / query rules', openNode: page });
+      expect(old.items[0]?.round).toBe(1);
+    },
+  );
+
   it('syncs server experiments without overwriting local drafts, cameras, or openNode', () => {
     const ov1 = populatedOverview();
     let ws = reconcileOverview(null, ov1);
@@ -182,6 +249,7 @@ describe('namespace & per-canvas isolation', () => {
       benchmark: ov.benchmarks[0],
       algorithm: 'SkillOpt',
       evidence: ['sess-secret-1', 'sess-secret-2'],
+      imported: [{source_id:'src-1',session_id:'private',statement:'private',rubric:'rule'}],
     });
     const sourceItem = ws.items.find((c) => c.id === boundId)!;
 
@@ -193,6 +261,9 @@ describe('namespace & per-canvas isolation', () => {
     expect(copy.draft.target?.target_id).toBe('tgt-1');
     expect(copy.draft.algorithm).toBe('SkillOpt');
     expect(copy.draft.evidence).toBeUndefined();
+    expect(copy.draft.imported).toBeUndefined();
+    expect(copy.draft.benchmark).toBeUndefined();
+    expect(computeNodeStates(copy,ov).bench).toBe('locked');
   });
 
   it('isolates persisted workspace state by namespace without persisting draft or evidence', () => {
@@ -231,6 +302,19 @@ describe('namespace & per-canvas isolation', () => {
     } finally {
       (globalThis as { localStorage?: Storage }).localStorage = prevGlobal;
     }
+  });
+
+  it('distinguishes saved sections when binding and reopening without resetting a custom title', () => {
+    const ov = emptyOverview();
+    const exp: Experiment = {
+      exp_id: 'exp-rules', source_id: 'src-1', current_round: 1,
+      name: 'review', status: 'completed', target_id: 'skill:review#query_rules',
+    };
+    const ws = reconcileOverview(null, ov);
+    expect(bindCanvasExperiment(ws, ws.currentId!, exp).items[0]?.name).toBe('review / query rules');
+    const named = renameCanvas(ws, ws.currentId!, '自定义标题');
+    expect(bindCanvasExperiment(named, named.currentId!, exp).items[0]?.name).toBe('自定义标题');
+    expect(reconcileOverview(null, { ...ov, experiments: [exp] }).items[0]?.name).toBe('review / query rules');
   });
 
   it('allows binding an experiment and removing local canvases safely', () => {

@@ -4,6 +4,7 @@ import type {
   ExperimentDetail,
   ExperimentRoundSummary,
   RegressionItem,
+  RepeatStatistics,
   RoundReport,
   SessionPermissions,
   SplitCaseRow,
@@ -551,7 +552,7 @@ export function buildCaseRows(
         (meanDelta != null && meanDelta < -1e-9);
       const hasIncomplete = row.versions.some((v) => v.source === 'missing' || v.source === 'ledger');
       const hasConflict = row.versions.some((v) => v.source === 'conflict');
-      const hasImprecise = row.versions.some((v) => v.statistics != null && v.statistics.precise === false);
+      const hasImprecise = row.versions.some((v) => v.statistics != null && !hasKnownFullRate(v.statistics));
       const findings: CaseFindingTag[] = [];
       for (const v of row.versions) {
         for (const f of v.findings ?? []) {
@@ -647,6 +648,11 @@ export function formatSignedDelta(value: number | null | undefined): string {
   return `${sign}${formatScore(value)}`;
 }
 
+// Rounded results below 100 still rule out full credit. A rounded 100 alone does not prove it.
+export function hasKnownFullRate(stats: RepeatStatistics): boolean {
+  return stats.precise !== false || (stats.perfect === 0 && stats.full_rate === 0);
+}
+
 export function formatRate(value: number | null | undefined, precise = true): string {
   if (!precise || value == null || !Number.isFinite(value)) return '未知';
   return `${(value * 100).toFixed(1).replace(/\.0$/, '')}%`;
@@ -670,5 +676,5 @@ export function formatDurationMs(value: number | null | undefined): string {
 }
 
 export function versionLabel(attempt: number): string {
-  return attempt === 0 ? '原版' : `候选 #${attempt}`;
+  return attempt === 0 ? '原版' : `候选 V${attempt}`;
 }

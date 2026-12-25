@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { api, connectLocal, host, maintainLease } from './client';
@@ -6,10 +6,17 @@ import Panel from './Panel';
 import type { Overview } from './contract';
 import './controls.css';
 
+const browserNotice = '已请求在浏览器打开工作台';
+
 function Desktop() {
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    if (notice !== browserNotice) return;
+    const timer = window.setTimeout(() => setNotice(''), 2800);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   async function start() {
     setConnecting(true);
     try {
@@ -21,7 +28,7 @@ function Desktop() {
     }
   }
   const openBrowser = () => {
-    void api('/stack/open-browser', {}).then(() => setNotice('已请求在浏览器打开工作台'),
+    void api('/stack/open-browser', {}).then(() => setNotice(browserNotice),
       (e: Error) => setNotice(e.message));
   };
   const send = useCallback(desktopApi, []);

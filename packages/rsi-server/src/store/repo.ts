@@ -1636,6 +1636,17 @@ export class RsiRepo {
     });
   }
 
+  /** A restore belongs to one deployment, not every round sharing the binding. */
+  hasTargetRollback(row: RsiExperimentRow, round: number, restoreRef: string): boolean {
+    return !!this.get(
+      `SELECT 1 FROM rsi_target_versions
+        WHERE source_id = ? AND scope = ? AND target_id = ? AND binding_id = ?
+          AND exp_id = ? AND round = ? AND restore_ref = ? AND status = 'rolled_back'`,
+      row.sourceId, row.scope ?? "default", row.targetId ?? `skill:${row.skillName}`,
+      row.bindingId ?? row.skillName, row.expId, round, restoreRef,
+    );
+  }
+
   markTargetRolledBack(input: MarkTargetRolledBackInput): RsiTargetRow[] {
     const { sourceId, scope, bindingId, restoreRef, appliedDigest, harnessGeneration, at } = input;
     return this.atomically(() => {

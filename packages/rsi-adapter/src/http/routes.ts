@@ -462,9 +462,12 @@ export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEng
 function infoOf(options: AdapterRouteBinding): HarnessInfo {
   const { driver } = options;
   const capabilities = capabilitiesForSource(driver, options.targets);
+  // Managed pull-only global bindings have no background capture. Permit
+  // the same read-only, on-demand trace preview as worktree bindings.
   const workbenchPreview =
     options.managed === true &&
-    !!driver.project &&
+    (!!driver.project || (options.connectionModes.length === 1 && options.connectionModes[0] === "pull" &&
+      driver.backgroundDiscovery === false)) &&
     driver.supportsPreviewPull === true &&
     capabilities.traces.pull === true;
   return {

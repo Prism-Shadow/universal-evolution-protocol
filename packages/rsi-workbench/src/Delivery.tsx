@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PanelProps } from './contract';
+import { targetLabel } from './skillCatalog';
+import { isPlanningRound } from './canvasState';
+import { caseTitles, useBenchmarkDetail } from './useBenchmarkDetail';
 import {
   deployRound,
   exportProofBundle,
@@ -21,7 +24,7 @@ import {
   stableDeployRequestId,
   stableRollbackRequestId,
 } from './deliveryModel';
-import type { PendingDeployState, PendingRollbackState } from './deliveryTypes';
+import type { ConfirmationTargetInfo, PendingDeployState, PendingRollbackState } from './deliveryTypes';
 import { computeLineDiff } from './reportDiff';
 import {
   buildCaseRows,
@@ -32,6 +35,7 @@ import {
   formatDurationMs,
   formatPpDelta,
   formatRate,
+  hasKnownFullRate,
   formatScore,
   formatSignedDelta,
   formatTokens,
@@ -49,6 +53,7 @@ import './report.css';
 import './delivery.css';
 
 type ReportTab = 'overview' | 'cases' | 'diff' | 'diagnosis' | 'resources';
+const resourceStage = { diagnostic: '训练集评测', holdout: '测试集评测', diagnose: '诊断问题', propose: '生成候选' };
 
 function formatColumnCell(col: CaseVersionColumn | null): {
   headline: string;
@@ -63,7 +68,7 @@ function formatColumnCell(col: CaseVersionColumn | null): {
   const stdStr = stats?.sample_stddev != null ? ` ± ${formatScore(stats.sample_stddev)}` : '';
   const fullStr =
     stats != null
-      ? ` · 满分率 ${formatRate(stats.full_rate, stats.precise !== false)}`
+      ? ` · 满分率 ${formatRate(stats.full_rate, hasKnownFullRate(stats))}`
       : '';
   const runsStr =
     col.scores.length > 0 ? `单次: ${col.scores.map((s) => formatScore(s)).join(', ')}` : '无单次分';
@@ -73,7 +78,7 @@ function formatColumnCell(col: CaseVersionColumn | null): {
   if (col.source === 'conflict') badge = '版本冲突';
   else if (col.source === 'missing') badge = '记录缺失';
   else if (col.source === 'ledger') badge = '台账补全';
-  else if (stats?.precise === false) badge = '精度待核';
+  else if (stats && !hasKnownFullRate(stats)) badge = '精度待核';
 
   return {
     headline: `${meanStr}${stdStr}${fullStr}`,
@@ -129,7 +134,7 @@ function renderSplitComparisonSummary(
             <div className="rsi-report__metric-value">{formatSignedDelta(meanDelta)}</div>
             <div className="rsi-report__metric-sub">
               {latestComp
-                ? `满分率变化 ${formatPpDelta(latestComp.full_rate_delta_pp)}`
+                ? latestComp.full_rate_delta_pp == null ? '当前精度无法判定满分率' : `满分率变化 ${formatPpDelta(latestComp.full_rate_delta_pp)}`
                 : '单次汇总'}
             </div>
           </div>
@@ -145,6 +150,46 @@ function renderSplitComparisonSummary(
         </div>
       )}
     </div>
+  );
+}
+
+function WriteConfirmation({ title, target, busy, onCancel, children }: {
+  title: string;
+  target: ConfirmationTargetInfo;
+  busy: boolean;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    modal.querySelector<HTMLButtonElement>('[data-cancel]')?.focus({ preventScroll: true });
+    return () => modal.close();
+  }, []);
+  return (
+    <dialog ref={dialog} className="rsi-confirm-dialog" aria-labelledby="write-confirmation-title"
+      aria-busy={busy} onCancel={event => {
+        event.preventDefault();
+        if (!busy) onCancel();
+      }}>
+      <h3 id="write-confirmation-title" className="rsi-confirm-dialog__title">{title}</h3>
+      <div className="rsi-confirm-dialog__meta">
+        <div>
+          <span className="rsi-confirm-dialog__meta-label">目标</span>
+          <strong>{targetLabel(target.targetId)}</strong>
+        </div>
+        <div>
+          <span className="rsi-confirm-dialog__meta-label">来源与范围</span>
+          <strong>{target.sourceName} · {target.scope === 'default' ? '全局' : target.scope}</strong>
+        </div>
+        <div className="rsi-confirm-dialog__file">
+          <span className="rsi-confirm-dialog__meta-label">文件</span>
+          <code>{target.locator}</code>
+        </div>
+      </div>
+      {children}
+    </dialog>
   );
 }
 
@@ -252,15 +297,20 @@ export default function Delivery(props: PanelProps) {
       setDetail(null);
       setReport(null);
       setTargetVersions(undefined);
-      return;
     }
+  }, [expId, round]);
+
+  useEffect(() => {
+    if (!expId) return;
     void loadRoundData(expId, round);
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, [expId, round, loadRoundData]);
+  }, [expId, round, loadRoundData, props.refreshKey, experiment?.status]);
 
   const activeRound = report?.round ?? (round > 0 ? round : detail?.current_round ?? 1);
+  const benchmark = useBenchmarkDetail(api, permissions.canReview ? detail?.benchmark_id : undefined);
+  const titles = useMemo(() => caseTitles(benchmark), [benchmark]);
   const roundSummary = useMemo(
     () => findRoundSummary(detail, activeRound),
     [detail, activeRound],
@@ -308,19 +358,6 @@ export default function Delivery(props: PanelProps) {
     () => buildCaseRows(report, caseSplit),
     [report, caseSplit],
   );
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (pendingDeploy?.phase === 'confirming') {
-        setPendingDeploy(null);
-      } else if (pendingRollback?.phase === 'confirming') {
-        setPendingRollback(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingDeploy?.phase, pendingRollback?.phase]);
 
   const openApplyConfirm = () => {
     if (!expId || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
@@ -567,9 +604,6 @@ export default function Delivery(props: PanelProps) {
             <button type="button" className="rsi-delivery__btn" onClick={() => open('engine')}>
               前往运行面板
             </button>
-            <button type="button" className="rsi-delivery__btn rsi-delivery__btn--ghost" onClick={() => open(null)}>
-              返回画布
-            </button>
           </div>
         </div>
       </section>
@@ -584,9 +618,6 @@ export default function Delivery(props: PanelProps) {
             <strong>无权查看当前实验报告</strong>
             <div className="rsi-delivery__hint">当前会话缺少 experiment:read 权限。</div>
           </div>
-          <button type="button" className="rsi-delivery__btn" onClick={() => open(null)}>
-            返回画布
-          </button>
         </div>
       </section>
     );
@@ -603,25 +634,26 @@ export default function Delivery(props: PanelProps) {
         : '可交付模式';
 
   return (
-    <section className="rsi-delivery" aria-label="报告与交付面板">
+    <section className="rsi-delivery" aria-label="报告与交付面板" aria-busy={loading}>
       <header className="rsi-delivery__header">
         <div className="rsi-delivery__title-block">
           <div className="rsi-delivery__eyebrow">
             <span className={badgeClass}>{statusView.verdictLabel}</span>
             <span className="rsi-report__badge rsi-report__badge--neutral">{permBadge}</span>
-            {detail?.scope ? (
+            {detail?.scope && detail.scope !== 'default' ? (
               <span className="rsi-report__badge rsi-report__badge--neutral">
-                Scope: {detail.scope}
+                {detail.scope}
               </span>
             ) : null}
           </div>
           <h2 className="rsi-delivery__title">
-            {experiment?.name ?? detail?.skill_name ?? expId} · 第 {activeRound} 轮报告与交付
+            {experiment?.target_id?.includes('#') ? targetLabel(experiment.target_id)
+              : experiment?.name ?? detail?.skill_name ?? expId} · 第 {activeRound} 轮
           </h2>
         </div>
 
         <div className="rsi-delivery__round-bar">
-          {roundsList.length > 0 ? (
+          {roundsList.length > 1 ? (
             <label>
               <span className="rsi-delivery__hint" style={{ marginRight: 6 }}>
                 历史轮次
@@ -630,32 +662,22 @@ export default function Delivery(props: PanelProps) {
                 aria-label="选择历史轮次"
                 className="rsi-delivery__select"
                 value={activeRound}
-                onChange={(e) => setRound(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setRound(next);
+                  if (experiment && isPlanningRound(experiment, next)) open('engine');
+                }}
               >
                 {roundsList.map((r) => (
                   <option key={r.round} value={r.round}>
-                    第 {r.round} 轮 · {r.gate_status ?? r.status}
-                    {r.deployed ? ' (已应用)' : ''}
+                    第 {r.round} 轮
+                    {r.status === 'rolled_back' ? '（已回滚）' : r.deployed ? '（已应用）'
+                      : experiment && isPlanningRound(experiment, r.round) ? '（查看计划）' : ''}
                   </option>
                 ))}
               </select>
             </label>
           ) : null}
-          <button
-            type="button"
-            className="rsi-delivery__btn"
-            disabled={loading}
-            onClick={() => void loadRoundData(expId, activeRound)}
-          >
-            {loading ? '刷新中…' : '刷新'}
-          </button>
-          <button
-            type="button"
-            className="rsi-delivery__btn rsi-delivery__btn--ghost"
-            onClick={() => open(null)}
-          >
-            返回画布
-          </button>
         </div>
       </header>
 
@@ -793,15 +815,15 @@ export default function Delivery(props: PanelProps) {
       <div className="rsi-report">
         <div className="rsi-report__summary-grid">
           <div className="rsi-report__q-card">
-            <div className="rsi-report__q-label">1. 独立测试是否通过</div>
+            <div className="rsi-report__q-label">独立测试是否通过</div>
             <div className="rsi-report__q-value">{statusView.holdoutAnswer}</div>
           </div>
           <div className="rsi-report__q-card">
-            <div className="rsi-report__q-label">2. 哪些题退步了</div>
+            <div className="rsi-report__q-label">哪些题退步了</div>
             <div className="rsi-report__q-value">{statusView.regressionsAnswer}</div>
           </div>
           <div className="rsi-report__q-card">
-            <div className="rsi-report__q-label">3. 原 Skill / 目标是否已改变</div>
+            <div className="rsi-report__q-label">原 Skill 是否已改变</div>
             <div className="rsi-report__q-value">{statusView.skillStateAnswer}</div>
           </div>
         </div>
@@ -819,21 +841,22 @@ export default function Delivery(props: PanelProps) {
             <nav className="rsi-report__tabs" aria-label="报告详情页签">
               {(
                 [
-                  ['overview', '总览'],
-                  ['cases', '逐题对照'],
-                  ['diff', '修改与差异'],
-                  ['diagnosis', '诊断与归因'],
-                  ['resources', '资源用量'],
+                  ['overview', '总览', '总览'],
+                  ['cases', '逐题对照', '逐题'],
+                  ['diff', '修改与差异', '差异'],
+                  ['diagnosis', '诊断与归因', '归因'],
+                  ['resources', '资源用量', '用量'],
                 ] as const
-              ).map(([tabId, label]) => (
+              ).map(([tabId, label, short]) => (
                 <button
                   key={tabId}
                   type="button"
                   className="rsi-report__tab"
                   aria-pressed={activeTab === tabId}
+                  aria-label={label}
                   onClick={() => setActiveTab(tabId)}
                 >
-                  {label}
+                  <span>{label}</span><span className="tab-short">{short}</span>
                 </button>
               ))}
             </nav>
@@ -841,26 +864,26 @@ export default function Delivery(props: PanelProps) {
             {activeTab === 'overview' ? (
               <div>
                 {renderSplitComparisonSummary(
-                  '独立测试集（Holdout）汇总',
+                  '独立测试集',
                   report?.statistics?.holdout,
                   report?.holdout?.baseline?.score ?? roundSummary?.holdout_baseline_score,
                   report?.holdout?.candidate?.score ?? roundSummary?.holdout_candidate_score,
                 )}
                 {renderSplitComparisonSummary(
-                  '诊断集（Diagnostic）汇总',
+                  '训练集',
                   report?.statistics?.diagnostic,
                   report?.diagnostic?.baseline?.score ?? roundSummary?.diagnostic_baseline_score,
                   report?.diagnostic?.candidate?.score ?? roundSummary?.diagnostic_candidate_score,
                 )}
 
                 <div className="rsi-report__section">
-                  <h4 className="rsi-report__section-title">门禁判定与执行说明</h4>
+                  <h4 className="rsi-report__section-title">验收与运行详情</h4>
                   <div className="rsi-report__metrics-grid">
                     <div className="rsi-report__metric">
-                      <div className="rsi-report__metric-label">门禁状态</div>
+                      <div className="rsi-report__metric-label">验收状态</div>
                       <div className="rsi-report__metric-value">{statusView.statusLabel}</div>
                       <div className="rsi-report__metric-sub">
-                        Proof：{statusView.proofIssued ? (statusView.proofValid ? '有效' : '已失效') : '未签发'}
+                        验证凭证{statusView.proofIssued ? (statusView.proofValid ? '有效' : '已失效') : '未签发'}
                       </div>
                     </div>
                     <div className="rsi-report__metric">
@@ -872,7 +895,7 @@ export default function Delivery(props: PanelProps) {
                     </div>
                     {report?.trial_counts ? (
                       <div className="rsi-report__metric">
-                        <div className="rsi-report__metric-label">试跑台账</div>
+                        <div className="rsi-report__metric-label">评测次数</div>
                         <div className="rsi-report__metric-value">
                           有效 {report.trial_counts.scored} / {report.trial_counts.recorded}
                         </div>
@@ -906,7 +929,7 @@ export default function Delivery(props: PanelProps) {
                       aria-pressed={caseSplit === 'holdout'}
                       onClick={() => setCaseSplit('holdout')}
                     >
-                      独立测试集 (Holdout)
+                      独立测试集
                     </button>
                     <button
                       type="button"
@@ -914,7 +937,7 @@ export default function Delivery(props: PanelProps) {
                       aria-pressed={caseSplit === 'diagnostic'}
                       onClick={() => setCaseSplit('diagnostic')}
                     >
-                      诊断集 (Diagnostic)
+                      训练集
                     </button>
                   </div>
                 </div>
@@ -926,7 +949,7 @@ export default function Delivery(props: PanelProps) {
                     <table className="rsi-report__table">
                       <thead>
                         <tr>
-                          <th>题目 ID</th>
+                          <th>题目</th>
                           <th>原版表现</th>
                           <th>候选表现</th>
                           <th>均值变化</th>
@@ -943,7 +966,7 @@ export default function Delivery(props: PanelProps) {
                               className={row.isRegressed ? 'rsi-report__row--regressed' : undefined}
                             >
                               <td>
-                                <strong>{row.caseId}</strong>
+                                <strong className="rsi-report__question" title={row.caseId}>{titles.get(row.caseId) ?? row.caseId}</strong>
                                 {row.otherAttempts.length > 0 ? (
                                   <div className="rsi-delivery__hint">
                                     含 {row.otherAttempts.length} 个中间候选
@@ -1008,7 +1031,7 @@ export default function Delivery(props: PanelProps) {
                       目标内容差异
                     </h4>
                     <div className="rsi-delivery__hint">
-                      目标路径：{targetInfo.locator} · Scope：{targetInfo.scope} · 新增 +{diffResult.addedCount} 行 / 删除 -{diffResult.removedCount} 行
+                      {targetInfo.locator} · 新增 {diffResult.addedCount} 行 · 删除 {diffResult.removedCount} 行
                     </div>
                   </div>
                   <button
@@ -1078,8 +1101,8 @@ export default function Delivery(props: PanelProps) {
                 {(report?.findings?.length ?? 0) === 0 && (report?.repairs?.length ?? 0) === 0 ? (
                   <div className="rsi-report__empty">本轮暂无结构化诊断或修复条目。</div>
                 ) : (
-                  <div className="rsi-report__two-col">
-                    <div>
+                  <div className={report?.findings?.length && report.repairs?.length ? 'rsi-report__two-col' : undefined}>
+                    {!!report?.findings?.length && <div>
                       <div className="rsi-report__q-label">关键发现 ({report?.findings?.length ?? 0})</div>
                       {(report?.findings ?? []).map((f, idx) => (
                         <div key={`${f.label}-${idx}`} className="rsi-report__metric" style={{ marginBottom: 8 }}>
@@ -1090,8 +1113,8 @@ export default function Delivery(props: PanelProps) {
                           ) : null}
                         </div>
                       ))}
-                    </div>
-                    <div>
+                    </div>}
+                    {!!report?.repairs?.length && <div>
                       <div className="rsi-report__q-label">修复策略 ({report?.repairs?.length ?? 0})</div>
                       {(report?.repairs ?? []).map((rep, idx) => (
                         <div key={`${rep.cluster_id}-${idx}`} className="rsi-report__metric" style={{ marginBottom: 8 }}>
@@ -1102,7 +1125,7 @@ export default function Delivery(props: PanelProps) {
                           ) : null}
                         </div>
                       ))}
-                    </div>
+                    </div>}
                   </div>
                 )}
 
@@ -1121,7 +1144,7 @@ export default function Delivery(props: PanelProps) {
                         <tbody>
                           {report.attempts.map((att, idx) => (
                             <tr key={idx}>
-                              <td>{versionLabel(idx)}</td>
+                              <td>{versionLabel(idx + 1)}</td>
                               <td>{formatScore(att.score)}</td>
                               <td>{att.rationale ?? att.diagnosis ?? att.reason ?? '—'}</td>
                             </tr>
@@ -1153,12 +1176,12 @@ export default function Delivery(props: PanelProps) {
                     </div>
                   </div>
                   <div className="rsi-report__metric">
-                    <div className="rsi-report__metric-label">试跑 / 诊断重试</div>
+                    <div className="rsi-report__metric-label">实际评测</div>
                     <div className="rsi-report__metric-value">
-                      {report?.retry_trials ?? 0} / {report?.retries?.length ?? 0}
+                      {report?.trial_counts?.recorded ?? report?.completed ?? '—'} 次
                     </div>
                     <div className="rsi-report__metric-sub">
-                      模型调用记录 {report?.model_calls?.length ?? 0} 次
+                      {report?.trial_counts && `有效计分 ${report.trial_counts.scored} 次 · `}模型重试 {report?.retries?.length ?? 0} 次
                     </div>
                   </div>
                 </div>
@@ -1178,9 +1201,9 @@ export default function Delivery(props: PanelProps) {
                       <tbody>
                         {report.statistics.resources.map((res, idx) => (
                           <tr key={idx}>
-                            <td>{res.stage}</td>
+                            <td>{resourceStage[res.stage] ?? res.stage}</td>
                             <td>{versionLabel(res.attempt)}</td>
-                            <td>{res.grader ? 'Grader' : 'Agent / Model'}</td>
+                            <td>{res.grader ? '评分器' : res.stage === 'diagnose' || res.stage === 'propose' ? '优化器' : '执行器'}</td>
                             <td>
                               {formatTokens(res.input)} / {formatTokens(res.output)}
                             </td>
@@ -1204,10 +1227,10 @@ export default function Delivery(props: PanelProps) {
       ) : null}
 
       {proofJson ? (
-        <div className="rsi-report__section">
-          <h4 className="rsi-report__section-title">已导出 Proof Bundle 摘要</h4>
+        <details className="rsi-report__section">
+          <summary>查看已导出的 Proof Bundle</summary>
           <pre className="rsi-report__code">{proofJson}</pre>
-        </div>
+        </details>
       ) : null}
 
       {nextRoundError ? (
@@ -1280,179 +1303,113 @@ export default function Delivery(props: PanelProps) {
       </footer>
 
       {pendingDeploy && (pendingDeploy.phase === 'confirming' || pendingDeploy.phase === 'submitting') ? (
-        <div
-          className="rsi-confirm-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rsi-confirm-deploy-title"
-        >
-          <div className="rsi-confirm-dialog">
-            <h3 id="rsi-confirm-deploy-title" className="rsi-confirm-dialog__title">
-              确认应用新版 Skill
-            </h3>
-            <p className="rsi-delivery__hint" style={{ margin: 0 }}>
-              请核对写入目标、Scope、定位路径及变更摘要。确认前不会改写外部文件。
-            </p>
-
-            <div className="rsi-confirm-dialog__meta">
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">来源（Source）</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  {targetInfo.sourceName} ({targetInfo.driver})
-                </span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">Scope / Binding</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  {targetInfo.scope} · {targetInfo.bindingId}
-                </span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">目标定位路径</span>
-                <span className="rsi-confirm-dialog__meta-val">{targetInfo.locator}</span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">原版 → 候选摘要</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  {targetInfo.baseDigest?.slice(0, 12) ?? '—'} (g{targetInfo.baseGeneration ?? 0}) →{' '}
-                  {pendingDeploy.candidateHash.slice(0, 12)}
-                </span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">幂等请求号</span>
-                <span className="rsi-confirm-dialog__meta-val">{pendingDeploy.requestId}</span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">差异概览</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  +{diffResult.addedCount} / -{diffResult.removedCount} 行
-                </span>
-              </div>
-            </div>
-
-            <div className="rsi-report__diff" style={{ maxHeight: 220, overflowY: 'auto' }}>
-              {diffResult.lines.slice(0, 80).map((line, index) => (
-                <div
-                  key={index}
-                  className={`rsi-report__diff-line rsi-report__diff-line--${line.kind}`}
-                >
-                  {line.kind === 'skip' ? (
+        <WriteConfirmation title="确认应用新版 Skill" target={targetInfo}
+          busy={pendingDeploy.phase === 'submitting'} onCancel={() => setPendingDeploy(null)}>
+          <p className="rsi-confirm-dialog__description">
+            {targetInfo.targetId.includes('#') ? '只写入所选分段。' : '将更新整个 Skill。'}
+            新增 {diffResult.addedCount} 行，删除 {diffResult.removedCount} 行。写入前会保留恢复点。
+          </p>
+          <div className="rsi-report__diff" style={{ maxHeight: 220, overflowY: 'auto' }}>
+            {diffResult.lines.slice(0, 80).map((line, index) => (
+              <div
+                key={index}
+                className={`rsi-report__diff-line rsi-report__diff-line--${line.kind}`}
+              >
+                {line.kind === 'skip' ? (
+                  <span>{line.text}</span>
+                ) : (
+                  <>
+                    <span className="rsi-report__diff-ln">{line.beforeLine ?? ''}</span>
+                    <span className="rsi-report__diff-ln">{line.afterLine ?? ''}</span>
+                    <span>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}</span>
                     <span>{line.text}</span>
-                  ) : (
-                    <>
-                      <span className="rsi-report__diff-ln">{line.beforeLine ?? ''}</span>
-                      <span className="rsi-report__diff-ln">{line.afterLine ?? ''}</span>
-                      <span>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}</span>
-                      <span>{line.text}</span>
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            {pendingDeploy.message ? (
-              <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
-                <span>{pendingDeploy.message}</span>
+                  </>
+                )}
               </div>
-            ) : null}
-
-            <div className="rsi-confirm-dialog__footer">
-              <button
-                type="button"
-                className="rsi-delivery__btn rsi-delivery__btn--ghost"
-                disabled={pendingDeploy.phase === 'submitting'}
-                onClick={() => setPendingDeploy(null)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className={`rsi-delivery__btn ${
-                  'rsi-delivery__btn--primary'
-                }`}
-                disabled={pendingDeploy.phase === 'submitting'}
-                onClick={() => void executeDeploy(pendingDeploy)}
-              >
-                {pendingDeploy.phase === 'submitting' ? '写回中…' : '确认写回'}
-              </button>
-            </div>
+            ))}
           </div>
-        </div>
+
+          {diffResult.lines.length > 80 && <p className="rsi-delivery__hint">仅预览前 80 行，完整内容可在“修改与差异”中查看。</p>}
+          <details className="rsi-confirm-dialog__technical">
+            <summary>版本与请求信息</summary>
+            <div>来源 {targetInfo.driver} · {targetInfo.scope} · {targetInfo.bindingId}</div>
+            <div>原版 {targetInfo.baseDigest ?? '—'}（版本 {targetInfo.baseGeneration ?? '—'}）</div>
+            <div>候选 {pendingDeploy.candidateHash}</div>
+            <div>请求号 {pendingDeploy.requestId}</div>
+          </details>
+          {pendingDeploy.message ? (
+            <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+              <span>{pendingDeploy.message}</span>
+            </div>
+          ) : null}
+
+          <div className="rsi-confirm-dialog__footer">
+            <button
+              type="button"
+              data-cancel className="rsi-delivery__btn rsi-delivery__btn--ghost"
+              disabled={pendingDeploy.phase === 'submitting'}
+              onClick={() => setPendingDeploy(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="rsi-delivery__btn rsi-delivery__btn--primary"
+              disabled={pendingDeploy.phase === 'submitting'}
+              onClick={() => void executeDeploy(pendingDeploy)}
+            >
+              {pendingDeploy.phase === 'submitting' ? '写回中…' : '确认写回'}
+            </button>
+          </div>
+        </WriteConfirmation>
       ) : null}
 
       {pendingRollback && (pendingRollback.phase === 'confirming' || pendingRollback.phase === 'submitting') ? (
-        <div
-          className="rsi-confirm-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rsi-confirm-rollback-title"
-        >
-          <div className="rsi-confirm-dialog">
-            <h3 id="rsi-confirm-rollback-title" className="rsi-confirm-dialog__title">
-              独立确认：回滚外部目标
-            </h3>
-            <p className="rsi-delivery__hint" style={{ margin: 0 }}>
-              将使用写回时保留的恢复点将目标还原至应用前版本；若期间目标已被外部修改，系统会触发冲突保护。
-            </p>
-
-            <div className="rsi-confirm-dialog__meta">
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">来源 / Scope</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  {targetInfo.sourceName} · {targetInfo.scope}
-                </span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">Binding / 目标路径</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  {targetInfo.bindingId} · {targetInfo.locator}
-                </span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">恢复点凭证（Restore Ref）</span>
-                <span className="rsi-confirm-dialog__meta-val">{pendingRollback.restoreRef}</span>
-              </div>
-              <div>
-                <span className="rsi-confirm-dialog__meta-label">回滚通道</span>
-                <span className="rsi-confirm-dialog__meta-val">
-                  {pendingRollback.mode === 'targets' ? 'targets/rollback' : 'skills/rollback'}
-                </span>
-              </div>
-            </div>
-
-            <div className="rsi-confirm-dialog__field">
-              <label htmlFor="rsi-rollback-reason" className="rsi-report__q-label">
-                回滚原因（可选）
-              </label>
-              <textarea
-                id="rsi-rollback-reason"
-                className="rsi-confirm-dialog__input"
-                value={rollbackReason}
-                onChange={(e) => setRollbackReason(e.target.value)}
-                placeholder="例如：线上观察到边界场景退步，恢复原版…"
-              />
-            </div>
-
-            <div className="rsi-confirm-dialog__footer">
-              <button
-                type="button"
-                className="rsi-delivery__btn rsi-delivery__btn--ghost"
-                disabled={pendingRollback.phase === 'submitting'}
-                onClick={() => setPendingRollback(null)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="rsi-delivery__btn rsi-delivery__btn--danger"
-                disabled={pendingRollback.phase === 'submitting'}
-                onClick={() => void executeRollback(pendingRollback)}
-              >
-                {pendingRollback.phase === 'submitting' ? '回滚中…' : '确认回滚'}
-              </button>
-            </div>
+        <WriteConfirmation title="回滚到应用前的版本" target={targetInfo}
+          busy={pendingRollback.phase === 'submitting'} onCancel={() => setPendingRollback(null)}>
+          <p className="rsi-confirm-dialog__description">
+            将恢复第 {pendingRollback.round} 轮写入前的文件。如果文件已有其他更改，回滚会停止。
+          </p>
+          <details className="rsi-confirm-dialog__technical">
+            <summary>恢复点与请求信息</summary>
+            <div>来源 {targetInfo.driver} · {targetInfo.scope} · {targetInfo.bindingId}</div>
+            <div>恢复点 {pendingRollback.restoreRef}</div>
+            <div>回滚通道 {pendingRollback.mode === 'targets' ? 'targets/rollback' : 'skills/rollback'}</div>
+            <div>请求号 {pendingRollback.requestId}</div>
+          </details>
+          <div className="rsi-confirm-dialog__field">
+            <label htmlFor="rsi-rollback-reason" className="rsi-report__q-label">
+              回滚原因（可选）
+            </label>
+            <textarea
+              id="rsi-rollback-reason"
+              className="rsi-confirm-dialog__input"
+              value={rollbackReason}
+              onChange={(e) => setRollbackReason(e.target.value)}
+              placeholder="说明这次回滚的原因"
+              disabled={pendingRollback.phase === 'submitting'}
+            />
           </div>
-        </div>
+
+          <div className="rsi-confirm-dialog__footer">
+            <button
+              type="button"
+              data-cancel className="rsi-delivery__btn rsi-delivery__btn--ghost"
+              disabled={pendingRollback.phase === 'submitting'}
+              onClick={() => setPendingRollback(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="rsi-delivery__btn rsi-delivery__btn--danger"
+              disabled={pendingRollback.phase === 'submitting'}
+              onClick={() => void executeRollback(pendingRollback)}
+            >
+              {pendingRollback.phase === 'submitting' ? '回滚中…' : '确认回滚'}
+            </button>
+          </div>
+        </WriteConfirmation>
       ) : null}
     </section>
   );

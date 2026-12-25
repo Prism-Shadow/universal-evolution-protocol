@@ -641,7 +641,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const body =
         contentType !== undefined && contentType !== "" ? await readJsonObject(c, fail) : {};
       if (body.kind !== undefined && body.kind !== "skill") {
-        fail(409, "unsupported_capability", "Only whole Skill targets are supported.");
+        fail(409, "unsupported_capability", "Only Skill targets are supported.");
+      }
+      if (body.include_sections !== undefined && typeof body.include_sections !== "boolean") {
+        fail(400, "invalid_request", "include_sections must be a boolean.");
       }
       const scope =
         body.scope === undefined ? undefined : requireString(body, "scope", fail, 128);
@@ -649,6 +652,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         await previewSkillTargets({
           adapterClient: deps.adapterClient,
           source,
+          includeSections: body.include_sections === true,
           ...(scope !== undefined ? { scope } : {}),
         }),
       );

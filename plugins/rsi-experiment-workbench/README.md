@@ -23,13 +23,15 @@ penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id <ag
 
 The desktop entry loads `desktop.js` and `desktop.css`. A running library module alone does not verify the agent copy.
 
+The running local RSI server supplies the browser UI. If Penguin reports a legacy workbench, wait for active runs to finish, then stop and start the local RSI stack in Penguin's UEP Workbench settings. Close the old page and open a new one from the toolbar. Reloading an existing link keeps using the same server.
+
 ## Open the desktop workbench
 
-Open **UEP Workbench** in Penguin. Use the Agent node to select a registered source or authorize a project directory. Use **在浏览器打开** to open the same workspace in a browser. External agents can run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.
+Open **UEP Workbench** in Penguin. Use **在浏览器打开** to open the same workspace in a browser. External agents can run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.
 
-1. Choose Codex or Claude Code. Scan the authorized project and check the scope and version before importing a whole Skill.
-2. Choose a benchmark or edit training questions from session prompts and add independent test cases. Extracting a question does not select the session as evidence. Selected evidence may reach the model.
-3. Check the optimizer, split and budget. Only starting the run dispatches evaluations and may incur costs. Switching canvases does not stop a run.
+1. Click **启动扫描** to discover authorized local Codex and Claude Code sources and sync their global Skills. Unchanged versions are reused. Select a name to optimize the whole Skill or expand its sections to choose one editable target advertised by the adapter. Switching sections within the same version keeps imported tasks and the saved benchmark. Scanning other authorized directories is a separate action.
+2. Click **扫描会话** and import at least two sessions with distinct tasks. Preview each session to change which user request to extract. Review the tasks and scoring rules, then click **生成测试题库**. Local rules deduplicate and split the tasks by session. Saving the benchmark binds it to the draft. Full sessions are excluded from attribution unless you explicitly select a training session as evidence. Check for sensitive content before saving.
+3. Open **自进化引擎** and check the target, optimizer, split and budget on the plan page. Only starting the run dispatches evaluations and may incur costs. Switch between progress and results, or use **返回画布** or Esc to return to the canvas without stopping the run.
 4. Review regressions, independent test results and the diff before confirming a write. Rollback requires separate confirmation.
 
 The server owns experiment history. This browser remembers canvas labels and views, but not unsent drafts. Read access alone does not provide an evaluation runner. Dedicated project commands use separate grants.

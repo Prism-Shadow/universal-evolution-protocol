@@ -1,11 +1,11 @@
 .rsi-delivery {
-  --rd-bg: light-dark(#faf8f5, #141413);
-  --rd-surface: light-dark(#ffffff, #1d1c1a);
-  --rd-surface-muted: light-dark(#f3efe9, #252420);
-  --rd-ink: light-dark(#1c1917, #f4f1ea);
-  --rd-muted: light-dark(#6c655c, #a8a298);
-  --rd-line: light-dark(rgba(28, 25, 23, 0.14), rgba(244, 241, 234, 0.16));
-  --rd-accent: #d95d1e;
+  --rd-bg: var(--back);
+  --rd-surface: var(--surface);
+  --rd-surface-muted: var(--tint);
+  --rd-ink: var(--ink);
+  --rd-muted: var(--sub);
+  --rd-line: var(--line);
+  --rd-accent: var(--signal);
   --rd-good: light-dark(#157a47, #4ade80);
   --rd-warn: light-dark(#b45309, #fbbf24);
   --rd-bad: light-dark(#b91c1c, #f87171);
@@ -14,7 +14,7 @@
   color: var(--rd-ink);
   font-size: 14px;
   line-height: 1.5;
-  padding: 16px;
+  padding: 0;
   max-width: 100%;
   min-width: 0;
   overflow-x: clip;
@@ -52,8 +52,9 @@
 
 .rsi-delivery__title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 
@@ -99,9 +100,9 @@
 }
 
 .rsi-delivery__btn--primary {
-  background: var(--rd-accent);
-  color: #ffffff;
-  border-color: var(--rd-accent);
+  background: var(--hot);
+  color: var(--accent-inv);
+  border-color: var(--hot);
 }
 
 .rsi-delivery__btn--danger {
@@ -178,21 +179,17 @@
   color: var(--rd-muted);
 }
 
-.rsi-confirm-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
+.rsi-confirm-dialog::backdrop {
   background: rgba(15, 14, 12, 0.55);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
 }
 
 .rsi-confirm-dialog {
-  width: min(680px, 100%);
-  max-height: 88vh;
+  width: min(610px, calc(100% - 32px));
+  max-height: calc(100dvh - 48px);
+  margin: auto;
+  font: inherit;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--rd-surface);
   color: var(--rd-ink);
   border: 1px solid var(--rd-line);
@@ -209,23 +206,42 @@
 
 .rsi-confirm-dialog__meta {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 10px;
   margin: 12px 0;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--rd-surface-muted);
-  font-size: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }
 
 .rsi-confirm-dialog__meta-label {
   color: var(--rd-muted);
   display: block;
+  font-size: 12px;
 }
 
-.rsi-confirm-dialog__meta-val {
-  font-weight: 600;
-  word-break: break-all;
+.rsi-confirm-dialog__file {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+
+.rsi-confirm-dialog__description {
+  margin: 10px 0;
+}
+
+.rsi-confirm-dialog__technical {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--rd-muted);
+  overflow-wrap: anywhere;
+}
+
+.rsi-confirm-dialog__technical summary,
+.rsi-report__section summary {
+  cursor: pointer;
 }
 
 .rsi-confirm-dialog__field {
@@ -252,10 +268,6 @@
 }
 
 @media (max-width: 640px) {
-  .rsi-delivery {
-    padding: 12px 16px;
-  }
-
   .rsi-delivery__actions {
     flex-direction: column;
     align-items: stretch;

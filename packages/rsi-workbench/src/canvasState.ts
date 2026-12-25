@@ -6,6 +6,8 @@ import type {
   Source,
 } from './contract.js';
 import type { NodeVisualMode, WireLiveState } from './canvasGeometry.js';
+import { driverName, sectionLabel, targetLabel } from './skillCatalog.js';
+import { generationIssue } from './sessionTasks.js';
 
 export type ThemeMode = 'light' | 'dark' | 'auto';
 
@@ -71,6 +73,9 @@ export function createCanvas(name = '未命名实验', draft: Draft = {}, named 
 
 function cloneDraft(draft: Draft): Draft {
   return {
+    ...(draft.catalog ? { catalog: draft.catalog } : {}),
+    ...(draft.sessionIndex ? { sessionIndex: draft.sessionIndex } : {}),
+    ...(draft.imported ? { imported: draft.imported.map(item => ({ ...item })) } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
     ...(draft.target ? { target: { ...draft.target } } : {}),
     ...(draft.benchmark ? { benchmark: { ...draft.benchmark } } : {}),
@@ -84,7 +89,7 @@ function cloneDraftWithoutEvidence(draft: Draft): Draft {
   return {
     ...(draft.source ? { source: { ...draft.source } } : {}),
     ...(draft.target ? { target: { ...draft.target } } : {}),
-    ...(draft.benchmark ? { benchmark: { ...draft.benchmark } } : {}),
+    ...(draft.catalog ? { catalog: draft.catalog } : {}),
     ...(draft.runs !== undefined ? { runs: draft.runs } : {}),
     ...(draft.algorithm !== undefined ? { algorithm: draft.algorithm } : {}),
   };
@@ -167,7 +172,8 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
         draft: {},
         ...(typeof item.expId === 'string' && item.expId ? { expId: item.expId } : {}),
         round: typeof item.round === 'number' && item.round >= 1 ? Math.floor(item.round) : 1,
-        openNode: isValidNodeId(item.openNode) ? item.openNode : null,
+        // A restored view must never initiate a scan or open an unprepared draft.
+        openNode: item.expId && isValidNodeId(item.openNode) && item.openNode !== 'sessions' ? item.openNode : null,
         camera: sanitizeCamera(item.camera),
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
       }));
@@ -207,6 +213,13 @@ export function saveWorkspace(ws: WorkspaceState): void {
   }
 }
 
+function experimentName(exp: Experiment, target = exp.target_id) {
+  if (target?.startsWith('skill:') && (!exp.name || exp.name === target || exp.name === target.slice(6).split('#')[0])) {
+    return targetLabel(target);
+  }
+  return exp.name;
+}
+
 export function reconcileOverview(prev: WorkspaceState | null, overview: Overview): WorkspaceState {
   const baseItems: CanvasItem[] = prev && prev.namespace === overview.namespace ? prev.items : [];
   const boundExperiments: Record<string, Experiment> =
@@ -228,8 +241,7 @@ export function reconcileOverview(prev: WorkspaceState | null, overview: Overvie
 
   for (const exp of overview.experiments) {
     if (knownExpIds.has(exp.exp_id)) continue;
-    const matchedSource = overview.sources.find((s) => s.source_id === exp.source_id);
-    const canvas = createCanvas(exp.name || `实验 ${exp.exp_id}`, matchedSource ? { source: matchedSource } : {}, true);
+    const canvas = createCanvas(experimentName(exp) || `实验 ${exp.exp_id}`, syncDraftWithOverview({}, overview, exp), true);
     canvas.expId = exp.exp_id;
     canvas.round = exp.current_round >= 1 ? exp.current_round : 1;
     items.push(canvas);
@@ -270,9 +282,13 @@ function syncDraftWithOverview(draft: Draft, overview: Overview, exp?: Experimen
     );
     if (freshTarget && !next.target.version) next.target = freshTarget;
   }
-  if (next.benchmark) {
-    const freshBench = overview.benchmarks.find((b) => b.benchmark_id === next.benchmark?.benchmark_id);
+  const benchmarkId = exp?.benchmark_id ?? next.benchmark?.benchmark_id;
+  if (benchmarkId) {
+    const freshBench = overview.benchmarks.find((b) => b.benchmark_id === benchmarkId);
     if (freshBench) next.benchmark = freshBench;
+    else if (exp?.benchmark_id && next.benchmark?.benchmark_id !== benchmarkId) {
+      next.benchmark = { benchmark_id: benchmarkId, name: '本轮题库' };
+    }
   }
   return next;
 }
@@ -310,7 +326,7 @@ export function addCanvas(ws: WorkspaceState, duplicateFrom?: CanvasItem): Works
   while (ws.items.some((item) => item.name === name)) {
     name = `${baseName} ${seq++}`;
   }
-  // Duplicating a canvas copies configuration draft without session evidence, bound runs, or results.
+  // Duplicating a canvas keeps the Skill and settings, never session data or the generated bank.
   const item = createCanvas(
     name,
     duplicateFrom ? cloneDraftWithoutEvidence(duplicateFrom.draft) : {},
@@ -377,12 +393,13 @@ export function bindCanvasExperiment(ws: WorkspaceState, id: string, exp: Experi
     boundExperiments: { ...ws.boundExperiments, [exp.exp_id]: exp },
     items: ws.items.map((item) => {
       if (item.id !== id) return item;
+      const name = experimentName(exp, exp.target_id ?? item.draft.target?.target_id);
       return {
         ...item,
         expId: exp.exp_id,
         round: nextRound,
-        name: !item.named && exp.name ? exp.name : item.name,
-        named: item.named || Boolean(exp.name),
+        name: !item.named && name ? name : item.name,
+        named: item.named || Boolean(name),
       };
     }),
   };
@@ -394,6 +411,20 @@ export function setCanvasRound(ws: WorkspaceState, id: string, round: number): W
     ...ws,
     items: ws.items.map((item) => (item.id === id ? { ...item, round: normalized } : item)),
   };
+}
+
+export function openRunRecord(ws: WorkspaceState, exp: Experiment): WorkspaceState {
+  const item = ws.items.find(c => c.expId === exp.exp_id);
+  let next: WorkspaceState;
+  if (item) {
+    next = item.archived ? unarchiveCanvas(ws, item.id) : selectCanvas(ws, item.id);
+    next = setCanvasRound(next, item.id, exp.current_round);
+  } else {
+    const created = addCanvas(ws);
+    next = bindCanvasExperiment(created, created.currentId!, exp);
+  }
+  const report = isAppliedStatus(exp.status) || isFinishedStatus(exp.status) || wasCancelled(exp.status);
+  return setCanvasOpenNode(next, next.currentId!, report ? 'delivery' : 'engine');
 }
 
 export function setCanvasOpenNode(
@@ -438,14 +469,21 @@ const FINISHED_STATUSES = new Set([
   'awaiting_deploy',
   'completed',
   'finished',
-  'ready',
   'inconclusive',
   'no_change',
+  'compared',
+  'diagnosis_only',
+  'gate_rejected',
+  'rolled_back',
   'rejected',
   'passed',
 ]);
 
-const FAILED_STATUSES = new Set(['failed', 'error', 'canceled', 'cancelled']);
+const FAILED_STATUSES = new Set(['failed', 'error']);
+
+function wasCancelled(status?: string): boolean {
+  return ['canceled', 'cancelled'].includes(normStatus(status));
+}
 
 function normStatus(status?: string): string {
   return (status ?? '').trim().toLowerCase();
@@ -453,6 +491,14 @@ function normStatus(status?: string): string {
 
 export function isRunningStatus(status?: string): boolean {
   return RUNNING_STATUSES.has(normStatus(status));
+}
+
+export function isUnstartedStatus(status?: string): boolean {
+  return ['draft', 'created', 'pending', 'ready'].includes(normStatus(status));
+}
+
+export function isPlanningRound(exp: Experiment, round: number): boolean {
+  return round === exp.current_round && !exp.run_id && isUnstartedStatus(exp.status);
 }
 
 export function isPausedStatus(status?: string): boolean {
@@ -499,6 +545,9 @@ export function statusLabel(
 ): { text: string; tone: 'idle' | 'ok' | 'live' | 'bad' } {
   const src = resolveSource(canvas, overview, exp);
   if (exp) {
+    if (canvas.round < exp.current_round) return { text: '历史记录', tone: 'idle' };
+    if (isPlanningRound(exp, canvas.round)) return { text: '待启动', tone: 'idle' };
+    if (wasCancelled(exp.status)) return { text: '已结束', tone: 'idle' };
     if (isRunningStatus(exp.status)) return { text: '运行中', tone: 'live' };
     if (isPausedStatus(exp.status)) return { text: '已暂停', tone: 'live' };
     if (isAppliedStatus(exp.status)) return { text: '已应用', tone: 'ok' };
@@ -506,13 +555,17 @@ export function statusLabel(
     if (normStatus(exp.status) === 'awaiting_deploy') return { text: '待应用', tone: 'live' };
     if (normStatus(exp.status) === 'inconclusive') return { text: '证据不足', tone: 'ok' };
     if (normStatus(exp.status) === 'no_change') return { text: '无改动', tone: 'ok' };
+    if (normStatus(exp.status) === 'compared') return { text: '已对照', tone: 'ok' };
+    if (normStatus(exp.status) === 'diagnosis_only') return { text: '仅诊断', tone: 'ok' };
+    if (normStatus(exp.status) === 'gate_rejected') return { text: '未通过', tone: 'bad' };
+    if (normStatus(exp.status) === 'rolled_back') return { text: '已回滚', tone: 'ok' };
     if (isFinishedStatus(exp.status)) return { text: '已完成', tone: 'ok' };
   }
   if (isSessionFault(overview, src)) return { text: '连接异常', tone: 'bad' };
   if (!src) {
     return overview.sources.length === 0
       ? { text: '待接入来源', tone: 'idle' }
-      : { text: '待选择来源', tone: 'idle' };
+      : { text: '待扫描', tone: 'idle' };
   }
   if (canvas.draft.target && canvas.draft.benchmark) {
     return { text: '准备就绪', tone: 'ok' };
@@ -522,6 +575,8 @@ export function statusLabel(
 
 export function stageIndex(canvas: CanvasItem, overview: Overview, exp?: Experiment): 0 | 1 | 2 | 3 {
   if (exp) {
+    if (canvas.round < exp.current_round || wasCancelled(exp.status)) return 3;
+    if (isPlanningRound(exp, canvas.round)) return 2;
     if (isAppliedStatus(exp.status) || isFinishedStatus(exp.status) || isFailedStatus(exp.status)) {
       return 3;
     }
@@ -549,8 +604,9 @@ export function completionRatio(
   if (!src) return 0.08;
   if (isSessionFault(overview, src)) return 0.16;
   let score = 0.3;
-  if (canvas.draft.target) score += 0.22;
-  if (canvas.draft.benchmark) score += 0.22;
+  if (canvas.draft.target) score += 0.2;
+  if (canvas.draft.imported?.length) score += 0.1;
+  if (canvas.draft.benchmark) score += 0.14;
   if (exp) score += 0.1;
   return Math.min(1, score);
 }
@@ -563,9 +619,9 @@ export function computeNodeStates(
   const src = resolveSource(canvas, overview, exp);
   const fault = isSessionFault(overview, src);
   const connected = Boolean(src) && !fault;
-  const hasTarget = Boolean(canvas.draft.target);
+  const hasTarget = Boolean(canvas.draft.target || exp?.target_id);
   const hasBench = Boolean(canvas.draft.benchmark);
-  const hasEvidence = (canvas.draft.evidence?.length ?? 0) > 0;
+  const imported = Boolean(canvas.draft.imported?.length);
 
   const states: Record<NodeId, NodeVisualMode> = {
     agent: src ? 'complete' : 'current',
@@ -578,15 +634,24 @@ export function computeNodeStates(
   };
 
   if (!connected && !exp) {
+    if (fault && canvas.draft.catalog?.skills.some(t => overview.sources.some(s => s.source_id === t.source_id))) {
+      states.skill = 'available';
+    }
     return states;
   }
 
   states.skill = hasTarget ? 'complete' : exp ? 'available' : 'current';
-  states.sessions = hasEvidence ? 'complete' : 'available';
-  states.bench = hasBench ? 'complete' : hasTarget ? 'current' : 'available';
+  states.sessions = exp || hasBench ? (imported ? 'complete' : 'available') : imported || hasTarget ? 'current' : 'available';
+  states.bench = hasBench ? 'complete' : exp ? 'available' : 'locked';
 
   if (exp) {
-    if (isRunningStatus(exp.status) || isPausedStatus(exp.status)) {
+    if (canvas.round < exp.current_round || wasCancelled(exp.status)) {
+      states.engine = 'complete';
+      states.delivery = 'available';
+    } else if (isPlanningRound(exp, canvas.round)) {
+      states.engine = 'current';
+      states.delivery = 'locked';
+    } else if (isRunningStatus(exp.status) || isPausedStatus(exp.status)) {
       states.engine = 'current';
       states.delivery = 'available';
     } else if (isFailedStatus(exp.status)) {
@@ -614,7 +679,6 @@ export interface NodeContent {
   title: string;
   detail: string;
   action: string;
-  optional?: boolean;
 }
 
 export function computeNodeContent(
@@ -626,26 +690,25 @@ export function computeNodeContent(
   const src = resolveSource(canvas, overview, exp);
   const fault = isSessionFault(overview, src);
   const connected = Boolean(src) && !fault;
-  const sourceTargets = src
-    ? overview.targets.filter((t) => t.source_id === src.source_id)
-    : overview.targets;
+  const catalog = canvas.draft.catalog;
+  const imported = canvas.draft.imported?.length ?? 0;
 
   switch (id) {
     case 'agent': {
       if (src) {
         return {
-          title: src.driver === 'codex' ? 'Codex' : src.driver === 'claude_code' ? 'Claude Code' : src.name,
-          detail: overview.sources.length > 1 && !exp ? `${overview.sources.length} 个 Agent · 切换` : '已选来源 · 切换',
-          action: '切换来源',
+          title: !canvas.draft.target && catalog && catalog.sources.length > 1 ? '本机 Agent' : driverName(src),
+          detail: catalog && !canvas.draft.target ? `已连接 ${catalog.sources.length} 个 Agent` : '已连接 · 查看来源',
+          action: '查看来源',
         };
       }
       return {
         title: '连接 Agent',
         detail:
           overview.sources.length > 0
-            ? `已有 ${overview.sources.length} 个可用来源`
+            ? '发现 Agent 与全局 Skills'
             : '请先接入本机项目',
-        action: overview.sources.length > 0 ? '选择来源' : '接入 Agent',
+        action: overview.sources.length > 0 ? '启动扫描' : '接入 Agent',
       };
     }
     case 'adapter': {
@@ -665,68 +728,87 @@ export function computeNodeContent(
       }
       return {
         title: '连接检查',
-        detail: src ? '待核验连接能力' : '等待选择或接入 Agent',
+        detail: src ? '待核验连接能力' : '等待连接 Agent',
         action: '查看连接',
       };
     }
     case 'skill': {
-      const target = canvas.draft.target;
-      if (target) {
+      const targetId = canvas.draft.target?.target_id ?? exp?.target_id;
+      if (targetId) {
+        const [skill, section] = targetId.split('#');
         return {
-          title: target.target_id.replace(/^skill:/, ''),
-          detail: target.target_id.startsWith('skill:') ? '整个 Skill' : target.scope,
+          title: targetId.startsWith('skill:') ? skill!.slice(6) : targetId,
+          detail: targetId.startsWith('skill:') ? section ? `分段 · ${sectionLabel(section)}` : '整个 Skill'
+            : canvas.draft.target?.scope ?? exp?.scope ?? '本轮目标',
           action: '调整目标',
         };
       }
       return {
         title: '优化目标',
         detail: connected
-          ? sourceTargets.length > 0
-            ? `已同步 ${sourceTargets.length} 个目标可选`
+          ? catalog
+            ? catalog.issues.length
+              ? `已同步 ${catalog.skills.length} 个 · 部分失败`
+              : catalog.skills.length ? `已同步 ${catalog.skills.length} 个全局 Skill` : '未发现全局 Skill'
             : '选择要改进的 Skill'
-          : '先接入来源后再选目标',
-        action: '选择目标',
+          : '等待扫描全局 Skills',
+        action: catalog && !catalog.skills.length ? '查看扫描结果' : '选择优化对象',
       };
     }
     case 'sessions': {
-      const count = canvas.draft.evidence?.length ?? 0;
+      const ready = !!canvas.draft.benchmark || !!exp;
+      const index = canvas.draft.sessionIndex;
+      if (imported) {
+        return {
+          title: '历史会话',
+          detail: `已导入 ${imported} 条会话`,
+          action: ready ? '查看会话' : generationIssue(canvas.draft)?.action ?? '生成测试题库',
+        };
+      }
+      if (index) {
+        return {
+          title: '历史会话',
+          detail: `已读取 ${index.items.length} 条会话`,
+          action: exp ? '查看会话' : '选择会话',
+        };
+      }
       return {
         title: '历史会话',
-        detail:
-          count > 0
-            ? `已引用 ${count} 条会话证据`
-            : exp
-              ? '可回看或补充会话证据'
-              : '从会话中提取训练题',
-        action: '选择会话',
-        optional: count === 0,
+        detail: !src || !connected ? '等待连接 Agent'
+          : !canvas.draft.target || ready ? `扫描 ${driverName(src)} 会话` : `来源 · ${driverName(src)}`,
+        action: '扫描会话',
       };
     }
     case 'bench': {
       const bench = canvas.draft.benchmark;
       if (bench) {
-        const counts =
-          bench.diagnostic !== undefined || bench.holdout !== undefined
-            ? ` · 训练 ${bench.diagnostic ?? 0} / 测试 ${bench.holdout ?? 0}`
-            : '';
+        const counts = bench.diagnostic !== undefined && bench.holdout !== undefined;
         return {
           title: '测试题库',
-          detail: `${bench.name}${counts}`,
-          action: '切换题库',
+          detail: counts ? `训练 ${bench.diagnostic} 题 · 测试 ${bench.holdout} 题` : bench.name,
+          action: '查看题库',
         };
       }
       return {
         title: '测试题库',
-        detail:
-          overview.benchmarks.length > 0
-            ? `已有 ${overview.benchmarks.length} 套题库可选`
-            : '请先生成或导入题库',
-        action: overview.benchmarks.length ? '选择题库' : '新建题库',
+        detail: exp ? '查看实验题库' : imported ? '等待生成测试题库' : '等待导入历史会话',
+        action: exp ? '查看题库' : '',
       };
     }
     case 'engine': {
       const round = canvas.round;
+      const plan = [`第 ${round} 轮`, canvas.draft.algorithm,
+        canvas.draft.runs && `每题 ${canvas.draft.runs} 次`].filter(Boolean).join(' · ');
       if (exp) {
+        if (round < exp.current_round) {
+          return { title: '自进化引擎', detail: `第 ${round} 轮历史记录`, action: '查看详情' };
+        }
+        if (isPlanningRound(exp, round)) {
+          return { title: '自进化引擎', detail: `第 ${round} 轮待启动`, action: '查看计划' };
+        }
+        if (wasCancelled(exp.status)) {
+          return { title: '自进化引擎', detail: `第 ${round} 轮已结束`, action: '查看记录' };
+        }
         if (isRunningStatus(exp.status)) {
           return {
             title: '自进化引擎',
@@ -757,16 +839,15 @@ export function computeNodeContent(
         }
         return {
           title: '自进化引擎',
-          detail: `${canvas.draft.algorithm || '默认算法'} · 第 ${round} 轮`,
+          detail: plan,
           action: '核对与启动',
         };
       }
       if (canvas.draft.target && canvas.draft.benchmark) {
-        const runs = canvas.draft.runs ? `每题 ${canvas.draft.runs} 次 · ` : '';
         return {
           title: '自进化引擎',
-          detail: `${canvas.draft.algorithm || '默认算法'} · ${runs}第 ${round} 轮`,
-          action: '核对计划',
+          detail: plan,
+          action: '设置实验',
         };
       }
       const missing =
@@ -784,6 +865,18 @@ export function computeNodeContent(
     case 'delivery': {
       const round = canvas.round;
       if (exp) {
+        if (round < exp.current_round) {
+          return { title: '验证与应用', detail: `第 ${round} 轮历史记录`, action: '查看报告' };
+        }
+        if (isPlanningRound(exp, round)) {
+          return { title: '验证与应用', detail: `等待第 ${round} 轮验证`, action: '' };
+        }
+        if (wasCancelled(exp.status)) {
+          return { title: '验证与应用', detail: '验证已提前结束', action: '查看记录' };
+        }
+        if (normStatus(exp.status) === 'rolled_back') {
+          return { title: '验证与应用', detail: `第 ${round} 轮已回滚`, action: '查看报告' };
+        }
         if (isAppliedStatus(exp.status)) {
           return {
             title: '验证与应用',
@@ -794,7 +887,7 @@ export function computeNodeContent(
         if (normStatus(exp.status) === 'awaiting_deploy') {
           return {
             title: '验证与应用',
-            detail: `第 ${round} 轮通过验证，待确认写回`,
+            detail: `第 ${round} 轮已通过`,
             action: '审阅并应用',
           };
         }
@@ -808,7 +901,7 @@ export function computeNodeContent(
         if (isRunningStatus(exp.status) || isPausedStatus(exp.status)) {
           return {
             title: '验证与应用',
-            detail: `第 ${round} 轮进行中，结束后查看结论`,
+            detail: `第 ${round} 轮${isPausedStatus(exp.status) ? '已暂停' : '进行中'}`,
             action: '查看入口',
           };
         }
@@ -840,19 +933,19 @@ export function computeWireLiveState(
   exp?: Experiment,
 ): WireLiveState {
   const done = (id: NodeId): boolean => states[id] === 'complete';
-  const viaSessions = done('sessions');
-  const working = Boolean(exp && isRunningStatus(exp.status));
-  const applied = Boolean(exp && isAppliedStatus(exp.status));
-  const finishedOrApplied = Boolean(exp && (isFinishedStatus(exp.status) || isAppliedStatus(exp.status)));
-  const blocked = Boolean(exp && isFailedStatus(exp.status));
+  const viaSessions = !!canvas.draft.imported?.length;
+  const historical = Boolean(exp && canvas.round < exp.current_round);
+  const working = Boolean(!historical && exp && isRunningStatus(exp.status));
+  const applied = Boolean(!historical && exp && isAppliedStatus(exp.status));
+  const finishedOrApplied = historical || applied || Boolean(exp && isFinishedStatus(exp.status));
+  const blocked = Boolean(!historical && exp && isFailedStatus(exp.status));
 
   return {
     source: states.agent === 'complete',
     receipt: done('adapter'),
     collect: viaSessions,
-    samples: viaSessions,
-    direct: done('skill') && !viaSessions,
-    get: done('adapter') && (done('skill') || Boolean(exp)),
+    samples: viaSessions && done('bench'),
+    get: done('adapter') && (Boolean(canvas.draft.catalog?.skills.length) || done('skill') || Boolean(exp)),
     bind: done('skill'),
     benchmark: done('bench'),
     candidate: Boolean(exp && (working || finishedOrApplied || isPausedStatus(exp.status))),

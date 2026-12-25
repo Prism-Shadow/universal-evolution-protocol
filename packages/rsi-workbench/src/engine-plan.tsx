@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { driverName, targetLabel } from './skillCatalog';
 import type { Api, Benchmark, Draft, Experiment, Source, Target } from './contract';
 import {
   buildConfigSignature,
@@ -90,6 +91,7 @@ export async function runPlanVerification(opts: {
       source_id: draft.source.source_id,
       benchmark_id: draft.benchmark.benchmark_id,
       target_id: draft.target.target_id,
+      ...(draft.target.target_id.includes('#') ? {operation: 'replace_text'} : {}),
       scope: draft.target.scope,
       ...(draft.target.binding_id ? { binding_id: draft.target.binding_id } : {}),
       verification_mode: mode,
@@ -148,9 +150,18 @@ export async function runPlanVerification(opts: {
       signal,
     );
     const version = plan.target?.version;
+    if (plan.target?.target_id !== draft.target.target_id || plan.target.scope !== draft.target.scope ||
+        (version?.binding_id && draft.target.binding_id && version.binding_id !== draft.target.binding_id)) {
+      return { error: '计划中的优化范围已变化，请重新选择目标。' };
+    }
     if (planRound === 1 && draft.target.version?.includes(":") &&
         `${version?.digest}:${version?.generation}` !== draft.target.version) {
       return { error: "Skill 已在外部更新，请重新扫描并确认版本。" };
+    }
+    if (plan.benchmark_id !== draft.benchmark.benchmark_id || plan.mode !== mode ||
+        plan.runs_per_case !== runsPerCase || (concurrency !== undefined && plan.concurrency !== concurrency) ||
+        (mode !== 'comparison' && algorithm && algorithm !== 'default' && plan.algorithm !== algorithm)) {
+      return { error: '服务端计划与所选题库或实验设置不一致。请刷新页面，重新核对后再启动。' };
     }
     return {
       ...(boundExperiment ? { experiment: boundExperiment } : {}),
@@ -283,8 +294,13 @@ export default function EnginePlan(props: EnginePlanProps) {
   } = props;
 
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
+  const section = target?.target_id.includes('#');
   const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
-  const [mode, setMode] = useState<VerificationMode>(defaultMode);
+  const [selectedMode, setMode] = useState<VerificationMode>(defaultMode);
+  const followUp = !!experiment && round > 1;
+  const fixed = followUp && props.experimentDetail?.exp_id === experiment.exp_id
+    ? props.experimentDetail : undefined;
+  const mode = fixed?.verification_mode ?? selectedMode;
   const [concurrencyInput, setConcurrencyInput] = useState<string>('');
   const [candidateText, setCandidateText] = useState<string>('');
   const [confirmed, setConfirmed] = useState<ConfirmedPlanState | null>(null);
@@ -293,12 +309,12 @@ export default function EnginePlan(props: EnginePlanProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [createdExp, setCreatedExp] = useState<{ exp: Experiment; signature: string } | null>(null);
 
-  const runsRaw = draft.runs ?? '2';
+  const runsRaw = fixed?.runs_per_case?.toString() ?? draft.runs ?? '2';
   const runsCheck = validateRunsPerCase(runsRaw);
   const concurrencyCheck = validateConcurrency(concurrencyInput);
   const prereqs = evaluatePrerequisites(session, source, health, healthError);
   const algorithms = resolveAlgorithms(session, target, draft.algorithm);
-  const selectedAlgorithm = pickDefaultAlgorithm(algorithms, draft.algorithm);
+  const selectedAlgorithm = fixed?.algorithm ?? pickDefaultAlgorithm(algorithms, draft.algorithm);
   const selectedAlgoInfo = algorithms.find((item) => item.algo.name === selectedAlgorithm);
 
   const splitCheck = validateBenchmarkSplit(benchmark, benchmarkDetail, mode);
@@ -313,7 +329,7 @@ export default function EnginePlan(props: EnginePlanProps) {
     candidateText,
   });
 
-  const isPlanValid = Boolean(confirmed && confirmed.signature === currentSignature && confirmed.expId === experiment?.exp_id);
+  const isPlanValid = Boolean(confirmed && confirmed.round === round && confirmed.signature === currentSignature && confirmed.expId === experiment?.exp_id);
   useEffect(() => {
     if (confirmed && confirmed.signature !== currentSignature) setConfirmed(null);
   }, [currentSignature, confirmed]);
@@ -442,9 +458,20 @@ export default function EnginePlan(props: EnginePlanProps) {
     onStarted(outcome);
   }
 
+  if (followUp && !fixed?.runs_per_case) {
+    return <div role="status" className="rsi-engine-sub">正在读取本实验的设置…</div>;
+  }
+
   return (
     <div className="rsi-engine-plan">
-      <div className="rsi-engine-prereqs" aria-label="前置条件核验">
+      {!isPlanValid && <>
+      <details className="rsi-engine-prereqs">
+        <summary>
+          {!prereqs.sourceReadable.ok ? prereqs.sourceReadable.label
+            : !canRun ? '当前连接仅可查看实验'
+            : !prereqs.runnerReady.ok ? prereqs.runnerReady.detail
+            : prereqs.writebackPermission.ok ? '环境已就绪，写回前需要确认' : '可以运行验证，当前无写回权限'}
+        </summary>
         {[
           { key: 'source', title: '来源状态', item: prereqs.sourceReadable },
           { key: 'runner', title: '执行器能力', item: prereqs.runnerReady },
@@ -457,11 +484,11 @@ export default function EnginePlan(props: EnginePlanProps) {
             {item.detail && <div className="rsi-engine-prereq-detail">{item.detail}</div>}
           </div>
         ))}
-      </div>
+      </details>
 
       {(!source || !target || !benchmark) && (
         <div className="rsi-engine-card tint" role="status">
-          <p>请先补全左侧节点配置后再核对计划：</p>
+          <p>请先完成以下步骤。</p>
           <div className="rsi-engine-actions-group">
             {!source && (
               <button type="button" className="rsi-engine-btn sm" onClick={() => open('agent')}>
@@ -474,8 +501,8 @@ export default function EnginePlan(props: EnginePlanProps) {
               </button>
             )}
             {!benchmark && (
-              <button type="button" className="rsi-engine-btn sm" onClick={() => open('bench')}>
-                选择题库
+              <button type="button" className="rsi-engine-btn sm" onClick={() => open('sessions')}>
+                从会话生成题库
               </button>
             )}
           </div>
@@ -486,7 +513,7 @@ export default function EnginePlan(props: EnginePlanProps) {
         <dl className="rsi-engine-specs">
           <div className="rsi-engine-spec">
             <dt>当前目标</dt>
-            <dd>{target ? `${target.scope} · ${target.target_id}` : '未选定'}</dd>
+            <dd>{target ? `${source ? driverName(source) : target.scope} · ${targetLabel(target.target_id)}` : '未选定'}</dd>
           </div>
           <div className="rsi-engine-spec">
             <dt>题库分组</dt>
@@ -501,7 +528,7 @@ export default function EnginePlan(props: EnginePlanProps) {
         {benchmark && splitCheck.message && (
           <div className="rsi-engine-alert" role="alert">
             {splitCheck.message}
-            {splitCheck.errorCode === 'comparison_only' && (
+            {!followUp && splitCheck.errorCode === 'comparison_only' && (
               <>
                 {' '}
                 <button
@@ -520,6 +547,12 @@ export default function EnginePlan(props: EnginePlanProps) {
         )}
 
         <div className="rsi-engine-field">
+          {followUp ? <>
+            <strong>每题 {runsRaw} 次 · {mode === 'comparison' ? '固定版本复验' : mode === 'observe' ? '只观测' : '自动验证与纠错'}
+              {mode !== 'comparison' && selectedAlgorithm && ` · ${formatAlgorithmLabel(selectedAlgorithm, fixed?.algorithm_version)}`}
+            </strong>
+            <span className="rsi-engine-sub">各轮沿用同一套设置。要更改重复次数、模式或算法，请新建实验。</span>
+          </> : <>
           <label htmlFor="rsi-engine-runs">每题重复次数（2–50）</label>
           <div className="rsi-engine-stepper">
             <button
@@ -556,9 +589,10 @@ export default function EnginePlan(props: EnginePlanProps) {
               {runsCheck.error}
             </div>
           )}
+          </>}
           {previewBudget && (
             <span className="rsi-engine-sub">
-              预估预算：首轮计分 {previewBudget.initialTrials} 次
+              本轮预计计分 {previewBudget.initialTrials} 次
               {previewBudget.retryTrials > 0
                 ? ` + 纠错预留 ${previewBudget.retryTrials} 次 = 上限 ${previewBudget.maxTrials} 次`
                 : `（固定对照，上限 ${previewBudget.maxTrials} 次）`}
@@ -566,9 +600,16 @@ export default function EnginePlan(props: EnginePlanProps) {
           )}
         </div>
 
-        <details>
-          <summary style={{ cursor: 'pointer', fontWeight: 500 }}>高级设置（执行方式、优化算法与并发）</summary>
+        {section && <p className="rsi-engine-sub">
+          只替换选中的分段，评测时加载整个 Skill。
+        </p>}
+        {algoProblem && <div className="rsi-engine-alert" role="alert">{algoProblem}</div>}
+        <details open={followUp && mode === 'comparison' ? true : undefined}>
+          <summary style={{ cursor: 'pointer', fontWeight: 500 }}>{followUp
+            ? (mode === 'comparison' ? '候选内容与并发设置' : '并发设置')
+            : '高级设置（执行方式、优化算法与并发）'}</summary>
           <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+            {!followUp && <>
             <div className="rsi-engine-field">
               <label htmlFor="rsi-engine-mode">执行方式</label>
               <select
@@ -607,18 +648,14 @@ export default function EnginePlan(props: EnginePlanProps) {
                       disabled={!item.compatible && item.algo.name !== selectedAlgorithm}
                     >
                       {item.label}
-                      {item.algo.recommended ? ' · 推荐' : ''}
+                      {item.algo.recommended && item.compatible ? ' · 推荐' : ''}
                       {!item.compatible ? ` · 不兼容 (${item.reason})` : ''}
                     </option>
                   ))}
                 </select>
-                {algoProblem && (
-                  <div className="rsi-engine-alert" role="alert">
-                    {algoProblem}
-                  </div>
-                )}
               </div>
             )}
+            </>}
 
             <div className="rsi-engine-field">
               <label htmlFor="rsi-engine-concurrency">评测并发度（可选，1–32）</label>
@@ -642,12 +679,12 @@ export default function EnginePlan(props: EnginePlanProps) {
 
             {mode === 'comparison' && (
               <div className="rsi-engine-field">
-                <label htmlFor="rsi-engine-candidate">候选 SKILL.md（固定版本复验必填）</label>
+                <label htmlFor="rsi-engine-candidate">{section ? '候选分段内容' : '候选 SKILL.md（固定版本复验必填）'}</label>
                 <textarea
                   id="rsi-engine-candidate"
                   className="rsi-engine-textarea"
                   rows={6}
-                  placeholder="粘贴完整的候选 SKILL.md 内容，仅作只读对照，不生成新候选或写回"
+                  placeholder={section ? '仅粘贴这个分段的替换内容' : '粘贴完整的候选 SKILL.md 内容，仅作只读对照，不生成新候选或写回'}
                   value={candidateText}
                   onChange={(e) => {
                     setCandidateText(e.target.value);
@@ -655,7 +692,7 @@ export default function EnginePlan(props: EnginePlanProps) {
                   }}
                 />
                 {comparisonMissingCandidate && (
-                  <span className="rsi-engine-sub">请填写完整候选 SKILL.md 后再核对计划。</span>
+                  <span className="rsi-engine-sub">请填写{section ? '候选分段内容' : '完整候选 SKILL.md'}后再核对计划。</span>
                 )}
               </div>
             )}
@@ -668,14 +705,16 @@ export default function EnginePlan(props: EnginePlanProps) {
           </span>
           <button
             type="button"
-            className="rsi-engine-btn"
+            className="rsi-engine-btn primary"
             disabled={!canPlan}
             onClick={() => void handleVerifyPlan()}
           >
-            {planPending ? '正在核对计划…' : isPlanValid ? '重新核对计划' : '核对计划'}
+            {planPending ? '正在核对计划…' : '核对计划'}
           </button>
         </div>
       </div>
+
+      </>}
 
       {planInvalidated && (
         <div className="rsi-engine-card signal-box" role="status">
@@ -694,20 +733,18 @@ export default function EnginePlan(props: EnginePlanProps) {
       )}
 
       {isPlanValid && confirmed && (
-        <div className="rsi-engine-card signal-box" aria-label="已核对计划预览">
+        <div className="rsi-engine-card" aria-label="已核对计划预览">
           <div className="rsi-engine-header">
-            <div>
-              <h3>计划已核对 · 待启动</h3>
-              <span className="rsi-engine-sub rsi-engine-mono">plan_id: {confirmed.plan.plan_id}</span>
-            </div>
-            <span className="rsi-engine-badge signal">第 {confirmed.round} 轮</span>
+            <h3>第 {confirmed.round} 轮计划已核对</h3>
+            <button className="rsi-engine-btn sm" type="button" disabled={startPending}
+              onClick={() => setConfirmed(null)}>{followUp ? '返回设置' : '修改设置'}</button>
           </div>
 
           <dl className="rsi-engine-specs">
             <div className="rsi-engine-spec">
               <dt>目标版本</dt>
               <dd>
-                {confirmed.plan.target.scope} · {confirmed.plan.target.target_id}
+                {confirmed.plan.target.scope === 'default' ? '全局' : confirmed.plan.target.scope} · {targetLabel(confirmed.plan.target.target_id)}
                 {confirmed.plan.target.version?.digest
                   ? ` · ${String(confirmed.plan.target.version.digest).slice(0, 12)}`
                   : ''}
@@ -722,19 +759,20 @@ export default function EnginePlan(props: EnginePlanProps) {
                 ]
                   .filter(Boolean)
                   .join(' · ') || '默认执行器'}
+                {confirmed.plan.concurrency != null && ` · 并发 ${confirmed.plan.concurrency}`}
               </dd>
             </div>
             <div className="rsi-engine-spec">
               <dt>题库拆分</dt>
               <dd>
-                {confirmed.plan.benchmark_id} · 训练集 {confirmed.plan.diagnostic} 题 · 测试集{' '}
+                {benchmark?.benchmark_id === confirmed.plan.benchmark_id ? benchmark.name : confirmed.plan.benchmark_id} · 训练集 {confirmed.plan.diagnostic} 题 · 测试集{' '}
                 {confirmed.plan.holdout} 题 · 每题 {confirmed.plan.runs_per_case} 次
               </dd>
             </div>
             <div className="rsi-engine-spec">
               <dt>计分预算与重试</dt>
               <dd>
-                首轮 {confirmed.plan.max_trials - confirmed.plan.retry_trials} 次
+                本轮计分 {confirmed.plan.max_trials - confirmed.plan.retry_trials} 次
                 {confirmed.plan.retry_trials > 0
                   ? ` + 纠错预留 ${confirmed.plan.retry_trials} 次 = 上限 ${confirmed.plan.max_trials} 次`
                   : `（固定复验上限 ${confirmed.plan.max_trials} 次）`}
@@ -761,13 +799,14 @@ export default function EnginePlan(props: EnginePlanProps) {
                   ? '固定版本复验（只读）'
                   : confirmed.plan.diagnostic_policy === 'observe' || confirmed.plan.mode === 'observe'
                     ? '只观测（不写回）'
-                    : '自动验证与纠错（写回需通过门禁后确认）'}
+                    : '自动验证与纠错，应用前需确认'}
               </dd>
             </div>
           </dl>
 
           <details>
-            <summary style={{ cursor: 'pointer', fontWeight: 500 }}>查看原始 SKILL.md</summary>
+            <summary style={{ cursor: 'pointer', fontWeight: 500 }}>查看原始{section ? '分段' : ' SKILL.md '}和计划编号</summary>
+            <p className="rsi-engine-sub rsi-engine-mono">计划编号 {confirmed.plan.plan_id}</p>
             <pre className="rsi-engine-pre" style={{ marginTop: 8 }}>
               {confirmed.plan.before}
             </pre>
@@ -777,7 +816,7 @@ export default function EnginePlan(props: EnginePlanProps) {
             <span className="rsi-engine-sub">启动后将在隔离环境评测，不会自动修改原文件。</span>
             <button
               type="button"
-              className="rsi-engine-btn signal"
+              className="rsi-engine-btn primary"
               disabled={!canRun || startPending || planPending}
               onClick={() => void handleStartRound()}
             >

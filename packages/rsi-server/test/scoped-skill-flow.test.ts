@@ -269,6 +269,10 @@ it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole 
     }).ok).toBe(true);
     expect(live).toEqual({ ...base, generation: 9 });
     expect(installed).toEqual(bundle);
+    expect(await (await call(route + "/rounds/1/report")).json()).toMatchObject({
+      applied: false, rolled_back: true, result: "rolled_back",
+    });
+    expect(await (await call(route)).json()).toMatchObject({ experiment: { status: "rolled_back" } });
 
     // Historical rounds can contain a legacy proof without a matching scoped proof.
     if (mode === "observed") {

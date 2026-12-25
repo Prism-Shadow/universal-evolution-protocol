@@ -62,6 +62,17 @@ function stackEffects(overrides?: Partial<RsiStackEffects>): RsiStackEffects {
 }
 
 const ORPHAN_STOP_TIMEOUT_MS = 5_000;
+
+// Pre-desktop servers alone serve this stylesheet outside the ticketed UI.
+// Detect a reused server without redeeming a ticket or stopping an active stack.
+export async function isLegacyWorkbench(stack: RsiUpResult, request = fetch): Promise<boolean> {
+  if (stack.l3?.status !== "already_running" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(stack.l3_url)) return false;
+  const res = await request(`${stack.l3_url}/workbench-ui.css`, {
+    method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500),
+  }).catch(() => null);
+  return res?.status === 200 && /^text\/css(?:;|$)/i.test(res.headers.get("content-type") ?? "");
+}
+
 const KNOWN_ADAPTER_SOURCE_IDS = [
   "codex-local",
   "penguin-local",
@@ -184,6 +195,9 @@ export class RsiStackService implements RsiWorkbenchStack {
   async openLocalBrowser() {
     const result = await this.up({ installHooks: false });
     if (!result.ok) throw new Error("Local stack unavailable.");
+    if (await isLegacyWorkbench(result, this.fx.fetch)) {
+      throw Object.assign(new Error("The local server is hosting the legacy workbench."), { code: "legacy_workbench" });
+    }
     await openBrowser(result, this.settings().concurrency);
   }
 

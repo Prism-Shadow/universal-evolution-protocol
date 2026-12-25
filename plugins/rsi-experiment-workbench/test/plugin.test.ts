@@ -14,7 +14,7 @@ import {
 import type { RsiWorkbenchStack } from "../src/config.js";
 import { createRsiWorkbenchRoutes, sanitizeStackJson } from "../src/routes.js";
 import { createRsiWorkbenchStatus } from "../src/status.js";
-import { resolveBundledBinary } from "../src/stack-service.js";
+import { isLegacyWorkbench, resolveBundledBinary, RsiStackService } from "../src/stack-service.js";
 
 function cliCtx(): CliCommandContext & { code: number; out: string; err: string } {
   const state = { code: 0, out: "", err: "" };
@@ -206,6 +206,33 @@ describe("CLI handlers", () => {
 });
 
 describe("status provider", () => {
+  it("keeps the existing stack running and does not launch a legacy page", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { headers: { "content-type": "text/css" } }));
+    const service = new RsiStackService({ get: () => ({}), watch: () => () => {} }, { fetch: request });
+    const reused = { ok: true, l3_url: "http://127.0.0.1:7373", l3: { status: "already_running", healthy: true } } as RsiUpResult;
+    vi.spyOn(service, "up").mockResolvedValue(reused);
+    const stop = vi.spyOn(service, "down").mockImplementation(async () => { throw new Error("Unexpected stop"); });
+    await expect(service.openLocalBrowser()).rejects.toMatchObject({ code: "legacy_workbench" });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("identifies only a reused loopback server serving the legacy stylesheet", async () => {
+    const stack = { l3_url: "http://127.0.0.1:7373", l3: { status: "already_running", healthy: true } } as RsiUpResult;
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { headers: { "content-type": "text/css; charset=utf-8" } }));
+    expect(await isLegacyWorkbench({ ...stack, l3_url: "https://example.org" }, request)).toBe(false);
+    expect(await isLegacyWorkbench({ ...stack, l3: { status: "started", healthy: true } }, request)).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    expect(await isLegacyWorkbench(stack, request)).toBe(true);
+    expect(request).toHaveBeenCalledWith(stack.l3_url + "/workbench-ui.css", {
+      method: "HEAD", redirect: "error", signal: expect.any(AbortSignal),
+    });
+    request.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response("not CSS"))
+      .mockRejectedValueOnce(new Error("timeout"));
+    for (let i = 0; i < 3; i++) expect(await isLegacyWorkbench(stack, request)).toBe(false);
+  });
+
   it("reports notices, actions, and run handlers", async () => {
     const stack = mockStack();
     const status = createRsiWorkbenchStatus(() => stack);

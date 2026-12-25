@@ -1696,6 +1696,41 @@ describe("本机项目目录选择器", () => {
   });
 });
 
+it("切换本机插件链接后复用原配置，启动新目录的服务", async () => {
+  const { main, dir } = makeHandler();
+  vi.stubEnv("PENGUIN_HOME", dir);
+  const dist = path.join(dir, "plugins/node_modules/@penguinharness/rsi-experiment-workbench/dist");
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(path.join(dist, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(path.join(dist, "index.js"), `
+    import { fileURLToPath } from 'node:url';
+    export function stackServiceFor(cfg) {
+      let starts = 0;
+      return {
+        defaultUpOptions: () => ({serverBin: fileURLToPath(new URL('./rsi-server-bin.js', import.meta.url))}),
+        up: async () => ({ok: true, starts: ++starts, concurrency: cfg.get().concurrency}),
+        openLocalBrowser: async () => {},
+      };
+    }
+  `);
+  const old = {
+    up: vi.fn(async () => ({ ok: true, starts: 0 })), openLocalBrowser: vi.fn(),
+    defaultUpOptions: () => ({ serverBin: path.join(dir, "old/dist/rsi-server-bin.js") }),
+    settings: () => ({ concurrency: 5 }),
+  };
+  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", old);
+  const start = () => main.handle(req({ method: "POST", path: "/workbench/stack/up", body: {} }));
+  expect(await start()).toMatchObject({ status: 200, body: { ok: true, starts: 1, concurrency: 5 } });
+  expect(await start()).toMatchObject({ status: 200, body: { ok: true, starts: 2, concurrency: 5 } });
+  const broken = path.join(dir, "broken");
+  vi.stubEnv("PENGUIN_HOME", broken);
+  const badDist = path.join(broken, path.relative(dir, dist));
+  mkdirSync(badDist, { recursive: true });
+  writeFileSync(path.join(badDist, "index.js"), "throw new Error('broken update');");
+  expect(await start()).toMatchObject({ status: 503, body: { error: { code: "stack_unavailable" } } });
+  expect(old.up).not.toHaveBeenCalled();
+});
+
 it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权链接", async () => {
   const { main } = makeHandler();
   const openLocalBrowser = vi.fn().mockResolvedValue("private-ticket");
@@ -1705,6 +1740,10 @@ it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权�
   expect(openLocalBrowser).not.toHaveBeenCalled();
   expect(await launch({})).toMatchObject({ status: 200, body: { ok: true } });
   expect(openLocalBrowser).toHaveBeenCalledTimes(1);
+  openLocalBrowser.mockRejectedValueOnce(Object.assign(new Error("private-ticket"), { code: "legacy_workbench" }));
+  const legacy = await launch({});
+  expect(legacy).toMatchObject({ status: 409, body: { error: { code: "legacy_workbench", message: expect.stringContaining("旧版工作台") } } });
+  expect(JSON.stringify(legacy.body)).not.toContain("private-ticket");
   openLocalBrowser.mockRejectedValueOnce(new Error("private-ticket"));
   const failed = await launch({});
   expect(failed.status).toBe(502);
@@ -1893,6 +1932,15 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
                 active_run_id: null,
                 status: "completed",
               },
+              {
+                exp_id: "exp_3",
+                project_id: "proj_alpha",
+                source_id: "codex:demo:1",
+                target_id: "skill:sql-helper#rules",
+                current_round: 1,
+                active_run_id: "run_43",
+                status: "ready",
+              },
             ],
           });
         }
@@ -1937,6 +1985,8 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       {
         exp_id: "exp_1",
         source_id: "codex:demo:1",
+        target_id: "skill:sql-helper",
+        benchmark_id: "bench_sql",
         current_round: 2,
         name: "sql-helper",
         status: "running",
@@ -1945,9 +1995,19 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       {
         exp_id: "exp_2",
         source_id: "codex:demo:1",
+        target_id: "prompt:system",
         current_round: 1,
         name: "prompt:system",
         status: "completed",
+      },
+      {
+        exp_id: "exp_3",
+        source_id: "codex:demo:1",
+        target_id: "skill:sql-helper#rules",
+        current_round: 1,
+        name: "skill:sql-helper#rules",
+        status: "running",
+        run_id: "run_43",
       },
     ]);
     expect(body.session).toMatchObject({

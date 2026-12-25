@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BindingVersion, SkillBundle } from "@prismshadow/rsi-protocol";
+import { applyTargetChange, extractTargetValue, type BindingVersion, type SkillBundle, type TargetAsset } from "@prismshadow/rsi-protocol";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import type { DiagnosticPolicy } from "../config.js";
 import { ConsoleError } from "../http/console-auth.js";
@@ -73,7 +73,7 @@ export function evidenceDigest(seeds: SeedSessionEvidence[]) {
 /** Recalculate on confirmation. No plan is stored or dispatched by a preview. */
 export async function prepareVerification(
   exp: RsiExperimentRow, mode: VerificationMode, policy: DiagnosticPolicy, benchmarks: BenchmarkStore,
-  base: { version: BindingVersion; bundle: SkillBundle; strict: boolean },
+  base: { version: BindingVersion; bundle: SkillBundle; strict: boolean; section?: TargetAsset },
   seeds: SeedSessionEvidence[], input: Record<string, unknown>, selection: TrainingSelection,
 ) {
   const benchmark = await benchmarks.getBenchmarkDetail(exp.projectId, exp.benchmarkId);
@@ -87,16 +87,18 @@ export async function prepareVerification(
   ]);
   if (mode === "comparison") {
     if (typeof comparison !== "string" || !comparison.trim()) {
-      throw new ConsoleError(400, "invalid_request", "Fixed comparisons require a complete SKILL.md.");
+      throw new ConsoleError(400, "invalid_request", "A fixed comparison requires candidate text.");
     }
-    projectBundle(base.bundle, comparison);
+    if (base.section) {
+      applyTargetChange(base.section, exp.targetId!, {operation: "replace_text", value: comparison});
+    } else projectBundle(base.bundle, comparison);
   } else if (comparison !== undefined || Math.abs(diagnostic.length - holdout.length) > 1) {
     throw new ConsoleError(409, "comparison_only", "Use fixed comparison for supplied candidates or uneven splits.");
   } else if (overlapsHoldout({ ...benchmark, split: { ...benchmark.split, ...split } }, messages)) {
     throw new ConsoleError(409, "overlapping_checks", "Holdout overlaps diagnostic or selected evidence.");
   }
-  const before = markdown(base.bundle);
-  if (!before || !diagnostic.length || !holdout.length) conflict();
+  const before = base.section ? extractTargetValue(base.section, exp.targetId!) : markdown(base.bundle);
+  if (typeof before !== "string" || (!base.section && !before) || !diagnostic.length || !holdout.length) conflict();
   const harbor = await benchmarks.readHarborConfig(exp.projectId, exp.benchmarkId);
   const tasks = harbor ? await taskDigests(harbor, benchmark.case_ids, benchmark.cases) : undefined;
   const budget = trialBudget(split, exp.runsPerCase, mode !== "comparison");

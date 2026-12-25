@@ -1,30 +1,29 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { PanelProps } from './contract';
-import { bankPayload, bankSummary, filterBanks, prompts, validateGroups, type Bank, type Item } from './selection';
+import SessionLibrary from './SessionLibrary';
+import { saveBank } from './sessionTasks';
+import { bankPayload, bankSummary, filterBanks, validateGroups, type Bank, type Item } from './selection';
 
-type Session = {session_id:string;source_id:string;started_at?:string};
 type Group = 'diagnostic' | 'holdout';
 const labels = {diagnostic:'训练集',holdout:'测试集'};
 const groups: Group[] = ['diagnostic','holdout'];
 const blank = () => ({statement:'',rubric:''});
 
-export default function Library({draft,setDraft,overview,api,open,node,refresh,experiment}:PanelProps) {
+export default function Library(props:PanelProps) {
+  if (props.node === 'sessions') return <SessionLibrary {...props}/>;
+  return <BenchmarkLibrary {...props}/>;
+}
+
+function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:PanelProps) {
   const [error,fail] = useState('');
   const [busy,setBusy] = useState(false);
   const [detail,show] = useState<Bank>();
-  const [session,review] = useState<{id:string;questions:string[]}>();
-  const [sessions,list] = useState<Session[]>([]);
-  const [hasMore,more] = useState(false);
   const [filter,setFilter] = useState('');
   const [title,rename] = useState('');
   const [editor,edit] = useState<Record<Group,Item[]>>({diagnostic:[],holdout:[]});
   const [editing,compose] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const source = draft.source?.source_id;
   const locked = !!experiment;
-  const evidence = draft.evidence ?? [];
-  const fromSessions = node==='sessions';
-  const active = session && evidence.includes(session.id);
   const task = async (action:(signal:AbortSignal)=>Promise<void>) => {
     if (controller.current) return;
     const request = new AbortController();
@@ -33,38 +32,22 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
     catch(e) {if (!request.signal.aborted) fail((e as Error).message);}
     finally {if (!request.signal.aborted) {controller.current=null;setBusy(false);}}
   };
-  function load(offset:number) {
-    if (!source) return;
-    void task(async signal=>{
-      const result=await api<{sessions:Session[];total:number}>(`/sessions?source_id=${encodeURIComponent(source)}&limit=25&offset=${offset}`,undefined,signal);
-      if (signal.aborted) return;
-      list(prev=>[...(offset?prev:[]),...result.sessions.filter(s=>s.source_id===source)]);
-      more(result.sessions.length>0 && result.total>offset+result.sessions.length);
-    });
-  }
-  useEffect(()=>{
-    if (fromSessions) load(0);
+  useLayoutEffect(()=>{
+    if (draft.benchmark) inspect(draft.benchmark.benchmark_id);
     return ()=>{controller.current?.abort();controller.current=null;};
-  },[source,fromSessions]);
-  function preview(s:Session) {
-    review(undefined);
-    void task(async signal=>{
-      const result=await api<{session:Session;records:Parameters<typeof prompts>[0]}>(`/sessions/${encodeURIComponent(s.source_id)}/${encodeURIComponent(s.session_id)}`,undefined,signal);
-      if (signal.aborted) return;
-      if (result.session.source_id!==source || result.session.session_id!==s.session_id) throw new Error('会话来源变化，请重新选择。');
-      review({id:s.session_id,questions:prompts(result.records)});
-    });
-  }
+  }, [draft.benchmark?.benchmark_id]);
   function inspect(id:string) {
     show(undefined);
     void task(async signal=>{
       const {benchmark}=await api<{benchmark:Bank}>('/benchmarks/'+encodeURIComponent(id),undefined,signal);
-      if (!signal.aborted && benchmark.benchmark_id===id) show(benchmark);
+      if (signal.aborted) return;
+      if (benchmark.benchmark_id!==id) throw new Error('返回的题库与当前实验不匹配。');
+      show(benchmark);
     });
   }
   function choose(bank:Bank) {
     setDraft({...draft,benchmark:bankSummary(bank)});
-    open(draft.target?'engine':'skill');
+    open(null);
   }
   function add(group:Group,item=blank()) {
     edit(prev=>({...prev,[group]:[...prev[group],item]}));compose(true);
@@ -72,11 +55,10 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
   function save() {
     void task(async signal=>{
       const payload=bankPayload(title,editor.diagnostic,editor.holdout);
-      const {benchmark}=await api<{benchmark:Bank}>('/benchmarks/import',payload,signal);
+      const benchmark=await saveBank(api,payload,signal);
       if (signal.aborted) return;
-      if (benchmark.benchmark_id!==payload.benchmark.id || groups.some(g=>
-        JSON.stringify(benchmark.split[g])!==JSON.stringify(payload.split[g]))) throw new Error('服务端返回的分组与预览不符，未选择题库。');
-      refresh();choose(benchmark);
+      setDraft({...draft,benchmark});
+      refresh();open(null);
     });
   }
   const banks = filterBanks(overview.benchmarks,filter);
@@ -84,44 +66,30 @@ export default function Library({draft,setDraft,overview,api,open,node,refresh,e
   const statements = (g:Group)=>detail!.split[g].map(id=>byId.get(id)?.statement ?? '');
   const issue = detail && validateGroups(statements('diagnostic'),statements('holdout'));
   return <section className="desktop-tools" aria-busy={busy}>
-    <h2>{fromSessions?'历史会话':'选择题库'}</h2>
-    {fromSessions && <>
-      <small>将用户问题添加到训练集，不会自动引用会话。归因证据按整条会话选择，核对计划后可能发送给模型。</small>
-      {!source?<button onClick={()=>open('agent')}>先选择来源</button>:<>
-        {!session && sessions.map(s=><button disabled={busy} key={s.session_id} onClick={()=>preview(s)}>
-          {s.started_at ? new Date(s.started_at).toLocaleString() : '会话'} {evidence.includes(s.session_id) && ' · 已选证据'}<small>{s.session_id}</small></button>)}
-        {!busy && !sessions.length && !error && <p>历史会话暂不可用。请先在当前来源生成会话，或选择已有题库。</p>}
-        {!session && hasMore && <button disabled={busy} onClick={()=>load(sessions.length)}>加载更多</button>}
-        {session && <><button onClick={()=>review(undefined)}>返回会话列表</button><h3>用户问题</h3>
-          {session.questions.map((q,i)=><article key={i}><p>{q}</p>
-            {!locked && <button onClick={()=>add('diagnostic',{statement:q,rubric:''})}>将第 {i+1} 轮加入训练集</button>}</article>)}
-          {!session.questions.length && <p>未找到可用于提题的用户消息。</p>}
-          {!locked && <button aria-pressed={active} disabled={!active && evidence.length>=32} onClick={()=>setDraft({...draft,
-            evidence:active?evidence.filter(id=>id!==session.id):[...evidence,session.id]})}>
-            {active?'移除本次会话证据':'使用整条会话作为归因证据'}</button>}</>}
-      </>}
-      {!editing && <button onClick={()=>open('bench')}>选择已有题库</button>}
-    </>}
-    {(!fromSessions || editing) && <>
-      {!detail && overview.benchmarks.length > 0 && <>
+    {busy && <small role="status">正在读取题库…</small>}
+    {!busy && !detail && <h3>管理已有题库</h3>}
+      {!busy && !detail && overview.benchmarks.length > 0 && <>
         <input type="search" aria-label="搜索题库" placeholder="搜索题库名称或 ID" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
         {!banks.length && <small>没有匹配的题库。</small>}
       </>}
-      {!detail && banks.map(b=><button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
+      {!busy && !detail && banks.map(b=><button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
         {b.name}<small>{b.name!==b.benchmark_id && `${b.benchmark_id} · `}{b.diagnostic!=null && b.holdout!=null?`训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`:'查看题目和分组'}</small></button>)}
-      {!overview.benchmarks.length && <p>还没有可用题库。请新建题库或从历史会话整理训练题。</p>}
+
       {detail && <><div className="tool-line"><h3>{detail.manifest.title}</h3>
-        <button onClick={()=>show(undefined)}>返回题库列表</button></div>
+        <button onClick={()=>show(undefined)}>管理题库</button></div>
         {groups.map(g=><section key={g}><strong>{labels[g]} · {detail.split[g].length} 题</strong>
           {detail.split[g].map(id=>{const item=byId.get(id);return item && <details key={id}>
-            <summary>{item.statement.slice(0,90)}</summary><p>{item.statement}</p><small>{item.rubric}</small>
+            <summary>{item.statement.length > 90 ? `${item.statement.slice(0,90)}…` : item.statement}</summary>
+            {item.statement.length > 90 && <p>{item.statement}</p>}
+            <small className="bank-rubric"><strong>评分规则</strong>
+              {item.rubric.replace(/^# Scoring rubric for [^\n]+ \(max 100 points\)\s*/, '')}
+            </small>
             {editing && !item.workspace_files?.length && <button onClick={()=>add(g,{statement:item.statement,rubric:item.rubric})}>添加至新题库{labels[g]}</button>}
           </details>;})}</section>)}
         {issue && <p role="alert">{issue}</p>}
-        {!locked && !editing && <button className="primary" disabled={!!issue||busy} onClick={()=>choose(detail)}>使用此题库</button>}</>}
-      {!detail && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>compose(true)}>新建题库</button>
-        <button onClick={()=>open('sessions')}>从历史会话提取训练题</button></div>}
-    </>}
+        {!locked && !editing && draft.benchmark?.benchmark_id!==detail.benchmark_id && <button className="primary" disabled={!!issue||busy} onClick={()=>choose(detail)}>使用此题库</button>}</>}
+      {!busy && !detail && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>compose(true)}>新建题库</button>
+        <button onClick={()=>open('sessions')}>从会话重新生成</button></div>}
     {editing && <fieldset disabled={busy}>
       <legend>新题库</legend><input aria-label="题库名称" placeholder="题库名称" value={title} onChange={e=>rename(e.target.value)}/>
       <small>测试集应来自独立题源。可以展开上方题库，选择不依赖工作区文件的测试题。</small>

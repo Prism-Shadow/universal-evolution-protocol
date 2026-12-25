@@ -5,6 +5,7 @@ export interface OverviewSource {
   source_id: string;
   name: string;
   driver: string;
+  global_skills?: boolean;
 }
 
 export interface OverviewTarget {
@@ -25,6 +26,9 @@ export interface OverviewBenchmark {
 export interface OverviewExperiment {
   exp_id: string;
   source_id: string;
+  target_id?: string;
+  scope?: string;
+  benchmark_id?: string;
   current_round: number;
   name: string;
   status: string;
@@ -249,10 +253,17 @@ function mapSources(
     const itemAgentId = nonEmptyString(item.agent_id);
     if (agentId !== null && itemAgentId && itemAgentId !== agentId) continue;
     seen.add(sourceId);
+    // A managed project binding only grants access to the worktree. Keep
+    // connection details in the bridge and expose just the local pull capability.
+    const skills = isPlainObject(item.capabilities) ? item.capabilities.skills : undefined;
+    const globalSkills = Array.isArray(item.connection_modes) && item.connection_modes.includes("pull") &&
+      typeof item.endpoint_url === "string" && /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(item.endpoint_url) &&
+      item.has_control_token === true && isPlainObject(skills) && skills.pull === true;
     out.push({
       source_id: sourceId,
       name: nonEmptyString(item.name) ?? sourceId,
       driver: nonEmptyString(item.driver) ?? nonEmptyString(item.harness_type) ?? "custom",
+      ...(Array.isArray(item.connection_modes) ? { global_skills: globalSkills } : {}),
     });
   }
   return out;
@@ -371,12 +382,19 @@ function mapExperiments(
       nonEmptyString(item.skill_name) ??
       nonEmptyString(item.target_id) ??
       expId;
-    const status = nonEmptyString(item.status) ?? "unknown";
-    const runId = nonEmptyString(item.run_id) ?? nonEmptyString(item.active_run_id);
+    const stageStatus = nonEmptyString(item.status) ?? "unknown";
+    const activeRun = nonEmptyString(item.active_run_id);
+    // Between stages the experiment can be ready while the same run is
+    // still processing. Keep the canvas live until the run releases it.
+    const status = activeRun && (stageStatus === "ready" || stageStatus === "created") ? "running" : stageStatus;
+    const runId = activeRun ?? nonEmptyString(item.run_id);
 
     out.push({
       exp_id: expId,
       source_id: sourceId,
+      ...(nonEmptyString(item.target_id) ? { target_id: nonEmptyString(item.target_id) } : {}),
+      ...(nonEmptyString(item.scope) ? { scope: nonEmptyString(item.scope) } : {}),
+      ...(nonEmptyString(item.benchmark_id) ? { benchmark_id: nonEmptyString(item.benchmark_id) } : {}),
       current_round: currentRound,
       name,
       status,

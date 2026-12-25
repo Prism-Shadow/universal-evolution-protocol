@@ -1,16 +1,20 @@
-.rsi-report {
-  --rr-bg: light-dark(#faf8f5, #141413);
-  --rr-surface: light-dark(#ffffff, #1d1c1a);
-  --rr-surface-muted: light-dark(#f3efe9, #252420);
-  --rr-ink: light-dark(#1c1917, #f4f1ea);
-  --rr-muted: light-dark(#6c655c, #a8a298);
-  --rr-line: light-dark(rgba(28, 25, 23, 0.12), rgba(244, 241, 234, 0.14));
-  --rr-accent: #d95d1e;
+.rsi-report,
+.rsi-delivery {
+  --rr-bg: var(--back);
+  --rr-surface: var(--surface);
+  --rr-surface-muted: var(--tint);
+  --rr-ink: var(--ink);
+  --rr-muted: var(--sub);
+  --rr-line: var(--line);
+  --rr-accent: var(--signal);
   --rr-good: light-dark(#157a47, #4ade80);
   --rr-warn: light-dark(#b45309, #fbbf24);
   --rr-bad: light-dark(#b91c1c, #f87171);
   --rr-info: light-dark(#1d4ed8, #60a5fa);
   --rr-radius: 10px;
+}
+
+.rsi-report {
   color: var(--rr-ink);
   font-size: 14px;
   line-height: 1.5;
@@ -31,8 +35,7 @@
 }
 
 .rsi-report__q-card {
-  background: var(--rr-surface);
-  border: 1px solid var(--rr-line);
+  background: var(--rr-surface-muted);
   border-radius: var(--rr-radius);
   padding: 12px 14px;
   min-width: 0;
@@ -63,13 +66,15 @@
   appearance: none;
   background: transparent;
   color: var(--rr-muted);
-  border: 1px solid var(--rr-line);
-  border-radius: 999px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   padding: 6px 12px;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
+
+.rsi-report__tab:hover { background: var(--rr-surface-muted); }
 
 .rsi-report__tab[aria-pressed='true'] {
   background: var(--rr-ink);
@@ -94,7 +99,7 @@
 
 .rsi-report__metrics-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -278,4 +283,25 @@
   .rsi-report__two-col {
     grid-template-columns: 1fr;
   }
+}
+
+.rsi-report__tab .tab-short { display: none; }
+@media (max-width: 540px) {
+  .rsi-report__tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+  .rsi-report__tabs .rsi-report__tab { padding: 7px 1px; }
+  .rsi-report__tabs .rsi-report__tab > span { display: none; }
+  .rsi-report__tabs .rsi-report__tab .tab-short { display: inline; }
+  .rsi-report__summary-grid { gap: 0; background: var(--rr-surface-muted); border-radius: var(--rr-radius); padding: 4px 0; }
+  .rsi-report__q-card { border-radius: 0; margin: 0 12px; padding: 7px 0; }
+  .rsi-report__q-card + .rsi-report__q-card { border-top: 1px solid var(--rr-line); }
+  .rsi-report__q-label { margin: 0; }
+  .rsi-report__q-value { font-size: 13px; }
+  .rsi-report__metrics-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+.rsi-report__question {
+  display: block;
+  min-width: 9em;
+  max-width: 32em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

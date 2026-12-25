@@ -9,10 +9,12 @@ it('lists metadata first and rejects changed, foreign or unsupported previews wi
   const previewTrace = vi.fn(async () => ({snapshot: {...sealedHeader(text, {session_id:'one',source_id:id}), records:recordsOf(text)}}));
   const client = {
     getInfo: async () => ({source_id:'src1', extensions:{workbench_preview:enabled}}), previewTrace,
-    listTraces: async () => ({sessions:[{session_id:'one',source_id:id,harness_type:'codex',secret:'hidden'}],has_more:false}),
+    listTraces: async () => ({sessions:[{session_id:'one',source_id:id,harness_type:'codex',secret:'hidden',workspace:'/private/home/example/'}],has_more:false}),
   } as unknown as AdapterClient;
   const list = await listLiveSessions(client,binding,30,0);
   expect(list.sessions[0]).not.toHaveProperty('secret');
+  expect(list.sessions[0]).toHaveProperty('workspace_name','example');
+  expect(JSON.stringify(list)).not.toContain('/private/home');
   expect(previewTrace).not.toHaveBeenCalled();
   const first = await previewSession(client,binding,'one');
   expect(first.records).toEqual(recordsOf(text));

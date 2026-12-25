@@ -119,9 +119,15 @@ describe("console target preview and selective versioned import", () => {
         const scope = req.scope ?? "default";
         if (scope === "default") {
           if (!req.cursor) {
+            const section = makeSkillDescriptors("default", "review", defaultReview.version)[1]!;
             return {
               targets: [
                 ...makeSkillDescriptors("default", "audit", defaultAudit.version),
+                // A parent can be on a later page. Ignore stale, read-only and incompatible sections.
+                { ...section, target_id: "skill:review#stale", current_version: { ...defaultReview.version, generation: 9 } },
+                { ...section, target_id: "skill:review#read", capabilities: { ...section.capabilities, experiment: false } },
+                { ...section, target_id: "skill:review#other", operations: [{ type: "bind_artifact", schema: { type: "object" } }] },
+                { ...section, target_id: "skill:review#intro" },
                 {
                   target_id: "prompt:system#rules",
                   kind: "prompt",
@@ -273,6 +279,17 @@ describe("console target preview and selective versioned import", () => {
         path: "skills/review",
       },
     ]);
+    const tree = await stack.app.request(`/console/v1/sources/${sourceId}/targets/preview`, {
+      method: "POST", headers: bearer(con, true),
+      body: JSON.stringify({ kind: "skill", scope: "default", include_sections: true }),
+    });
+    expect(tree.status).toBe(200);
+    expect(await tree.json()).toEqual({
+      targets: [
+        { ...previewBody.targets[0], sections: ["rules"] },
+        { ...previewBody.targets[1], sections: ["intro", "rules"] },
+      ],
+    });
     // Preview must never pull full bundles or write any target/version rows.
     expect(pullCalls).toHaveLength(0);
     expect(stack.repo.listTargets({ projectId: "p1", sourceId })).toHaveLength(0);

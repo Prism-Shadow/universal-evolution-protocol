@@ -24,7 +24,11 @@ export async function listLiveSessions(client: AdapterClient, source: RsiSourceR
     if (item.source_id !== source.sourceId || item.harness_type !== source.harnessType || !item.session_id) {
       throw new ConsoleError(502, 'source_unavailable', 'Unexpected session binding.');
     }
+    // The picker needs a recognizable label, never the absolute workspace path.
+    const workspace = typeof item.workspace === 'string'
+      ? item.workspace.split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 100) : undefined;
     return { session_id: item.session_id, source_id: source.sourceId, project_id: source.projectId,
+      ...(workspace ? {workspace_name: workspace} : {}),
       harness_type: source.harnessType, started_at: item.started_at, updated_at: item.source_updated_at,
       status: item.status, active_skills: [], on_demand: true };
   });

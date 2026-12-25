@@ -156,7 +156,7 @@ export function SvgDefs(): ReactElement {
           <stop offset=".56" stopColor="#ff6927" />
           <stop offset="1" stopColor="#ed400c" />
         </linearGradient>
-        <linearGradient id="side">
+        <linearGradient id="plateSide">
           <stop stopColor="#ffac66" />
           <stop offset=".07" stopColor="#ff8532" />
           <stop offset=".24" stopColor="#ffb066" />
@@ -245,7 +245,7 @@ export function SvgDefs(): ReactElement {
         </linearGradient>
         <g id="orangePlate">
           <use href="#rim" y="1.6" fill="#de410d" stroke="#bb370d" strokeWidth=".5" />
-          <use href="#rim" fill="url(#side)" stroke="#e85b1a" strokeWidth=".6" />
+          <use href="#rim" fill="url(#plateSide)" stroke="#e85b1a" strokeWidth=".6" />
           <use href="#bevel" y="5.6" stroke="#ffb471" strokeWidth="1.1" />
           <use href="#plate" fill="url(#signal)" stroke="#f76c27" strokeWidth=".7" />
           <use href="#plate" transform="scale(.962)" fill="url(#lidSheen)" stroke="#ffe5c6" strokeWidth="1.15" />

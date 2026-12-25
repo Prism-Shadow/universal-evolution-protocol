@@ -22,6 +22,7 @@ export interface SkillTargetPreviewItem {
   version: string;
   binding_id?: string;
   path?: string;
+  sections?: string[];
 }
 
 export interface SkillTargetImportItem {
@@ -179,6 +180,7 @@ export async function previewSkillTargets(args: {
   adapterClient: Pick<AdapterClient, "getInfo" | "listTargets">;
   source: RsiSourceRow;
   scope?: string;
+  includeSections?: boolean;
 }): Promise<{ targets: SkillTargetPreviewItem[] }> {
   const { adapterClient, source, scope: requestedScope } = args;
   const { authorizedScopes } = await authorizeSkillTargetSource(
@@ -188,6 +190,9 @@ export async function previewSkillTargets(args: {
   );
   const scopesToScan = requestedScope !== undefined ? [requestedScope] : authorizedScopes;
   const seen = new Map<string, SkillTargetPreviewItem>();
+  // Descriptors for one bundle may span pages. Only associate editable
+  // sections with the exact source, scope and version of their parent.
+  const sections = new Map<string, Set<string>>();
 
   for (const scope of scopesToScan) {
     const cursors = new Set<string>();
@@ -222,7 +227,21 @@ export async function previewSkillTargets(args: {
             "Adapter returned a target in another scope.",
           );
         }
-        if (!isWholeSkillDescriptor(descriptor)) continue;
+        if (!isWholeSkillDescriptor(descriptor)) {
+          if (!args.includeSections || descriptor.kind !== "skill" ||
+              !descriptor.capabilities?.observe || !descriptor.capabilities.experiment ||
+              !Array.isArray(descriptor.operations) || !descriptor.operations.some(op => op.type === "replace_text") ||
+              typeof descriptor.target_id !== "string" || !TARGET_ID_PATTERN.test(descriptor.target_id)) continue;
+          const match = /^skill:([\w-]+)#([\w.:-]+)$/.exec(descriptor.target_id);
+          const version = descriptor.current_version;
+          if (!match || match[1] !== descriptor.binding_id || version?.binding_id !== descriptor.binding_id ||
+              !version.digest || !Number.isSafeInteger(version.generation) || version.generation < 1) continue;
+          const key = JSON.stringify([scope, descriptor.binding_id, formatTargetVersion(version)]);
+          const ids = sections.get(key) ?? new Set<string>();
+          ids.add(match[2]!);
+          sections.set(key, ids);
+          continue;
+        }
 
         const version = formatTargetVersion(descriptor.current_version);
         const key = `${effScope}\0${descriptor.target_id}`;
@@ -256,6 +275,12 @@ export async function previewSkillTargets(args: {
     }
   }
 
+  if (args.includeSections) {
+    for (const item of seen.values()) {
+      const key = JSON.stringify([item.scope, item.binding_id, item.version]);
+      item.sections = [...(sections.get(key) ?? [])];
+    }
+  }
   return { targets: [...seen.values()] };
 }
 

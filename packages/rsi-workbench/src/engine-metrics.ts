@@ -98,7 +98,7 @@ export function isSkillTarget(target: TargetWithMeta | Target | undefined | null
   const meta = target as TargetWithMeta;
   if (meta.target_kind === 'skill' || meta.kind === 'skill') return true;
   if (typeof meta.skill_name === 'string' && meta.skill_name.length > 0) return true;
-  return /^skill:[^#]+$/.test(target.target_id);
+  return /^skill:[\w-]+(?:#[\w.:-]+)?$/.test(target.target_id);
 }
 
 export interface CompatibleAlgorithmItem {
@@ -109,8 +109,9 @@ export interface CompatibleAlgorithmItem {
 }
 
 export function formatAlgorithmLabel(name: string, version?: string, displayName?: string): string {
-  const title = displayName && displayName !== name ? `${displayName} (${name})` : (displayName || name);
-  return version && version !== 'unversioned' ? `${title} · v${version}` : title;
+  const title = name === 'default' && (!displayName || displayName === 'default') ? '默认' : displayName || name;
+  if (!version || version === 'unversioned') return title;
+  return /^[a-f0-9]{40,}$/i.test(version) ? `${title} · ${version.slice(0, 8)}` : `${title} · v${version}`;
 }
 
 export function resolveAlgorithms(
@@ -121,7 +122,9 @@ export function resolveAlgorithms(
   const rawList = (session.features.experiment_algorithms ?? []).filter(
     (item): item is SessionAlgorithm => Boolean(item && typeof item.name === 'string' && item.name.length > 0),
   );
-  const hasNonDefaultRec = rawList.some((a) => a.name !== 'default' && a.recommended);
+  const section = Boolean(target?.target_id.includes('#') && isSkillTarget(target));
+  const hasNonDefaultRec = rawList.some((a) => a.name !== 'default' && (section
+    ? a.supported_operations?.includes('replace_text') && a.stages?.auto !== false : a.recommended));
   const filtered = hasNonDefaultRec
     ? rawList.filter((a) => a.name !== 'default' || a.name === currentAlgorithm)
     : rawList;
@@ -145,6 +148,11 @@ export function resolveAlgorithms(
     ) {
       compatible = false;
       reason = `不支持目标类型 ${targetKind}`;
+    } else if (
+      section && algo.supported_operations?.length && !algo.supported_operations.includes('replace_text')
+    ) {
+      compatible = false;
+      reason = '不支持分段编辑';
     } else if (
       wholeSkill &&
       Array.isArray(algo.supported_operations) &&
@@ -173,16 +181,16 @@ export function resolveAlgorithms(
   }
 
   return mapped.sort((a, b) => {
-    const recDiff = Number(Boolean(b.algo.recommended)) - Number(Boolean(a.algo.recommended));
-    if (recDiff !== 0) return recDiff;
     const compDiff = Number(b.compatible) - Number(a.compatible);
     if (compDiff !== 0) return compDiff;
+    const recDiff = Number(Boolean(b.algo.recommended)) - Number(Boolean(a.algo.recommended));
+    if (recDiff !== 0) return recDiff;
     return a.algo.name.localeCompare(b.algo.name);
   });
 }
 
 export function pickDefaultAlgorithm(items: CompatibleAlgorithmItem[], preferred?: string): string | undefined {
-  if (preferred && items.some((i) => i.algo.name === preferred)) return preferred;
+  if (preferred && items.some((i) => i.compatible && i.algo.name === preferred)) return preferred;
   const rec = items.find((i) => i.compatible && i.algo.recommended);
   if (rec) return rec.algo.name;
   const firstCompat = items.find((i) => i.compatible);
@@ -564,7 +572,10 @@ function improvementFromComparison(
   };
 }
 
-export function computeDashboardMetrics(report: VerificationReport): DashboardMetrics {
+export function computeDashboardMetrics(
+  report: VerificationReport,
+  planned: Pick<Benchmark, 'diagnostic' | 'holdout'> = {},
+): DashboardMetrics {
   const diag = report.statistics?.diagnostic;
   const holdout = report.statistics?.holdout;
 
@@ -575,7 +586,7 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
       .at(-1) ??
     versions.at(-1);
   const focusAttempt = targetVersion?.attempt ?? 0;
-  const plannedCases = diag?.planned_cases ?? 0;
+  const plannedCases = diag?.planned_cases ?? planned.diagnostic ?? 0;
   const fromCases = computeSplitRateFromCases(diag, focusAttempt);
 
   let stableRate: number | null = null;
@@ -600,7 +611,9 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
 
   const extremePassRate: ExtremePassMetric = {
     value: fromCases.extremePassRate,
-    label: !fromCases.hasCasesPayload
+    label: !diag || completeCases === 0
+      ? '—'
+      : !fromCases.hasCasesPayload
       ? '仅摘要可见'
       : fromCases.completeCases === 0
         ? '—'
@@ -619,7 +632,7 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
 
   const candidateImprovement = improvementFromComparison(selectedComp);
 
-  const trajectory: TrajectoryPoint[] = [
+  const trajectory: TrajectoryPoint[] = diagComps.some(comp => comp.paired_cases > 0) ? [
     {
       attempt: 0,
       label: '原版',
@@ -628,10 +641,11 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
       meanDelta: 0,
       pairedCases: selectedComp?.paired_cases ?? plannedCases,
     },
-  ];
+  ] : [];
   let runningBestPp = 0;
   let hasUnknownCandidatePp = false;
   for (const comp of diagComps) {
+    if (!comp.paired_cases) continue;
     const imp = improvementFromComparison(comp);
     if (imp.pp === null) {
       hasUnknownCandidatePp = true;
@@ -648,10 +662,9 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
     });
   }
 
-  const latestBest = trajectory.at(-1)?.bestPp ?? 0;
-  const cumulativeBestPp = diagComps.length === 0 ? 0 : latestBest;
+  const cumulativeBestPp = trajectory.at(-1)?.bestPp ?? null;
   const cumulativeBestLabel =
-    cumulativeBestPp === null ? '未知' : formatPp(cumulativeBestPp);
+    !trajectory.length ? '—' : cumulativeBestPp === null ? '未知' : formatPp(cumulativeBestPp);
 
   // Unique generated candidate versions in this round (exclude retries, repeat trials, and other rounds).
   const attempts = report.attempts ?? [];
@@ -691,7 +704,7 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
       : finishedWithoutRetry
         ? `未使用 ${maxTrials - completed} 次纠错预留（上限 ${maxTrials} 次）`
         : retryTrials > 0
-          ? `首轮 ${initialTrials} 次 + 纠错预留 ${retryTrials} 次`
+          ? `本轮计分 ${initialTrials} 次 + 纠错预留 ${retryTrials} 次`
           : `固定上限 ${maxTrials} 次`;
 
   const holdoutComp = holdout?.comparisons.at(-1);
@@ -727,7 +740,7 @@ export function computeDashboardMetrics(report: VerificationReport): DashboardMe
       interrupted: counts?.interrupted ?? 0,
       unconfirmed: counts?.unconfirmed ?? 0,
       completedCases: completedCasesCount,
-      plannedCases: plannedCases + (holdout?.planned_cases ?? 0),
+      plannedCases: plannedCases + (holdout?.planned_cases ?? planned.holdout ?? 0),
     },
   };
 }

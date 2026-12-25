@@ -1,6 +1,6 @@
 import type { NodeId } from './contract.js';
 
-export type NodeVisualMode = 'current' | 'complete' | 'available' | 'locked' | 'fault';
+export type NodeVisualMode = 'current' | 'complete' | 'available' | 'locked' | 'fault' | 'seeking' | 'found';
 
 export type ArtId = 'harness' | 'adapter' | 'target' | 'trace' | 'bench' | 'core' | 'gate';
 
@@ -9,7 +9,6 @@ export type EdgeId =
   | 'receipt'
   | 'collect'
   | 'samples'
-  | 'direct'
   | 'benchmark'
   | 'get'
   | 'bind'
@@ -21,7 +20,6 @@ export interface WireLiveState {
   receipt: boolean;
   collect: boolean;
   samples: boolean;
-  direct: boolean;
   benchmark: boolean;
   get: boolean;
   bind: boolean;
@@ -51,7 +49,6 @@ export interface WireSpec {
   description: string;
   live: boolean;
   flowTone: '' | 'graphite' | 'signal';
-  nextBench: boolean;
   pill?: WirePill;
 }
 
@@ -85,16 +82,6 @@ export const NODE_LABELS: Record<NodeId, string> = {
   delivery: '验证与应用',
 };
 
-export const NODE_HINTS: Record<NodeId, string> = {
-  agent: '选择或接入 Agent 来源',
-  adapter: '查看连接器与运行环境能力',
-  skill: '选择要改进的 Skill 或 Target',
-  sessions: '从历史会话提取题目或补充归因证据',
-  bench: '选择或配置训练集与独立测试集',
-  engine: '预览进化计划、监控进度与切换轮次',
-  delivery: '查看独立测试结论并确认应用候选版本',
-};
-
 export const PHASES: readonly string[] = ['连接环境', '准备实验', '自动进化', '验证结果'];
 
 export const wideLayout: Record<NodeId, readonly [number, number, number, number]> = {
@@ -121,7 +108,6 @@ const EDGE_ENDPOINTS: Record<EdgeId, readonly [NodeId, NodeId]> = {
   source: ['agent', 'adapter'],
   collect: ['adapter', 'sessions'],
   samples: ['sessions', 'bench'],
-  direct: ['skill', 'bench'],
   benchmark: ['bench', 'engine'],
   get: ['adapter', 'skill'],
   bind: ['skill', 'engine'],
@@ -134,7 +120,6 @@ const EDGE_DESCRIPTIONS: Record<EdgeId, string> = {
   source: '连接 Adapter',
   collect: '获取会话',
   samples: '从会话创建题库',
-  direct: '为所选 Skill 选择已有题库',
   benchmark: '绑定题库',
   get: '获取目标',
   bind: '绑定目标',
@@ -170,6 +155,10 @@ export function computeNodeHeights(
       continue;
     }
     const mode = states[id];
+    if (!mini && (mode === 'seeking' || mode === 'found')) {
+      result[id] = short ? 78 : portrait ? 96 : 106;
+      continue;
+    }
     const height = mini
       ? 146
       : mode === 'locked'
@@ -312,30 +301,6 @@ export function computeWires(
         },
       ];
 
-  if (states.direct) {
-    if (portrait) {
-      const top = 514 - benchH / 2;
-      lines.push({
-        id: 'direct',
-        d: `M193 321H203Q218 321 218 336V${top - 42}Q218 ${top - 27} 233 ${top - 27}H265Q280 ${top - 27} 280 ${top - 12}V${top}`,
-        arrowX: 218,
-        arrowY: (321 + top - 27) / 2,
-        angle: 90,
-      });
-    } else {
-      const start = 316 - skillH / 2;
-      const end = 108 + benchH / 2;
-      const y = (start + end) / 2;
-      lines.push({
-        id: 'direct',
-        d: `M706 ${start}V${y + 13}Q706 ${y} 719 ${y}H875Q888 ${y} 888 ${y - 13}V${end}`,
-        arrowX: 797,
-        arrowY: y,
-        angle: 0,
-      });
-    }
-  }
-
   return lines.map((line) => {
     const [from, to] = EDGE_ENDPOINTS[line.id];
     const live = states[line.id];
@@ -368,7 +333,6 @@ export function computeWires(
       description: EDGE_DESCRIPTIONS[line.id],
       live,
       flowTone,
-      nextBench: line.id === 'direct' && !states.benchmark,
       pill,
     };
   });

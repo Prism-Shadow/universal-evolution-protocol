@@ -770,6 +770,7 @@ function publicConnectionView(resolved: ResolvedConfig) {
 
 interface EmbeddedStackHandle {
   openLocalBrowser?: () => Promise<void>;
+  defaultUpOptions?: () => { serverBin?: string };
   chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
   up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -780,67 +781,37 @@ interface EmbeddedStackHandle {
 async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null> {
   const g = globalThis as Record<string, unknown>;
   const existing = g.__PENGUIN_RSI_WORKBENCH_STACK__;
-  if (isPlainObject(existing) && typeof existing.up === "function" && typeof existing.openLocalBrowser === "function") {
-    return existing as unknown as EmbeddedStackHandle;
-  }
-  const home = os.homedir();
-  const candidates = [
-    process.env.PENGUIN_HOME?.trim()
-      ? path.join(
-          process.env.PENGUIN_HOME.trim(),
-          "plugins",
-          "node_modules",
-          "@penguinharness",
-          "rsi-experiment-workbench",
-          "dist",
-          "index.js",
-        )
-      : "",
-    path.join(
-      home,
-      ".penguin",
-      "data",
-      "plugins",
-      "node_modules",
-      "@penguinharness",
-      "rsi-experiment-workbench",
-      "dist",
-      "index.js",
-    ),
-    path.join(
-      home,
-      ".penguin",
-      "dev-data",
-      "plugins",
-      "node_modules",
-      "@penguinharness",
-      "rsi-experiment-workbench",
-      "dist",
-      "index.js",
-    ),
-  ].filter(Boolean);
-  const dynamicImport = new Function("u", "return import(u)") as (
-    u: string,
-  ) => Promise<Record<string, unknown>>;
-  for (const filePath of candidates) {
+  const cached = isPlainObject(existing) && typeof existing.up === "function" && typeof existing.openLocalBrowser === "function"
+    ? existing as unknown as EmbeddedStackHandle : null;
+  const loadedBin = cached?.defaultUpOptions?.().serverBin;
+  if (cached && !loadedBin) return cached;
+  const configuredHome = process.env.PENGUIN_HOME?.trim();
+  const roots = configuredHome ? [configuredHome] : [
+    path.join(os.homedir(), ".penguin", "data"),
+    path.join(os.homedir(), ".penguin", "dev-data"),
+  ];
+  for (const root of roots) {
+    const filePath = path.join(root, "plugins", "node_modules", "@penguinharness", "rsi-experiment-workbench", "dist", "index.js");
+    const installed = await realpath(filePath).catch(() => null);
+    if (!installed) continue;
+    // Linking a local package changes the symlink immediately, but Penguin
+    // can keep the previous module and its absolute binary paths in memory.
+    if (loadedBin && path.dirname(loadedBin) === path.dirname(installed)) return cached;
     try {
-      // Penguin 热更新后，同一路径的旧模块仍可能在宿主缓存中。
-      const mod = await dynamicImport(pathToFileURL(await realpath(filePath)).href);
-      if (typeof mod.stackServiceFor === "function") {
-        const svc = (
-          mod.stackServiceFor as (cfg: { get: () => Record<string, unknown> }) => EmbeddedStackHandle
-        )({
-          get: () => isPlainObject(existing) && typeof existing.settings === "function" ? existing.settings() : {},
-        });
-        if (!svc.openLocalBrowser) continue;
-        g.__PENGUIN_RSI_WORKBENCH_STACK__ = svc;
-        return svc;
-      }
+      const mod = await import(/* @vite-ignore */ pathToFileURL(installed).href);
+      if (typeof mod.stackServiceFor !== "function") return null;
+      const svc: EmbeddedStackHandle = mod.stackServiceFor({
+        get: () => isPlainObject(existing) && typeof existing.settings === "function" ? existing.settings() : {},
+      });
+      if (!svc.openLocalBrowser || typeof svc.up !== "function") return null;
+      g.__PENGUIN_RSI_WORKBENCH_STACK__ = svc;
+      return svc;
     } catch {
-      continue;
+      // An installed but broken update must not silently launch the old build.
+      return null;
     }
   }
-  return null;
+  return cached;
 }
 
 function sanitizeStackResponse(value: unknown): unknown {
@@ -999,7 +970,10 @@ export default {
                     if (!stack?.openLocalBrowser) return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
                     await stack.openLocalBrowser();
                     return { status: 200, body: { ok: true } };
-                  } catch {
+                  } catch (err) {
+                    if (isPlainObject(err) && err.code === "legacy_workbench") {
+                      return errorResponse(409, "legacy_workbench", "本机服务仍在提供旧版工作台。请在实验结束后，到 Penguin 的 UEP 设置中重启本地 RSI 栈，再打开浏览器。");
+                    }
                     return errorResponse(502, "browser_unavailable", "未能打开浏览器，请检查本机 RSI 服务和默认浏览器。");
                   }
                 }

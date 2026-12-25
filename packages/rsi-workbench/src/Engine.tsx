@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Experiment, PanelProps } from './contract';
+import { driverName, targetLabel } from './skillCatalog';
+import { useBenchmarkDetail } from './useBenchmarkDetail';
+import { isRunningStatus, isUnstartedStatus } from './canvasState';
 import './engine.css';
 import EngineDashboard from './engine-dashboard';
 import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
 import EnginePlan, { type VerifyStartOutcome } from './engine-plan';
 import type {
-  BenchmarkDetail,
   ExperimentDetail,
   RunEventItem,
   SourceHealthResponse,
@@ -27,7 +29,7 @@ export function shouldShowDashboard(opts: {
       report.run_id ||
       report.completed > 0 ||
       (report.attempts?.length ?? 0) > 0 ||
-      (report.status && report.status !== 'draft' && report.status !== 'created' && report.status !== 'pending')
+      (report.status && !isUnstartedStatus(report.status))
     ) {
       return true;
     }
@@ -37,7 +39,7 @@ export function shouldShowDashboard(opts: {
   if (activeRun && activeRun.round === round) return true;
   if (latestRun && latestRun.round === round) return true;
   const roundRow = experimentDetail?.rounds?.find((r) => r.round === round);
-  if (roundRow && roundRow.status && roundRow.status !== 'pending' && roundRow.status !== 'draft') {
+  if (roundRow?.status && !isUnstartedStatus(roundRow.status)) {
     return true;
   }
   if (experiment.run_id && round === experiment.current_round) return true;
@@ -57,8 +59,9 @@ export default function Engine(props: PanelProps) {
 
   const [health, setHealth] = useState<SourceHealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
-  const [benchmarkDetail, setBenchmarkDetail] = useState<BenchmarkDetail | null>(null);
   const [experimentDetail, setExperimentDetail] = useState<ExperimentDetail | null>(null);
+  const benchmarkId = experiment?.benchmark_id ?? experimentDetail?.benchmark_id ?? activeBenchmark?.benchmark_id;
+  const benchmarkDetail = useBenchmarkDetail(api, canRead ? benchmarkId : undefined, props.refreshKey);
   const [report, setReport] = useState<VerificationReport | null>(null);
   const [events, setEvents] = useState<RunEventItem[]>([]);
   const [connectionState, setConnectionState] = useState<StreamConnectionState>('idle');
@@ -94,34 +97,12 @@ export default function Engine(props: PanelProps) {
         setHealthError(msg);
       });
     return () => ac.abort();
-  }, [api, activeSource?.source_id, canRead]);
+  }, [api, activeSource?.source_id, canRead, props.refreshKey]);
 
-  // Load benchmark split details for accurate split & balance validation.
   useEffect(() => {
-    const benchmarkId = activeBenchmark?.benchmark_id ?? experimentDetail?.benchmark_id;
-    if (!benchmarkId || !canRead) {
-      setBenchmarkDetail(null);
-      return;
-    }
-    const ac = new AbortController();
-    void api<{ benchmark?: BenchmarkDetail } | BenchmarkDetail>(
-      `/benchmarks/${encodeURIComponent(benchmarkId)}`,
-      undefined,
-      ac.signal,
-    )
-      .then((res) => {
-        if (ac.signal.aborted) return;
-        const detail =
-          res && typeof res === 'object' && 'benchmark' in res && res.benchmark
-            ? res.benchmark
-            : (res as BenchmarkDetail);
-        setBenchmarkDetail(detail);
-      })
-      .catch(() => {
-        if (!ac.signal.aborted) setBenchmarkDetail(null);
-      });
-    return () => ac.abort();
-  }, [api, activeBenchmark?.benchmark_id, experimentDetail?.benchmark_id, canRead]);
+    setReport(null);
+    setEvents([]);
+  }, [experiment?.exp_id, round]);
 
   // Load experiment detail, round report, and timeline history on expId/round changes.
   useEffect(() => {
@@ -131,8 +112,6 @@ export default function Engine(props: PanelProps) {
 
     if (!expId) {
       setExperimentDetail(null);
-      setReport(null);
-      setEvents([]);
       setConnectionState('idle');
       setConnectionNote(undefined);
       setLoadError(null);
@@ -141,8 +120,6 @@ export default function Engine(props: PanelProps) {
 
     const ac = new AbortController();
     const targetRound = Math.max(1, round || experiment.current_round || 1);
-    setReport(null);
-    setEvents([]);
     setLoadError(null);
 
     if (!canRead && observeOnly) {
@@ -215,7 +192,16 @@ export default function Engine(props: PanelProps) {
     });
 
     return () => ac.abort();
-  }, [api, experiment?.exp_id, round, canRead, observeOnly]);
+  }, [api, experiment?.exp_id, round, canRead, observeOnly, props.refreshKey]);
+
+  // A short run can finish while the overview still describes the draft.
+  // Do not wait for the running-state poll, which may never have started.
+  useEffect(() => {
+    if (!experiment || !report?.run_id || report.exp_id !== experiment.exp_id || report.round !== experiment.current_round) return;
+    const staleDraft = isUnstartedStatus(experiment.status);
+    const ended = TERMINAL_RUN_STATUSES.has(report.status) || report.status === 'paused';
+    if (ended && (staleDraft || isRunningStatus(experiment.status))) refresh();
+  }, [report?.exp_id, report?.round, report?.run_id, report?.status, experiment?.exp_id, experiment?.current_round, experiment?.status, refresh]);
 
   const activeRound = Math.max(1, round || experiment?.current_round || 1);
 
@@ -335,13 +321,11 @@ export default function Engine(props: PanelProps) {
 
   return (
     <section className="rsi-engine" aria-label="进化引擎与验证看板">
-      <div className="rsi-engine-header">
+      {experiment && (showDashboard || roundNumbers.length > 1) && <div className="rsi-engine-header">
         <div className="rsi-engine-title">
-          <h2>{experiment ? experiment.name || '验证与进化引擎' : '核对计划与启动'}</h2>
+          <h2>{experiment.target_id?.includes('#') ? targetLabel(experiment.target_id) : experiment.name || '验证与进化引擎'}</h2>
           <span className="rsi-engine-sub">
-            {[activeSource?.name, draft.target?.target_id, activeBenchmark?.name]
-              .filter(Boolean)
-              .join(' · ') || '配置验证范围、重复次数并核对预算'}
+            {[activeSource && driverName(activeSource), activeBenchmark?.name].filter(Boolean).join(' · ')}
           </span>
         </div>
 
@@ -359,7 +343,7 @@ export default function Engine(props: PanelProps) {
             ))}
           </div>
         )}
-      </div>
+      </div>}
 
       {loadError && (
         <div className="rsi-engine-card danger-box" role="alert">
@@ -370,8 +354,11 @@ export default function Engine(props: PanelProps) {
 
       {showDashboard && experiment ? (
         <EngineDashboard
+          key={activeRound}
           api={api}
           session={session}
+          benchmark={activeBenchmark?.benchmark_id === benchmarkId ? activeBenchmark : undefined}
+          benchmarkDetail={benchmarkDetail}
           experiment={
             experimentDetail ?? {
               exp_id: experiment.exp_id,
@@ -391,6 +378,7 @@ export default function Engine(props: PanelProps) {
         />
       ) : (
         <EnginePlan
+          key={activeRound}
           api={api}
           session={session}
           draft={draft}

@@ -2,8 +2,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { Api, Overview, PanelProps } from '../src/contract';
 import Engine from '../src/Engine';
+import { PanelHost } from '../src/canvasPanel';
 import EngineDashboard from '../src/engine-dashboard';
-import { parseSession } from '../src/engine-metrics';
+import EnginePlan from '../src/engine-plan';
+import { computeDashboardMetrics, parseSession } from '../src/engine-metrics';
 import type { VerificationReport } from '../src/engine-types';
 
 function makeOverview(scopes: string[] = ['experiment:read', 'experiment:run', 'skills:deploy_approved']): Overview {
@@ -36,6 +38,36 @@ function makeOverview(scopes: string[] = ['experiment:read', 'experiment:run', '
 }
 
 describe('Engine React component SSR and M2 standalone rendering', () => {
+  it('uses bound settings in a follow-up round and leaves only concurrency editable', () => {
+    const { sources, targets, benchmarks, session } = makeOverview();
+    const experiment = { exp_id: 'exp1', source_id: 'src_1', name: '实验', current_round: 2, status: 'ready' };
+    const html = renderToStaticMarkup(<EnginePlan
+      api={vi.fn()} session={parseSession(session)} draft={{ runs: '3' }} setDraft={vi.fn()}
+      source={sources[0]} target={targets[0]} benchmark={benchmarks[0]} benchmarkDetail={null}
+      health={null} healthError={null} round={2} experiment={experiment}
+      experimentDetail={{ ...experiment, runs_per_case: 2, verification_mode: 'observe', algorithm: 'skillopt' }}
+      bind={vi.fn()} setRound={vi.fn()} onStarted={vi.fn()} refresh={vi.fn()} open={vi.fn()}
+    />);
+    expect(html).toContain('每题 2 次 · 只观测');
+    expect(html).toContain('本轮预计计分 32 次');
+    expect(html).toContain('rsi-engine-concurrency');
+    expect(html).not.toMatch(/rsi-engine-(runs|mode|algo)/);
+  });
+
+  it.each(['engine', 'delivery'] as const)('renders %s in the main page with a single return path', node => {
+    const html = renderToStaticMarkup(<PanelHost
+      Panel={() => <p>本轮详情</p>} canvasName="实验" canvasId="c1" node={node}
+      api={vi.fn()} overview={makeOverview()} draft={{}} setDraft={vi.fn()} bind={vi.fn()}
+      round={1} setRound={vi.fn()} open={vi.fn()} refresh={vi.fn()}
+      experiment={{ exp_id: 'exp1', source_id: 'src_1', current_round: 1, status: 'completed', name: '实验' }}
+    />);
+    expect(html).toContain('id="experiment-page"');
+    expect(html).not.toContain('<dialog');
+    expect(html.match(/>返回画布<\/button>/g)).toHaveLength(1);
+    expect(html).toContain(node === 'engine' ? '验证结果' : '查看进度');
+    expect(html).toContain('本轮详情');
+  });
+
   it('renders A2 plan configuration with 训练集/测试集 terms and inline runs validation', () => {
     const props: PanelProps = {
       api: vi.fn(async () => null) as unknown as Api,
@@ -120,11 +152,13 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
       },
     };
 
-    const html = renderToStaticMarkup(
+    const dashboard = () => renderToStaticMarkup(
       <EngineDashboard
         api={vi.fn(async () => null) as unknown as Api}
         session={parseSession(makeOverview().session)}
         experiment={{ exp_id: 'exp_1', source_id: 'src_1', current_round: 1, status: 'completed' }}
+        benchmarkDetail={{ benchmark_id: 'bench_1', split: { diagnostic: ['case-1'], holdout: ['test-1','test-2'] },
+          cases: [{ case_id: 'case-1', statement: '按订单号去重' }, { case_id: 'test-1', statement: '未开放的测试题' }] }}
         report={report}
         events={[{ run_id: 'run_1', seq: 1, ts: '2026-01-01T00:00:00Z', event: 'run.completed', stage: 'holdout_eval' }]}
         connectionState="closed"
@@ -134,7 +168,8 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
       />,
     );
 
-    expect(html).toContain('验证通过 · 已达到写回门禁标准');
+    const html = dashboard();
+    expect(html).toContain('验证通过 · 等待确认应用');
     expect(html).toContain('稳定通过率');
     expect(html).toContain('极限通过率');
     expect(html).toContain('本版提升');
@@ -143,6 +178,30 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain('查看修改');
     expect(html).toContain('存在 1 次非正常试次');
     expect(html).toContain('独立测试集对照');
+    expect(html).toContain('测试集（2）');
+    expect(html).toContain('按订单号去重');
+    expect(html).not.toContain('未开放的测试题');
+
+    const comp = report.statistics!.diagnostic!.comparisons[0]!;
+    comp.baseline = { ...comp.baseline!, all_perfect_rate: 0, all_perfect_cases: 0, mean: 54 };
+    comp.candidate = { ...comp.candidate!, all_perfect_rate: 0, all_perfect_cases: 0, mean: 92 };
+    comp.mean_delta = 38;
+    const partialCredit = dashboard();
+    expect(partialCredit).toContain('训练集均分变化曲线');
+    expect(partialCredit).toContain('稳定通过率 0%，与原版持平');
+    expect(partialCredit).toContain('+38');
+    // Some adapters can report paired means but no precise full-credit counts.
+    comp.candidate = { ...comp.candidate!, all_perfect_rate: null, all_perfect_cases: null,
+      full_rate: null, perfect_trials: null, unknown_full_cases: 4 };
+    comp.full_rate_delta_pp = null;
+    report.algorithm_version = 'a'.repeat(64);
+    expect(computeDashboardMetrics(report).cumulativeBestPp).toBeNull();
+    const scores = dashboard();
+    expect(scores).toContain('原版均分');
+    expect(scores).toContain('候选均分');
+    expect(scores).toContain('当前精度无法判定满分率');
+    expect(scores).not.toContain('>0 pp<');
+    expect(scores).toContain('skillopt · aaaaaaaa · 每题 2 次');
   });
 
   it('renders paused controls and observe-only degradation cleanly', () => {

@@ -1,7 +1,10 @@
 import {
+  extractMarkdownSections,
   extractTargetValue,
   validateAndDecodeSkillBundle,
   type BindingVersion,
+  type SkillBundle,
+  type TargetAsset,
   type TargetKind,
   type TargetOperationType,
 } from "@prismshadow/rsi-protocol";
@@ -15,6 +18,26 @@ interface ScopedTarget {
   bindingId: string;
   targetKind: TargetKind;
   operation: TargetOperationType;
+}
+
+export function isSkillSection(target: ScopedTarget) {
+  return target.targetKind === "skill" && target.operation === "replace_text" &&
+    target.targetId.startsWith(`skill:${target.bindingId}#`) && /^skill:[\w-]+#[\w.:-]+$/.test(target.targetId);
+}
+
+// Ranges are not part of the bundle digest. Recompute them from the checked
+// SKILL.md and require the adapter to point at exactly the same section.
+export function checkSkillSection(asset: TargetAsset, targetId: string): void {
+  const key = targetId.split("#")[1];
+  const md = (asset.body as SkillBundle | null)?.files.find(f => f.rel_path === "SKILL.md" && f.encoding === "utf8");
+  const slices = md && extractMarkdownSections(md.content, "SKILL.md");
+  const slice = key && slices && Object.hasOwn(slices, key) ? slices[key] : undefined;
+  const live = key && asset.sections ? asset.sections[targetId] ?? asset.sections[key] : undefined;
+  if (!slice || !live || (live.rel_path ?? "SKILL.md") !== "SKILL.md" ||
+      live.start_byte !== slice.start_byte || live.end_byte !== slice.end_byte ||
+      live.section_sha256 !== slice.section_sha256) {
+    throw new ConsoleError(409, "binding_conflict", "The selected Skill section has changed.");
+  }
 }
 
 /** Resolve the registered source each time. A cached replica cannot authorize a new operation. */
@@ -63,5 +86,6 @@ export async function pullScopedSkill(
       !target.operations.some((op) => op.type === identity.operation)) {
     throw new ConsoleError(409, "unsupported_capability", "Scoped Skill operation unavailable.");
   }
+  if (isSkillSection(identity)) checkSkillSection(asset, identity.targetId);
   return { ...pulled, target_value: extractTargetValue(asset, identity.targetId) };
 }

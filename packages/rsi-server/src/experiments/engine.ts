@@ -43,7 +43,7 @@ import type {
   BenchmarkStore,
   BenchmarkSummary,
 } from "../benchmarks/store.js";
-import { pullScopedSkill } from "./scoped-skill.js";
+import { checkSkillSection, isSkillSection, pullScopedSkill } from "./scoped-skill.js";
 import { previewSession, supportsPreview, type PreviewRef } from "../client/live-sessions.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import type { ConsoleAuthContext } from "../http/console-auth.js";
@@ -707,6 +707,17 @@ function isUnifiedTargetExperiment(exp: RsiExperimentRow): boolean {
     exp.state.strict_skill === true;
 }
 
+function verificationTarget(target: ReturnType<typeof experimentTargetOf>, skill: string): boolean {
+  return target.targetKind === "skill" && target.bindingId === skill &&
+    ((target.targetId === "skill:" + skill && target.operation === "bind_artifact") || isSkillSection(target));
+}
+
+// Section plans always use the targets API. The legacy Skills API cannot
+// establish which part of the file is selected, even for a global binding.
+function needsTargetBinding(exp: RsiExperimentRow): boolean {
+  return exp.state.strict_skill === true || (!!exp.state.verification_mode && isSkillSection(experimentTargetOf(exp)));
+}
+
 // Recheck all four frozen sides on issuance, deployment (including overrides) and export.
 // Old evaluators inferred "acted" from arbitrary tool activity without a host record index.
 export function hasTargetEvidence(
@@ -1030,19 +1041,25 @@ export class ExperimentEngine {
     };
   }
 
-  private async pullStrictSkill(
+  private async pullVerifiedSkill(
     row: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion,
     action: "experiment" | "publish" = "experiment",
   ) {
-    const { scope, bindingId, targetId } = experimentTargetOf(row);
+    const identity = experimentTargetOf(row);
+    const { scope, bindingId, targetId, operation } = identity;
+    const section = isSkillSection(identity);
+    if (!source.connectionModes.includes("pull") || !source.endpointUrl) {
+      throw new ConsoleError(409, "unsupported_capability", "A live Skill binding is required.");
+    }
     const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
     const ext = info.extensions?.targets;
-    if (scope !== "default" || targetId !== "skill:" + bindingId || bindingId !== row.skillName ||
-        ext?.version !== "1" || !ext.strict_writes || !ext.kinds.includes("skill") ||
+    if (scope !== "default" || !verificationTarget(identity, row.skillName) ||
+        ext?.version !== "1" || !ext.kinds.includes("skill") ||
+        (section ? (ext.strict_writes === true) !== row.state.strict_skill : !ext.strict_writes) ||
         !ext.scopes.includes(scope) || !ext.proof_formats.includes("target-proof/1") ||
         (row.evalEnvironment === "target_harness" &&
           (!ext.eval_bindings.baseline || !ext.eval_bindings.candidate))) {
-      throw new ConsoleError(409, "unsupported_capability", "Strict Skill evaluation is unavailable.");
+      throw new ConsoleError(409, "unsupported_capability", "The selected Skill binding is unavailable.");
     }
     const pulled = await this.deps.adapterClient.pullTarget(source, {
       ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
@@ -1061,9 +1078,10 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "binding_conflict", "Skill identity or baseline changed.");
     }
     if (!target.capabilities.observe || !target.capabilities[action] ||
-        !target.operations.some(op => op.type === "bind_artifact")) {
-      throw new ConsoleError(409, "unsupported_capability", "Whole-Skill binding is unavailable.");
+        !target.operations.some(op => op.type === operation)) {
+      throw new ConsoleError(409, "unsupported_capability", "The requested Skill operation is unavailable.");
     }
+    if (section) checkSkillSection(asset, targetId);
     return { ...pulled, target_value: extractTargetValue(asset, targetId) };
   }
 
@@ -1103,17 +1121,18 @@ export class ExperimentEngine {
 
   private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion) {
     const target = experimentTargetOf(exp);
-    if (target.targetKind !== "skill" || target.targetId !== "skill:" + exp.skillName ||
-        target.bindingId !== exp.skillName || target.operation !== "bind_artifact") {
-      throw new ConsoleError(409, "unsupported_capability", "Choose a whole Skill for automatic verification.");
+    if (!verificationTarget(target, exp.skillName)) {
+      throw new ConsoleError(409, "unsupported_capability", "Choose a Skill or one of its editable sections.");
     }
     const seed = this.stateOf(exp).seeded_skill_bundle;
-    if (target.scope !== "default" || exp.state.strict_skill) {
+    if (target.scope !== "default" || needsTargetBinding(exp)) {
       const live = target.scope === "default"
-        ? await this.pullStrictSkill(exp, source, expected)
+        ? await this.pullVerifiedSkill(exp, source, expected)
         : await this.scopedBase(exp, source, expected);
       if (!live.asset.body || (seed && seed.content_sha256 !== live.asset.digest)) conflict();
-      return { version: live.binding_version, bundle: live.asset.body as SkillBundle, strict: true };
+      return { version: live.binding_version, bundle: live.asset.body as SkillBundle,
+        strict: target.scope !== "default" || exp.state.strict_skill === true,
+        ...(isSkillSection(target) ? {section: live.asset} : {}) };
     }
     // A legacy Skills adapter has a digest but no binding generation. Never manufacture
     // a strict binding, infer a different target, or fall back to a stale replica.
@@ -1170,10 +1189,11 @@ export class ExperimentEngine {
     const status = this.isPausing(expId) && run?.status === "running" ? "pausing" : run?.status ?? "pending";
     const review = auth.scopes.includes("experiment:run") && (!state.project || auth.scopes.includes("project:preview"));
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
+    const rolledBack = this.wasRolledBack(row, round);
     return {
       ...report,
       ...(plan?.comparison ? {} : { algorithm: this.algorithmOf(row), algorithm_version: state.algorithm_version }),
-      exp_id: expId, round, run_id: run?.runId, status, result: current.status, error: run?.error?.code,
+      exp_id: expId, round, run_id: run?.runId, status, result: rolledBack ? "rolled_back" : current.status, error: run?.error?.code,
       stage: stage?.stage, attempt: stage?.attempt,
       pause_reason: status === "paused" ? events?.at(-1)?.data.reason : undefined,
       mode: state.verification_mode ?? (state.project ? state.project.comparison ? "comparison" : "evolve" : "manual"), benchmark_id: row.benchmarkId, runs_per_case: row.runsPerCase,
@@ -1181,7 +1201,8 @@ export class ExperimentEngine {
         ? { concurrency: plan?.concurrency ?? state.concurrency }
         : {}),
       completed: plan?.completed, max_trials: plan?.limit, gate: current.gate_status, reasons: review ? current.gate_reasons ?? [] : [],
-      proof_issued: !!(current.verification_proof || current.target_proof_ref), applied: !!current.deployed && !state.project?.rolledBack,
+      proof_issued: !!(current.verification_proof || current.target_proof_ref), applied: !!current.deployed && !rolledBack,
+      ...(rolledBack ? { rolled_back: true } : {}),
     };
   }
 
@@ -1253,9 +1274,9 @@ export class ExperimentEngine {
     };
 
     if (body.verification_mode) {
-      if (project || identity.targetKind !== "skill" || identity.targetId !== "skill:" + identity.skillName ||
-          identity.bindingId !== identity.skillName || identity.operation !== "bind_artifact") {
-        throw new ConsoleError(409, "unsupported_capability", "Automatic verification requires a whole Skill.");
+      if (project || !verificationTarget(identity, identity.skillName) ||
+          (isSkillSection(identity) && body.skill_bundle !== undefined)) {
+        throw new ConsoleError(409, "unsupported_capability", "Automatic verification requires a Skill or a live Skill section.");
       }
       verificationPolicy(body.verification_mode, this.diagnosticPolicy());
     }
@@ -1482,7 +1503,7 @@ export class ExperimentEngine {
       operation: row.operation ?? "bind_artifact",
       current_round: row.currentRound,
       active_run_id: row.activeRunId,
-      status: row.status,
+      status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
       algorithm: this.algorithmOf(row),
       algorithm_version: row.state.algorithm_version,
       updated_at: row.updatedAt,
@@ -1870,7 +1891,8 @@ export class ExperimentEngine {
       await this.loadCurrentBenchmark(row);
       const identity = experimentTargetOf(row);
       const negotiateSkill = identity.scope === "default" && identity.targetKind === "skill" &&
-        identity.operation === "bind_artifact" && (stage === "auto" || stage === "diagnose_eval");
+        (identity.operation === "bind_artifact" || (row.state.verification_mode && isSkillSection(identity))) &&
+        (stage === "auto" || stage === "diagnose_eval");
       const info = (mode === "first_start" || negotiateSkill) &&
         source.connectionModes.includes("pull") && source.endpointUrl &&
         typeof this.deps.adapterClient.getInfo === "function"
@@ -2307,8 +2329,8 @@ export class ExperimentEngine {
       if (!this.deps.repo.targetWriteProofs(key)) {
         if (targetInfo.scope !== "default") {
           await pullScopedSkill(this.deps.adapterClient, source, targetInfo, baseBinding, "publish", state.project ? state.project.worktreeId ?? row.projectId : undefined);
-        } else if (row.state.strict_skill) {
-          await this.pullStrictSkill(row, source, baseBinding, "publish");
+        } else if (needsTargetBinding(row)) {
+          await this.pullVerifiedSkill(row, source, baseBinding, "publish");
         }
       }
       const write = this.deps.repo.reserveTargetWrite(key, intent, () => ({
@@ -2893,11 +2915,11 @@ export class ExperimentEngine {
     const seededBundle = this.stateOf(exp).seeded_skill_bundle ?? null;
     const targetInfo = experimentTargetOf(exp);
     const plan = evaluationPlan(exp, roundState.round);
-    if (targetInfo.scope !== "default" || exp.state.strict_skill) {
+    if (targetInfo.scope !== "default" || needsTargetBinding(exp)) {
       const initial = plan?.target.version ?? (roundState.round === 1 ? this.stateOf(exp).initial_scoped_binding : undefined);
       const live = targetInfo.scope !== "default"
         ? await this.scopedBase(exp, source, initial)
-        : await this.pullStrictSkill(exp, source, initial);
+        : await this.pullVerifiedSkill(exp, source, initial);
       if (seededBundle && seededBundle.content_sha256 !== live.asset.digest) {
         throw new ConsoleError(409, "binding_conflict", "Seeded Skill differs from the live binding.");
       }
@@ -3200,11 +3222,11 @@ export class ExperimentEngine {
         baseBinding = roundState.base_binding;
         baseAsset = roundState.base_asset;
         baseValue = roundState.base_value;
-      } else if (exp.state.strict_skill) {
+      } else if (needsTargetBinding(exp)) {
         if (!roundState.base_binding) {
           throw new ConsoleError(409, "stage_precondition_failed", "Run strict Skill diagnosis first.");
         }
-        const live = await this.pullStrictSkill(exp, source, roundState.base_binding);
+        const live = await this.pullVerifiedSkill(exp, source, roundState.base_binding);
         baseTarget = live.target;
         baseAsset = live.asset;
         baseValue = live.target_value;
@@ -3244,8 +3266,11 @@ export class ExperimentEngine {
           ? (effectiveBaseAsset.body as SkillBundle)
           : null;
 
+      const section = isSkillSection(targetInfo);
       const proposed: Awaited<ReturnType<ExperimentDrivers["proposeCandidate"]>> = plan?.comparison
-        ? { rationale: "Fixed version comparison", skill_bundle: projectBundle(baseBundle!, plan.comparison) }
+        ? section
+          ? { rationale: "Fixed section comparison", target_change: { operation: "replace_text", value: plan.comparison } }
+          : { rationale: "Fixed version comparison", skill_bundle: projectBundle(baseBundle!, plan.comparison) }
         : await requestModel(correction, "propose", async (retryFeedback, onModelMetrics) => {
           const result = await this.requireDriver(exp, "proposeCandidate")({
             projectExcerpts: projectPlan(exp)?.excerpts.map(e => e.text),
@@ -3258,6 +3283,19 @@ export class ExperimentEngine {
           if (result.metrics) onModelMetrics(result.metrics);
           if (!plan) return result;
           if (!baseBundle) conflict();
+          if (section) {
+            const change = result.target_change;
+            if (change?.operation !== "replace_text" || typeof change.value !== "string" || !change.value.trim()) {
+              throw new RsiError("skill_invalid_format", "Expected replacement text for the selected section.", { phase: "push" });
+            }
+            const next = applyTargetChange(effectiveBaseAsset, targetInfo.targetId, change);
+            if (next.digest === baseBinding.digest || next.digest === correction?.previous?.candidate_hash) {
+              throw new RsiError("skill_invalid_format", "Unchanged section candidate.", {
+                phase: "push", details: { reason: "unchanged_skill" },
+              });
+            }
+            return result;
+          }
           const text = markdown(result.skill_bundle);
           if (!text?.trim()) throw new RsiError("skill_invalid_format", "No proposed SKILL.md.", { phase: "push" });
           const bundle = projectBundle(baseBundle, text);
@@ -3270,7 +3308,7 @@ export class ExperimentEngine {
         });
 
       let targetChange: TargetChange;
-      if (plan) {
+      if (plan && !section) {
         targetChange = { operation: "bind_artifact", value: proposed.skill_bundle! };
       } else if (proposed.target_change !== undefined) {
         targetChange = proposed.target_change;
@@ -3287,8 +3325,8 @@ export class ExperimentEngine {
         );
       }
 
-      if (exp.state.strict_skill && targetChange.operation !== "bind_artifact") {
-        throw new ConsoleError(409, "unsupported_capability", "Expected a whole-Skill proposal.");
+      if ((exp.state.strict_skill || plan) && targetChange.operation !== targetInfo.operation) {
+        throw new ConsoleError(409, "unsupported_capability", "The proposal does not match the confirmed operation.");
       }
       const opSpec = baseTarget?.operations.find((op) => op.type === targetChange.operation);
       const nextAsset = applyTargetChange(
@@ -3623,11 +3661,11 @@ export class ExperimentEngine {
         throw new ConsoleError(409, "binding_conflict", "Missing scoped holdout baseline.");
       }
       await this.scopedBase(exp, source, roundState.base_binding);
-    } else if (exp.state.strict_skill) {
+    } else if (needsTargetBinding(exp)) {
       if (!roundState.base_binding) {
         throw new ConsoleError(409, "binding_conflict", "Missing strict Skill holdout baseline.");
       }
-      await this.pullStrictSkill(exp, source, roundState.base_binding);
+      await this.pullVerifiedSkill(exp, source, roundState.base_binding);
     } else if (plan) {
       await this.verificationBase(exp, source, plan.target.version);
     }
@@ -3968,6 +4006,14 @@ export class ExperimentEngine {
     return benchmark;
   }
 
+  // Keep the original deployment and its receipt intact as historical evidence.
+  private wasRolledBack(row: RsiExperimentRow, round: number): boolean {
+    const state = row.state as Partial<ExperimentState>;
+    if (state.project) return round === 1 && !!state.project.rolledBack;
+    const receipt = state.rounds?.[round]?.write_receipt;
+    return !!receipt && this.deps.repo.hasTargetRollback(row, round, receipt.restore_ref);
+  }
+
   private algorithmOf(row: RsiExperimentRow): string {
     const name = (row.state as Partial<ExperimentState>).algorithm;
     return typeof name === "string" && name !== "" ? name : DEFAULT_EXPERIMENT_ALGORITHM;
@@ -4028,7 +4074,8 @@ export class ExperimentEngine {
       .sort((a, b) => a.round - b.round)
       .map((r) => ({
         round: r.round,
-        status: state.verification_mode && row.currentRound === r.round && row.status === "paused" ? "paused" : r.status,
+        status: this.wasRolledBack(row, r.round) ? "rolled_back"
+          : state.verification_mode && row.currentRound === r.round && row.status === "paused" ? "paused" : r.status,
         stages: r.stages,
         ...(state.project?.recovery ? {
           diagnostic_attempts: state.project.recovery.attempts,
@@ -4171,7 +4218,7 @@ export class ExperimentEngine {
       split_locked: row.splitLocked,
       split,
       current_round: row.currentRound,
-      status: row.status,
+      status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
       ...(state.project ? { verification_mode: state.project.comparison ? "comparison" :
         state.project.recovery?.policy === "observe" ? "observe" : "evolve" }
         : state.verification_mode ? { verification_mode: state.verification_mode } : {}),
