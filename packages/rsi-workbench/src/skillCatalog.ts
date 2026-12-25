@@ -45,12 +45,15 @@ export async function mapLimited<T, U>(items: T[], signal: AbortSignal, work: (i
   return output;
 }
 
+// The bridge already verified skills.pull, a local endpoint and a control token
+// in `global_skills`. Every built-in adapter serves its user Skill directory here.
+const GLOBAL_SKILL_DRIVERS = new Set(['codex', 'claude_code', 'opencode', 'penguin']);
+
 export function globalSources(overview: Overview) {
   const { session } = overview;
   if (session.source && session.source !== 'local_handoff' &&
       !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(String(session.l3_url))) return [];
-  return overview.sources.filter(s =>
-    (s.driver === 'codex' || s.driver === 'claude_code') && s.global_skills !== false);
+  return overview.sources.filter(s => GLOBAL_SKILL_DRIVERS.has(s.driver) && s.global_skills !== false);
 }
 
 const route = (source: Source) => `/sources/${encodeURIComponent(source.source_id)}/targets/`;
@@ -60,7 +63,7 @@ export async function syncGlobalSkills(
   progress: (completed: number, total: number) => void,
 ): Promise<SkillCatalog> {
   const eligible = globalSources(overview);
-  if (!eligible.length) throw new Error('尚未接入支持全局 Skill 的本机来源。请检查 Codex 或 Claude Code 连接。');
+  if (!eligible.length) throw new Error('尚未接入支持全局 Skill 的本机来源。请检查 Codex、Penguin、Claude Code 或 OpenCode 连接。');
   const issues: string[] = [];
   const previews = await mapLimited(eligible, signal, async source => {
     try {

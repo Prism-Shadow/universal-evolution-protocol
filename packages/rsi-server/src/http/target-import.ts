@@ -2,6 +2,7 @@ import {
   RsiError,
   validateAndDecodeSkillBundle,
   type BindingVersion,
+  type HarnessType,
   type TargetDescriptor,
 } from "@prismshadow/rsi-protocol";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
@@ -13,6 +14,9 @@ import { TARGET_ID_PATTERN } from "./shared.js";
 export const TARGET_SCOPE_PATTERN =
   /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 const WHOLE_SKILL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
+// The four built-in adapters. Each resolves a user Skill directory for the
+// default scope. `authorizeSkillTargetSource` still checks the live capability.
+const SKILL_TARGET_HARNESSES: readonly HarnessType[] = ["codex", "claude_code", "opencode", "penguin"];
 const MAX_PREVIEW_PAGES = 64;
 
 export interface SkillTargetPreviewItem {
@@ -63,11 +67,11 @@ function assertSupportedSkillSource(source: RsiSourceRow): void {
       "This source is push-only; targets cannot be accessed online.",
     );
   }
-  if (source.harnessType !== "codex" && source.harnessType !== "claude_code") {
+  if (!SKILL_TARGET_HARNESSES.includes(source.harnessType)) {
     throw new ConsoleError(
       409,
       "unsupported_capability",
-      "Target preview and import only support Codex and Claude Code sources.",
+      "Target preview and import only support built-in harness sources.",
     );
   }
 }

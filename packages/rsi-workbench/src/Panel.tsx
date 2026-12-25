@@ -111,7 +111,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
         <span>{catalog?.sources.some(item => item.source_id === s.source_id)
           ? `已同步 ${catalog.skills.filter(t => t.source_id === s.source_id).length} 个 Skill` : '等待同步'}</span>
       </div>)}
-      {!eligible.length && !scanError && <p>尚未接入全局来源，请检查本机 Codex 或 Claude Code 连接。</p>}
+      {!eligible.length && !scanError && <p>尚未接入全局来源，请检查本机 Codex、Penguin、Claude Code 或 OpenCode 连接。</p>}
       {eligible.length > 0 && <button disabled={busy} className="primary" onClick={scanSkills}>
         {catalog ? '重新扫描全局 Skills' : '启动扫描'}</button>}
       <details className="extra-sources">
