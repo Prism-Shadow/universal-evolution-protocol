@@ -201,4 +201,57 @@ describe("target rollback arbitration", () => {
     expect(status()).toBe("completed");
     expect(live()?.liveGeneration).toBe(3);
   });
+
+  it("allows retrying an unresolved pending rollback with a different reason while rejecting target or restore_ref changes", async () => {
+    const { rollback, rollbackTarget, current, db } = await fixture();
+    rollbackTarget.mockRejectedValueOnce(new RsiError("source_unavailable", "Lost reply", { phase: "rollback" }));
+
+    const first = await rollback({ request_id: "retry-reason", reason: "initial user note" });
+    expect(first.status).toBe(503);
+    expect(db.prepare("SELECT status FROM rsi_target_writes WHERE request_id = 'retry-reason'").get())
+      .toEqual({ status: "pending" });
+
+    const changedRestoreRef = await rollback({
+      request_id: "retry-reason",
+      restore_ref: "different-backup",
+      reason: "initial user note",
+    });
+    expect(changedRestoreRef.status).toBe(409);
+    expect(await changedRestoreRef.json()).toMatchObject({ error: { code: "request_id_conflict" } });
+
+    const changedBinding = await rollback({
+      request_id: "retry-reason",
+      binding_id: "other-skill",
+      expected_current: { ...current, binding_id: "other-skill" },
+      reason: "initial user note",
+    });
+    expect(changedBinding.status).toBe(409);
+    expect(await changedBinding.json()).toMatchObject({ error: { code: "request_id_conflict" } });
+
+    const retried = await rollback({ request_id: "retry-reason", reason: "edited retry note" });
+    expect(retried.status).toBe(200);
+    expect(rollbackTarget).toHaveBeenCalledTimes(2);
+    expect(rollbackTarget.mock.calls[0]?.[1].reason).toBe("initial user note");
+    expect(rollbackTarget.mock.calls[1]?.[1].reason).toBe("initial user note");
+    expect(db.prepare("SELECT status FROM rsi_target_writes WHERE request_id = 'retry-reason'").get())
+      .toEqual({ status: "completed" });
+
+    // Replaying the completed request_id with yet another reason returns the stored receipt cleanly.
+    const replayed = await rollback({ request_id: "retry-reason", reason: "third note" });
+    expect(replayed.status).toBe(200);
+    expect(rollbackTarget).toHaveBeenCalledTimes(2);
+  });
+
+  it("derives the same deterministic rollback request_id when reason changes and request_id is omitted", async () => {
+    const { rollback, rollbackTarget } = await fixture();
+    rollbackTarget.mockRejectedValueOnce(new RsiError("source_unavailable", "Lost reply", { phase: "rollback" }));
+
+    const first = await rollback({ request_id: undefined, reason: "first attempt" });
+    expect(first.status).toBe(503);
+
+    const retried = await rollback({ request_id: undefined, reason: "second attempt" });
+    expect(retried.status).toBe(200);
+    expect(rollbackTarget).toHaveBeenCalledTimes(2);
+    expect(rollbackTarget.mock.calls[0]?.[1].request_id).toBe(rollbackTarget.mock.calls[1]?.[1].request_id);
+  });
 });

@@ -152,6 +152,10 @@ function formatConvertedRubric(caseTitle: string, rubric: unknown): string {
   return `${lines.join("\n")}\n`;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function convertPr48BenchmarkToOfficial(
   payload: Pr48LegacyPayload,
   _nowIso: string,
@@ -165,11 +169,16 @@ export function convertPr48BenchmarkToOfficial(
     );
   }
   if (Array.isArray(payload.files)) {
-    for (const file of payload.files) assertNoExecutableEvaluator(file.rel_path);
+    for (const file of payload.files) {
+      if (!isPlainObject(file)) {
+        throw new BenchmarkError(400, "invalid_request", "Each file entry must be an object.");
+      }
+      assertNoExecutableEvaluator(file.rel_path as string);
+    }
   }
 
   const b = payload.benchmark;
-  if (typeof b !== "object" || b === null) {
+  if (!isPlainObject(b)) {
     throw new BenchmarkError(
       400,
       "invalid_request",
@@ -216,10 +225,24 @@ export function convertPr48BenchmarkToOfficial(
       bytes: Buffer.from(serializeBenchmarkManifestToml(manifest), "utf8"),
     },
   ];
+  const seenCaseDirs = new Set<string>();
+  const seenRelPaths = new Set<string>([BENCHMARK_MANIFEST]);
 
   payload.cases.forEach((caseItem, idx) => {
+    if (!isPlainObject(caseItem)) {
+      throw new BenchmarkError(400, "invalid_request", "Each case entry must be an object.");
+    }
     const rawCaseId = typeof caseItem.id === "string" ? caseItem.id.trim() : `case-${idx + 1}`;
     const caseDir = caseDirName(idx, rawCaseId);
+    if (seenCaseDirs.has(caseDir)) {
+      throw new BenchmarkError(
+        400,
+        "invalid_request",
+        `Duplicate benchmark case ${JSON.stringify(caseDir)}.`,
+      );
+    }
+    seenCaseDirs.add(caseDir);
+
     const caseTitle =
       typeof caseItem.title === "string" && caseItem.title.trim() !== ""
         ? caseItem.title.trim()
@@ -231,21 +254,57 @@ export function convertPr48BenchmarkToOfficial(
           ? caseItem.prompt.trim()
           : `# ${caseTitle}\n`;
 
+    const statementPath = `${caseDir}/statement/README.md`;
+    const rubricPath = `${caseDir}/rubric/README.md`;
+    if (seenRelPaths.has(statementPath) || seenRelPaths.has(rubricPath)) {
+      throw new BenchmarkError(400, "invalid_request", "Duplicate benchmark file.");
+    }
+    seenRelPaths.add(statementPath);
+    seenRelPaths.add(rubricPath);
     outFiles.push({
-      rel_path: `${caseDir}/statement/README.md`,
+      rel_path: statementPath,
       bytes: Buffer.from(`${statementText}\n`, "utf8"),
     });
     outFiles.push({
-      rel_path: `${caseDir}/rubric/README.md`,
+      rel_path: rubricPath,
       bytes: Buffer.from(formatConvertedRubric(caseTitle, caseItem.rubric), "utf8"),
     });
 
-    const extraFiles = [...(caseItem.workspace_files ?? []), ...(caseItem.files ?? [])];
-    for (const file of extraFiles) {
+    if (caseItem.workspace_files !== undefined && !Array.isArray(caseItem.workspace_files)) {
+      throw new BenchmarkError(400, "invalid_request", "case.workspace_files must be an array.");
+    }
+    if (caseItem.files !== undefined && !Array.isArray(caseItem.files)) {
+      throw new BenchmarkError(400, "invalid_request", "case.files must be an array.");
+    }
+    const extraFiles = [
+      ...((caseItem.workspace_files as readonly unknown[] | undefined) ?? []),
+      ...((caseItem.files as readonly unknown[] | undefined) ?? []),
+    ];
+    for (const rawFile of extraFiles) {
+      if (!isPlainObject(rawFile)) {
+        throw new BenchmarkError(400, "invalid_request", "Each file entry must be an object.");
+      }
+      const file = rawFile as unknown as BenchmarkFileInput;
       assertNoExecutableEvaluator(file.rel_path);
-      const cleanRel = file.rel_path.replace(/^workspace\//, "");
+      if (typeof file.content !== "string") {
+        throw new BenchmarkError(400, "invalid_request", "Each file content must be a string.");
+      }
+      if (file.encoding !== undefined && file.encoding !== "utf8" && file.encoding !== "base64") {
+        throw new BenchmarkError(
+          400,
+          "invalid_request",
+          "Each file encoding must be utf8 or base64.",
+        );
+      }
+      const cleanRel = file.rel_path.replace(/^workspace\//, "").replace(/\/+/g, "/");
+      const relPath = `${caseDir}/workspace/${cleanRel}`;
+      assertNoExecutableEvaluator(relPath);
+      if (seenRelPaths.has(relPath)) {
+        throw new BenchmarkError(400, "invalid_request", "Duplicate benchmark file.");
+      }
+      seenRelPaths.add(relPath);
       outFiles.push({
-        rel_path: `${caseDir}/workspace/${cleanRel}`,
+        rel_path: relPath,
         bytes: decodeInputFile(file),
       });
     }

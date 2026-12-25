@@ -572,4 +572,70 @@ describe("official BenchmarkStore and PR #48 converter", () => {
       ),
     ).rejects.toMatchObject({ code: "invalid_request", status: 400 });
   });
+
+  it("rejects non-object pr48_legacy cases and duplicate CASE-* IDs or files with 400 invalid_request", async () => {
+    const stack = await openStack(() => NOW);
+    try {
+      const tokenRes = await admin(stack.app, "/admin/v1/console-tokens", {
+        method: "POST",
+        body: JSON.stringify({ project_id: "p1", name: "bench-validate" }),
+      });
+      const { secret } = (await tokenRes.json()) as { secret: string };
+      const postImport = (payload: unknown) =>
+        stack.app.request("/console/v1/benchmarks/import", {
+          method: "POST",
+          headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+      for (const badCases of [[null], ["not-an-object"], [42], [[]]]) {
+        const res = await postImport({
+          format: "pr48_legacy",
+          benchmark: { id: "bad-case-entry" },
+          cases: badCases,
+        });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ error: { code: "invalid_request" } });
+      }
+
+      const dupExplicit = await postImport({
+        format: "pr48_legacy",
+        benchmark: { id: "dup-explicit" },
+        cases: [
+          { id: "CASE-001-dup", statement: "First" },
+          { id: "CASE-001-dup", statement: "Second" },
+        ],
+      });
+      expect(dupExplicit.status).toBe(400);
+      expect(await dupExplicit.json()).toMatchObject({ error: { code: "invalid_request" } });
+
+      const dupGenerated = await postImport({
+        format: "pr48_legacy",
+        benchmark: { id: "dup-generated" },
+        cases: [
+          { id: "same", statement: "First" },
+          { id: "CASE-001-same", statement: "Second" },
+        ],
+      });
+      expect(dupGenerated.status).toBe(400);
+      expect(await dupGenerated.json()).toMatchObject({ error: { code: "invalid_request" } });
+
+      const dupWorkspaceFile = await postImport({
+        format: "pr48_legacy",
+        benchmark: { id: "dup-file" },
+        cases: [
+          {
+            id: "CASE-001-files",
+            statement: "Check files",
+            workspace_files: [{ rel_path: "notes.txt", content: "v1" }],
+            files: [{ rel_path: "workspace/notes.txt", content: "v2" }],
+          },
+        ],
+      });
+      expect(dupWorkspaceFile.status).toBe(400);
+      expect(await dupWorkspaceFile.json()).toMatchObject({ error: { code: "invalid_request" } });
+    } finally {
+      await stack.close();
+    }
+  });
 });

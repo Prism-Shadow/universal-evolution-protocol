@@ -1119,6 +1119,54 @@ export class ExperimentEngine {
     }
   }
 
+  private async pullStandardSkillTarget(
+    exp: RsiExperimentRow,
+    source: RsiSourceRow,
+    target: ReturnType<typeof experimentTargetOf>,
+    expected?: BindingVersion,
+  ) {
+    if (!source.connectionModes.includes("pull") || !source.endpointUrl ||
+        typeof this.deps.adapterClient.getInfo !== "function" ||
+        typeof this.deps.adapterClient.pullTarget !== "function") {
+      return undefined;
+    }
+    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    const ext = info.extensions?.targets;
+    if (ext?.version !== "1" ||
+        (Array.isArray(ext.kinds) && !ext.kinds.includes("skill")) ||
+        (Array.isArray(ext.scopes) && !ext.scopes.includes(target.scope))) {
+      return undefined;
+    }
+    if (exp.state.strict_skill !== undefined && (ext.strict_writes === true) !== exp.state.strict_skill) {
+      throw new ConsoleError(409, "unsupported_capability", "The selected Skill binding is unavailable.");
+    }
+    const pulled = await this.deps.adapterClient.pullTarget(source, {
+      ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+      scope: target.scope,
+      target_id: target.targetId,
+    });
+    const { target: liveTarget, binding_version: base, asset } = pulled;
+    const pulledScope = liveTarget?.scope || "default";
+    const decoded = validateAndDecodeSkillBundle(asset?.body);
+    if (!liveTarget || pulledScope !== target.scope || liveTarget.target_id !== target.targetId ||
+        liveTarget.binding_id !== target.bindingId || liveTarget.kind !== "skill" ||
+        !asset || asset.kind !== "skill" || asset.format !== "skill-bundle/1" || !asset.body ||
+        !decoded.ok || decoded.name !== target.bindingId || decoded.content_sha256 !== asset.digest ||
+        !base || base.binding_id !== target.bindingId || base.digest !== asset.digest ||
+        !Number.isSafeInteger(base.generation) || base.generation < 1 ||
+        !liveTarget.current_version ||
+        [liveTarget.current_version, expected ?? base].some(v => v.binding_id !== target.bindingId ||
+          v.digest !== base.digest || v.generation !== base.generation)) {
+      throw new ConsoleError(409, "binding_conflict", "Skill identity or baseline changed.");
+    }
+    if (liveTarget.capabilities?.observe === false || liveTarget.capabilities?.experiment === false ||
+        !Array.isArray(liveTarget.operations) ||
+        !liveTarget.operations.some(op => op.type === target.operation)) {
+      throw new ConsoleError(409, "unsupported_capability", "The requested Skill operation is unavailable.");
+    }
+    return { version: base, bundle: asset.body as SkillBundle };
+  }
+
   private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion) {
     const target = experimentTargetOf(exp);
     if (!verificationTarget(target, exp.skillName)) {
@@ -1134,6 +1182,11 @@ export class ExperimentEngine {
         strict: target.scope !== "default" || exp.state.strict_skill === true,
         ...(isSkillSection(target) ? {section: live.asset} : {}) };
     }
+    const standardTarget = await this.pullStandardSkillTarget(exp, source, target, expected);
+    if (standardTarget) {
+      if (seed && seed.content_sha256 !== standardTarget.version.digest) conflict();
+      return { version: standardTarget.version, bundle: standardTarget.bundle, strict: false };
+    }
     // A legacy Skills adapter has a digest but no binding generation. Never manufacture
     // a strict binding, infer a different target, or fall back to a stale replica.
     const pulled = source.connectionModes.includes("pull") && source.endpointUrl
@@ -1143,7 +1196,8 @@ export class ExperimentEngine {
     const bundle = pulled ? pulled.skills.find(s => s.name === exp.skillName) : seed;
     const decoded = validateAndDecodeSkillBundle(bundle);
     if (!bundle || !decoded.ok || decoded.name !== exp.skillName ||
-        (expected && expected.digest !== decoded.content_sha256) ||
+        (expected && (expected.binding_id !== exp.skillName ||
+          expected.digest !== decoded.content_sha256 || expected.generation !== 0)) ||
         (seed && seed.content_sha256 !== decoded.content_sha256)) conflict();
     return { version: { binding_id: exp.skillName, digest: decoded.content_sha256, generation: 0 }, bundle, strict: false };
   }
@@ -4010,8 +4064,12 @@ export class ExperimentEngine {
   private wasRolledBack(row: RsiExperimentRow, round: number): boolean {
     const state = row.state as Partial<ExperimentState>;
     if (state.project) return round === 1 && !!state.project.rolledBack;
-    const receipt = state.rounds?.[round]?.write_receipt;
-    return !!receipt && this.deps.repo.hasTargetRollback(row, round, receipt.restore_ref);
+    const roundState = state.rounds?.[round];
+    const restoreRef =
+      roundState?.write_receipt?.restore_ref ??
+      roundState?.deployed?.restore_ref ??
+      roundState?.deployed?.backup_id;
+    return !!restoreRef && this.deps.repo.hasTargetRollback(row, round, restoreRef);
   }
 
   private algorithmOf(row: RsiExperimentRow): string {

@@ -817,8 +817,8 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     expect((await deploy()).status).toBe(200);
     expect(refreshed).toHaveLength(2);
     expect((await rollback({ request_id: "different" })).status).toBe(409);
-    expect((await rollback({ request_id: lostRollback!.request_id, reason: "changed" })).status).toBe(409);
-    const rbkRes = await rollback();
+    expect((await rollback({ request_id: lostRollback!.request_id, restore_ref: "trst_other0123456789abcdef01" })).status).toBe(409);
+    const rbkRes = await rollback({ request_id: lostRollback!.request_id, reason: "changed" });
     expect(rbkRes.status).toBe(200);
     expect(rolledBackTargets[0]).toEqual(lostRollback);
     expect((await rollback()).status).toBe(200);

@@ -222,7 +222,7 @@ export class BenchmarkStore {
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
       if (obj.split !== undefined) {
-        if (!obj.split || typeof obj.split !== "object" || !("diagnostic" in obj.split) || !("holdout" in obj.split)) {
+        if (!obj.split || typeof obj.split !== "object" || Array.isArray(obj.split) || !("diagnostic" in obj.split) || !("holdout" in obj.split)) {
           throw new BenchmarkError(400, "invalid_request", "Expected explicit training and test groups.");
         }
         explicitSplit = validateSplit(obj.split, decodedFiles.flatMap(file =>
@@ -283,6 +283,14 @@ export class BenchmarkStore {
         "invalid_request",
         'format must be "official", "pr48_legacy", or "harbor_ref".',
       );
+    }
+
+    const seenDecoded = new Set<string>();
+    for (const file of decodedFiles) {
+      if (seenDecoded.has(file.rel_path)) {
+        throw new BenchmarkError(400, "invalid_request", "Duplicate benchmark file.");
+      }
+      seenDecoded.add(file.rel_path);
     }
 
     const manifestFile = decodedFiles.find((f) => f.rel_path === BENCHMARK_MANIFEST);

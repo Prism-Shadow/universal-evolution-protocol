@@ -23,7 +23,6 @@ export async function rollbackTarget(
     binding_id: bindingId,
     expected_current: expectedCurrent,
     restore_ref: restoreRef,
-    reason,
   };
   const key = {
     action: "rollback" as const,
@@ -40,6 +39,7 @@ export async function rollbackTarget(
     const write = repo.reserveTargetWrite(key, { ...intent, targetDigest }, () => ({
       request: {
         ...intent,
+        reason,
         request_id: key.requestId,
         grant_ref: issuePublishGrant({
           action: "rollback",
