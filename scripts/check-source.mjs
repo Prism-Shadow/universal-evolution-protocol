@@ -2,6 +2,7 @@ import { globSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { parse } from "yaml";
 import { checkVersionConsistency } from "./lib/versions.mjs";
 
 const layers = new Map([
@@ -79,34 +80,72 @@ export function lintPromises(files) {
   return problems;
 }
 
+const allowedWrites = new Map([
+  ["release-plugin.yml:release", ["contents"]],
+  ["release-plugin.yml:publish-npm", ["id-token"]],
+  ["deploy-pages.yml:deploy", ["pages", "id-token"]],
+]);
+
+function checkRequiredSteps(file, jobs) {
+  const pages = file === "deploy-pages.yml";
+  const release = file === "release-plugin.yml";
+  const job = jobs[pages ? "build" : release ? "release" : "monorepo"];
+  const command = pages ? "node ../scripts/check-browser.mjs --landing" : "pnpm check:browser";
+  if (!job || job.if != null || job["continue-on-error"]) return `${file} requires a blocking check job`;
+  const downstream = pages ? jobs.deploy : release ? jobs["publish-npm"] : null;
+  const dependency = pages ? "build" : "release";
+  if (downstream && ![downstream.needs].flat().includes(dependency)) {
+    return `${file} publishing job must depend on ${dependency}`;
+  }
+  const steps = job.steps ?? [];
+  const browser = steps.findIndex(step =>
+    !step["continue-on-error"] &&
+    (step.if == null || (file === "ci.yml" && step.if === "runner.os == 'Linux'")) &&
+    [command, `${command} --no-build`].includes(step.run?.trim()));
+  if (browser < 0) return `${file} must run '${command}' and fail on errors`;
+  if (pages) {
+    const upload = steps.findIndex(step => step.uses?.startsWith("actions/upload-pages-artifact@"));
+    if (upload <= browser) return `${file} must verify the landing before uploading Pages`;
+  }
+  if (release) {
+    const runs = (step, command) => step.if == null && !step["continue-on-error"] &&
+      step.run?.split("\n").some(line => line.trim() === command);
+    const tag = steps.findIndex(step => step.id === "tag" &&
+      runs(step, 'TAG_SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"') &&
+      runs(step, 'HEAD_SHA="$(git rev-parse HEAD)"') &&
+      runs(step, 'if [[ "$TAG_SHA" != "$HEAD_SHA" ]]; then'));
+    if (tag < 0 || tag >= browser) return `${file} must compare the tag commit with HEAD before browser checks`;
+    const notes = steps.findIndex(step => runs(step,
+      'node scripts/release.mjs --notes "${{ steps.tag.outputs.tag }}" > .release/RELEASE_NOTES.md'));
+    const publish = steps.findIndex(step => step.uses?.startsWith("softprops/action-gh-release@"));
+    const inputs = steps[publish]?.with;
+    if (notes < 0 || publish <= Math.max(notes, browser) || inputs?.body_path !== ".release/RELEASE_NOTES.md" ||
+        inputs.generate_release_notes !== false) return `${file} must verify and extract CHANGELOG notes before release`;
+  }
+}
+
 export function checkWorkflowSecurity(repoRoot = process.cwd()) {
   const problems = [];
-  const workflows = globSync(".github/workflows/*.yml", { cwd: repoRoot });
-  for (const rel of workflows) {
-    const file = rel.replaceAll("\\", "/");
-    const text = readFileSync(resolve(repoRoot, file), "utf8");
-    if (!/^permissions:\s*\r?\n\s+contents:\s*read\b/m.test(text)) {
-      problems.push(`${file} must declare top-level 'permissions: contents: read'`);
+  const required = new Set(["ci.yml", "deploy-pages.yml", "release-plugin.yml"]);
+  for (const rel of globSync(".github/workflows/*.{yml,yaml}", { cwd: repoRoot })) {
+    const file = rel.replaceAll("\\", "/").split("/").pop();
+    const { permissions, jobs = {} } = parse(readFileSync(resolve(repoRoot, rel), "utf8")) ?? {};
+    if (permissions?.contents !== "read" || Object.values(permissions).includes("write")) {
+      problems.push(`${file} must grant contents: read and no writes at workflow level`);
     }
-    if (file.endsWith("/release-plugin.yml")) {
-      if (!text.includes("refs/tags/${TAG}^{commit}") || !text.includes("git rev-parse HEAD")) {
-        problems.push(`${file} must verify tag commit SHA parity against HEAD`);
-      }
-      if (
-        !text.includes("scripts/release.mjs --notes") ||
-        !text.includes("body_path: .release/RELEASE_NOTES.md") ||
-        !text.includes("generate_release_notes: false")
-      ) {
-        problems.push(`${file} must extract CHANGELOG notes via 'scripts/release.mjs --notes', pass body_path, and set generate_release_notes: false`);
+    for (const [id, job] of Object.entries(jobs)) {
+      const allowed = allowedWrites.get(`${file}:${id}`) ?? [];
+      const grants = job.permissions ?? {};
+      if (grants === "write-all" || Object.entries(grants).some(([key, access]) => access === "write" && !allowed.includes(key))) {
+        problems.push(`${file} job ${id} grants unexpected write permissions`);
       }
     }
-    if (file.endsWith("/ci.yml") && !text.includes("pnpm check:browser")) {
-      problems.push(`${file} must run 'pnpm check:browser' in CI`);
-    }
-    if (file.endsWith("/deploy-pages.yml") && !text.includes("check-browser.mjs --landing")) {
-      problems.push(`${file} must run 'check-browser.mjs --landing' before uploading Pages artifact`);
+    if (required.delete(file)) {
+      const problem = checkRequiredSteps(file, jobs);
+      if (problem) problems.push(problem);
     }
   }
+  for (const file of required) problems.push(`Missing required workflow ${file}`);
   return problems;
 }
 

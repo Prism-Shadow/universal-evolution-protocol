@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
-   copyFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -88,9 +88,33 @@ async function launchHeadlessChrome(chromeBin) {
 
   const proc = spawn(chromeBin, args, {
     env: chromeEnv,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "ignore", "pipe"],
   });
 
+  async function close() {
+    if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+      const exited = once(proc, "exit");
+      const timer = setTimeout(() => proc.kill("SIGKILL"), 2_000);
+      try {
+        proc.kill("SIGTERM");
+        await exited;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+
+  try {
+    const client = await connectToChrome(proc);
+    return { ...client, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function connectToChrome(proc) {
   const wsUrl = await new Promise((resolve, reject) => {
     let stderrBuf = "";
     const timer = setTimeout(() => {
@@ -98,7 +122,7 @@ async function launchHeadlessChrome(chromeBin) {
     }, 15_000);
 
     proc.stderr.on("data", (chunk) => {
-      stderrBuf += chunk.toString("utf8");
+      stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-4096);
       const match = stderrBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
       if (match) {
         clearTimeout(timer);
@@ -119,7 +143,7 @@ async function launchHeadlessChrome(chromeBin) {
   const debugOrigin = `http://${parsedWs.host}`;
   let pageWsUrl = null;
   for (let i = 0; i < 50; i++) {
-    const res = await fetch(`${debugOrigin}/json/list`);
+    const res = await fetch(`${debugOrigin}/json/list`, { signal: AbortSignal.timeout(5_000) });
     if (res.ok) {
       const targets = await res.json();
       const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
@@ -131,7 +155,6 @@ async function launchHeadlessChrome(chromeBin) {
     await delay(100);
   }
   if (!pageWsUrl) {
-    proc.kill("SIGKILL");
     throw new Error("Failed to locate a Chrome page target in /json/list");
   }
 
@@ -220,11 +243,14 @@ async function launchHeadlessChrome(chromeBin) {
   async function waitFor(predicateExpr, label, timeoutMs = 15_000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const val = await evaluate(predicateExpr);
+      const val = await evaluate(predicateExpr).catch(error => {
+        if (/^CDP Runtime\.evaluate failed: (Execution context was destroyed|Cannot find context)/i.test(error.message)) return false;
+        throw error;
+      });
       if (val) return val;
       await delay(100);
     }
-    const loc = await evaluate("window.location.href").catch(() => "unknown");
+    const loc = await evaluate("window.location.pathname").catch(() => "unknown");
     const htmlLen = await evaluate("document.documentElement?.innerHTML?.length ?? 0").catch(
       () => 0,
     );
@@ -233,18 +259,6 @@ async function launchHeadlessChrome(chromeBin) {
         pageErrors,
       )}, consoleErrors=${JSON.stringify(consoleErrors)})`,
     );
-  }
-
-  async function close() {
-    try {
-      ws.close();
-    } catch {}
-    if (proc.exitCode === null) {
-      proc.kill("SIGTERM");
-      await Promise.race([once(proc, "exit"), delay(2_000)]);
-      if (proc.exitCode === null) proc.kill("SIGKILL");
-    }
-    rmSync(profileDir, { recursive: true, force: true });
   }
 
   await send("Page.enable");
@@ -262,34 +276,38 @@ async function launchHeadlessChrome(chromeBin) {
     send,
     evaluate,
     waitFor,
-    close,
     pageErrors,
     consoleErrors,
     badResponses,
   };
 }
 
-function ensureWorkbenchBuild(noBuild) {
-  const required = [
-    path.join(repoRoot, "packages/rsi-stack/dist/bin.js"),
-    path.join(repoRoot, "packages/rsi-server/dist/bin.js"),
-    path.join(repoRoot, "packages/rsi-adapter/dist/bin.js"),
-    path.join(repoRoot, "packages/rsi-workbench/dist/desktop.js"),
-    path.join(repoRoot, "packages/rsi-workbench/dist/desktop.css"),
-  ];
-  const allExist = required.every((f) => existsSync(f));
-  if (noBuild) {
-    if (!allExist) {
-      throw new Error("Build artifacts missing under --no-build. Run 'pnpm build' first.");
-    }
-    return;
-  }
-  if (!allExist) {
+const WORKBENCH_REQUIRED_ARTIFACTS = [
+  "packages/rsi-stack/dist/bin.js",
+  "packages/rsi-server/dist/bin.js",
+  "packages/rsi-adapter/dist/bin.js",
+  "packages/rsi-workbench/dist/desktop.js",
+  "packages/rsi-workbench/dist/desktop.css",
+  "packages/rsi-server/dist/browser/bridge.js",
+  "packages/rsi-server/dist/browser/index.html",
+  "packages/rsi-server/dist/browser/icon.svg",
+  "packages/rsi-server/dist/browser/desktop.js",
+  "packages/rsi-server/dist/browser/desktop.css",
+];
+
+export function ensureWorkbenchBuild(noBuild, { rootDir = repoRoot, env = process.env } = {}) {
+  if (!noBuild) {
     const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-    const res = spawnSync(pnpmCmd, ["build"], { cwd: repoRoot, stdio: "inherit" });
+    const res = spawnSync(pnpmCmd, ["build"], { cwd: rootDir, env, stdio: "inherit" });
     if (res.status !== 0) {
       throw new Error(`pnpm build failed with exit code ${res.status}`);
     }
+  }
+  const missing = WORKBENCH_REQUIRED_ARTIFACTS.filter((rel) => !existsSync(path.join(rootDir, rel)));
+  if (missing.length > 0) {
+    throw new Error(
+      `Workbench build artifacts missing (${missing.join(", ")}). Run 'pnpm build' first.`,
+    );
   }
 }
 
@@ -298,8 +316,6 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
 
   const home = realpathSync(mkdtempSync(join(tmpdir(), "uep-browser-")));
   const cwd = join(home, "project");
-  const profileDir = join(home, "chrome-profile");
-  mkdirSync(profileDir, { recursive: true });
 
   const cli = path.join(repoRoot, "packages/rsi-stack/dist/bin.js");
   const l3 = String(await allocatePort());
@@ -369,12 +385,16 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     const handoff = JSON.parse(
       readFileSync(join(home, ".penguin", "rsi-server", "workbench-handoff.json"), "utf8"),
     );
+    assert.ok(
+      typeof handoff?.console_token === "string" && handoff.console_token.trim().length > 0,
+      "Expected non-empty console_token in workbench-handoff.json",
+    );
     const launchUrlRaw = readFileSync(join(home, "url"), "utf8").trim();
     const launchUrl = new URL(launchUrlRaw);
     assert.equal(launchUrl.origin, origin);
     assert.equal(launchUrl.pathname, "/workbench/");
     const ticket = launchUrl.hash.slice(1);
-    assert.match(ticket, /^[a-f0-9]{64}$/, "Expected a 64-hex one-time launch ticket");
+    assert.ok(/^[a-f0-9]{64}$/.test(ticket), "Expected a 64-hex one-time launch ticket");
 
     cdp = await launchHeadlessChrome(chromeBin);
     await cdp.send("Page.navigate", { url: launchUrlRaw });
@@ -387,36 +407,48 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     const pagePath = await cdp.evaluate("window.location.pathname");
     assert.match(pagePath, /^\/workbench\/[a-f0-9]{64}\/$/);
 
-    const browserHash = await cdp.evaluate("window.location.hash");
-    assert.equal(browserHash, "", "One-time launch ticket must be scrubbed from window.location.hash");
-
-    const jsCookies = await cdp.evaluate("document.cookie");
-    assert.equal(jsCookies, "", "HttpOnly session cookie must not be readable via document.cookie");
+    assert.ok(await cdp.evaluate('location.hash === ""'), "Launch ticket must be scrubbed from the URL");
+    assert.ok(await cdp.evaluate('document.cookie === ""'), "Session cookie must not be readable by JS");
 
     const { cookies } = await cdp.send("Network.getCookies", { urls: [`${origin}${pagePath}`] });
     const uepCookie = cookies.find((c) => c.name === "uep");
     assert.ok(uepCookie, "Expected HttpOnly 'uep' session cookie in browser cookie jar");
     assert.equal(uepCookie.httpOnly, true, "Session cookie must be HttpOnly");
     assert.equal(uepCookie.sameSite, "Strict", "Session cookie must be SameSite=Strict");
+    assert.equal(
+      uepCookie.path,
+      pagePath,
+      "Session cookie path must be scoped to the redeemed workbench page path",
+    );
+    assert.ok(
+      typeof uepCookie.value === "string" && /^[a-f0-9]{64}$/.test(uepCookie.value),
+      "Expected a 64-hex session cookie value",
+    );
 
     const clientExposure = await cdp.evaluate(`JSON.stringify({
       html: document.documentElement.innerHTML,
-      storage: JSON.stringify(localStorage),
+      localStorage: JSON.stringify(localStorage),
+      sessionStorage: JSON.stringify(sessionStorage),
       href: window.location.href
     })`);
-    for (const secretVal of [
-      handoff.console_token,
-      handoff.control_token,
-      handoff.ingest_token,
-    ].filter(Boolean)) {
-      assert.ok(
-        !clientExposure.includes(secretVal),
-        "Handoff bearer token must never be exposed in browser DOM, URL, or localStorage",
+    const secretEntries = [
+      ["console_token", handoff.console_token],
+      ["control_token", handoff.control_token],
+      ["ingest_token", handoff.ingest_token],
+      ["launch ticket", ticket],
+      ["session cookie value", uepCookie.value],
+    ].filter(([, val]) => typeof val === "string" && val.length > 0);
+    for (const [label, secretVal] of secretEntries) {
+      assert.equal(
+        clientExposure.includes(secretVal),
+        false,
+        `Sensitive ${label} must never be exposed in browser DOM, URL, localStorage, or sessionStorage`,
       );
     }
-    assert.ok(
-      !/console_token|control_token|ingest_token/.test(clientExposure),
-      "Token field names must not leak to browser DOM or localStorage",
+    assert.equal(
+      /console_token|control_token|ingest_token/.test(clientExposure),
+      false,
+      "Token field names must not leak to browser DOM, localStorage, or sessionStorage",
     );
 
     const replayRes = await fetch(`${origin}/workbench/redeem`, {
@@ -428,16 +460,41 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     const unauthRes = await fetch(`${origin}${pagePath}api/main/workbench/state`);
     assert.equal(unauthRes.status, 401, "Unauthenticated workbench API request must return 401");
 
-    const csrfRes = await fetch(`${origin}${pagePath}api/main/workbench/selection`, {
+    const selectionUrl = `${origin}${pagePath}api/main/workbench/selection`;
+    const selectionPayload = { selected_source_id: null, selected_exp_id: null };
+    const selectionBody = JSON.stringify(selectionPayload);
+    const cookieHeader = `uep=${uepCookie.value}`;
+
+    const csrfRes = await fetch(selectionUrl, {
       method: "POST",
       headers: {
-        cookie: `uep=${uepCookie.value}`,
+        cookie: cookieHeader,
         origin: "https://evil.example",
         "content-type": "application/json",
       },
-      body: JSON.stringify({ selected_source_id: null, selected_exp_id: null }),
+      body: selectionBody,
     });
     assert.equal(csrfRes.status, 403, "Cross-origin POST with valid cookie must be rejected (403)");
+
+    const sameOriginRes = await fetch(selectionUrl, {
+      method: "POST",
+      headers: {
+        cookie: cookieHeader,
+        origin,
+        "content-type": "application/json",
+      },
+      body: selectionBody,
+    });
+    assert.equal(
+      sameOriginRes.status,
+      200,
+      "Same-origin POST with same payload and valid cookie must succeed (200)",
+    );
+    assert.deepEqual(
+      await sameOriginRes.json(),
+      { ok: true, selection: selectionPayload },
+      "Same-origin selection POST must return updated selection payload",
+    );
 
     const guideInfo = await cdp.evaluate(`(() => {
       const modal = document.querySelector(".modal-guide");
@@ -475,8 +532,9 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
 
     await cdp.send("Page.reload");
     await cdp.waitFor(
-      `Boolean(document.getElementById("board")) && document.querySelectorAll(".node[data-node]").length >= 4`,
-      "board render after reload",
+      `performance.getEntriesByType("navigation")[0]?.type === "reload" &&
+        document.readyState === "complete" && document.querySelectorAll("#board .node[data-node]").length >= 4`,
+      "fresh document and board render after reload",
     );
     const guideAfterReload = await cdp.evaluate(`document.querySelector(".modal-guide") !== null`);
     assert.equal(guideAfterReload, false, "Guide must remain dismissed after reload");
@@ -521,8 +579,12 @@ const MIME_TYPES = {
   ".ico": "image/x-icon",
 };
 
-async function checkLandingBrowser({ chromeBin, noBuild }) {
-  const landingDir = path.join(repoRoot, "landing");
+export async function checkLandingBrowser({
+  chromeBin,
+  noBuild,
+  landingDir = path.join(repoRoot, "landing"),
+  timeoutMs = 15_000,
+}) {
   const distDir = path.join(landingDir, "dist");
   const existingIndex = existsSync(path.join(distDir, "index.html"))
     ? readFileSync(path.join(distDir, "index.html"), "utf8")
@@ -552,21 +614,45 @@ async function checkLandingBrowser({ chromeBin, noBuild }) {
     throw new Error("landing/dist/index.html missing under --no-build.");
   }
 
+  const resolvedDistDir = path.resolve(distDir);
+  const spaFallbackRoutes = new Set(["", "index.html", "rsi-api", "rsi-api/"]);
   const server = createHttpServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let url;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400).end("Bad request");
+      return;
+    }
     if (!url.pathname.startsWith(basePath)) {
       res.writeHead(404).end("Not found");
       return;
     }
-    const rel = decodeURIComponent(url.pathname.slice(basePath.length)) || "index.html";
-    let filePath = path.join(distDir, rel);
-    if (!filePath.startsWith(distDir)) {
-      res.writeHead(403).end();
+    let decodedRel;
+    try {
+      decodedRel = decodeURIComponent(url.pathname.slice(basePath.length));
+    } catch {
+      res.writeHead(400).end("Bad request");
+      return;
+    }
+    if (decodedRel.includes("\0")) {
+      res.writeHead(400).end("Bad request");
+      return;
+    }
+    const rel = decodedRel.replace(/^\/+/, "") || "index.html";
+    let filePath = path.resolve(resolvedDistDir, rel);
+    const relToDist = path.relative(resolvedDistDir, filePath);
+    if (relToDist.startsWith("..") || path.isAbsolute(relToDist)) {
+      res.writeHead(403).end("Forbidden");
       return;
     }
     if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-      const fallback404 = path.join(distDir, "404.html");
-      filePath = existsSync(fallback404) ? fallback404 : path.join(distDir, "index.html");
+      if (!spaFallbackRoutes.has(decodedRel.replace(/^\/+/, ""))) {
+        res.writeHead(404).end("Not found");
+        return;
+      }
+      const fallback404 = path.join(resolvedDistDir, "404.html");
+      filePath = existsSync(fallback404) ? fallback404 : path.join(resolvedDistDir, "index.html");
     }
     const ext = path.extname(filePath);
     res.writeHead(200, { "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" });
@@ -583,32 +669,46 @@ async function checkLandingBrowser({ chromeBin, noBuild }) {
     cdp = await launchHeadlessChrome(chromeBin);
     await cdp.send("Page.navigate", { url: baseUrl });
     await cdp.waitFor(
-      `Boolean(document.getElementById("root")?.children?.length) && document.body.innerText.trim().length > 80`,
+      `Boolean(document.querySelector("#root main h1, #root main section"))`,
       "landing home render",
+      timeoutMs,
     );
 
-    const desktopOverflow = await cdp.evaluate(
-      `document.documentElement.scrollWidth <= window.innerWidth`,
-    );
-    assert.equal(desktopOverflow, true, "Landing desktop viewport must not overflow horizontally");
-
-    await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 2,
-      mobile: true,
-    });
-    await delay(150);
-    const mobileOverflow = await cdp.evaluate(
-      `document.documentElement.scrollWidth <= window.innerWidth`,
-    );
-    assert.equal(mobileOverflow, true, "Landing mobile viewport must not overflow horizontally");
-
+    const fits = `document.documentElement.scrollWidth <= innerWidth`;
+    const mobile = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+    const desktop = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
+    const resize = async metrics => {
+      await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+      await cdp.waitFor(`innerWidth === ${metrics.width}`, `viewport width ${metrics.width}`, timeoutMs);
+      assert.ok(await cdp.evaluate(fits), `Landing overflows at ${metrics.width}px`);
+    };
+    await resize(desktop);
+    await resize(mobile);
+    await resize(desktop);
     await cdp.send("Page.navigate", { url: `${baseUrl}rsi-api` });
-    await cdp.waitFor(
-      `window.location.pathname.endsWith("/rsi-api") && document.body.innerText.trim().length > 80`,
-      "landing /rsi-api route render",
-    );
+    const detail = (id, route) => `location.pathname === ${JSON.stringify(basePath + "rsi-api")} &&
+      document.querySelector("#contract article")?.checkVisibility({ visibilityProperty: true }) &&
+      document.querySelector("#contract article h3")?.innerText.trim() === ${JSON.stringify(id)} &&
+      document.querySelector("#contract article").innerText.includes(${JSON.stringify(route)})`;
+    const info = detail("harness.info", "GET /v1/info");
+    await cdp.waitFor(info, "landing /rsi-api route and visible contract documentation", timeoutMs);
+    await cdp.evaluate(`(() => {
+      const button = [...document.querySelectorAll("#contract button")].find(
+        el => el.textContent.trim() === "traces.list" && el.checkVisibility({ visibilityProperty: true }));
+      if (!button) throw new Error("Missing visible traces.list button");
+      button.click();
+    })()`);
+    await cdp.waitFor(detail("traces.list", "GET /v1/traces"), "landing /rsi-api contract interaction", timeoutMs);
+    await resize(mobile);
+    await cdp.evaluate(`(() => {
+      const select = document.querySelector("#contract select");
+      if (!select?.checkVisibility({ visibilityProperty: true }) || select.disabled) {
+        throw new Error("Missing mobile contract selector");
+      }
+      select.value = "harness.info";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(info, "mobile contract selection", timeoutMs);
 
     assert.deepEqual(cdp.pageErrors, [], `Landing page errors: ${cdp.pageErrors.join("; ")}`);
     assert.deepEqual(
@@ -630,10 +730,12 @@ async function checkLandingBrowser({ chromeBin, noBuild }) {
 
 async function main() {
   if (process.platform === "win32") {
-    console.log("check-browser: skipped on Windows (requires POSIX launcher shim)");
-    return;
+    throw new Error("Browser checks require a POSIX launcher. Run on Linux, macOS or WSL.");
   }
   const args = new Set(process.argv.slice(2));
+  for (const arg of args) {
+    if (arg !== "--no-build" && arg !== "--landing") throw new Error(`Unknown browser option: ${arg}`);
+  }
   const noBuild = args.has("--no-build");
   const landing = args.has("--landing");
   const chromeBin = findChromeBinary();

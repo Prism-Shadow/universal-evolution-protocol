@@ -77,6 +77,9 @@ export function bumpSemver(current, targetOrLevel) {
       `Invalid SemVer target '${targetOrLevel}' (expected patch, minor, major, or X.Y.Z)`,
     );
   }
+  if (compareSemver(parsed.raw, current) <= 0) {
+    throw new Error(`Release version ${parsed.raw} must be greater than ${current}`);
+  }
   return parsed.raw;
 }
 

@@ -160,6 +160,8 @@ export function planRelease(
 }
 
 function parseCliArgs(argv) {
+  const modes = argv.filter(arg => ["--dry-run", "--prepare", "--notes", "--tag"].includes(arg));
+  if (modes.length > 1) throw new Error("Choose only one release mode");
   const opts = {
     mode: "dry-run",
     targetOrLevel: null,
@@ -264,7 +266,7 @@ function runMain(argv = process.argv.slice(2), repoRoot = process.cwd()) {
     }
     git(repoRoot, ["tag", "-a", tag, "-m", `Release ${tag}`]);
     console.log(`Created annotated tag ${tag}`);
-    console.log(`Next step: git push ${opts.remote} HEAD --follow-tags`);
+    console.log(`Next step: git push ${opts.remote} refs/tags/${tag}`);
     return;
   }
 

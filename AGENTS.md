@@ -17,9 +17,9 @@
 提交或交付前按改动范围执行以下门禁：
 
 - **快速静态门禁**：`pnpm check:fast`（依赖层级、未处理 Promise、版本一致性、工作流安全与脚本单测）
-- **无头浏览器与安全边界门禁**：
+- **无头浏览器验证**：在 Linux 或 macOS 上运行，需要 Chrome 或 Chromium。默认重新构建，只有刚构建完同一份代码时才加 `--no-build`。
   - 工作台与凭据边界：`pnpm check:browser`（基于本机 Chrome CDP 真实核验一次性票据兑换、`HttpOnly; SameSite=Strict` 会话 Cookie、CSRF 跨源拒绝、DOM 零凭据泄露及新手引导交互）
-  - 官网多视口与路由：`pnpm check:browser --landing`（验证桌面/移动端零溢出与 `/rsi-api` 路由渲染）
+  - 官网：`pnpm check:browser --landing`（检查桌面和手机布局，在 `/rsi-api` 切换接口并核对详情）。改验证脚本时再跑 `node --test scripts/test/browser-landing.e2e.mjs`，确认错误页面会被拒绝。
 - **全量发布门禁**：`pnpm check`（依次执行 `check:fast`、`build` 产物稳定性检查、`typecheck`、`test`、`pack:check` 含 tarball 密钥扫描、`bench:check`、`standalone:check`）
 
 ## 3. 统一版本控制与发版流程
@@ -29,7 +29,7 @@
 - **三步发版命令**：
   1. 预览发版计划：`pnpm release <patch|minor|major|X.Y.Z> --dry-run`
   2. 写入版本、更新 `CHANGELOG.md` 并执行全量检查：`pnpm release <patch|minor|major|X.Y.Z> --prepare`
-  3. 提交合入后创建签名标签并触发 Release 工作流：`pnpm release --tag`
+  3. 合入后在干净的目标提交运行 `pnpm release --tag`。它只创建本地附注标签。核对提交后，单独推送该标签才会触发 Release 工作流。
 
 ## 4. 跨会话计划留痕 (`docs/plan/<slug>.zh.md`)
 
