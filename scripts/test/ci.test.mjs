@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { assertStable, snapshot } from "../check.mjs";
-import { lintPromises, lintSource } from "../check-source.mjs";
+import { checkWorkflowSecurity, lintPromises, lintSource } from "../check-source.mjs";
+import { isForbiddenPackPath, scanTextForSecretLeaks } from "../pack-check.mjs";
 
 test("repository and Skill scripts parse even when their stages do not run", () => {
   for (const file of globSync(["scripts/**/*.mjs", "skills/*/scripts/**/*.mjs"])) {
@@ -61,4 +62,20 @@ test("imports, type imports, re-exports and dynamic imports obey package boundar
     'require("@prismshadow/rsi-eval-cell");',
   ]) assert.equal(lint(source).length, 1, source);
   assert.equal(lintSource("packages/rsi-adapter/test/t.ts", 'it.only("a", () => {});', {}).length, 1);
+});
+
+test("workflow security and tarball secret leak scanners enforce release boundaries", () => {
+  assert.deepEqual(checkWorkflowSecurity(process.cwd()), []);
+  assert.equal(isForbiddenPackPath("package/.env.local"), true);
+  assert.equal(isForbiddenPackPath("package/workbench-handoff.json"), true);
+  assert.equal(isForbiddenPackPath("package/cert.pem"), true);
+  assert.equal(isForbiddenPackPath("package/dist/index.js"), false);
+  assert.equal(scanTextForSecretLeaks("package/dist/index.js", "const x = 1;").length, 0);
+  assert.equal(
+    scanTextForSecretLeaks(
+      "package/dist/index.js",
+      `{"console_token":"${"a".repeat(64)}"}`,
+    ).length,
+    1,
+  );
 });

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag (e.g. v0.2.0); defaults to v<plugin package.json version>"
+        description: "Release tag (e.g. v0.3.2); defaults to v<root package.json version>"
         required: false
         type: string
 
@@ -27,6 +27,52 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag and verify commit SHA parity
+        id: tag
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin || true
+          PKG_VERSION="$(node -p "require('./plugins/rsi-experiment-workbench/package.json').version")"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "$REQUESTED_VERSION" ]]; then
+            TAG="$REQUESTED_VERSION"
+            if git rev-parse -q --verify "refs/tags/${TAG}^{commit}" >/dev/null; then
+              git checkout --detach "refs/tags/${TAG}^{commit}"
+            fi
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${PKG_VERSION}"
+          fi
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Tag must be strict vX.Y.Z, got: $TAG" >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}^{commit}" >/dev/null; then
+            TAG_SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+            HEAD_SHA="$(git rev-parse HEAD)"
+            if [[ "$TAG_SHA" != "$HEAD_SHA" ]]; then
+              echo "Tag $TAG points to $TAG_SHA, but HEAD is $HEAD_SHA" >&2
+              exit 1
+            fi
+          else
+            echo "Tag ref refs/tags/${TAG} not found" >&2
+            exit 1
+          fi
+          ROOT_VERSION="$(node -p "require('./package.json').version")"
+          PKG_VERSION="$(node -p "require('./plugins/rsi-experiment-workbench/package.json').version")"
+          VER="${TAG#v}"
+          if [[ "$VER" != "$ROOT_VERSION" ]] || [[ "$VER" != "$PKG_VERSION" ]]; then
+            echo "Tag $TAG does not match lockstep versions (root=$ROOT_VERSION, plugin=$PKG_VERSION)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "pkg_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -45,48 +91,18 @@ jobs:
       - name: Run repository checks
         run: pnpm check
 
+      - name: Run headless browser and security boundary checks
+        run: pnpm check:browser --no-build
+
       - name: Verify tracked files stayed clean
         run: git diff --exit-code HEAD
 
-      - name: Resolve release tag
-        id: tag
-        shell: bash
-        env:
-          REQUESTED_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          PKG_VERSION="$(node -p "require('./plugins/rsi-experiment-workbench/package.json').version")"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "$REQUESTED_VERSION" ]]; then
-            TAG="$REQUESTED_VERSION"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="v${PKG_VERSION}"
-          fi
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
-            echo "Tag must be vX.Y.Z, got: $TAG" >&2
-            exit 1
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "pkg_version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Verify tag matches plugin version
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.tag.outputs.tag }}"
-          VER="${TAG#v}"
-          PKG="${{ steps.tag.outputs.pkg_version }}"
-          if [[ "$VER" != "$PKG" ]]; then
-            echo "Tag version $VER does not match plugins/rsi-experiment-workbench package.json version $PKG" >&2
-            exit 1
-          fi
-
-      - name: Pack plugin tarball
+      - name: Pack plugin tarball and extract release notes
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .release
+          node scripts/release.mjs --notes "${{ steps.tag.outputs.tag }}" > .release/RELEASE_NOTES.md
           (cd plugins/rsi-experiment-workbench && npm pack --pack-destination "$GITHUB_WORKSPACE/.release")
           ls -la .release
 
@@ -131,12 +147,13 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: ${{ steps.tag.outputs.tag }}
+          body_path: .release/RELEASE_NOTES.md
           make_latest: true
           files: |
             ${{ steps.pack.outputs.tarball }}
             .release/SHA512SUMS.txt
             .release/manifest.toml
-          generate_release_notes: true
+          generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

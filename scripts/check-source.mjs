@@ -2,6 +2,7 @@ import { globSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { checkVersionConsistency } from "./lib/versions.mjs";
 
 const layers = new Map([
   ["rsi-protocol", []],
@@ -78,10 +79,44 @@ export function lintPromises(files) {
   return problems;
 }
 
-export function checkWorkspace() {
+export function checkWorkflowSecurity(repoRoot = process.cwd()) {
   const problems = [];
-  for (const dir of globSync(["packages/*", "plugins/*"])) {
-    const pkg = JSON.parse(readFileSync(resolve(dir, "package.json"), "utf8"));
+  const workflows = globSync(".github/workflows/*.yml", { cwd: repoRoot });
+  for (const rel of workflows) {
+    const file = rel.replaceAll("\\", "/");
+    const text = readFileSync(resolve(repoRoot, file), "utf8");
+    if (!/^permissions:\s*\r?\n\s+contents:\s*read\b/m.test(text)) {
+      problems.push(`${file} must declare top-level 'permissions: contents: read'`);
+    }
+    if (file.endsWith("/release-plugin.yml")) {
+      if (!text.includes("refs/tags/${TAG}^{commit}") || !text.includes("git rev-parse HEAD")) {
+        problems.push(`${file} must verify tag commit SHA parity against HEAD`);
+      }
+      if (
+        !text.includes("scripts/release.mjs --notes") ||
+        !text.includes("body_path: .release/RELEASE_NOTES.md") ||
+        !text.includes("generate_release_notes: false")
+      ) {
+        problems.push(`${file} must extract CHANGELOG notes via 'scripts/release.mjs --notes', pass body_path, and set generate_release_notes: false`);
+      }
+    }
+    if (file.endsWith("/ci.yml") && !text.includes("pnpm check:browser")) {
+      problems.push(`${file} must run 'pnpm check:browser' in CI`);
+    }
+    if (file.endsWith("/deploy-pages.yml") && !text.includes("check-browser.mjs --landing")) {
+      problems.push(`${file} must run 'check-browser.mjs --landing' before uploading Pages artifact`);
+    }
+  }
+  return problems;
+}
+
+export function checkWorkspace(repoRoot = process.cwd()) {
+  const problems = [
+    ...checkVersionConsistency(repoRoot),
+    ...checkWorkflowSecurity(repoRoot),
+  ];
+  for (const dir of globSync(["packages/*", "plugins/*"], { cwd: repoRoot })) {
+    const pkg = JSON.parse(readFileSync(resolve(repoRoot, dir, "package.json"), "utf8"));
     const deps = pkg.dependencies ?? {};
     const name = workspace(pkg.name);
     if (dir.startsWith("packages")) {
@@ -92,16 +127,18 @@ export function checkWorkspace() {
       }
     }
     if (!pkg.scripts?.test || pkg.scripts.test.includes("--passWithNoTests")) problems.push(dir + " requires tests");
-    for (const path of globSync(["src/**/*.{ts,js,mjs}", "test/**/*.ts"], { cwd: dir })) {
+    for (const path of globSync(["src/**/*.{ts,js,mjs}", "test/**/*.ts"], { cwd: resolve(repoRoot, dir) })) {
       const file = (dir + "/" + path).replaceAll("\\", "/");
-      problems.push(...lintSource(file, readFileSync(file, "utf8"), deps));
+      problems.push(...lintSource(file, readFileSync(resolve(repoRoot, file), "utf8"), deps));
     }
   }
-  return problems.concat(lintPromises(globSync(["packages/*/src/**/*.ts", "plugins/*/src/**/*.ts"])));
+  return problems.concat(
+    lintPromises(globSync(["packages/*/src/**/*.ts", "plugins/*/src/**/*.ts"], { cwd: repoRoot })),
+  );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const errors = checkWorkspace();
   if (errors.length) throw new Error(errors.join("\n"));
-  console.log("Workspace dependency, promise and test checks passed");
+  console.log("Workspace dependency, version, workflow, promise and test checks passed");
 }

@@ -1,6 +1,6 @@
 {
   "name": "@prismshadow/rsi-stack",
-  "version": "0.2.20",
+  "version": "0.3.2",
   "type": "module",
   "description": "Local RSI stack orchestration (L3 rsi-server + L2 rsi-adapter), workbench handoff, benchmark directory import, and uep-rsi CLI.",
   "license": "Apache-2.0",

@@ -15,6 +15,7 @@ import {
   spawnCodex,
   type CodexExecutablePlan,
 } from "./executable.js";
+import pkg from "../../../package.json" with { type: "json" };
 import { killProcessTree } from "./process-tree.js";
 
 export const DEFAULT_APP_SERVER_RPC_TIMEOUT_MS = 15_000;
@@ -133,7 +134,7 @@ export class CodexAppServerClient {
         clientInfo: {
           name: "penguin-rsi-adapter",
           title: "Penguin RSI Adapter",
-          version: "0.2.20",
+          version: pkg.version,
         },
         capabilities: { experimentalApi: true },
       });

@@ -1,6 +1,6 @@
 {
   "name": "@prismshadow/rsi-adapter",
-  "version": "0.2.20",
+  "version": "0.3.2",
   "type": "module",
   "description": "RSI API v1 L2 adapter: a harness-pluggable source process with the Penguin disk driver, atomic Skill write-back, and an outbound traces.push client. No dependency on the Penguin server, database, or core.",
   "license": "Apache-2.0",

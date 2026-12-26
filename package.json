@@ -1,6 +1,6 @@
 {
   "name": "universal-evolution-protocol",
-  "version": "0.1.0",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "description": "Universal Evolution Protocol (RSI API v1): protocol core, standalone L3/L2 runtime, CLI orchestrator, PenguinHarness plugin, and public benchmarks.",
@@ -23,7 +23,9 @@
     "test": "pnpm -r --workspace-concurrency=1 test",
     "pack:check": "node scripts/pack-check.mjs",
     "standalone:check": "node scripts/check-standalone.mjs",
-    "bench:check": "node scripts/check-benchmarks.mjs"
+    "bench:check": "node scripts/check-benchmarks.mjs",
+    "check:browser": "node scripts/check-browser.mjs",
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

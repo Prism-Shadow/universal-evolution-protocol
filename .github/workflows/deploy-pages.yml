@@ -62,6 +62,9 @@ jobs:
           pnpm build
           cp dist/index.html dist/404.html
 
+      - name: Verify built landing with headless browser
+        run: node ../scripts/check-browser.mjs --landing --no-build
+
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
