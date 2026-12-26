@@ -12,6 +12,8 @@ on:
     paths:
       - "landing/**"
       - "packages/rsi-protocol/http-v1.json"
+      - "scripts/check-browser.mjs"
+      - "scripts/test/browser-landing.e2e.mjs"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
@@ -61,6 +63,12 @@ jobs:
         run: |
           pnpm build
           cp dist/index.html dist/404.html
+
+      - name: Test the browser checker against broken pages
+        run: node --test ../scripts/test/browser-landing.e2e.mjs
+
+      - name: Verify built landing with headless browser
+        run: node ../scripts/check-browser.mjs --landing --no-build
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'

@@ -57,5 +57,9 @@ jobs:
           RSI_CODEX_REAL: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: pnpm check
 
+      - name: Run headless browser and security boundary checks
+        if: runner.os == 'Linux'
+        run: pnpm check:browser --no-build
+
       - name: Verify tracked files stayed clean
         run: git diff --exit-code HEAD
