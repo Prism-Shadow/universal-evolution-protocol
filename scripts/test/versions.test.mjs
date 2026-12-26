@@ -131,6 +131,29 @@ test("release preview is read-only and preparation can be repeated at the next v
   assert.ok(preview().calverTargets.every(target => !target.changed));
 });
 
+test("a first release bumps all CalVer targets even after an unrelated commit", t => {
+  const { cwd, git, release } = releaseRepo(t);
+  git("tag", "-d", "v0.3.2");
+  writeFileSync(path.join(cwd, "plugins/rsi-experiment-workbench/skills/rsi-workbench/example.md"), "example");
+  git("add", ".");
+  git("commit", "-qm", "Update Skill");
+  git("commit", "--allow-empty", "-qm", "Unrelated change");
+  const plan = JSON.parse(release("--dry-run", "--json"));
+  assert.equal(plan.baseTag, null);
+  assert.ok(plan.calverTargets.every(target => target.changed && target.current !== target.next));
+});
+
+test("a newer tag on an unrelated branch cannot set the release baseline", t => {
+  const { git, release } = releaseRepo(t);
+  git("checkout", "-qb", "other-release");
+  git("commit", "--allow-empty", "-qm", "Other release");
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "--detach", "v0.3.2");
+  const plan = JSON.parse(release("--dry-run", "--json"));
+  assert.equal(plan.baseTag, "v0.3.2");
+  assert.ok(plan.calverTargets.every(target => !target.changed));
+});
+
 test("conflicting release modes and non-increasing versions cannot write files", t => {
   const { git, release } = releaseRepo(t);
   for (const args of [["--dry-run", "--prepare"], ["0.3.2", "--prepare"], ["0.2.0", "--prepare"]]) {

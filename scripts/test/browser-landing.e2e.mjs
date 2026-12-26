@@ -36,8 +36,11 @@ const VALID_INTERACTIVE_RSI_API_HTML = `<!doctype html>
 <script>
   const detail = document.getElementById("detail");
   const info = detail.innerHTML;
-  document.querySelector("select").onchange = () => { detail.innerHTML = info; };
-  document.getElementById("btn-list").addEventListener("click", () => {
+  document.querySelector("select").onchange = event => {
+    if (event.isTrusted && event.target.value === "harness.info") { detail.innerHTML = info; }
+  };
+  document.getElementById("btn-list").addEventListener("click", event => {
+    if (!event.isTrusted) return;
     document.querySelector("select").value = "traces.list";
     document.getElementById("detail").innerHTML = "<h3>traces.list</h3><span>GET /v1/traces</span>";
   });
@@ -64,6 +67,15 @@ test("an inert mobile selector cannot pass on the desktop result", async t => {
   const inert = VALID_INTERACTIVE_RSI_API_HTML.replace("detail.innerHTML = info;", "");
   await assert.rejects(checkPage(t, inert), /waiting for mobile contract selection/);
 });
+
+for (const [device, media] of [["desktop", "all"], ["mobile", "(max-width: 500px)"]]) {
+  test(`a full-screen overlay blocking ${device} input must fail`, async t => {
+    const html = VALID_INTERACTIVE_RSI_API_HTML + `
+      <style>@media ${media} { .overlay { position: fixed; inset: 0; z-index: 100; background: white } }</style>
+      <div class="overlay"></div>`;
+    await assert.rejects(checkPage(t, html), /obscured/);
+  });
+}
 
 for (const [url, status] of [["missing-asset.png", 404], ["%E0%A4%A", 400]]) {
   test(`bad asset ${url} reports HTTP ${status} instead of SPA fallback`, async t => {

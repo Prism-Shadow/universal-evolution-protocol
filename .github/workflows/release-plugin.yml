@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      sha512_hex: ${{ steps.pack.outputs.sha512_hex }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -89,6 +91,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run repository checks
+        env:
+          UEP_RELEASE_DIR: .release
         run: pnpm check
 
       - name: Run headless browser and security boundary checks
@@ -97,16 +101,13 @@ jobs:
       - name: Verify tracked files stayed clean
         run: git diff --exit-code HEAD
 
-      - name: Pack plugin tarball and extract release notes
+      - name: Extract release notes
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p .release
           node scripts/release.mjs --notes "${{ steps.tag.outputs.tag }}" > .release/RELEASE_NOTES.md
-          (cd plugins/rsi-experiment-workbench && npm pack --pack-destination "$GITHUB_WORKSPACE/.release")
-          ls -la .release
 
-      - name: Compute checksums
+      - name: Verify the scanned tarball and checksum
         id: pack
         shell: bash
         run: |
@@ -115,14 +116,11 @@ jobs:
           [[ $# -eq 1 && -f "$1" ]] || { echo "Expected one plugin tarball" >&2; exit 1; }
           TARBALL="$1"
           SHA_HEX="$(sha512sum "$TARBALL" | awk '{print $1}')"
-          SHA_SRI="$(openssl dgst -sha512 -binary "$TARBALL" | openssl base64 -A | sed 's/^/sha512-/')"
+          printf '%s  %s\n' "$SHA_HEX" "$(basename "$TARBALL")" | cmp - .release/SHA512SUMS.txt
           {
             echo "tarball=$TARBALL"
             echo "sha512_hex=$SHA_HEX"
-            echo "sha512_sri=$SHA_SRI"
           } >> "$GITHUB_OUTPUT"
-          echo "$SHA_HEX  $(basename "$TARBALL")" > .release/SHA512SUMS.txt
-          cat .release/SHA512SUMS.txt
 
       - name: Render plugin index manifest
         shell: bash
@@ -197,8 +195,11 @@ jobs:
 
       - name: Publish @penguinharness/rsi-experiment-workbench tarball
         shell: bash
+        env:
+          EXPECTED_SHA512: ${{ needs.release.outputs.sha512_hex }}
         run: |
           set -euo pipefail
           set -- .release/*.tgz
           [[ $# -eq 1 && -f "$1" ]] || { echo "Expected one plugin tarball" >&2; exit 1; }
+          [[ "$(sha512sum "$1" | awk '{print $1}')" == "$EXPECTED_SHA512" ]] || exit 1
           npm publish "$1" --provenance --access public

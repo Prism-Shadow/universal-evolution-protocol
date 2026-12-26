@@ -261,6 +261,36 @@ async function connectToChrome(proc) {
     );
   }
 
+  async function controlPoint(selector, label, text = null) {
+    const point = await waitFor(`(async () => {
+      const text = ${JSON.stringify(text)};
+      const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(node =>
+        (!text || node.textContent.trim() === text || node.getAttribute("aria-label") === text) &&
+        !node.matches(":disabled") && node.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+      if (!el) return null;
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      // The guide is already in the DOM while its opening animation moves the button.
+      const before = el.getBoundingClientRect();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rect = el.getBoundingClientRect();
+      if (before.left !== rect.left || before.top !== rect.top || !el.isConnected) return null;
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      if (!el.contains(document.elementFromPoint(x, y))) return { obscured: true };
+      return { x, y };
+    })()`, `visible and stable ${label}`);
+    assert.ok(!point.obscured, `${label} is obscured or outside the viewport`);
+    return point;
+  }
+
+  async function clickButton(selector, label, text) {
+    const point = await controlPoint(selector, label, text);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+    }
+  }
+
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Network.enable");
@@ -275,6 +305,8 @@ async function connectToChrome(proc) {
   return {
     send,
     evaluate,
+    controlPoint,
+    clickButton,
     waitFor,
     pageErrors,
     consoleErrors,
@@ -514,7 +546,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     assert.equal(guideInfo.inViewport, true, "Guide modal must fit inside the viewport");
     assert.deepEqual(guideInfo.steps, ["连接环境", "准备实验", "自动进化", "验证与应用"]);
 
-    await cdp.evaluate(`document.querySelector(".modal-guide button.top-btn").click()`);
+    await cdp.clickButton(".modal-guide button.top-btn", "guide dismissal button");
     await cdp.waitFor(
       `document.querySelector(".modal-guide") === null && localStorage.getItem("uep-workbench-guide-v1") === "1"`,
       "guide dismissal and localStorage persistence",
@@ -539,12 +571,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     const guideAfterReload = await cdp.evaluate(`document.querySelector(".modal-guide") !== null`);
     assert.equal(guideAfterReload, false, "Guide must remain dismissed after reload");
 
-    await cdp.evaluate(`(() => {
-      const btns = Array.from(document.querySelectorAll("button.foot-btn, button[aria-label='新手引导']"));
-      const guideBtn = btns.find(b => b.textContent.includes("新手引导") || b.getAttribute("aria-label") === "新手引导");
-      if (!guideBtn) throw new Error("Missing sidebar guide button");
-      guideBtn.click();
-    })()`);
+    await cdp.clickButton("button.foot-btn, button[aria-label='新手引导']", "sidebar guide button", "新手引导");
     await cdp.waitFor(`Boolean(document.querySelector(".modal-guide"))`, "guide reopen from sidebar");
 
     assert.deepEqual(cdp.pageErrors, [], `Unexpected page errors: ${cdp.pageErrors.join("; ")}`);
@@ -692,22 +719,15 @@ export async function checkLandingBrowser({
       document.querySelector("#contract article").innerText.includes(${JSON.stringify(route)})`;
     const info = detail("harness.info", "GET /v1/info");
     await cdp.waitFor(info, "landing /rsi-api route and visible contract documentation", timeoutMs);
-    await cdp.evaluate(`(() => {
-      const button = [...document.querySelectorAll("#contract button")].find(
-        el => el.textContent.trim() === "traces.list" && el.checkVisibility({ visibilityProperty: true }));
-      if (!button) throw new Error("Missing visible traces.list button");
-      button.click();
-    })()`);
+    await cdp.clickButton("#contract button", "traces.list button", "traces.list");
     await cdp.waitFor(detail("traces.list", "GET /v1/traces"), "landing /rsi-api contract interaction", timeoutMs);
     await resize(mobile);
-    await cdp.evaluate(`(() => {
-      const select = document.querySelector("#contract select");
-      if (!select?.checkVisibility({ visibilityProperty: true }) || select.disabled) {
-        throw new Error("Missing mobile contract selector");
-      }
-      select.value = "harness.info";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    })()`);
+    await cdp.controlPoint("#contract select", "mobile contract selector");
+    // Use the native select's keyboard behavior without opening an OS-specific picker.
+    await cdp.evaluate('document.querySelector("#contract select").focus({ preventScroll: true })');
+    for (const type of ["keyDown", "keyUp"]) {
+      await cdp.send("Input.dispatchKeyEvent", { type, key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+    }
     await cdp.waitFor(info, "mobile contract selection", timeoutMs);
 
     assert.deepEqual(cdp.pageErrors, [], `Landing page errors: ${cdp.pageErrors.join("; ")}`);

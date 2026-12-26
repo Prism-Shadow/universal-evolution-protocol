@@ -29,9 +29,7 @@ function git(repoRoot, args, { allowFail = false } = {}) {
 }
 
 export function findLatestVersionTag(repoRoot) {
-  const out = git(repoRoot, ["tag", "--list", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname"], {
-    allowFail: true,
-  });
+  const out = git(repoRoot, ["tag", "--merged", "HEAD", "--sort=-v:refname", "--list", "v[0-9]*.[0-9]*.[0-9]*"]);
   if (!out) return null;
   const tags = out
     .split(/\r?\n/)
@@ -41,23 +39,12 @@ export function findLatestVersionTag(repoRoot) {
 }
 
 function hasWatchPathChanges(repoRoot, watchPaths, baseTag) {
-  if (baseTag) {
-    const committed = git(repoRoot, ["diff", "--name-only", `${baseTag}..HEAD`, "--", ...watchPaths], {
-      allowFail: true,
-    });
-    if (committed) return { changed: true, reason: `changed since ${baseTag}` };
-  }
-  const working = git(repoRoot, ["status", "--porcelain", "--", ...watchPaths], {
-    allowFail: true,
-  });
+  if (!baseTag) return { changed: true, reason: "no reachable version tag" };
+  const committed = git(repoRoot, ["diff", "--name-only", `refs/tags/${baseTag}..HEAD`, "--", ...watchPaths]);
+  if (committed) return { changed: true, reason: `changed since ${baseTag}` };
+  const working = git(repoRoot, ["status", "--porcelain", "--", ...watchPaths]);
   if (working) return { changed: true, reason: "uncommitted local modifications" };
-  if (!baseTag) {
-    const recent = git(repoRoot, ["diff", "--name-only", "HEAD~1..HEAD", "--", ...watchPaths], {
-      allowFail: true,
-    });
-    if (recent) return { changed: true, reason: "changed in HEAD commit" };
-  }
-  return { changed: false, reason: baseTag ? `unchanged since ${baseTag}` : "unchanged" };
+  return { changed: false, reason: `unchanged since ${baseTag}` };
 }
 
 export function extractReleaseNotes(changelogText, versionOrTag) {
@@ -134,7 +121,7 @@ export function planRelease(
     };
   });
 
-  const logRange = baseTag ? `${baseTag}..HEAD` : "-n 8";
+  const logRange = baseTag ? `refs/tags/${baseTag}..HEAD` : "-n 8";
   const rawSubjects = git(
     repoRoot,
     baseTag ? ["log", "--pretty=format:%s", logRange] : ["log", "-n", "8", "--pretty=format:%s"],

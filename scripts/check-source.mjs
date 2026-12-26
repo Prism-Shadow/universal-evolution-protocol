@@ -86,12 +86,22 @@ const allowedWrites = new Map([
   ["deploy-pages.yml:deploy", ["pages", "id-token"]],
 ]);
 
+function hasLinuxRunner(job) {
+  const runner = job["runs-on"];
+  const ubuntu = os => typeof os === "string" && /^ubuntu-(latest|\d+\.\d+)$/.test(os);
+  if (runner !== "${{ matrix.os }}") return ubuntu(runner);
+  const matrix = job.strategy?.matrix;
+  return Array.isArray(matrix?.os) && matrix.os.some(os =>
+    ubuntu(os) && !matrix.exclude?.some(rule => rule.os === os));
+}
+
 function checkRequiredSteps(file, jobs) {
   const pages = file === "deploy-pages.yml";
   const release = file === "release-plugin.yml";
   const job = jobs[pages ? "build" : release ? "release" : "monorepo"];
   const command = pages ? "node ../scripts/check-browser.mjs --landing" : "pnpm check:browser";
   if (!job || job.if != null || job["continue-on-error"]) return `${file} requires a blocking check job`;
+  if (file === "ci.yml" && !hasLinuxRunner(job)) return `${file} requires a Linux browser runner`;
   const downstream = pages ? jobs.deploy : release ? jobs["publish-npm"] : null;
   const dependency = pages ? "build" : "release";
   if (downstream && ![downstream.needs].flat().includes(dependency)) {
@@ -103,6 +113,11 @@ function checkRequiredSteps(file, jobs) {
     (step.if == null || (file === "ci.yml" && step.if === "runner.os == 'Linux'")) &&
     [command, `${command} --no-build`].includes(step.run?.trim()));
   if (browser < 0) return `${file} must run '${command}' and fail on errors`;
+  const checks = steps.findIndex(step =>
+    step.if == null && !step["continue-on-error"] && step.run?.trim() === "pnpm check");
+  if (!pages && (checks < 0 || checks >= browser)) {
+    return `${file} must run blocking 'pnpm check' before browser checks`;
+  }
   if (pages) {
     const upload = steps.findIndex(step => step.uses?.startsWith("actions/upload-pages-artifact@"));
     if (upload <= browser) return `${file} must verify the landing before uploading Pages`;
@@ -114,12 +129,21 @@ function checkRequiredSteps(file, jobs) {
       runs(step, 'TAG_SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"') &&
       runs(step, 'HEAD_SHA="$(git rev-parse HEAD)"') &&
       runs(step, 'if [[ "$TAG_SHA" != "$HEAD_SHA" ]]; then'));
-    if (tag < 0 || tag >= browser) return `${file} must compare the tag commit with HEAD before browser checks`;
+    if (tag < 0 || tag >= checks) return `${file} must compare the tag commit with HEAD before repository checks`;
+    const pack = steps.findIndex(step => step.id === "pack" &&
+      runs(step, `printf '%s  %s\\n' "$SHA_HEX" "$(basename "$TARBALL")" | cmp - .release/SHA512SUMS.txt`));
+    const upload = steps.findIndex(step => step.uses?.startsWith("actions/upload-artifact@"));
+    const tarball = "${{ steps.pack.outputs.tarball }}";
+    if (steps[checks].env?.UEP_RELEASE_DIR !== ".release" || steps.some(step => /\bnpm\s+pack\b/.test(step.run)) ||
+        pack <= browser || upload <= pack || steps[upload].with?.path !== tarball) {
+      return `${file} must verify and upload the tarball from pack:check without repacking`;
+    }
     const notes = steps.findIndex(step => runs(step,
       'node scripts/release.mjs --notes "${{ steps.tag.outputs.tag }}" > .release/RELEASE_NOTES.md'));
     const publish = steps.findIndex(step => step.uses?.startsWith("softprops/action-gh-release@"));
     const inputs = steps[publish]?.with;
-    if (notes < 0 || publish <= Math.max(notes, browser) || inputs?.body_path !== ".release/RELEASE_NOTES.md" ||
+    if (notes < 0 || publish <= Math.max(notes, upload) || !inputs?.files?.split("\n").includes(tarball) ||
+        inputs?.body_path !== ".release/RELEASE_NOTES.md" ||
         inputs.generate_release_notes !== false) return `${file} must verify and extract CHANGELOG notes before release`;
   }
 }

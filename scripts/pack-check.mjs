@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { builtinModules } from "node:module";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -394,6 +394,14 @@ function checkDeterministicPack() {
     const h2 = sha512File(t2);
     if (h1 !== h2) {
       fail(`tarball sha512 mismatch:\n  ${h1}\n  ${h2}`);
+    }
+    // Preserve the scanned bytes for release only. Refuse to mix them with stale assets.
+    const releaseDir = process.env.UEP_RELEASE_DIR;
+    if (releaseDir) {
+      mkdirSync(releaseDir);
+      const name = path.basename(t1);
+      copyFileSync(t1, path.join(releaseDir, name));
+      writeFileSync(path.join(releaseDir, "SHA512SUMS.txt"), `${h1}  ${name}\n`);
     }
     console.log(`pack-check: tarball sha512 ${h1}`);
     for (const name of ["index", "rsi-server-bin", "rsi-adapter-bin", "uep-rsi"]) {

@@ -72,6 +72,18 @@ test("browser checks must run, block failures and precede upload", (t) => {
   cpSync(".github/workflows", dir, { recursive: true });
   assert.deepEqual(checkWorkflowSecurity(cwd), []);
   const ci = join(dir, "ci.yml");
+  const originalCi = readFileSync(ci, "utf8");
+  for (const breakGate of [
+    job => { job.strategy.matrix.os = ["windows-latest"]; },
+    job => { job.strategy.matrix.exclude = [{ os: "ubuntu-latest" }]; },
+    job => { job["runs-on"] = "windows-latest"; },
+    job => { job.steps.find(s => s.run === "pnpm check").run = "pnpm build"; },
+  ]) {
+    const config = parse(originalCi);
+    breakGate(config.jobs.monorepo);
+    writeFileSync(ci, stringify(config));
+    assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("ci.yml")));
+  }
   rmSync(ci);
   assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("ci.yml")));
   const workflow = (job, steps) => `permissions:\n  contents: read\njobs:\n  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n${steps}\n`;
@@ -82,10 +94,10 @@ test("browser checks must run, block failures and precede upload", (t) => {
     `if: false\n        run: ${browser}`,
     `continue-on-error: true\n        run: ${browser}`,
   ]) {
-    writeFileSync(ci, workflow("monorepo", `      - ${step}`));
+    writeFileSync(ci, workflow("monorepo", `      - run: pnpm check\n      - ${step}`));
     assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("ci.yml")), step);
   }
-  writeFileSync(ci, workflow("monorepo", `      - run: ${browser}`));
+  writeFileSync(ci, workflow("monorepo", `      - run: pnpm check\n      - run: ${browser}`));
   assert.deepEqual(checkWorkflowSecurity(cwd), []);
   const extra = join(dir, "extra.yaml");
   writeFileSync(extra, "permissions:\n  contents: read\njobs:\n  check:\n    permissions: write-all\n");
@@ -102,6 +114,18 @@ test("browser checks must run, block failures and precede upload", (t) => {
   const original = readFileSync(release, "utf8");
   for (const breakGate of [
     jobs => { delete jobs["publish-npm"].needs; },
+    jobs => { jobs.release.steps.find(s => s.run === "pnpm check").run = "pnpm build"; },
+    jobs => { jobs.release.steps.find(s => s.run === "pnpm check").if = false; },
+    jobs => { jobs.release.steps.find(s => s.run === "pnpm check")["continue-on-error"] = true; },
+    jobs => { jobs.release.steps.push({ run: "npm pack --pack-destination .release" }); },
+    jobs => { jobs.release.steps.find(s => s.run === "pnpm check").env = {}; },
+    jobs => { jobs.release.steps.find(s => s.id === "pack").run = "echo skipped"; },
+    jobs => {
+      const pack = jobs.release.steps.find(s => s.id === "pack");
+      pack.run = pack.run.replace("printf ", "# printf ");
+    },
+    jobs => { jobs.release.steps.find(s => s.uses?.startsWith("actions/upload-artifact@")).with.path = "other.tgz"; },
+    jobs => { jobs.release.steps.find(s => s.with?.body_path).with.files = "other.tgz"; },
     jobs => { jobs.release.steps.find(s => s.id === "tag").if = false; },
     jobs => { jobs.release.steps.find(s => s.run?.includes("--notes")).run = "echo skipped"; },
     jobs => { jobs.release.steps.find(s => s.with?.body_path).with.generate_release_notes = true; },
