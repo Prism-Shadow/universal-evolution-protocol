@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { globSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parse, stringify } from "yaml";
 import { assertStable, snapshot } from "../check.mjs";
 import { checkWorkflowSecurity, lintPromises, lintSource } from "../check-source.mjs";
 import { isForbiddenPackPath, scanTextForSecretLeaks } from "../pack-check.mjs";
@@ -64,8 +65,55 @@ test("imports, type imports, re-exports and dynamic imports obey package boundar
   assert.equal(lintSource("packages/rsi-adapter/test/t.ts", 'it.only("a", () => {});', {}).length, 1);
 });
 
-test("workflow security and tarball secret leak scanners enforce release boundaries", () => {
-  assert.deepEqual(checkWorkflowSecurity(process.cwd()), []);
+test("browser checks must run, block failures and precede upload", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "uep-workflows-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".github/workflows");
+  cpSync(".github/workflows", dir, { recursive: true });
+  assert.deepEqual(checkWorkflowSecurity(cwd), []);
+  const ci = join(dir, "ci.yml");
+  rmSync(ci);
+  assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("ci.yml")));
+  const workflow = (job, steps) => `permissions:\n  contents: read\njobs:\n  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n${steps}\n`;
+  const browser = "pnpm check:browser --no-build";
+  for (const step of [
+    `run: echo ok # ${browser}`,
+    `run: ${browser} || true`,
+    `if: false\n        run: ${browser}`,
+    `continue-on-error: true\n        run: ${browser}`,
+  ]) {
+    writeFileSync(ci, workflow("monorepo", `      - ${step}`));
+    assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("ci.yml")), step);
+  }
+  writeFileSync(ci, workflow("monorepo", `      - run: ${browser}`));
+  assert.deepEqual(checkWorkflowSecurity(cwd), []);
+  const extra = join(dir, "extra.yaml");
+  writeFileSync(extra, "permissions:\n  contents: read\njobs:\n  check:\n    permissions: write-all\n");
+  assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("extra.yaml")));
+  rmSync(extra);
+  const landing = "      - run: node ../scripts/check-browser.mjs --landing --no-build";
+  const upload = "      - uses: actions/upload-pages-artifact@v3";
+  const pages = join(dir, "deploy-pages.yml");
+  writeFileSync(pages, workflow("build", `${upload}\n${landing}`));
+  assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("deploy-pages.yml")));
+  writeFileSync(pages, workflow("build", `${landing}\n${upload}`));
+  assert.deepEqual(checkWorkflowSecurity(cwd), []);
+  const release = join(dir, "release-plugin.yml");
+  const original = readFileSync(release, "utf8");
+  for (const breakGate of [
+    jobs => { delete jobs["publish-npm"].needs; },
+    jobs => { jobs.release.steps.find(s => s.id === "tag").if = false; },
+    jobs => { jobs.release.steps.find(s => s.run?.includes("--notes")).run = "echo skipped"; },
+    jobs => { jobs.release.steps.find(s => s.with?.body_path).with.generate_release_notes = true; },
+  ]) {
+    const workflow = parse(original);
+    breakGate(workflow.jobs);
+    writeFileSync(release, stringify(workflow));
+    assert.ok(checkWorkflowSecurity(cwd).some(e => e.includes("release-plugin.yml")));
+  }
+});
+
+test("tarball secret leak scanner enforces release boundaries", () => {
   assert.equal(isForbiddenPackPath("package/.env.local"), true);
   assert.equal(isForbiddenPackPath("package/workbench-handoff.json"), true);
   assert.equal(isForbiddenPackPath("package/cert.pem"), true);

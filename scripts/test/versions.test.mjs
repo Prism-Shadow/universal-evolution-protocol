@@ -13,7 +13,7 @@ import {
   nextCalver,
   parseSemver,
 } from "../lib/versions.mjs";
-import { extractReleaseNotes, upsertChangelogSection } from "../release.mjs";
+import { fileURLToPath } from "node:url";
 
 test("parseSemver, compareSemver, and bumpSemver enforce strict X.Y.Z SemVer", () => {
   assert.deepEqual(parseSemver("0.3.2"), { major: 0, minor: 3, patch: 2, raw: "0.3.2" });
@@ -48,9 +48,7 @@ test("isValidCalver and nextCalver enforce real calendar dates and monotonic seq
   assert.equal(nextCalver("2026.12.25.4", "2026.12.20"), "2026.12.25.5");
 });
 
-test("checkVersionConsistency passes on the repository and catches version drift", (t) => {
-  assert.deepEqual(checkVersionConsistency(process.cwd()), []);
-
+function releaseFixture(t) {
   const tmp = mkdtempSync(path.join(tmpdir(), "uep-ver-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -69,6 +67,12 @@ test("checkVersionConsistency passes on the repository and catches version drift
     writeFileSync(skillPath, `---\nname: ${skill}\nversion: 2026.12.25.1\n---\n`);
   }
 
+  return tmp;
+}
+
+test("checkVersionConsistency passes on the repository and catches version drift", (t) => {
+  assert.deepEqual(checkVersionConsistency(process.cwd()), []);
+  const tmp = releaseFixture(t);
   assert.deepEqual(checkVersionConsistency(tmp), []);
 
   writeFileSync(
@@ -80,26 +84,57 @@ test("checkVersionConsistency passes on the repository and catches version drift
   assert.match(drift[0], /packages\/rsi-stack\/package\.json version '0\.2\.20' does not match/);
 });
 
-test("release.mjs --dry-run and --notes work without modifying tracked files", () => {
-  const dryRunJson = execFileSync(
-    process.execPath,
-    ["scripts/release.mjs", "patch", "--dry-run", "--json"],
-    { encoding: "utf8" },
-  );
-  const plan = JSON.parse(dryRunJson);
-  assert.equal(plan.currentSemver, "0.3.2");
+const cli = fileURLToPath(new URL("../release.mjs", import.meta.url));
+
+function releaseRepo(t) {
+  const cwd = releaseFixture(t);
+  const run = (cmd, args) => execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  const git = (...args) => run("git", args);
+  const release = (...args) => run(process.execPath, [cli, ...args]);
+  writeFileSync(path.join(cwd, "CHANGELOG.md"), "## [v0.3.2] - 2026-12-25\n\n- Older notes\n");
+  git("init", "-q");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "commit.gpgsign", "false");
+  git("config", "tag.gpgSign", "false");
+  git("add", ".");
+  git("commit", "-qm", "Baseline");
+  git("tag", "v0.3.2");
+  return { cwd, git, release };
+}
+
+test("release preview is read-only and preparation can be repeated at the next version", t => {
+  const { cwd, git, release } = releaseRepo(t);
+  const changed = "plugins/rsi-experiment-workbench/skills/rsi-workbench/example.md";
+  writeFileSync(path.join(cwd, changed), "example");
+  git("add", changed);
+  git("commit", "-qm", "Add example");
+  const preview = () => JSON.parse(release("patch", "--dry-run", "--json"));
+  const plan = preview();
   assert.equal(plan.nextSemver, "0.3.3");
-  assert.equal(plan.lockstepPackages.length, LOCKSTEP_PACKAGE_PATHS.length);
-  assert.equal(plan.calverTargets.length, 3);
+  assert.deepEqual(plan.calverTargets.filter(target => target.changed).map(target => target.id), ["skill:rsi-workbench"]);
+  assert.equal(release("--notes"), "- Older notes");
+  assert.equal(git("status", "--porcelain"), "");
+  release("patch", "--prepare", "--no-check");
+  for (const file of LOCKSTEP_PACKAGE_PATHS) {
+    assert.equal(JSON.parse(readFileSync(path.join(cwd, file), "utf8")).version, "0.3.3");
+  }
+  assert.equal(release("--notes"), "### Changed\n- Add example");
+  assert.equal(release("--notes", "v0.3.2"), "- Older notes");
+  assert.throws(() => release("--tag"), /not clean/);
+  git("commit", "-qam", "Release patch");
+  release("--tag");
+  assert.equal(git("cat-file", "-t", "refs/tags/v0.3.3"), "tag");
+  assert.equal(git("rev-parse", "v0.3.3^{commit}"), git("rev-parse", "HEAD"));
+  assert.throws(() => release("--tag"), /already exists/);
+  assert.equal(preview().nextSemver, "0.3.4");
+  assert.ok(preview().calverTargets.every(target => !target.changed));
+});
 
-  const notes = execFileSync(process.execPath, ["scripts/release.mjs", "--notes", "v0.3.2"], {
-    encoding: "utf8",
-  });
-  assert.match(notes, /Unified Lockstep Versioning/);
-
-  const baseChangelog = readFileSync("CHANGELOG.md", "utf8");
-  assert.equal(extractReleaseNotes(baseChangelog, "0.3.2"), notes.trim());
-  const updated = upsertChangelogSection(baseChangelog, "0.3.3", "2026-12-27", ["Test entry"]);
-  assert.match(updated, /## \[v0\.3\.3\] - 2026-12-27/);
-  assert.match(extractReleaseNotes(updated, "v0.3.3"), /- Test entry/);
+test("conflicting release modes and non-increasing versions cannot write files", t => {
+  const { git, release } = releaseRepo(t);
+  for (const args of [["--dry-run", "--prepare"], ["0.3.2", "--prepare"], ["0.2.0", "--prepare"]]) {
+    assert.throws(() => release(...args, "--no-check"), /mode|greater/);
+    assert.equal(git("status", "--porcelain"), "");
+  }
 });
