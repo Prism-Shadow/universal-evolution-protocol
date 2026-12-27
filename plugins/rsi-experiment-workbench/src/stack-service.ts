@@ -167,6 +167,7 @@ export class RsiStackService implements RsiWorkbenchStack {
   private cached: RsiStatusResult | null = null;
   private lastAutoStart = false;
   private upInFlight: Promise<RsiUpResult> | null = null;
+  private readonly pageLeaseUpdates = new Map<string, Promise<void>>();
   private autoStartLeaseTimer: ReturnType<typeof setInterval> | null = null;
   constructor(
     private readonly config: RsiWorkbenchConfigReader,
@@ -386,11 +387,21 @@ export class RsiStackService implements RsiWorkbenchStack {
   }
 
   acquireLease(clientId: string): void {
-    void this.forwardLeaseToL3(clientId, false);
+    this.queuePageLease(clientId, false);
   }
 
   releaseLease(clientId: string): void {
-    void this.forwardLeaseToL3(clientId, true);
+    this.queuePageLease(clientId, true);
+  }
+
+  private queuePageLease(clientId: string, release: boolean): void {
+    // A slow heartbeat must not recreate a lease after its page has closed.
+    const previous = this.pageLeaseUpdates.get(clientId) ?? Promise.resolve();
+    const next = previous.then(() => this.forwardLeaseToL3(clientId, release));
+    this.pageLeaseUpdates.set(clientId, next);
+    void next.finally(() => {
+      if (this.pageLeaseUpdates.get(clientId) === next) this.pageLeaseUpdates.delete(clientId);
+    });
   }
 
   private async holdAutoStartLease(): Promise<void> {

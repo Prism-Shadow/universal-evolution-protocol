@@ -1018,8 +1018,8 @@ export default {
                   try {
                     const stack = await resolveEmbeddedStackService();
                     if (!stack?.chooseProject) return errorResponse(503, "picker_unavailable", "当前插件未加载目录选择器。请完全退出 Penguin 后重新打开。");
+                    // The page owns its heartbeat and may have closed during registration.
                     const sources = await stack.chooseProject();
-                    if (sources && pageId) stack.acquireLease?.(pageId);
                     return { status: 200, body: { cancelled: sources === null, sources: sources ?? [] } };
                   } catch {
                     return errorResponse(502, "workspace_failed", "未能添加项目。请检查目录权限；若刚更新插件，请完全退出 Penguin 后重新打开。");

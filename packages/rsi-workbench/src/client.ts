@@ -34,8 +34,23 @@ export const api: Api = async (path, body, signal) => {
 };
 
 export async function connectLocal() {
-  await api('/stack/up', { clientId });
-  await api('/connection/use-local', {});
+  // /stack/up can acquire a lease before this disconnected page starts its
+  // heartbeat loop. A successful reconnect reloads with a different page ID.
+  const connecting = { clientId: crypto.randomUUID() };
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    void api('/stack/release', connecting).catch(() => {});
+  };
+  globalThis.window?.addEventListener('pagehide', release);
+  try {
+    await api('/stack/up', connecting);
+    await api('/connection/use-local', {});
+  } finally {
+    globalThis.window?.removeEventListener('pagehide', release);
+    release();
+  }
 }
 
 export interface LeaseController {
@@ -76,18 +91,21 @@ export function maintainLease(options: MaintainLeaseOptions = {}): LeaseControll
   let timer: number | undefined;
   let authFailed = false;
   let disposed = false;
-  let pageLoaded = doc.readyState === 'complete';
+  let pageShown: boolean | undefined;
 
-  const clearTimer = () => {
+  const clearTimer = (release = false) => {
     if (timer !== undefined) {
       win.clearInterval(timer);
       timer = undefined;
+      if (release) void send('/stack/release', { clientId }).catch(() => {});
     }
   };
 
   const beat = () => {
     if (disposed || !active || authFailed) return;
+    const loop = timer;
     void send('/stack/heartbeat', { clientId }).catch((err: unknown) => {
+      if (timer !== loop) return;
       const status =
         err && typeof err === 'object' && 'status' in err
           ? (err as { status?: unknown }).status
@@ -100,30 +118,28 @@ export function maintainLease(options: MaintainLeaseOptions = {}): LeaseControll
   };
 
   const startLoop = () => {
-    if (disposed || !active || authFailed) return;
+    // readyState stays complete in the back/forward cache after pagehide.
+    const shown = pageShown ?? (doc.readyState === 'complete');
+    if (disposed || !active || authFailed || !shown) return;
     clearTimer();
-    beat();
     timer = win.setInterval(beat, intervalMs);
+    beat();
   };
 
   const onPageShow = () => {
-    pageLoaded = true;
-    if (active && !authFailed) startLoop();
+    pageShown = true;
+    startLoop();
   };
 
   const onPageHide = () => {
-    clearTimer();
-    if (active && !authFailed) {
-      void send('/stack/release', { clientId }).catch(() => {});
-    }
+    pageShown = false;
+    clearTimer(true);
   };
 
   win.addEventListener('pageshow', onPageShow);
   win.addEventListener('pagehide', onPageHide);
 
-  if (pageLoaded && active) {
-    startLoop();
-  }
+  startLoop();
 
   return {
     setActive(next: boolean) {
@@ -131,20 +147,17 @@ export function maintainLease(options: MaintainLeaseOptions = {}): LeaseControll
       if (next === active) return;
       active = next;
       if (!active) {
-        clearTimer();
+        clearTimer(true);
         return;
       }
       authFailed = false;
-      if (doc.readyState === 'complete' || pageLoaded) {
-        pageLoaded = true;
-        startLoop();
-      }
+      startLoop();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       active = false;
-      clearTimer();
+      clearTimer(true);
       win.removeEventListener('pageshow', onPageShow);
       win.removeEventListener('pagehide', onPageHide);
     },

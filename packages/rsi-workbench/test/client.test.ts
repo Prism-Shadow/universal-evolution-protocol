@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { api, endpoint, events, maintainLease, shouldMaintainLocalLease } from '../src/client';
+import { api, connectLocal, endpoint, events, maintainLease, shouldMaintainLocalLease } from '../src/client';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 it('keeps Penguin and ticket sessions on their own bridge', () => {
@@ -70,6 +70,69 @@ it('gates local lease heartbeats by host and session source', () => {
   expect(shouldMaintainLocalLease('penguin', { connected: true, source: 'saved' })).toBe(false);
   expect(shouldMaintainLocalLease('penguin', { connected: true, source: 'env' })).toBe(false);
   expect(shouldMaintainLocalLease('penguin', { connected: true, source: 'local_handoff' })).toBe(true);
+});
+
+it.each(['connected', 'failed', 'closed'])('releases the temporary connection lease when %s', async outcome => {
+  const page = createFakeWindow();
+  vi.stubGlobal('window', page.win);
+  const calls: { path: string; id: string; keepalive?: boolean }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const path = url.slice(url.indexOf('/workbench/') + '/workbench'.length);
+    calls.push({ path, id: JSON.parse(String(init.body)).clientId, keepalive: init.keepalive });
+    if (path === '/connection/use-local') {
+      if (outcome === 'failed') return Response.json({}, { status: 502 });
+      if (outcome === 'closed') {
+        page.emit('pagehide');
+        expect(calls.at(-1)?.path).toBe('/stack/release');
+      }
+    }
+    return Response.json({ ok: true });
+  });
+  if (outcome === 'failed') await expect(connectLocal()).rejects.toMatchObject({ status: 502 });
+  else await connectLocal();
+  page.emit('pagehide');
+  expect(calls.map(call => call.path)).toEqual(['/stack/up', '/connection/use-local', '/stack/release']);
+  expect(calls[0]!.id).toBeTruthy();
+  expect(calls[2]).toMatchObject({ id: calls[0]!.id, keepalive: true });
+});
+
+it('releases once on disconnect and does not reactivate a hidden page from a late overview', () => {
+  const page = createFakeWindow();
+  const send = vi.fn(async () => ({ ok: true }));
+  const doc: Pick<Document, 'readyState'> = { readyState: 'loading' };
+  const lease = maintainLease({ send: send as never, hostType: 'penguin', win: page.win, doc });
+  Object.assign(doc, { readyState: 'complete' });
+  lease.setActive(true);
+  lease.setActive(false);
+  page.emit('pagehide');
+  lease.setActive(true);
+  expect(page.timers.size).toBe(0);
+  expect(send.mock.calls).toEqual([
+    ['/stack/heartbeat', expect.any(Object)],
+    ['/stack/release', expect.any(Object)],
+  ]);
+  page.emit('pageshow');
+  expect(page.timers.size).toBe(1);
+  lease.dispose();
+  page.emit('pagehide');
+  expect(page.timers.size).toBe(0);
+  expect(send.mock.calls.map(args => args.at(0))).toEqual([
+    '/stack/heartbeat', '/stack/release', '/stack/heartbeat', '/stack/release',
+  ]);
+});
+
+it('ignores an old heartbeat failure after restoring a page', async () => {
+  const page = createFakeWindow();
+  let reject!: (error: Error) => void;
+  const delayed = new Promise<never>((_, fail) => { reject = fail; });
+  const send = vi.fn(async () => ({ ok: true })).mockReturnValueOnce(delayed);
+  const lease = maintainLease({ send: send as never, hostType: 'browser', win: page.win, doc: { readyState: 'complete' } });
+  page.emit('pagehide');
+  page.emit('pageshow');
+  reject(Object.assign(new Error('expired'), { status: 401 }));
+  await delayed.catch(() => {});
+  expect(page.timers.size).toBe(1);
+  lease.dispose();
 });
 
 it('starts immediately when document is complete, deduplicates pageshow intervals, and stops on 401/403', async () => {

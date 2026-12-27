@@ -1673,6 +1673,30 @@ it('keeps local concurrency separate from repeats and attaches only the reviewed
 });
 
 describe("本机项目目录选择器", () => {
+  it("页面在目录登记期间关闭时，完成登记不会重新申请租约", async () => {
+    const { main, dir } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "handoff.json"));
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+    const clientId = "picker-page";
+    const post = (route: string, body: unknown) => main.handle(req({
+      path: "/workbench/" + route, method: "POST", headers: { "x-uep-client": clientId }, body,
+    }));
+    const acquireLease = vi.fn();
+    const releaseLease = vi.fn();
+    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", {
+      up: vi.fn(), openLocalBrowser: vi.fn(), acquireLease, releaseLease,
+      chooseProject: async () => {
+        await post("stack/release", { clientId });
+        return ["codex:demo:1"];
+      },
+    });
+    await post("stack/heartbeat", { clientId });
+    expect((await post("workspaces/choose", {})).body).toEqual({ cancelled: false, sources: ["codex:demo:1"] });
+    expect(releaseLease).toHaveBeenCalledWith(clientId);
+    expect(acquireLease).toHaveBeenCalledExactlyOnceWith(clientId);
+  });
+
   it("只允许宿主选择目录，取消时不登记，不接受网页传入的路径", async () => {
     const { main, dir } = makeHandler();
     vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "handoff.json"));

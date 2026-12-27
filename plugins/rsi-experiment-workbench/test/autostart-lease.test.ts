@@ -68,6 +68,29 @@ async function stopService(service: RsiStackService, l3Port: number, l2Port: num
   await waitForHealth(l2Port, 5_000, false);
 }
 
+it("orders a page release behind its delayed heartbeat without blocking other pages", async () => {
+  let resume!: () => void;
+  const delayed = new Promise<void>(resolve => { resume = resolve; });
+  const events: string[] = [];
+  const service = new RsiStackService(config(false, 41861, 41862), {
+    readTextFile: async () => JSON.stringify({ l3_url: "http://127.0.0.1:41861", console_token: "fixture" }),
+    fetch: async (url, init) => {
+      const { clientId } = JSON.parse(String(init?.body));
+      const action = String(url).split("/").at(-1);
+      if (clientId === "penguin:one" && action === "heartbeat") await delayed;
+      events.push(`${clientId}:${action}`);
+      return Response.json({ ok: true });
+    },
+  });
+  service.acquireLease("one");
+  service.releaseLease("one");
+  service.acquireLease("two");
+  await vi.waitFor(() => expect(events).toContain("penguin:two:heartbeat"));
+  resume();
+  await vi.waitFor(() => expect(events).toHaveLength(3));
+  expect(events).toEqual(["penguin:two:heartbeat", "penguin:one:heartbeat", "penguin:one:release"]);
+});
+
 describe("Penguin auto-start lease", () => {
   it("keeps an auto-started managed stack alive past the idle timeout", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "rsi-autostart-"));
