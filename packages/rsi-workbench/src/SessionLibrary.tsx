@@ -93,6 +93,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const [useNewSession, setUseNewSession] = useState(false);
   const controller = useRef<{ active: AbortController; action: string } | null>(null);
   const feedbackRef = useRef<HTMLDivElement | null>(null);
+  const dispatchAlertRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef<Draft>(draft);
   draftRef.current = draft;
 
@@ -115,6 +116,19 @@ export default function SessionLibrary(props: SessionExtractProps) {
     activePollText = `上次提题的结果不会自动选用。${poll.status}`;
   }
   const dispatchOutcome = attempt?.outcome;
+  const receiptMissing = dispatchOutcome?.reason === 'delivery_unknown';
+  const extractLabel = blocked ? '准备任务单' : receiptMissing ? '核对后重发' : '让 Penguin 提题';
+  const extractHint = receiptMissing
+    ? '可打开会话或检查题库'
+    : target.available && targetResolution.parentSessionId && !useNewSession
+      ? '将发送至当前会话 · 选 1–32 条可让 Penguin 提题'
+      : blocked ? '选 1–32 条可生成任务单，或手动导入' : '选 1–32 条可让 Penguin 提题，或手动导入';
+  const sessionId = dispatchOutcome?.sessionId;
+  const openSession = sessionId && effectiveHost === 'penguin' && !targetResolution.crossOrigin && (
+    <button type="button" className="quiet-link" onClick={() => target.isCurrent() && navigateHostToSession(sessionId, win)}>
+      打开该会话
+    </button>
+  );
   const materializeFailures = attempt?.failures ?? [];
   const showCliFallback = attempt?.showFallback;
 
@@ -142,8 +156,10 @@ export default function SessionLibrary(props: SessionExtractProps) {
     if (!materializeFailures.length && !dispatchOutcome && !showCliFallback && !activePollText && !error) {
       return;
     }
-    feedbackRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [materializeFailures.length, dispatchOutcome, showCliFallback, activePollText, error]);
+    // In a short bottom dock the feedback wrapper's scroll margin can hide the warning behind the sticky footer.
+    if (receiptMissing) dispatchAlertRef.current?.scrollIntoView?.({ block: 'start' });
+    else feedbackRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [materializeFailures.length, dispatchOutcome, receiptMissing, showCliFallback, activePollText, error]);
 
   const editExtraction = (patch: Pick<Draft, 'selectedSessions' | 'improvementGoal'>) => {
     if (poll?.ready) polls.discard(canvasId);
@@ -338,7 +354,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       outcome.reason === 'missing_skill' || outcome.reason === 'unavailable'
     );
     setAttempt({ task, preparedCount, brief, cli, failures: [], outcome, showFallback });
-    if (outcome.ok || showFallback) track(task, outcome.ok);
+    if (outcome.ok || showFallback || outcome.reason === 'delivery_unknown') track(task, outcome.ok);
   }
 
   function startPenguinExtraction() {
@@ -498,23 +514,16 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       已发送提题任务至 Penguin 会话 {dispatchOutcome.sessionId}
                       {dispatchOutcome.queued ? '（已加入队列）' : ''}
                     </strong>
-                    {dispatchOutcome.sessionId && effectiveHost === 'penguin' && !targetResolution.crossOrigin && (
-                      <button
-                        type="button"
-                        className="quiet-link"
-                        onClick={() => target.isCurrent() && navigateHostToSession(dispatchOutcome.sessionId!, win)}
-                      >
-                        打开该会话
-                      </button>
-                    )}
+                    {openSession}
                   </div>
                 </div>
               )}
 
               {dispatchOutcome && !dispatchOutcome.ok && (
-                <div className="rsi-extract-failures" role="alert">
+                <div ref={dispatchAlertRef} className="rsi-extract-failures" role="alert">
                   <strong>{dispatchOutcome.error}</strong>
                   <div className="tool-line">
+                    {receiptMissing && openSession}
                     {dispatchOutcome.reason === 'busy' && dispatchOutcome.sessionId && (
                       <button
                         type="button"
@@ -839,9 +848,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       ? `有 ${hidden} 条不在当前结果中`
                       : draft.benchmark
                         ? '更换会话后需重新生成题库'
-                        : target.available && targetResolution.parentSessionId && !useNewSession
-                          ? '将发送至当前会话 · 选 1–32 条可让 Penguin 提题'
-                          : blocked ? '选 1–32 条可生成任务单，或手动导入' : '选 1–32 条可让 Penguin 提题，或手动导入'}
+                        : extractHint}
                 </small>
               </div>
               {!!imported.length && (
@@ -861,7 +868,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                 disabled={!!busy || !selected.length || selected.length > MAX_SELECTED_SESSIONS}
                 onClick={startPenguinExtraction}
               >
-                {busyAction === 'extract' && busy ? busy : blocked ? '准备任务单' : '让 Penguin 提题'}
+                {busyAction === 'extract' && busy ? busy : extractLabel}
               </button>
               <button
                 className="primary"

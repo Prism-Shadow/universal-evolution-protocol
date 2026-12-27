@@ -311,6 +311,38 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
     });
   });
 
+  it.each(['existing', 'queue', 'new'])('reports the exact destination without retrying a lost task response (%s)', async mode => {
+    const sessionId = mode === 'new' ? 'created' : 'current';
+    const hostFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/tasks')) throw new TypeError('Failed to fetch');
+      return Response.json({ sessionId, status: mode === 'queue' ? 'running' : 'idle' });
+    });
+    const outcome = mode === 'new'
+      ? await createAndDispatchSession({ projectId: 'p', agentId: 'a', prompt: 'test', hostFetch })
+      : await dispatchToExistingSession({ sessionId, prompt: 'test', queueIfBusy: mode === 'queue', hostFetch });
+    expect(outcome).toMatchObject({ ok: false, reason: 'delivery_unknown', sessionId });
+    expect(outcome.error).toContain(sessionId);
+    expect(outcome.error).toContain('避免重复发送');
+    expect(hostFetch.mock.calls.filter(([url]) => url.endsWith('/tasks'))).toEqual([
+      [`/api/sessions/${sessionId}/tasks`, expect.objectContaining({ method: 'POST' })],
+    ]);
+  });
+
+  it('distinguishes a failed preflight, failed session creation and an explicit task rejection from a lost receipt', async () => {
+    const offline = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    const send = { sessionId: 'current', prompt: 'test', hostFetch: offline };
+    expect(await dispatchToExistingSession(send)).toMatchObject({ reason: 'unavailable' });
+    expect(await createAndDispatchSession({ ...send, projectId: 'p', agentId: 'a' })).toMatchObject({ reason: 'unavailable' });
+    expect(offline).toHaveBeenCalledTimes(2);
+    const rejected = await dispatchToExistingSession({
+      ...send,
+      hostFetch: async url => url.endsWith('/tasks')
+        ? Response.json({ message: 'busy' }, { status: 409 })
+        : Response.json({ sessionId: 'current' }),
+    });
+    expect(rejected).toMatchObject({ reason: 'busy', status: 409, sessionId: 'current' });
+  });
+
   it('extracts Penguin host projectId, agentId, and apiBase from workbench iframe URL even when L3 session agent_id is null', async () => {
     expect(
       parseWorkbenchMount(

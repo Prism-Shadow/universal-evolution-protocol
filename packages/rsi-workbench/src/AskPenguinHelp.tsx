@@ -103,6 +103,13 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
 
   const target = usePenguinTarget({ host, overview, boundSessionId, win });
   const { resolution: targetResolution, canCreate: canCreateNew } = target;
+  const receiptMissing = outcome?.reason === 'delivery_unknown';
+  const sessionId = outcome?.sessionId;
+  const openSession = sessionId && host === 'penguin' && !targetResolution.crossOrigin && (
+    <button type="button" className="rsi-help-box__link" onClick={() => target.isCurrent() && navigateHostToSession(sessionId, win)}>
+      打开该会话
+    </button>
+  );
   const canUseHostDispatch = target.available && (Boolean(targetResolution.sessionId && !useNewSession) || canCreateNew);
   const request = useRef<AbortController | null>(null);
   const copyRequest = useRef(0);
@@ -173,7 +180,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             disabled={dispatching || namespaceChanged}
             onClick={() => void sendToPenguin()}
           >
-            {dispatching ? '发送中…' : '让 Penguin 协助排查'}
+            {dispatching ? '发送中…' : receiptMissing ? '核对后重发' : '让 Penguin 协助排查'}
           </button>
         ) : (
           <button
@@ -238,15 +245,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             已将排查任务发送至会话 {outcome.sessionId}
             {outcome.queued ? '（已加入队列）' : ''}，不会自动修改文件或启动题库轮询。
           </span>
-          {outcome.sessionId && host === 'penguin' && !targetResolution.crossOrigin && (
-            <button
-              type="button"
-              className="rsi-help-box__link"
-              onClick={() => target.isCurrent() && navigateHostToSession(outcome.sessionId!, win)}
-            >
-              打开该会话
-            </button>
-          )}
+          {openSession}
         </div>
       )}
 
@@ -254,6 +253,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
         <div className="rsi-help-box__notice rsi-help-box__notice--warn" role="alert">
           <span>{sanitizeDiagnosticError(outcome.error)}</span>
           <div className="rsi-help-box__subactions">
+            {receiptMissing && openSession}
             {outcome.reason === 'busy' && outcome.sessionId && (
               <button
                 type="button"

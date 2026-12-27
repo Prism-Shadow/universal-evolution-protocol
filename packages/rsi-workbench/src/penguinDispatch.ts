@@ -102,6 +102,7 @@ export interface DispatchOutcome {
     | 'forbidden'
     | 'not_found'
     | 'unavailable'
+    | 'delivery_unknown'
     | 'error';
   status?: number;
   error?: string;
@@ -687,8 +688,14 @@ async function postSessionTask(
       queued: Boolean(data?.queued),
       ...(opts.session ? { session: opts.session } : {}),
     };
-  } catch (err) {
-    return { ok: false, reason: 'unavailable', error: sanitizeDiagnosticError(err) };
+  } catch {
+    // The host may already have accepted the task even if its response was lost.
+    return {
+      ok: false,
+      reason: 'delivery_unknown',
+      sessionId,
+      error: `未确认任务是否送达。请先核对 Penguin 会话 ${sanitizeSingleLine(sessionId)}，避免重复发送。`,
+    };
   }
 }
 
