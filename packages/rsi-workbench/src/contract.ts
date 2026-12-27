@@ -1,3 +1,5 @@
+import type { ExtractionPolls } from './extractionPolling';
+
 export type Api = <T = unknown>(path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 export type NodeId = 'agent' | 'adapter' | 'skill' | 'sessions' | 'bench' | 'engine' | 'delivery';
 export interface Source { source_id: string; name: string; driver: string; global_skills?: boolean; }
@@ -96,8 +98,5 @@ export interface PanelProps {
   scanError?: string;
   boundSessionId?: string;
   onBoundSessionChange?: (sessionId: string) => void;
-  onStartPolling?: (benchmarkId: string, contextSignature: string) => void;
-  onStopPolling?: () => void;
-  pollingBenchmarkId?: string;
-  pollingStatus?: string;
+  extractionPolls?: ExtractionPolls;
 }

@@ -1,0 +1,105 @@
+import { useEffect, useReducer } from 'react';
+import type { Overview } from './contract';
+import {
+  createAndDispatchSession,
+  dispatchToExistingSession,
+  extractHostContext,
+  resolveTargetSession,
+  shouldUpdateBoundSession,
+  type HostFetch,
+  type WindowLike,
+} from './penguinDispatch';
+
+interface TargetOptions {
+  host: 'penguin' | 'browser';
+  overview?: Pick<Overview, 'namespace' | 'session'> | null;
+  boundSessionId?: string;
+  win?: WindowLike | null;
+}
+
+export function readPenguinTarget(options: TargetOptions) {
+  const resolution = resolveTargetSession(options);
+  const context = extractHostContext(options.overview, null, options.win);
+  const available = options.host === 'penguin' && !resolution.crossOrigin && resolution.mode !== 'unavailable';
+  const canCreate = Boolean(available && context.projectId && context.agentId);
+  // An explicit binding and a dock showing the same chat have different lifetimes.
+  const key = JSON.stringify([
+    options.host, options.overview?.namespace, context, resolution.mode,
+    resolution.sessionId, resolution.parentSessionId, resolution.crossOrigin,
+  ]);
+  return {
+    key, resolution, context, available, canCreate,
+    isCurrent: (): boolean => readPenguinTarget(options).key === key,
+  };
+}
+
+export function usePenguinTarget(options: TargetOptions) {
+  const { host, boundSessionId, win, overview } = options;
+  const target = readPenguinTarget(options);
+  const [, update] = useReducer(value => value + 1, 0);
+
+  useEffect(() => {
+    if (host !== 'penguin' || win !== undefined || typeof window === 'undefined') return;
+    const sync = () => {
+      if (readPenguinTarget({ host, boundSessionId, overview }).key !== target.key) update();
+    };
+    window.addEventListener('focus', sync);
+    window.addEventListener('pointerdown', sync, true);
+    document.addEventListener('visibilitychange', sync);
+    let parentWin: Window | null = null;
+    try {
+      if (window.parent && window.parent !== window && window.parent.location.origin === window.location.origin) {
+        parentWin = window.parent;
+        parentWin.addEventListener('popstate', sync);
+        parentWin.addEventListener('hashchange', sync);
+      }
+    } catch {}
+    const timer = window.setInterval(sync, 500);
+    return () => {
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('pointerdown', sync, true);
+      document.removeEventListener('visibilitychange', sync);
+      try {
+        parentWin?.removeEventListener('popstate', sync);
+        parentWin?.removeEventListener('hashchange', sync);
+      } catch {}
+      window.clearInterval(timer);
+    };
+  }, [host, boundSessionId, win, overview, target.key]);
+
+  return target;
+}
+
+export async function sendPenguinTask(
+  target: ReturnType<typeof readPenguinTarget>,
+  options: {
+    prompt: string;
+    title: string;
+    signal: AbortSignal;
+    useNewSession: boolean;
+    queueSessionId?: string;
+    onBoundSessionChange?: (sessionId: string) => void;
+    hostFetch?: HostFetch;
+  },
+) {
+  const { context, resolution } = target;
+  const { signal, prompt, title, queueSessionId } = options;
+  const current = () => !signal.aborted && target.isCurrent();
+  if (!current() || !target.available) return;
+  // The parent can change while GET /sessions/:id or POST /sessions is in flight.
+  const hostFetch: HostFetch = async (url, init) => {
+    if (!current()) throw new DOMException('投递目标已切换', 'AbortError');
+    return (options.hostFetch ?? globalThis.fetch)(url, init);
+  };
+  const common = { signal, prompt, hostFetch, apiBase: context.apiBase };
+  const sessionId = queueSessionId ?? (options.useNewSession ? undefined : resolution.sessionId);
+  const result = sessionId
+    ? await dispatchToExistingSession({ ...common, sessionId, queueIfBusy: Boolean(queueSessionId), overviewProjectId: context.projectId })
+    : await createAndDispatchSession({ ...common, title, projectId: context.projectId, agentId: context.agentId });
+  if (!current()) return;
+  const createdNew = !sessionId || sessionId !== resolution.sessionId;
+  if (result.ok && shouldUpdateBoundSession(resolution, createdNew, result.sessionId)) {
+    options.onBoundSessionChange?.(result.sessionId);
+  }
+  return result;
+}

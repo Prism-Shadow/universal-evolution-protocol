@@ -74,10 +74,7 @@ function NodeDialog({
   refreshKey,
   boundSessionId,
   onBoundSessionChange,
-  onStartPolling,
-  onStopPolling,
-  pollingBenchmarkId,
-  pollingStatus,
+  extractionPolls,
 }: PanelHostProps): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const discovery = useContext(DiscoveryContext)!;
@@ -212,10 +209,7 @@ function NodeDialog({
             refreshKey={refreshKey}
             boundSessionId={boundSessionId}
             onBoundSessionChange={onBoundSessionChange}
-            onStartPolling={onStartPolling}
-            onStopPolling={onStopPolling}
-            pollingBenchmarkId={pollingBenchmarkId}
-            pollingStatus={pollingStatus}
+            extractionPolls={extractionPolls}
           />
         </div>
       </section>

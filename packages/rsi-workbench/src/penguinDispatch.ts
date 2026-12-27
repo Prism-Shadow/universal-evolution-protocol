@@ -640,7 +640,7 @@ async function postSessionTask(
     const data = await parseHostJson(res);
     if (!res.ok) {
       const err = readHostError(data, res.status);
-      return classifyTaskError(res.status, err.code, err.message);
+      return { ...classifyTaskError(res.status, err.code, err.message), sessionId };
     }
     return {
       ok: true,
@@ -683,6 +683,7 @@ export async function dispatchToExistingSession(opts: {
     return {
       ok: false,
       reason: verified.reason ?? 'error',
+      sessionId: opts.sessionId,
       ...(verified.status !== undefined ? { status: verified.status } : {}),
       ...(verified.session ? { session: verified.session } : {}),
       error: verified.error ?? '目标会话校验未通过。',
@@ -794,9 +795,14 @@ export function buildExtractContextSignature(draft: Draft, namespace?: string): 
     draft.target?.source_id ?? '',
     draft.target?.target_id ?? '',
     draft.target?.scope ?? '',
+    draft.target?.binding_id ?? '',
     draft.target?.version ?? '',
     draft.benchmark?.benchmark_id ?? '',
-    draft.imported?.map(item => [item.session_id, item.statement, item.rubric]) ?? [],
+    (draft.selectedSessions ?? draft.imported ?? []).map(item => [
+      item.source_id, item.session_id, item.stored_revision, item.content_sha256,
+    ]),
+    draft.improvementGoal ?? '',
+    draft.imported?.map(item => [item.source_id, item.session_id, item.statement, item.rubric]) ?? [],
     draft.runs ?? '',
     draft.algorithm ?? '',
     draft.evidence ?? [],

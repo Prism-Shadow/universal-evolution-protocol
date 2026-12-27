@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Api, Overview, SessionItem } from '../src/contract';
 import { computeNodeContent, createCanvas, setCanvasDraft } from '../src/canvasState';
+import { createExtractionPolls } from '../src/extractionPolling';
+import { readPenguinTarget } from '../src/usePenguinTarget';
 import EnginePlan from '../src/engine-plan';
 import { parseSession, validateBenchmarkSplit } from '../src/engine-metrics';
 import Library from '../src/Library';
@@ -680,19 +682,28 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
         },
       },
     };
+    const polls = createExtractionPolls(vi.fn() as Api, vi.fn(), vi.fn());
+    const target = readPenguinTarget({ host: 'penguin', overview: l3NullAgentOv, win: penguinAppWin });
+    polls.start({
+      canvasId: 'c1', namespace: l3NullAgentOv.namespace, targetKey: target.key,
+      benchmarkId: 'bench-demo', contextSignature: buildExtractContextSignature({
+        source: l3NullAgentOv.sources[0], target: l3NullAgentOv.targets[0],
+        selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+      }, l3NullAgentOv.namespace),
+    }, true);
     const standalonePenguinHtml = renderToStaticMarkup(
       <SessionLibrary
         api={vi.fn() as unknown as Api}
         overview={l3NullAgentOv}
         host="penguin"
         win={penguinAppWin}
-        pollingBenchmarkId="bench-demo"
-        pollingStatus="正在等待 Penguin 导入题库 bench-demo…"
+        extractionPolls={polls}
         canvasId="c1"
         node="sessions"
         draft={{
           source: l3NullAgentOv.sources[0],
           target: l3NullAgentOv.targets[0],
+          pendingBenchmarkId: 'bench-demo',
           sessionIndex: {
             items: [{ source_id: 'src_1', session_id: 's1', title: '第一条会话' }],
             next: null,
@@ -707,7 +718,9 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
         refresh={vi.fn()}
       />,
     );
+    polls.discard('c1');
     expect(standalonePenguinHtml).toContain('将自动新建会话发送提题任务');
+    expect(standalonePenguinHtml).toContain('正在等待 Penguin 导入题库 bench-demo');
     // Feedback region is rendered above the session list so users see status without scrolling past 25 rows.
     expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeGreaterThan(-1);
     expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeLessThan(

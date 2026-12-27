@@ -1,19 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Overview } from './contract';
 import {
   buildTroubleshootingBrief,
-  createAndDispatchSession,
   describeStackStatus,
-  dispatchToExistingSession,
-  extractHostContext,
   navigateHostToSession,
-  resolveTargetSession,
   sanitizeDiagnosticError,
-  shouldUpdateBoundSession,
   type DispatchOutcome,
   type HostFetch,
   type WindowLike,
 } from './penguinDispatch';
+import { sendPenguinTask, usePenguinTarget } from './usePenguinTarget';
 
 export type TroubleshootingRetryKind = 'readonly' | 'confirm';
 
@@ -86,8 +82,6 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
         targetId: targetId ?? '',
         error,
       });
-      setOutcome(null);
-      setReviewHint('');
     }
   }, [error, sourceId, targetId, overview?.namespace, snapshot.error, snapshot.sourceId, snapshot.targetId]);
 
@@ -107,92 +101,54 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
     [operation, driver, sourceId, status, error, overview],
   );
 
-  const [targetTick, setTargetTick] = useState(0);
-  const targetResolution = useMemo(() => {
-    void targetTick;
-    return resolveTargetSession({ host, boundSessionId, win });
-  }, [host, boundSessionId, win, targetTick]);
+  const target = usePenguinTarget({ host, overview, boundSessionId, win });
+  const { resolution: targetResolution, canCreate: canCreateNew } = target;
+  const canUseHostDispatch = target.available && (Boolean(targetResolution.sessionId && !useNewSession) || canCreateNew);
+  const request = useRef<AbortController | null>(null);
+  const copyRequest = useRef(0);
 
-  useEffect(() => {
-    if (host !== 'penguin' || win !== undefined || typeof window === 'undefined') return;
-    let lastKey = JSON.stringify(resolveTargetSession({ host, boundSessionId }));
-    const sync = () => {
-      const nextKey = JSON.stringify(resolveTargetSession({ host, boundSessionId }));
-      if (nextKey !== lastKey) {
-        lastKey = nextKey;
-        setTargetTick(t => t + 1);
-      }
-    };
-    window.addEventListener('focus', sync);
-    window.addEventListener('pointerdown', sync, true);
-    document.addEventListener('visibilitychange', sync);
-    let parentWin: Window | null = null;
-    try {
-      if (window.parent && window.parent !== window && window.parent.location.origin === window.location.origin) {
-        parentWin = window.parent;
-        parentWin.addEventListener('popstate', sync);
-        parentWin.addEventListener('hashchange', sync);
-      }
-    } catch {}
-    const timer = window.setInterval(sync, 500);
+  useLayoutEffect(() => {
+    setDispatching(false);
+    setOutcome(null);
+    setUseNewSession(false);
+    setCopied(false);
+    setReviewHint('');
     return () => {
-      window.removeEventListener('focus', sync);
-      window.removeEventListener('pointerdown', sync, true);
-      document.removeEventListener('visibilitychange', sync);
-      if (parentWin) {
-        try {
-          parentWin.removeEventListener('popstate', sync);
-          parentWin.removeEventListener('hashchange', sync);
-        } catch {}
-      }
-      window.clearInterval(timer);
+      request.current?.abort();
+      request.current = null;
+      copyRequest.current++;
     };
-  }, [host, boundSessionId, win]);
+  }, [target.key, brief, error, sourceId, targetId]);
 
-  const hostContext = useMemo(() => extractHostContext(overview, null, win), [overview, win]);
-  const canCreateNew = Boolean(host === 'penguin' && !targetResolution.crossOrigin && hostContext.projectId && hostContext.agentId);
-  const canUseHostDispatch =
-    host === 'penguin' &&
-    !targetResolution.crossOrigin &&
-    targetResolution.mode !== 'unavailable' &&
-    (Boolean(targetResolution.sessionId && !useNewSession) || canCreateNew);
-
-  async function sendToPenguin(opts: { forceNew?: boolean; queueIfBusy?: boolean } = {}) {
-    if (dispatching) return;
+  async function sendToPenguin(opts: { forceNew?: boolean; queueSessionId?: string } = {}) {
+    if (request.current || namespaceChanged || !target.isCurrent()) return;
+    const active = new AbortController();
+    request.current = active;
     setDispatching(true);
     setOutcome(null);
     try {
-      const liveTarget = resolveTargetSession({ host, boundSessionId, win });
-      const liveHostContext = extractHostContext(overview, null, win);
-      const shouldNew = opts.forceNew || useNewSession || !liveTarget.sessionId;
-      const result = shouldNew
-        ? await createAndDispatchSession({
-            projectId: liveHostContext.projectId,
-            agentId: liveHostContext.agentId,
-            title: `排查：${operation}`,
-            prompt: brief,
-            hostFetch,
-            apiBase: liveHostContext.apiBase,
-          })
-        : await dispatchToExistingSession({
-            sessionId: liveTarget.sessionId!,
-            prompt: brief,
-            queueIfBusy: opts.queueIfBusy,
-            overviewProjectId: liveHostContext.projectId,
-            hostFetch,
-            apiBase: liveHostContext.apiBase,
-          });
-      setOutcome(result);
-      if (result.ok && shouldUpdateBoundSession(liveTarget, shouldNew, result.sessionId)) {
-        onBoundSessionChange?.(result.sessionId);
-      }
+      const result = await sendPenguinTask(target, {
+        title: `排查：${operation}`,
+        prompt: brief,
+        signal: active.signal,
+        useNewSession: Boolean(opts.forceNew || useNewSession),
+        queueSessionId: opts.queueSessionId,
+        onBoundSessionChange,
+        hostFetch,
+      });
+      if (result && !active.signal.aborted && target.isCurrent()) setOutcome(result);
     } finally {
-      setDispatching(false);
+      if (request.current === active) {
+        request.current = null;
+        setDispatching(false);
+      }
     }
   }
 
   async function handleCopy() {
+    const seq = ++copyRequest.current;
     const ok = await copyText(brief);
+    if (seq !== copyRequest.current || !target.isCurrent()) return;
     setCopied(ok);
     if (!ok) setExpanded(true);
   }
@@ -214,7 +170,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
           <button
             type="button"
             className="rsi-help-box__btn rsi-help-box__btn--primary"
-            disabled={dispatching}
+            disabled={dispatching || namespaceChanged}
             onClick={() => void sendToPenguin()}
           >
             {dispatching ? '发送中…' : '让 Penguin 协助排查'}
@@ -266,7 +222,10 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
         <div className="rsi-help-box__notice" role="status">
           <span>{targetResolution.conflict}</span>
           {canCreateNew && (
-            <button type="button" className="rsi-help-box__link" onClick={() => setUseNewSession(true)}>
+            <button type="button" className="rsi-help-box__link" disabled={dispatching} onClick={() => {
+              setOutcome(null);
+              setUseNewSession(true);
+            }}>
               改为新建会话
             </button>
           )}
@@ -283,7 +242,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             <button
               type="button"
               className="rsi-help-box__link"
-              onClick={() => navigateHostToSession(outcome.sessionId!, win)}
+              onClick={() => target.isCurrent() && navigateHostToSession(outcome.sessionId!, win)}
             >
               打开该会话
             </button>
@@ -295,12 +254,12 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
         <div className="rsi-help-box__notice rsi-help-box__notice--warn" role="alert">
           <span>{sanitizeDiagnosticError(outcome.error)}</span>
           <div className="rsi-help-box__subactions">
-            {outcome.reason === 'busy' && targetResolution.sessionId && (
+            {outcome.reason === 'busy' && outcome.sessionId && (
               <button
                 type="button"
                 className="rsi-help-box__btn"
                 disabled={dispatching}
-                onClick={() => void sendToPenguin({ queueIfBusy: true })}
+                onClick={() => void sendToPenguin({ queueSessionId: outcome.sessionId })}
               >
                 排队发送
               </button>
@@ -331,7 +290,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
           <small>
             {canUseHostDispatch
               ? targetResolution.sessionId && !useNewSession
-                ? `目标会话：${targetResolution.sessionId}（${targetResolution.mode === 'bound' ? '已绑定' : '同源推算'}）`
+                ? `目标会话：${targetResolution.sessionId}（${targetResolution.parentSessionId ? '当前停靠' : '已绑定'}）`
                 : '将新建诊断会话并发送脱敏摘要'
               : '未连接同源宿主会话，请复制下方排查单给 Penguin，或在本机运行只读诊断：penguin rsi status --json'}
           </small>
@@ -345,7 +304,11 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
                 <button
                   type="button"
                   className="rsi-help-box__link"
-                  onClick={() => setUseNewSession(v => !v)}
+                  disabled={dispatching}
+                  onClick={() => {
+                    setOutcome(null);
+                    setUseNewSession(v => !v);
+                  }}
                 >
                   {useNewSession ? '使用当前会话' : '改用新建会话'}
                 </button>

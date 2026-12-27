@@ -40,7 +40,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     catch(e) {if (!request.signal.aborted) fail((e as Error).message);}
     finally {if (!request.signal.aborted) {controller.current=null;setBusy(false);}}
   };
-  const initialInspectId = draft.benchmark?.benchmark_id ?? draft.pendingNoticeBenchmark?.benchmark_id;
+  const initialInspectId = draft.pendingNoticeBenchmark?.benchmark_id ?? draft.benchmark?.benchmark_id;
   useLayoutEffect(()=>{
     if (initialInspectId) inspect(initialInspectId);
     return ()=>{controller.current?.abort();controller.current=null;};
