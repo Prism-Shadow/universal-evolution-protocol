@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Overview } from './contract';
 import {
   buildTroubleshootingBrief,
-  describeStackStatus,
   navigateHostToSession,
   sanitizeDiagnosticError,
   type DispatchOutcome,
@@ -89,16 +88,8 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
     Boolean(snapshot.namespace && overview?.namespace && snapshot.namespace !== overview.namespace);
 
   const brief = useMemo(
-    () =>
-      buildTroubleshootingBrief({
-        operation,
-        driver,
-        sourceId,
-        status,
-        error,
-        stackStatus: describeStackStatus(overview),
-      }),
-    [operation, driver, sourceId, status, error, overview],
+    () => buildTroubleshootingBrief({ operation, driver, sourceId, status, overview }),
+    [operation, driver, sourceId, status, overview],
   );
 
   const target = usePenguinTarget({ host, overview, boundSessionId, win });

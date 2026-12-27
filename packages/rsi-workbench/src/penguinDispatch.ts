@@ -229,7 +229,10 @@ export function describeStackStatus(overview?: Pick<Overview, 'session'> | null)
   const session = overview?.session;
   if (!session || typeof session !== 'object') return 'unknown';
   if (session.connected === false) {
-    return typeof session.code === 'string' ? `disconnected (${sanitizeSingleLine(session.code, 48)})` : 'disconnected';
+    const code = session.code;
+    return typeof code === 'string' && ['l3_unreachable', 'l3_not_configured', 'unauthorized', 'permission_denied'].includes(code)
+      ? `disconnected (${code})`
+      : 'disconnected';
   }
   if (session.degraded === true) {
     return session.project_interface_only === true ? 'degraded (project_interface_only)' : 'degraded';
@@ -237,20 +240,33 @@ export function describeStackStatus(overview?: Pick<Overview, 'session'> | null)
   return session.configured === false ? 'unconfigured' : 'connected';
 }
 
+// Match the console's source identifier format. A local path is not a source ID.
+function diagnosticId(value?: string): string {
+  return value && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? sanitizePromptField(value) : '未指定';
+}
+
+function diagnosticSummary(status?: number): string {
+  if (status === 401) return '需要重新认证';
+  if (status === 403) return '权限不足';
+  if (status === 404) return '未找到请求的资源';
+  if (status === 409) return '请求与当前状态冲突';
+  if (status === 429) return '请求过于频繁';
+  if (status && status >= 500) return '服务端请求失败';
+  return '操作失败，详细错误仅在工作台显示';
+}
+
+// Local errors can contain session titles, file contents or questions. The same
+// structured brief is used for the preview, clipboard and Penguin task.
 export function buildTroubleshootingBrief(params: {
   operation: string;
   driver?: string;
   sourceId?: string;
   status?: number;
-  error?: string;
-  stackStatus?: string;
+  overview?: Pick<Overview, 'session'> | null;
 }): string {
   const safeOp = sanitizePromptField(params.operation, '未知操作');
-  const safeDriver = sanitizePromptField(params.driver, '未指定');
-  const safeSource = sanitizePromptField(params.sourceId, '未指定');
-  const statusText = typeof params.status === 'number' && Number.isFinite(params.status) ? String(params.status) : '无';
-  const safeError = sanitizeDiagnosticError(params.error);
-  const safeStack = sanitizePromptField(params.stackStatus, 'unknown');
+  const status = params.status && Number.isInteger(params.status) && params.status >= 400 && params.status <= 599
+    ? params.status : undefined;
 
   return [
     '[use_skills]',
@@ -258,11 +274,11 @@ export function buildTroubleshootingBrief(params: {
     '[/use_skills]',
     '操作失败，需要协助排查：',
     `- 操作：${safeOp}`,
-    `- Driver：${safeDriver}`,
-    `- 来源：${safeSource}`,
-    `- HTTP 状态：${statusText}`,
-    `- 错误摘要：${safeError}`,
-    `- 栈健康状态：${safeStack}`,
+    `- Driver：${diagnosticId(params.driver)}`,
+    `- 来源：${diagnosticId(params.sourceId)}`,
+    `- HTTP 状态：${status ?? '无'}`,
+    `- 错误摘要：${diagnosticSummary(status)}`,
+    `- 栈健康状态：${describeStackStatus(params.overview)}`,
     '请先运行 penguin rsi status --json 及只读检查定位原因；修改配置或重启服务前请先征得确认。',
   ].join('\n');
 }

@@ -33,19 +33,20 @@ function makeOverview(namespace = 'ns-alpha'): Overview {
 }
 
 describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integrations', () => {
-  it('builds sanitized troubleshooting brief with rsi-workbench skill and strips secrets/stack traces', () => {
+  it('builds a troubleshooting brief with the rsi-workbench skill and a fixed failure category', () => {
     const overview = makeOverview();
     const stackStatus = describeStackStatus(overview);
     expect(stackStatus).toBe('disconnected (l3_unreachable)');
 
-    const brief = buildTroubleshootingBrief({
+    const diagnostic = {
       operation: '扫描历史会话',
       driver: 'codex',
       sourceId: 'src_1',
       status: 502,
       error: 'Connect failed Bearer secret_abc token=top_secret rsi_con_xyz123456\n    at fetch (/app/index.js:42:5)',
-      stackStatus,
-    });
+      overview,
+    };
+    const brief = buildTroubleshootingBrief(diagnostic);
 
     expect(brief).toContain('[use_skills]');
     expect(brief).toContain('skills: rsi-workbench');
@@ -54,11 +55,36 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
     expect(brief).toContain('- Driver：codex');
     expect(brief).toContain('- 来源：src_1');
     expect(brief).toContain('- HTTP 状态：502');
+    expect(brief).toContain('- 错误摘要：服务端请求失败');
     expect(brief).toContain('- 栈健康状态：disconnected (l3_unreachable)');
     expect(brief).not.toContain('secret_abc');
     expect(brief).not.toContain('top_secret');
     expect(brief).not.toContain('rsi_con_xyz123456');
     expect(brief).not.toContain('/app/index.js:42:5');
+  });
+
+  it.each([
+    '「D:\\QAOnly\\trial.md」没有可提取的用户任务，请取消勾选。',
+    '无法读取 /tmp/QAOnly/review/SKILL.md',
+    '解析失败\n题干：仅出现在本地\n文件内容：一份短文件的全部内容',
+  ])('keeps the original error and session title local: %s', error => {
+    const fields = { operation: '读取或导入历史会话', driver: 'codex', sourceId: 'src_1' };
+    const failure = { ...fields, error };
+    const brief = buildTroubleshootingBrief(failure);
+    expect(brief).toBe(buildTroubleshootingBrief(fields));
+    expect(brief).toContain('仅在工作台显示');
+  });
+
+  it('does not treat arbitrary connection details or file paths as diagnostic identifiers', () => {
+    const overview = makeOverview();
+    overview.session.code = 'private note /tmp/fixture';
+    const brief = buildTroubleshootingBrief({
+      operation: '检查工作台连接状态', driver: 'D:\\private\\driver', sourceId: '/tmp/fixture', status: 403, overview,
+    });
+    expect(brief).toContain('- 错误摘要：权限不足');
+    expect(brief).toContain('- 栈健康状态：disconnected');
+    expect(brief).not.toContain('private');
+    expect(brief).not.toContain('fixture');
   });
 
   it('switches between Penguin dispatch button and browser/cross-origin fallback, and differentiates readonly vs confirm retries', () => {
