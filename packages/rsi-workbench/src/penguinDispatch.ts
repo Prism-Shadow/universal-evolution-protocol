@@ -608,6 +608,14 @@ export async function verifyTargetSession(opts: {
   return { ok: true, session };
 }
 
+// A browser can replay the same serialized POST after a connection drops.
+// A new explicit send, even of the same prompt, gets a separate ID.
+function taskRequestId(): string | undefined {
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') return undefined;
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function classifyTaskError(status: number, code: string | undefined, message: string): DispatchOutcome {
   if (status === 409) return { ok: false, reason: 'busy', status, error: message };
   if (status === 401) return { ok: false, reason: 'unauthorized', status, error: message };
@@ -632,6 +640,7 @@ async function postSessionTask(
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
+        clientRequestId: taskRequestId(),
         input: [{ type: 'text', text: prompt }],
         ...(opts.queueIfBusy ? { queueIfBusy: true } : {}),
       }),
