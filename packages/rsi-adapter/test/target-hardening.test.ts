@@ -276,6 +276,27 @@ describe("physical asset arbitration", () => {
     else expect(content).toBe(initial);
   });
 
+  it.runIf(process.platform === "win32")("uses the same Skill lock through a long state path and its short alias", async () => {
+    const f = setup();
+    const state = path.join(f.root, "workspace-".repeat(18));
+    const alias = path.join(f.root, "short");
+    const id = assetSlot("skill", f.skills, "review").id;
+    const file = path.join("locks", `${id}.sqlite`);
+    expect(path.join(state, file).length).toBeGreaterThan(260);
+    mkdirSync(path.join(state, "locks"), { recursive: true });
+    symlinkSync(state, alias, "junction");
+    const legacy = new DatabaseSync(path.join(alias, file));
+    try {
+      await withSkillLocks(state, f.skills, ["review"], "push", async () => {
+        expect(() => legacy.exec("BEGIN EXCLUSIVE")).toThrow(expect.objectContaining({ errcode: 5 }));
+      });
+      legacy.exec("BEGIN EXCLUSIVE");
+      legacy.exec("ROLLBACK");
+    } finally {
+      legacy.close();
+    }
+  });
+
   it("blocks another process until the Skill lock is released", async () => {
     const f = setup();
     const body = await request(f, "cross-process", skill);

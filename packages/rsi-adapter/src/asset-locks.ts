@@ -133,7 +133,9 @@ export async function claimCoordinator(
 // guess whether a PID is stale. Contenders wait asynchronously, including
 // contenders running in the same Node event loop.
 async function acquire(file: string, phase: RsiErrorPhase): Promise<DatabaseSync> {
-  const db = new sqlite.DatabaseSync(file);
+  // Use the Windows extended path so SQLite can open a deep state directory
+  // without changing the lock filename or the OS lock shared with older clients.
+  const db = new sqlite.DatabaseSync(path.toNamespacedPath(file));
   const deadline = Date.now() + 15_000;
   try {
     for (;;) {
