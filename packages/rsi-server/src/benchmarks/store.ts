@@ -3,6 +3,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   convertPr48BenchmarkToOfficial,
   type BenchmarkFileInput,
@@ -381,6 +382,11 @@ export class BenchmarkStore {
   }
 
   async getBenchmarkSummary(projectId: string, benchmarkId: string): Promise<BenchmarkSummary> {
+    const { evaluations: _, ...summary } = await this.readBenchmark(projectId, benchmarkId);
+    return summary;
+  }
+
+  private async readBenchmark(projectId: string, benchmarkId: string): Promise<Omit<BenchmarkDetail, "cases">> {
     const dir = this.benchDir(projectId, benchmarkId);
     if (!fs.existsSync(path.join(dir, BENCHMARK_MANIFEST))) {
       throw new BenchmarkError(
@@ -408,18 +414,18 @@ export class BenchmarkStore {
       case_ids: caseIds,
       split,
       evaluations_count: evaluations.length,
+      evaluations,
     };
   }
 
   async getBenchmarkDetail(projectId: string, benchmarkId: string): Promise<BenchmarkDetail> {
-    const summary = await this.getBenchmarkSummary(projectId, benchmarkId);
+    const summary = await this.readBenchmark(projectId, benchmarkId);
     const dir = this.benchDir(projectId, benchmarkId);
     const cases: BenchmarkCaseSummary[] = [];
     for (const caseId of summary.case_ids) {
       cases.push(await readCaseSummary(dir, caseId));
     }
-    const evaluations = await this.readEvaluations(dir);
-    return { ...summary, cases, evaluations };
+    return { ...summary, cases };
   }
 
   async getCaseDetail(
@@ -522,7 +528,20 @@ export class BenchmarkStore {
       const tmp = path.join(dir, RSI_SIDECAR_DIR, "scoreboard.tmp");
       await mkdir(path.dirname(tmp), { recursive: true });
       await writeFile(tmp, appendScoreboardYaml(existing, evaluation), "utf8");
-      await rename(tmp, sbPath);
+      // Windows may refuse to replace the scoreboard while a concurrent reader has it
+      // open. Retry only the atomic rename, keeping the queue and the original intact.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(tmp, sbPath);
+          break;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY") || attempt >= 5) {
+            throw error;
+          }
+          await delay(10 * 2 ** attempt);
+        }
+      }
     };
     const previous = this.scoreboardWrites.get(sbPath);
     const write = previous ? previous.then(append, append) : append();
@@ -586,6 +605,12 @@ export class BenchmarkStore {
     const file = path.join(this.benchDir(projectId, benchmarkId), RSI_SIDECAR_DIR, SPLIT_FILE);
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<BenchmarkSplit>;
+      // A one-case import is browsable but cannot start an experiment. Preserve its
+      // generated partition instead of rewriting split.json on every read.
+      if (caseIds.length === 1 && Array.isArray(parsed.diagnostic) && parsed.diagnostic.length === 1 &&
+          parsed.diagnostic[0] === caseIds[0] && Array.isArray(parsed.holdout) && parsed.holdout.length === 0) {
+        return defaultSplit(caseIds, typeof parsed.updated_at === "string" ? parsed.updated_at : "");
+      }
       try {
         const checked = validateSplit(
           { diagnostic: parsed.diagnostic, holdout: parsed.holdout },

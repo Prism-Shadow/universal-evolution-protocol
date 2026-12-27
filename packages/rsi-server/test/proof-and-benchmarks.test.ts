@@ -15,9 +15,10 @@
  * - Benchmark case detail returns initial workspace content as UTF-8 or base64 with byte counts,
  *   marking files over the per-file/total cap as truncated.
  */
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   computeBenchmarkContentSha256,
   DOMAIN_NAMES,
@@ -287,6 +288,67 @@ describe("official BenchmarkStore and PR #48 converter", () => {
 
   afterEach(async () => {
     while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it.each([false, true])("keeps a single-case import stable while readers inspect the scoreboard (local project: %s)", async local => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-read-"));
+    dirs.push(dir);
+    const store = new BenchmarkStore(dir, local);
+    const saved = await store.importBenchmark("p1", {
+      format: "official", benchmark_id: "scores", files: [
+        { rel_path: "benchmark_config.toml", content: 'id = "scores"\n' },
+        { rel_path: "CASE-001-a/statement/README.md", content: "Task\n" },
+      ],
+    }, NOW.toISOString(), () => false);
+    expect(saved.split).toEqual({ diagnostic: ["CASE-001-a"], holdout: [], updated_at: NOW.toISOString() });
+    const [reads] = await Promise.all([
+      Promise.all(Array.from({ length: 5 }, () => store.getBenchmarkDetail("p1", "scores"))),
+      Promise.all([40, 50, 60].map(score => store.appendEvaluation("p1", "scores", {
+        time: NOW.toISOString(), agentId: "agent-1", version: "v0", provider: "custom",
+        modelId: "test-model", thinkingLevel: "medium", score, cost: 0, durationMs: 1, cases: [],
+      }))),
+    ]);
+    for (const detail of reads) {
+      expect(detail.split).toEqual(saved.split);
+      expect(detail.evaluations_count).toBe(detail.evaluations.length);
+    }
+    const summary = await store.getBenchmarkSummary("p1", "scores");
+    expect(summary.evaluations_count).toBe(3);
+    expect(summary).not.toHaveProperty("evaluations");
+    await expect(store.updateSplit("p1", "scores", saved.split, NOW.toISOString())).rejects.toMatchObject({ status: 400 });
+  });
+
+  it.runIf(process.platform === "win32")("preserves queued scores across a Windows reader and reports a persistent lock", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-scores-"));
+    dirs.push(dir);
+    const store = new BenchmarkStore(dir);
+    const scoreboard = path.join(dir, "benchmarks", "p1", "scores", "scoreboard.yaml");
+    const append = (score: number) => store.appendEvaluation("p1", "scores", {
+      time: NOW.toISOString(), agentId: "agent-1", version: "v0", provider: "custom",
+      modelId: "test-model", thinkingLevel: "medium", score, cost: 0, durationMs: 1, cases: [],
+    });
+    await append(50);
+    const reader = await open(scoreboard, "r");
+    try {
+      const writes = Promise.all([append(60), append(70)]);
+      await Promise.all([writes, delay(25).then(() => reader.close())]);
+    } finally {
+      await reader.close();
+    }
+    const before = await readFile(scoreboard, "utf8");
+    expect(before.match(/score: \d+/g)).toEqual(["score: 50", "score: 60", "score: 70"]);
+
+    const held = await open(scoreboard, "r");
+    try {
+      await expect(append(80)).rejects.toMatchObject({ code: "EPERM" });
+      expect(await readFile(scoreboard, "utf8")).toBe(before);
+    } finally {
+      await held.close();
+    }
+    await append(90);
+    expect((await readFile(scoreboard, "utf8")).match(/score: \d+/g)).toEqual([
+      "score: 50", "score: 60", "score: 70", "score: 90",
+    ]);
   });
 
   it("preserves explicit training and test groups and rejects overlap before replacement", async () => {

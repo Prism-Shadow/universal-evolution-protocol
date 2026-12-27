@@ -523,7 +523,7 @@ export async function hashBenchmarkDirectory(benchDir: string): Promise<string> 
       }
       if (stat.isDirectory()) {
         await walk(abs, rel);
-      } else if (stat.isFile()) {
+      } else if (stat.isFile() && rel !== SCOREBOARD_FILE) {
         files.push({ rel_path: rel, bytes: await readFile(abs) });
       }
     }
