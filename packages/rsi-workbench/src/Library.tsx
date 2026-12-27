@@ -7,6 +7,7 @@ import {
   bankSummary,
   filterBanks,
   inspectBenchmarkComposition,
+  manualBenchmarkDraft,
   validateBankSelection,
   type Bank,
   type Item,
@@ -41,10 +42,20 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     finally {if (!request.signal.aborted) {controller.current=null;setBusy(false);}}
   };
   const initialInspectId = draft.pendingNoticeBenchmark?.benchmark_id ?? draft.benchmark?.benchmark_id;
+  useLayoutEffect(()=>()=>{
+    controller.current?.abort();
+    controller.current=null;
+  }, []);
   useLayoutEffect(()=>{
-    if (initialInspectId) inspect(initialInspectId);
-    return ()=>{controller.current?.abort();controller.current=null;};
+    // A new result can replace a read, never the editor's in-flight import.
+    if (editing || !initialInspectId) return;
+    controller.current?.abort();
+    controller.current=null;
+    inspect(initialInspectId);
   }, [initialInspectId]);
+  useLayoutEffect(()=>{
+    if (editing && draft.pendingBenchmarkId) setDraft(manualBenchmarkDraft);
+  }, [editing, draft.pendingBenchmarkId, setDraft]);
   function inspect(id:string) {
     show(undefined);
     void task(async signal=>{
@@ -66,7 +77,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
       const payload=bankPayload(title,editor.diagnostic,editor.holdout);
       const benchmark=await saveBank(api,payload,signal);
       if (signal.aborted) return;
-      setDraft({...draft,benchmark});
+      setDraft(current=>manualBenchmarkDraft(current,benchmark));
       refresh();open(null);
     });
   }

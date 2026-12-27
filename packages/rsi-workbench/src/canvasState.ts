@@ -1,5 +1,6 @@
 import type {
   Draft,
+  DraftUpdate,
   Experiment,
   NodeId,
   Overview,
@@ -377,10 +378,14 @@ export function removeLocalCanvas(ws: WorkspaceState, id: string): WorkspaceStat
   return { ...ws, currentId, items };
 }
 
-export function setCanvasDraft(ws: WorkspaceState, id: string, next: Draft): WorkspaceState {
+export function setCanvasDraft(ws: WorkspaceState, id: string, next: DraftUpdate): WorkspaceState {
   return {
     ...ws,
-    items: ws.items.map((item) => (item.id === id ? { ...item, draft: cloneDraft(next) } : item)),
+    items: ws.items.map(item => {
+      if (item.id !== id) return item;
+      const draft = typeof next === 'function' ? next(item.draft) : next;
+      return { ...item, draft: cloneDraft(draft) };
+    }),
   };
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCanvas, type WorkspaceState } from '../src/canvasState';
+import { createCanvas, setCanvasDraft, type WorkspaceState } from '../src/canvasState';
 import type { Api, Draft } from '../src/contract';
 import {
   createExtractionPolls,
@@ -8,6 +8,8 @@ import {
   type ExtractionTask,
 } from '../src/extractionPolling';
 import { buildExtractContextSignature } from '../src/penguinDispatch';
+import { manualBenchmarkDraft } from '../src/selection';
+import { withCatalog } from '../src/skillCatalog';
 import { readPenguinTarget, sendPenguinTask } from '../src/usePenguinTarget';
 
 const namespace = 'project';
@@ -60,6 +62,30 @@ describe('extraction drafts and late results', () => {
     const newer = { ...draft, pendingBenchmarkId: 'bench-02' };
     expect(receiveExtraction(newer, task(), summary, true)).toBe(newer);
     expect(receiveExtraction(draft, task(), { ...summary, benchmark_id: 'other' }, true)).toBe(draft);
+  });
+
+  it.each(['before', 'after'])('preserves the manual save and notice when extraction arrives %s the save response', order => {
+    const canvas = { ...createCanvas('手工出题', pending), id: 'canvas-1' };
+    let ws: WorkspaceState = { namespace, currentId: canvas.id, items: [canvas], boundExperiments: {} };
+    const saved = { benchmark_id: 'manual-2', name: '新手工题库' };
+    ws = setCanvasDraft(ws, canvas.id, manualBenchmarkDraft);
+    const receive = () => { ws = receiveCanvasExtraction(ws, task(), summary, 'dock-B')!; };
+    if (order === 'before') {
+      receive();
+      expect(ws.items[0]!.draft.benchmark).toEqual(original.benchmark);
+    }
+    ws = setCanvasDraft(ws, canvas.id, current => manualBenchmarkDraft(current, saved));
+    if (order === 'after') receive();
+    expect(ws.items[0]!.draft).toEqual({ ...original, benchmark: saved, pendingNoticeBenchmark: summary });
+  });
+
+  it('applies a delayed Skill scan to the latest selection without reviving a completed task', () => {
+    const canvas = { ...createCanvas('扫描', pending), id: 'canvas-1' };
+    const ws: WorkspaceState = { namespace, currentId: canvas.id, items: [canvas], boundExperiments: {} };
+    const catalog = { sources: [original.source!], skills: [original.target!], issues: [] };
+    const selected = receiveCanvasExtraction(ws, task(), summary, 'dock-B')!;
+    const refreshed = setCanvasDraft(selected, canvas.id, current => withCatalog(current, catalog));
+    expect(refreshed.items[0]!.draft).toEqual({ ...original, benchmark: summary, catalog });
   });
 
   it('keeps an inactive, bound, or redocked canvas unchanged and never writes into a different workspace', () => {

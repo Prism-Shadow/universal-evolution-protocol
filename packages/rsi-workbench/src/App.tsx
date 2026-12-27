@@ -7,7 +7,7 @@ import {
   type ComponentType,
   type ReactElement,
 } from 'react';
-import type { Api, Draft, Experiment, NodeId, Overview, PanelProps } from './contract.js';
+import type { Api, DraftUpdate, Experiment, NodeId, Overview, PanelProps } from './contract.js';
 import { prefersReducedMotion } from './canvasPhysics.js';
 import {
   addCanvas,
@@ -45,6 +45,7 @@ import { isDetailPage, PanelHost } from './canvasPanel.js';
 import { DiscoveryContext, useDiscovery } from './discovery.js';
 import { selectSource, syncGlobalSkills, withCatalog } from './skillCatalog.js';
 import { generateFromSessions, generationIssue, sessionPage } from './sessionTasks.js';
+import { manualBenchmarkDraft } from './selection.js';
 import { receiveCanvasExtraction, useExtractionPolls } from './extractionPolling.js';
 import { readPenguinTarget } from './usePenguinTarget.js';
 import AskPenguinHelp from './AskPenguinHelp.js';
@@ -426,7 +427,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [modal, activeCanvas, drawer, handleOpenNode]);
 
-  const handleSetDraft = useCallback((canvasId: string, nextDraft: Draft): void => {
+  const handleSetDraft = useCallback((canvasId: string, nextDraft: DraftUpdate): void => {
     setWorkspace((prev) => (prev ? setCanvasDraft(prev, canvasId, nextDraft) : prev));
   }, []);
 
@@ -533,10 +534,6 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       requestAnimationFrame(() => document.querySelector<HTMLElement>(`#board [data-node="${previous}"]`)?.focus({ preventScroll: true }));
     }
   };
-  const finish = (next: Draft) => {
-    handleSetDraft(boundCanvasId, next);
-    open(null);
-  };
   const failed = (err: Error) => setScanError(err.message || '操作失败，请重试。');
   const scanSkills = () => {
     if (scanning || activeExperiment) return;
@@ -547,7 +544,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       if (!next || next.namespace !== overview.namespace || next.session.connected === false) return;
       const catalog = await syncGlobalSkills(api, next, signal, progress);
       return { count: catalog.skills.length, reveal: () => {
-        handleSetDraft(boundCanvasId, withCatalog(draft, catalog));
+        handleSetDraft(boundCanvasId, current => withCatalog(current, catalog));
         handleOpenNode(boundCanvasId, fromSkill ? 'skill' : 'agent');
         refresh();
       } };
@@ -570,11 +567,13 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   };
   const generateBench = () => {
     if (scanning || activeExperiment || !draft.imported?.length || states.sessions === 'locked') return;
+    if (draft.pendingBenchmarkId) handleSetDraft(boundCanvasId, manualBenchmarkDraft);
     open('sessions');
     void discovery.run('bench', async signal => {
       const benchmark = await generateFromSessions(api, draft, signal);
       return { count: (benchmark.diagnostic ?? 0) + (benchmark.holdout ?? 0), reveal: () => {
-        finish({ ...draft, benchmark });
+        handleSetDraft(boundCanvasId, current => manualBenchmarkDraft(current, benchmark));
+        open(null);
         refresh();
       } };
     }).catch(failed);

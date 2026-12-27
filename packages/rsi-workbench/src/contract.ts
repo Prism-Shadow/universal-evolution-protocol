@@ -77,6 +77,7 @@ export interface Draft {
   algorithm?: string;
   evidence?: string[];
 }
+export type DraftUpdate = Draft | ((current: Draft) => Draft);
 export interface PanelProps {
   api: Api;
   host?: 'penguin' | 'browser';
@@ -84,7 +85,7 @@ export interface PanelProps {
   canvasId: string;
   node: NodeId;
   draft: Draft;
-  setDraft: (next: Draft) => void;
+  setDraft: (next: DraftUpdate) => void;
   experiment?: Experiment;
   bind: (experiment: Experiment) => void;
   round: number;

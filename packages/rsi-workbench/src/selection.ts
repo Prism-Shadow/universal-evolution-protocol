@@ -1,4 +1,4 @@
-import type { Benchmark, Target } from './contract';
+import type { Benchmark, Draft, Target } from './contract';
 
 export interface Question { case_id: string; workspace_files?:string[]; statement: string; rubric: string }
 export interface Bank {
@@ -28,6 +28,11 @@ export const targetKey = (t: Target) => JSON.stringify([t.source_id,t.scope,t.ta
 export function filterBanks(banks: Benchmark[], filter: string): Benchmark[] {
   const term = filter.trim().toLowerCase();
   return banks.filter(b => b.name.toLowerCase().includes(term) || b.benchmark_id.toLowerCase().includes(term));
+}
+
+// Manual authoring takes precedence, but an arriving extraction still deserves a notice.
+export function manualBenchmarkDraft(draft: Draft, benchmark = draft.benchmark): Draft {
+  return { ...draft, benchmark, pendingBenchmarkId: undefined };
 }
 
 export function inspectBenchmarkComposition(
