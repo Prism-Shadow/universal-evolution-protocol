@@ -5,10 +5,20 @@ import { expect, it } from 'vitest';
 
 const ui = new URL('../workbenches/rsi-experiment/ui/', import.meta.url);
 const project = new URL('../../../packages/rsi-server/workbench/', import.meta.url);
-it('uses the same Fold icon for the plugin and the workbench favicon', () => {
-  expect(readFileSync(new URL('icon.svg', ui), 'utf8')).toBe(
-    readFileSync(new URL('../icon.svg', import.meta.url), 'utf8'),
-  );
+it('shares a tintable Fold icon across Penguin tiles and the workbench favicon', () => {
+  const icon = readFileSync(new URL('icon.svg', ui), 'utf8');
+  expect(icon).toBe(readFileSync(new URL('../icon.svg', import.meta.url), 'utf8'));
+  // Penguin falls back to generic artwork when a monochrome icon sets a fixed paint.
+  expect(icon).toContain('fill="currentColor"');
+  expect(icon).not.toMatch(/#[a-f0-9]{3,8}\b/i);
+});
+
+it('declares the same icon for the installed app and the App Center', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', ui), 'utf8'));
+  expect(manifest.penguin).toMatchObject({
+    icon: 'ui/icon.svg',
+    appCenter: { icon: 'ui/icon.svg' },
+  });
 });
 
 it('locks both UI trees, including generated copies on a clean checkout', () => {

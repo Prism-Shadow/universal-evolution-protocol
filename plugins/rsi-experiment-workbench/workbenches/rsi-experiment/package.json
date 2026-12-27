@@ -4,6 +4,7 @@
   "type": "module",
   "penguin": {
     "version": "2026.12.25.4",
+    "icon": "ui/icon.svg",
     "appCenter": {
       "show": true,
       "title": "UEP Workbench",
