@@ -675,6 +675,15 @@ function classifyTaskError(status: number, code: string | undefined, message: st
   return { ok: false, reason: 'error', status, error: message };
 }
 
+export function unconfirmedTask(sessionId: string): DispatchOutcome {
+  return {
+    ok: false,
+    reason: 'delivery_unknown',
+    sessionId,
+    error: `未确认任务是否送达，请避免重复发送。会话 ${sanitizeSingleLine(sessionId)}`,
+  };
+}
+
 async function postSessionTask(
   sessionId: string,
   prompt: string,
@@ -706,12 +715,7 @@ async function postSessionTask(
     };
   } catch {
     // The host may already have accepted the task even if its response was lost.
-    return {
-      ok: false,
-      reason: 'delivery_unknown',
-      sessionId,
-      error: `未确认任务是否送达，请避免重复发送。会话 ${sanitizeSingleLine(sessionId)}`,
-    };
+    return unconfirmedTask(sessionId);
   }
 }
 

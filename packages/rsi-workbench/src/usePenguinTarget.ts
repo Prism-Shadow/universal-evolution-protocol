@@ -78,7 +78,7 @@ export async function sendPenguinTask(
     signal: AbortSignal;
     useNewSession: boolean;
     queueSessionId?: string;
-    onInterruptedPost?: () => void;
+    onInterruptedPost?: (sessionId: string) => void;
     onBoundSessionChange?: (sessionId: string) => void;
     hostFetch?: HostFetch;
   },
@@ -88,13 +88,15 @@ export async function sendPenguinTask(
   const current = () => !signal.aborted && target.isCurrent();
   if (!current() || !target.available) return;
   // The parent can change while GET /sessions/:id or POST /sessions is in flight.
-  let posted = false;
+  let interrupted: (() => void) | undefined;
   const hostFetch: HostFetch = async (url, init) => {
     if (!current()) throw new DOMException('投递目标已切换', 'AbortError');
     // Aborting a request cannot retract a task the host may already have accepted.
     if (onInterruptedPost && init?.method === 'POST' && url.endsWith('/tasks')) {
-      posted = true;
-      signal.addEventListener('abort', onInterruptedPost, { once: true });
+      // The POST can address a newly created chat instead of the original dock.
+      const postedId = decodeURIComponent(url.split('/').at(-2)!);
+      interrupted = () => onInterruptedPost(postedId);
+      signal.addEventListener('abort', interrupted, { once: true });
     }
     return (options.hostFetch ?? globalThis.fetch)(url, init);
   };
@@ -103,9 +105,9 @@ export async function sendPenguinTask(
   const result = sessionId
     ? await dispatchToExistingSession({ ...common, sessionId, queueIfBusy: Boolean(queueSessionId), overviewProjectId: context.projectId })
     : await createAndDispatchSession({ ...common, title, projectId: context.projectId, agentId: context.agentId });
-  if (posted && onInterruptedPost) signal.removeEventListener('abort', onInterruptedPost);
+  if (interrupted) signal.removeEventListener('abort', interrupted);
   if (!current()) {
-    if (posted && !signal.aborted) onInterruptedPost?.();
+    if (!signal.aborted) interrupted?.();
     return;
   }
   const createdNew = !sessionId || sessionId !== resolution.sessionId;

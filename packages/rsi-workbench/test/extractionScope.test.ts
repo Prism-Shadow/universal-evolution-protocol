@@ -334,6 +334,22 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
     expect(hostFetch).toHaveBeenCalledTimes(2);
     expect(onBoundSessionChange).not.toHaveBeenCalled();
     expect(onInterruptedPost).toHaveBeenCalledTimes(1);
+    expect(onInterruptedPost).toHaveBeenCalledWith('B');
+  });
+
+  it('reports the created chat, not the dock, when its task POST is interrupted', async () => {
+    const win = { location, parent: { location: { ...location, href: 'https://host.test/chat/B' } } };
+    const target = readPenguinTarget({ host: 'penguin', overview, win });
+    const active = new AbortController();
+    const onInterruptedPost = vi.fn();
+    const hostFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/tasks')) active.abort();
+      return Response.json({ sessionId: 'created:chat' });
+    });
+    expect(await sendPenguinTask(target, {
+      ...options, hostFetch, onInterruptedPost, signal: active.signal, useNewSession: true,
+    })).toBeUndefined();
+    expect(onInterruptedPost).toHaveBeenCalledExactlyOnceWith('created:chat');
   });
 
   it.each(['preflight', 'create', 'post', 'queue', 'acknowledged'])(
@@ -361,6 +377,7 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
       expect(posted).toHaveLength(phase === 'preflight' || phase === 'create' ? 0 : 1);
       expect(callsAtAbort).toBe(phase === 'post' || phase === 'queue' ? 1 : 0);
       expect(onInterruptedPost).toHaveBeenCalledTimes(callsAtAbort);
+      if (callsAtAbort) expect(onInterruptedPost).toHaveBeenCalledWith('B');
     },
   );
 

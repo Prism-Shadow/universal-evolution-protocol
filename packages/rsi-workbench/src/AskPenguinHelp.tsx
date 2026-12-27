@@ -4,6 +4,7 @@ import {
   buildTroubleshootingBrief,
   navigateHostToSession,
   sanitizeDiagnosticError,
+  unconfirmedTask,
   type DispatchOutcome,
   type HostFetch,
   type WindowLike,
@@ -104,11 +105,19 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
   const canUseHostDispatch = target.available && (Boolean(targetResolution.sessionId && !useNewSession) || canCreateNew);
   const request = useRef<AbortController | null>(null);
   const copyRequest = useRef(0);
+  const missingReceipts = useRef(new Map<string, string>());
+
+  // Two different errors can now have the same external brief. Keep reminders
+  // only for this error, and restore one only in the dock that initiated it.
+  useLayoutEffect(() => {
+    missingReceipts.current.clear();
+  }, [brief, error, sourceId, targetId]);
 
   useLayoutEffect(() => {
+    const postedId = missingReceipts.current.get(target.key);
     setDispatching(false);
-    setOutcome(null);
-    setUseNewSession(false);
+    setOutcome(postedId ? unconfirmedTask(postedId) : null);
+    setUseNewSession(Boolean(postedId && postedId !== targetResolution.sessionId));
     setCopied(false);
     setReviewHint('');
     return () => {
@@ -116,12 +125,13 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
       request.current = null;
       copyRequest.current++;
     };
-  }, [target.key, brief, error, sourceId, targetId]);
+  }, [target.key, targetResolution.sessionId, brief, error, sourceId, targetId]);
 
   async function sendToPenguin(opts: { forceNew?: boolean; queueSessionId?: string } = {}) {
     if (request.current || namespaceChanged || !target.isCurrent()) return;
     const active = new AbortController();
     request.current = active;
+    missingReceipts.current.delete(target.key);
     setDispatching(true);
     setOutcome(null);
     try {
@@ -131,10 +141,16 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
         signal: active.signal,
         useNewSession: Boolean(opts.forceNew || useNewSession),
         queueSessionId: opts.queueSessionId,
+        onInterruptedPost: id => missingReceipts.current.set(target.key, id),
         onBoundSessionChange,
         hostFetch,
       });
-      if (result && !active.signal.aborted && target.isCurrent()) setOutcome(result);
+      if (result && !active.signal.aborted && target.isCurrent()) {
+        if (result.reason === 'delivery_unknown' && result.sessionId) {
+          missingReceipts.current.set(target.key, result.sessionId);
+        }
+        setOutcome(result);
+      }
     } finally {
       if (request.current === active) {
         request.current = null;
