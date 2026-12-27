@@ -728,7 +728,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
     );
 
     // Docked on the right side of an active chat session -> targets that current chat session even with stale boundSessionId
-    const dockedRightHtml = renderToStaticMarkup(
+    const dockedHtml = (scope = '') => renderToStaticMarkup(
       <SessionLibrary
         api={vi.fn() as unknown as Api}
         overview={l3NullAgentOv}
@@ -739,7 +739,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
           parent: {
             location: {
               origin: 'http://127.0.0.1:4100',
-              href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment&beside=sess-current-chat',
+              href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment&beside=sess-current-chat' + scope,
             },
           },
         }}
@@ -759,8 +759,14 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
         refresh={vi.fn()}
       />,
     );
+    const dockedRightHtml = dockedHtml();
     expect(dockedRightHtml).toContain('将发送至当前停靠会话 sess-current-chat');
     expect(dockedRightHtml).toContain('将发送至当前会话 · 选 1–32 条可让 Penguin 提题');
+    const otherMachine = dockedHtml('&fromCatalog=1&besideMachine=office');
+    expect(otherMachine).toContain('请在会话所在机器打开工作台');
+    expect(otherMachine).toContain('准备任务单');
+    expect(otherMachine).not.toContain('将发送至当前');
+    expect(otherMachine).not.toContain('改用新建会话');
 
     const missingMountHtml = renderToStaticMarkup(
       <SessionLibrary

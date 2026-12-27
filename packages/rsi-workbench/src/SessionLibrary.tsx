@@ -98,6 +98,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
 
   const target = usePenguinTarget({ host: effectiveHost, boundSessionId, overview, win });
   const { resolution: targetResolution, canCreate: canCreateNewSession } = target;
+  const blocked = !target.available && targetResolution.conflict;
   const signature = buildExtractContextSignature(draft, overview.namespace);
   const localPolls = useExtractionPolls(api, overview.namespace, (task, summary) => {
     if (task.namespace !== overview.namespace || task.canvasId !== canvasId) return;
@@ -329,7 +330,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       : {
           ok: false,
           reason: 'unavailable',
-          error: '当前未连接到同源 Penguin 宿主会话，请复制任务单或 CLI 示例在终端执行，完成后点击「立即检查」。',
+          error: blocked || '当前未连接到同源 Penguin 宿主会话，请复制任务单或 CLI 示例在终端执行，完成后点击「立即检查」。',
         };
     if (!outcome || !isCurrent(task, signal)) return;
     const showFallback = !outcome.ok && (
@@ -771,7 +772,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                 />
               </label>
 
-              {effectiveHost === 'penguin' && (
+              {effectiveHost === 'penguin' && !blocked && (
                 <div className="rsi-extract-box__target">
                   <small>
                     {targetResolution.crossOrigin
@@ -838,9 +839,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       ? `有 ${hidden} 条不在当前结果中`
                       : draft.benchmark
                         ? '更换会话后需重新生成题库'
-                        : effectiveHost === 'penguin' && targetResolution.parentSessionId && !useNewSession
+                        : target.available && targetResolution.parentSessionId && !useNewSession
                           ? '将发送至当前会话 · 选 1–32 条可让 Penguin 提题'
-                          : '选 1–32 条可让 Penguin 提题，或手动导入'}
+                          : blocked ? '选 1–32 条可生成任务单，或手动导入' : '选 1–32 条可让 Penguin 提题，或手动导入'}
                 </small>
               </div>
               {!!imported.length && (
@@ -860,7 +861,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                 disabled={!!busy || !selected.length || selected.length > MAX_SELECTED_SESSIONS}
                 onClick={startPenguinExtraction}
               >
-                {busyAction === 'extract' && busy ? busy : '让 Penguin 提题'}
+                {busyAction === 'extract' && busy ? busy : blocked ? '准备任务单' : '让 Penguin 提题'}
               </button>
               <button
                 className="primary"

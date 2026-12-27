@@ -213,6 +213,85 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
   const location = { origin: 'https://host.test', href: 'https://host.test/workbench' };
   const options = { prompt: 'task', title: 'title', signal: new AbortController().signal, useNewSession: false };
 
+  function dock(machine: string, path: string, pageId = 'chat:A', paneMachine?: string) {
+    const prefix = machine ? `/server/${machine}` : '';
+    const href = `${location.origin}${prefix}/api/projects/p/agents/agent/workbenches/work/ui/index.html`;
+    const address = paneMachine === undefined ? null : {
+      getAttribute: (name: string) => name === 'data-beside-machine' ? paneMachine : 'p',
+    };
+    return {
+      location: { ...location, href },
+      frameElement: { getAttribute: () => null, closest: () => ({ getAttribute: () => 'right' }) },
+      parent: {
+        location: { ...location, href: location.origin + path },
+        document: { querySelector: () => ({ getAttribute: () => pageId, querySelector: () => address }) },
+      },
+    };
+  }
+
+  it('never probes or posts to a different machine, even with a matching ID or an explicit binding', async () => {
+    const hostFetch = vi.fn(async () => Response.json({ sessionId: 'A', projectId: 'p' }));
+    for (const win of [
+      dock('', '/apps?beside=A&besideProject=p&besideMachine=office'),
+      dock('office', '/apps?beside=A&besideProject=p&besideMachine='),
+      dock('', '/apps?beside=A&fromCatalog=1', 'scoped-chat:["p","office","A"]'),
+      dock('', '/chat/A', 'chat:A', 'office'),
+      dock('', '/chat/A?project=p&machine=office'),
+      dock('', '/apps?beside=A&fromCatalog=1'),
+      dock('', '/apps?beside=A&besideMachine=', 'chat:A', 'office'),
+    ]) {
+      const target = readPenguinTarget({ host: 'penguin', overview, boundSessionId: 'A', win });
+      expect(target.resolution.conflict).toContain('机器');
+      expect(target.available).toBe(false);
+      expect(target.canCreate).toBe(false);
+      expect(await sendPenguinTask(target, { ...options, hostFetch })).toBeUndefined();
+      expect(await sendPenguinTask(target, { ...options, hostFetch, queueSessionId: 'A' })).toBeUndefined();
+    }
+    expect(hostFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a same-machine request on its original endpoint and permits another Agent in that Project', async () => {
+    for (const machine of ['', 'office']) {
+      const win = dock(machine, '/chat/A', 'chat:A', machine);
+      const hostFetch = vi.fn(async (_url: string) =>
+        Response.json({ sessionId: 'A', projectId: 'p', agentId: 'another-agent' }));
+      const target = readPenguinTarget({ host: 'penguin', overview, win });
+      expect(await sendPenguinTask(target, { ...options, hostFetch })).toMatchObject({ ok: true, sessionId: 'A' });
+      const path = (machine ? '/server/office' : '') + '/api/sessions/A';
+      expect(hostFetch.mock.calls.map(([url]) => url)).toEqual([path, path + '/tasks']);
+    }
+  });
+
+  it('uses explicit scoped chats and rejects a different Project before fetching the session', async () => {
+    const pane = (project: string) => dock('office', '/apps', `scoped-chat:["${project}","office","A"]`);
+    const current = readPenguinTarget({ host: 'penguin', overview, win: pane('p') });
+    expect(current.available).toBe(true);
+    expect(current.resolution.sessionId).toBe('A');
+    const other = readPenguinTarget({ host: 'penguin', overview, win: pane('other') });
+    expect(other.available).toBe(false);
+    expect(other.resolution.conflict).toContain('项目');
+  });
+
+  it('cancels the post if a machine changes during the check for the same session ID', async () => {
+    const win = dock('', '/apps?beside=A&besideMachine=');
+    const target = readPenguinTarget({ host: 'penguin', overview, win });
+    const hostFetch = vi.fn(async () => {
+      win.parent.location.href += 'office';
+      return Response.json({ sessionId: 'A', projectId: 'p' });
+    });
+    expect(await sendPenguinTask(target, { ...options, hostFetch })).toBeUndefined();
+    expect(hostFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires an archived chat to be unarchived before sending or queuing', async () => {
+    const win = dock('', '/apps?beside=A&besideMachine=');
+    const target = readPenguinTarget({ host: 'penguin', overview, win });
+    const hostFetch = vi.fn(async () => Response.json({ session: { sessionId: 'A', archived: true, status: 'running' } }));
+    const outcome = await sendPenguinTask(target, { ...options, hostFetch, queueSessionId: 'A' });
+    expect(outcome?.error).toContain('取消归档');
+    expect(hostFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('distinguishes one explicit binding from the same docked chat and rejects changes during preflight', async () => {
     const win = { location, parent: { location: { ...location, href: 'https://host.test/chat/B' } } };
     const dock = readPenguinTarget({ host: 'penguin', overview, boundSessionId: 'B', win });

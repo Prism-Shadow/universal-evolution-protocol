@@ -16,6 +16,7 @@ export type HostApprovalMode = 'allow-all' | 'deny-all' | 'read-only' | 'always-
 
 export interface HostSessionInfo {
   sessionId: string;
+  archived?: boolean;
   projectId?: string;
   agentId?: string;
   title?: string;
@@ -28,6 +29,7 @@ export type HostFetch = (input: string, init?: RequestInit) => Promise<Response>
 export interface DomElementLike {
   getAttribute(name: string): string | null;
   closest?(selector: string): DomElementLike | null;
+  querySelector?(selector: string): DomElementLike | null;
 }
 
 export interface ParentDocumentLike {
@@ -288,18 +290,26 @@ export function extractSessionIdFromUrl(href: string): string | undefined {
 }
 
 export function extractSessionIdFromWorkspacePageId(raw?: string | null): string | undefined {
+  return workspaceChat(raw)?.sessionId;
+}
+
+function workspaceChat(raw?: string | null) {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   if (trimmed.startsWith('chat:')) {
     const id = trimmed.slice('chat:'.length).trim();
-    return isValidTargetSessionId(id) ? id : undefined;
+    return isValidTargetSessionId(id) ? { sessionId: id } : undefined;
   }
   if (trimmed.startsWith('scoped-chat:')) {
     try {
       const parsed = JSON.parse(trimmed.slice('scoped-chat:'.length));
       if (Array.isArray(parsed) && isValidTargetSessionId(parsed[2])) {
-        return parsed[2].trim();
+        return {
+          sessionId: parsed[2].trim(),
+          project: typeof parsed[0] === 'string' ? parsed[0] : undefined,
+          machine: parsed[1] === null ? '' : typeof parsed[1] === 'string' ? parsed[1] : undefined,
+        };
       }
     } catch {
       return undefined;
@@ -308,15 +318,36 @@ export function extractSessionIdFromWorkspacePageId(raw?: string | null): string
   return undefined;
 }
 
-function extractSessionIdFromParentPane(win: WindowLike): string | undefined {
-  try {
-    const ownPane = win.frameElement?.closest?.('[data-pane]')?.getAttribute('data-pane');
-    if (ownPane !== 'right') return undefined;
-    const leftPane = win.parent?.document?.querySelector?.('[data-pane="left"][data-workspace-page]');
-    return extractSessionIdFromWorkspacePageId(leftPane?.getAttribute('data-workspace-page'));
-  } catch {
-    return undefined;
+/** The chat's machine may differ from the workbench's. A missing machine is not a local one. */
+function parentChat(win: WindowLike, href: string) {
+  const docked = win.frameElement?.closest?.('[data-pane]')?.getAttribute('data-pane') === 'right';
+  const pane = docked ? win.parent?.document?.querySelector?.('[data-pane="left"][data-workspace-page]') : null;
+  const page = workspaceChat(pane?.getAttribute('data-workspace-page'));
+  const fromUrl = extractSessionIdFromUrl(href);
+  const sessionId = page?.sessionId ?? fromUrl;
+  if (!sessionId) return;
+
+  const mount = parseWorkbenchMount(win.location.pathname || win.location.href);
+  const proxy = mount.apiBase?.match(/\/server\/([^/]+)\/api$/);
+  const machine = proxy?.[1] ? safeDecodeSegment(proxy[1]) : '';
+  const live = pane?.querySelector?.('[data-beside-machine]');
+  const query = new URL(href, win.location.origin).searchParams;
+  const beside = query.get('beside') === sessionId;
+  const urlMachine = fromUrl === sessionId ? query.get(beside ? 'besideMachine' : 'machine') : null;
+  const urlProject = fromUrl === sessionId ? query.get(beside ? 'besideProject' : 'project') : null;
+  const machines = [page?.machine, live?.getAttribute('data-beside-machine'), urlMachine]
+    .filter(value => value != null);
+  const projects = [page?.project, live?.getAttribute('data-beside-project'), urlProject];
+  if (machines.some(value => value !== machine)) {
+    return { sessionId, conflict: '工作台与当前会话不在同一台机器。请在会话所在机器打开工作台，或复制任务单手动处理。' };
   }
+  if (machines.length === 0 && (proxy || query.get('fromCatalog') === '1' || (docked && fromUrl))) {
+    return { sessionId, conflict: '无法确认当前会话所在的机器。请从该会话的快捷方式重新打开工作台，或复制任务单手动处理。' };
+  }
+  if (mount.projectId && projects.some(value => value && value !== mount.projectId)) {
+    return { sessionId, conflict: '工作台与当前会话属于不同项目。请在会话所属项目打开工作台，或复制任务单手动处理。' };
+  }
+  return { sessionId };
 }
 
 export function resolveTargetSession(opts: {
@@ -339,8 +370,11 @@ export function resolveTargetSession(opts: {
       if (parentOrigin !== ownOrigin) {
         crossOrigin = true;
       } else {
-        parentSessionId =
-          extractSessionIdFromParentPane(win) ?? extractSessionIdFromUrl(win.parent.location.href);
+        const chat = parentChat(win, win.parent.location.href);
+        if (chat?.conflict) {
+          return { mode: 'unavailable', parentSessionId: chat.sessionId, conflict: chat.conflict };
+        }
+        parentSessionId = chat?.sessionId;
       }
     } catch {
       crossOrigin = true;
@@ -532,6 +566,7 @@ export async function fetchHostSession(
       ok: true,
       session: {
         sessionId: resolvedId,
+        ...(rawSession?.archived === true ? { archived: true } : {}),
         ...(typeof rawSession?.projectId === 'string' ? { projectId: rawSession.projectId } : {}),
         ...(typeof rawSession?.agentId === 'string' ? { agentId: rawSession.agentId } : {}),
         ...(typeof rawSession?.title === 'string' ? { title: rawSession.title } : {}),
@@ -585,6 +620,10 @@ export async function verifyTargetSession(opts: {
       session,
       error: `目标会话所属项目 (${session.projectId}) 与当前工作台项目 (${opts.overviewProjectId}) 不一致，请核对或新建会话。`,
     };
+  }
+
+  if (session.archived) {
+    return { ok: false, reason: 'unavailable', session, error: '目标会话已归档，请先在 Penguin 取消归档，或复制任务单手动处理。' };
   }
 
   if (session.approvalMode === 'deny-all' || session.approvalMode === 'read-only') {
