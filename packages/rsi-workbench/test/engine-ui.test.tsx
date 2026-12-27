@@ -38,6 +38,33 @@ function makeOverview(scopes: string[] = ['experiment:read', 'experiment:run', '
 }
 
 describe('Engine React component SSR and M2 standalone rendering', () => {
+  it.each(['penguin', 'browser'] as const)('shows actionable runner diagnostics before planning in %s', host => {
+    const overview = makeOverview();
+    const { sources, targets, benchmarks } = overview;
+    const session = parseSession({
+      ...overview.session,
+      features: {
+        verification: { version: 1 },
+        experiment_stages: { auto: false },
+        experiment_algorithms: [{ name: 'default', stages: { auto: false } }],
+      },
+    });
+    overview.session = { ...session, project_id: 'p', agent_id: 'a' };
+    const html = renderToStaticMarkup(<EnginePlan
+      api={vi.fn()} host={host} overview={overview} session={session} draft={{}} setDraft={vi.fn()}
+      source={sources[0]} target={targets[0]} benchmark={benchmarks[0]} benchmarkDetail={null}
+      health={{ ok: true }} healthError={null} round={1} experimentDetail={null}
+      bind={vi.fn()} setRound={vi.fn()} onStarted={vi.fn()} refresh={vi.fn()} open={vi.fn()}
+    />);
+    expect(html).toContain('<details class="rsi-engine-prereqs" open="">');
+    expect(html).toContain('执行器未就绪');
+    expect(html).toContain('服务端未提供完整的自动验证流程');
+    expect(html).toContain(host === 'penguin' ? 'penguin rsi status --json' : 'uep-rsi status');
+    expect(html).toContain(host === 'penguin' ? '让 Penguin 协助排查' : '复制排查信息');
+    expect(html).toContain('已修复，重试');
+    expect(html).toMatch(/disabled="">核对计划<\/button>/);
+  });
+
   it('uses bound settings in a follow-up round and leaves only concurrency editable', () => {
     const { sources, targets, benchmarks, session } = makeOverview();
     const experiment = { exp_id: 'exp1', source_id: 'src_1', name: '实验', current_round: 2, status: 'ready' };

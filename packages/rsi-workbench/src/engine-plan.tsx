@@ -283,6 +283,7 @@ export interface EnginePlanProps {
   benchmarkDetail: BenchmarkDetail | null;
   health: SourceHealthResponse | null;
   healthError: string | null;
+  onRetryPrerequisites?: () => void;
   experiment?: Experiment;
   experimentDetail: ExperimentDetail | null;
   round: number;
@@ -344,6 +345,9 @@ export default function EnginePlan(props: EnginePlanProps) {
   const splitCheck = validateBenchmarkSplit(benchmark, benchmarkDetail, mode);
   const benchComp = benchmark ? inspectBenchmarkComposition(benchmark, benchmarkDetail) : undefined;
   const canRun = canRunExperiment(session);
+  const runnerBlocked = canRun && prereqs.sourceReadable.ok && !prereqs.runnerReady.ok;
+  const prerequisiteError = runnerBlocked ? prereqs.runnerReady.detail
+    : healthError || (health?.ok === false ? prereqs.sourceReadable.detail : undefined);
 
   const currentSignature = buildConfigSignature({
     draft,
@@ -503,11 +507,11 @@ export default function EnginePlan(props: EnginePlanProps) {
   return (
     <div className="rsi-engine-plan">
       {!isPlanValid && <>
-      <details className="rsi-engine-prereqs">
+      <details className="rsi-engine-prereqs" open={prerequisiteError ? true : undefined}>
         <summary>
           {!prereqs.sourceReadable.ok ? prereqs.sourceReadable.label
             : !canRun ? '当前连接仅可查看实验'
-            : !prereqs.runnerReady.ok ? prereqs.runnerReady.detail
+            : runnerBlocked ? prereqs.runnerReady.label
             : prereqs.writebackPermission.ok ? '环境已就绪，写回前需要确认' : '可以运行验证，当前无写回权限'}
         </summary>
         {[
@@ -522,17 +526,23 @@ export default function EnginePlan(props: EnginePlanProps) {
             {item.detail && <div className="rsi-engine-prereq-detail">{item.detail}</div>}
           </div>
         ))}
-        {healthError && (
+        {runnerBlocked && (
+          <p className="rsi-engine-sub">
+            请检查服务端的评测模型和执行器配置。可运行 <code>{(propHost ?? defaultHost) === 'penguin'
+              ? 'penguin rsi status --json' : 'uep-rsi status'}</code> 查看本机服务状态，修复后重试。
+          </p>
+        )}
+        {prerequisiteError && (
           <AskPenguinHelp
             host={propHost ?? defaultHost}
             overview={overview}
-            operation="检查来源健康状态"
+            operation={runnerBlocked ? '检查实验执行器配置' : '检查来源健康状态'}
             driver={source?.driver}
             sourceId={source?.source_id}
             targetId={target?.target_id}
-            error={healthError}
+            error={prerequisiteError}
             retryKind="readonly"
-            onRetry={refresh}
+            onRetry={props.onRetryPrerequisites ?? refresh}
             compact
           />
         )}

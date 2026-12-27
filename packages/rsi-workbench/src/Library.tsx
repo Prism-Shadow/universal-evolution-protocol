@@ -24,21 +24,28 @@ export default function Library(props:PanelProps) {
 
 function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:PanelProps) {
   const [error,fail] = useState('');
-  const [busy,setBusy] = useState(false);
+  const [pending,setPending] = useState<'read'|'save'>();
+  const busy = !!pending;
   const [detail,show] = useState<Bank>();
   const [filter,setFilter] = useState('');
   const [title,rename] = useState('');
   const [editor,edit] = useState<Record<Group,Item[]>>({diagnostic:[],holdout:[]});
   const [editing,compose] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(()=>{
+    if (!error) return;
+    errorRef.current?.focus({preventScroll:true});
+    errorRef.current?.scrollIntoView({block:'center'});
+  }, [error]);
   const locked = !!experiment;
-  const task = async (action:(signal:AbortSignal)=>Promise<void>) => {
+  const task = async (kind:'read'|'save',action:(signal:AbortSignal)=>Promise<void>) => {
     if (controller.current) return;
     const request = new AbortController();
-    controller.current=request;setBusy(true);fail('');
+    controller.current=request;setPending(kind);fail('');
     try {await action(request.signal);}
     catch(e) {if (!request.signal.aborted) fail((e as Error).message);}
-    finally {if (!request.signal.aborted) {controller.current=null;setBusy(false);}}
+    finally {if (!request.signal.aborted) {controller.current=null;setPending(undefined);}}
   };
   const initialInspectId = draft.benchmark?.benchmark_id ?? draft.pendingNoticeBenchmark?.benchmark_id;
   useLayoutEffect(()=>{
@@ -47,7 +54,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
   }, [initialInspectId]);
   function inspect(id:string) {
     show(undefined);
-    void task(async signal=>{
+    void task('read',async signal=>{
       const {benchmark}=await api<{benchmark:Bank}>('/benchmarks/'+encodeURIComponent(id),undefined,signal);
       if (signal.aborted) return;
       if (benchmark.benchmark_id!==id) throw new Error('返回的题库与当前实验不匹配。');
@@ -58,11 +65,16 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     setDraft({...draft,benchmark:bankSummary(bank),pendingNoticeBenchmark:undefined});
     open(null);
   }
+  function changeItems(group:Group,items:Item[]) {
+    fail('');
+    edit({...editor,[group]:items});
+  }
   function add(group:Group,item=blank()) {
-    edit(prev=>({...prev,[group]:[...prev[group],item]}));compose(true);
+    changeItems(group,[...editor[group],item]);
+    compose(true);
   }
   function save() {
-    void task(async signal=>{
+    void task('save',async signal=>{
       const payload=bankPayload(title,editor.diagnostic,editor.holdout);
       const benchmark=await saveBank(api,payload,signal);
       if (signal.aborted) return;
@@ -77,14 +89,16 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
   const detailComp = detail ? inspectBenchmarkComposition(bankSummary(detail), detail) : undefined;
   const issue = detailComp?.draftReason ?? selectionCheck?.error;
   const notice = selectionCheck?.notice;
+  const alert = error && <p role="alert" tabIndex={-1} ref={errorRef}>{error}</p>;
+  const showList = pending !== 'read' && !detail;
   return <section className="desktop-tools" aria-busy={busy}>
-    {busy && <small role="status">正在读取题库…</small>}
-    {!busy && !detail && <h3>管理已有题库</h3>}
-      {!busy && !detail && overview.benchmarks.length > 0 && <>
+    {pending === 'read' && <small role="status">正在读取题库…</small>}
+    {showList && <h3>管理已有题库</h3>}
+      {showList && overview.benchmarks.length > 0 && <>
         <input type="search" aria-label="搜索题库" placeholder="搜索题库名称或 ID" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
         {!banks.length && <small>没有匹配的题库。</small>}
       </>}
-      {!busy && !detail && banks.map(b=>{
+      {showList && banks.map(b=>{
         const comp = inspectBenchmarkComposition(b);
         return <button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
           <span>{comp.displayTitle}{comp.isSingleRealDraft ? ' · 草稿' : ''}</span>
@@ -103,7 +117,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
         <div className="tool-line">
           {detailComp?.isSingleRealDraft && <span className="rsi-bench-badge rsi-bench-badge--draft">草稿</span>}
           {detailComp?.isSyntheticFourCase && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
-          <button onClick={()=>show(undefined)}>管理题库</button>
+          <button disabled={busy} onClick={()=>show(undefined)}>管理题库</button>
         </div></div>
         {detailComp?.isSyntheticFourCase && (
           <div className="rsi-bench-notice" role="status">
@@ -124,26 +138,27 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
             <small className="bank-rubric"><strong>评分规则</strong>
               {item.rubric.replace(/^# Scoring rubric for [^\n]+ \(max 100 points\)\s*/, '')}
             </small>
-            {editing && !item.workspace_files?.length && <button onClick={()=>add(g,{statement:item.statement,rubric:item.rubric})}>添加至新题库{labels[g]}</button>}
+            {editing && !item.workspace_files?.length && <button disabled={busy} onClick={()=>add(g,{statement:item.statement,rubric:item.rubric})}>添加至新题库{labels[g]}</button>}
           </details>;})}</section>)}
         {issue && <p role="alert">{issue}</p>}
         {!issue && notice && <small role="status">{notice}</small>}
         {!locked && !editing && draft.benchmark?.benchmark_id!==detail.benchmark_id && <button className="primary" disabled={!!issue||busy} onClick={()=>choose(detail)}>使用此题库</button>}</>}
-      {!busy && !detail && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>compose(true)}>新建题库</button>
+      {showList && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>{fail('');compose(true);}}>新建题库</button>
         <button onClick={()=>open('sessions')}>从会话重新生成</button></div>}
     {editing && <fieldset disabled={busy}>
-      <legend>新题库</legend><input aria-label="题库名称" placeholder="题库名称" value={title} onChange={e=>rename(e.target.value)}/>
+      <legend>新题库</legend><input autoFocus aria-label="题库名称" placeholder="题库名称" value={title} onChange={e=>{fail('');rename(e.target.value);}}/>
       <small>测试集应来自独立题源。可以展开上方题库，选择不依赖工作区文件的测试题。</small>
       {groups.map(g=><section key={g}><h3>{labels[g]} · {editor[g].length} 题</h3>
         {editor[g].map((item,i)=><article key={i}>
           {(['statement','rubric'] as const).map(field=><textarea key={field} rows={3} value={item[field]}
             aria-label={`${labels[g]}第 ${i+1} 题${field==='statement'?'题干':'评分规则'}`} placeholder={field==='statement'?'题干':'评分规则'}
-            onChange={e=>edit({...editor,[g]:editor[g].map((x,j)=>i===j?{...x,[field]:e.target.value}:x)})}/>)}
-          <button onClick={()=>edit({...editor,[g]:editor[g].filter((_,j)=>j!==i)})}>移除第 {i+1} 题</button>
+            onChange={e=>changeItems(g,editor[g].map((x,j)=>i===j?{...x,[field]:e.target.value}:x))}/>)}
+          <button onClick={()=>changeItems(g,editor[g].filter((_,j)=>j!==i))}>移除{labels[g]}第 {i+1} 题</button>
         </article>)}<button onClick={()=>add(g)}>添加{labels[g]}题目</button></section>)}
-      <button className="primary" onClick={save}>确认分组，保存并选用</button>
-      <button onClick={()=>compose(false)}>返回选择</button>
+      {alert}
+      <button className="primary" onClick={save}>{pending === 'save' ? '正在保存题库…' : '确认分组，保存并选用'}</button>
+      <button onClick={()=>{fail('');compose(false);}}>返回选择</button>
     </fieldset>}
-    {error && <p role="alert">{error}</p>}
+    {!editing && alert}
   </section>;
 }

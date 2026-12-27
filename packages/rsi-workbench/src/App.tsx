@@ -15,6 +15,7 @@ import {
   bindCanvasExperiment,
   computeNodeStates,
   createCanvas,
+  isRecoverableLocalOffline,
   isRunningStatus,
   loadUiPrefs,
   loadWorkspace,
@@ -61,6 +62,7 @@ export interface AppProps {
   openBrowser: () => void;
   onConnectLocal?: () => void;
   connectingLocal?: boolean;
+  connectError?: string;
 }
 
 const DEGRADED_RESOURCE_LABELS: Record<string, string> = {
@@ -82,14 +84,7 @@ export function sanitizeSessionError(raw: unknown): string | null {
   return cleaned.length > 240 ? `${cleaned.slice(0, 239)}…` : cleaned;
 }
 
-export function isRecoverableLocalOffline(
-  host: 'penguin' | 'browser',
-  session: Record<string, unknown> | null | undefined,
-): boolean {
-  if (host !== 'penguin' || !session) return false;
-  if (session.source === 'local_handoff' && session.connected === false) return true;
-  return !session.configured && !['saved', 'env'].includes(String(session.source));
-}
+export { isRecoverableLocalOffline };
 
 export function formatSessionError(session: Record<string, unknown> | null | undefined): string {
   const detail = sanitizeSessionError(session?.error);
@@ -234,7 +229,7 @@ export function SessionDegradationBanner({
   );
 }
 
-export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingLocal }: AppProps): ReactElement {
+export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingLocal, connectError }: AppProps): ReactElement {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
@@ -671,12 +666,24 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     else open(action.node);
   };
 
+  // Modal dialogs make the desktop notice inert, even when it hasn't been dismissed.
+  const localConnection = onConnectLocal && isRecoverableLocalOffline(host, overview.session) ? (
+    <section className="desktop-tools" aria-busy={connectingLocal}>
+      <p>尚未连接本机服务。连接后点击「启动扫描」查找 Agent。</p>
+      {connectError && <p role="alert">{connectError}</p>}
+      <button type="button" className="primary" disabled={connectingLocal} onClick={onConnectLocal}>
+        {connectingLocal ? '连接中…' : '连接本机工作台'}
+      </button>
+    </section>
+  ) : undefined;
+
   const panel = activeCanvas.openNode &&
     (states[activeCanvas.openNode] !== 'locked' || canOpenNoticeBench(activeCanvas.openNode)) && (
     <PanelHost
       key={boundCanvasId}
       Panel={Panel}
       host={host}
+      localConnection={localConnection}
       refreshError={error}
       canvasName={activeCanvas.name}
       api={api}
@@ -860,6 +867,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
 
       <Overlay
         modal={modal}
+        localConnection={localConnection}
         workspace={workspace}
         overview={overview}
         theme={prefs.theme}

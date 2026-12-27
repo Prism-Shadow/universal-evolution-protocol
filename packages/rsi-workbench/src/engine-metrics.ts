@@ -270,13 +270,14 @@ export function evaluatePrerequisites(
     runtime?.model_id,
     !available ? '当前来源未启用评测，请先配置运行器。' : undefined,
     !verificationSupported ? '服务端未启用 v1 验证' : undefined,
+    verificationSupported && !hasStages ? '服务端未提供完整的自动验证流程' : undefined,
     !runtimeAvailable ? (runtime?.reason || '执行器不可用') : undefined,
   ].filter(Boolean);
 
   const runnerReady = {
     ok: runnerOk,
     label: runnerOk ? '执行器就绪' : '执行器未就绪',
-    detail: runnerDetailParts.join(' · ') || (runnerOk ? '支持自动验证流程' : '请检查执行器配置'),
+    detail: runnerDetailParts.join(' · ') || (runnerOk ? '支持自动验证流程' : '请先确认来源可读。'),
   };
 
   const canRun = canRunExperiment(session);

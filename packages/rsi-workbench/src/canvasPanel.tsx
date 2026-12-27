@@ -9,6 +9,7 @@ export interface PanelHostProps extends PanelProps {
   Panel: ComponentType<PanelProps>;
   canvasName: string;
   refreshError?: string | null;
+  localConnection?: ReactElement;
 }
 
 export function isDetailPage(node?: PanelProps['node'] | null) {
@@ -54,6 +55,7 @@ function NodeDialog({
   Panel,
   canvasName,
   refreshError,
+  localConnection,
   api,
   overview,
   canvasId,
@@ -191,7 +193,7 @@ function NodeDialog({
           {refreshError && (node === 'agent' || node === 'adapter') && (
             <p className="inline-banner" role="alert">来源刷新失败，仍显示上次的列表。{refreshError}</p>
           )}
-          <Panel
+          {localConnection && (node === 'agent' || node === 'adapter') ? localConnection : <Panel
             scanSkills={scanSkills}
             scanSessions={scanSessions}
             generateBench={generateBench}
@@ -216,7 +218,7 @@ function NodeDialog({
             onStopPolling={onStopPolling}
             pollingBenchmarkId={pollingBenchmarkId}
             pollingStatus={pollingStatus}
-          />
+          />}
         </div>
       </section>
       {frame && (

@@ -521,6 +521,15 @@ export function motorStageFromStatus(status?: string): 0 | 1 | 2 | 3 {
   return 0;
 }
 
+export function isRecoverableLocalOffline(
+  host: unknown,
+  session: Record<string, unknown> | null | undefined,
+): boolean {
+  if (host !== 'penguin' || !session || session.connected === true) return false;
+  if (session.source === 'local_handoff' && session.connected === false) return true;
+  return session.configured === false && !['saved', 'env'].includes(String(session.source));
+}
+
 export function isSessionFault(overview: Overview, source?: Source): boolean {
   if (!source) return false;
   const known = overview.sources.some((s) => s.source_id === source.source_id);
@@ -704,7 +713,7 @@ export function computeNodeContent(
         detail:
           overview.sources.length > 0
             ? '发现 Agent 与全局 Skills'
-            : '请先接入本机项目',
+            : isRecoverableLocalOffline(overview.session.host, overview.session) ? '请先连接本机服务' : '请先接入本机项目',
         action: overview.sources.length > 0 ? '启动扫描' : '接入 Agent',
       };
     }

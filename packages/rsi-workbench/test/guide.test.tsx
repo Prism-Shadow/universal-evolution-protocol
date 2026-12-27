@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Api, Draft, Experiment, Overview, Source } from '../src/contract';
-import { createCanvas } from '../src/canvasState';
+import { computeNodeContent, createCanvas, isRecoverableLocalOffline } from '../src/canvasState';
+import { PanelHost } from '../src/canvasPanel';
+import { DiscoveryContext } from '../src/discovery';
 import {
   buildGuideView,
   dismissGuide,
@@ -128,6 +130,33 @@ it('offers the guide again from the sidebar, compact rail and current-flow docs'
   expect(docs).toContain('让 Penguin 协助排查');
   expect(docs).toContain('写回后可回滚');
   expect(docs).not.toContain('勾选至少两条任务不同的会话');
+});
+
+it('keeps the local connection action inside Penguin dialogs after dismissing the desktop notice', () => {
+  const session = { host:'penguin', configured: false, connected: false, source: null };
+  expect(isRecoverableLocalOffline('penguin', session)).toBe(true);
+  expect(isRecoverableLocalOffline('penguin', {})).toBe(false);
+  expect(isRecoverableLocalOffline('penguin', { ...session, connected: true })).toBe(false);
+  expect(isRecoverableLocalOffline('penguin', { ...session, source: 'env' })).toBe(false);
+  expect(isRecoverableLocalOffline('browser', session)).toBe(false);
+  const overview = { ...overviewOf(), session };
+  expect(computeNodeContent(createCanvas(), overview, 'agent').detail).toBe('请先连接本机服务');
+  expect(computeNodeContent(createCanvas(), overviewOf(), 'agent').detail).not.toBe('请先连接本机服务');
+  const localConnection = <button onClick={noop}>连接本机工作台</button>;
+  const guide = overlay({ overview, localConnection });
+  expect(guide).toContain('连接本机工作台');
+  expect(guide).not.toContain('penguin rsi up');
+  expect(overlay({ modal: 'connections', overview, localConnection })).toContain('连接本机工作台');
+  const html = renderToStaticMarkup(
+    <DiscoveryContext.Provider value={{ canvasId: 'c', frame: null, run: vi.fn(), reveal: noop, cancel: noop }}>
+      <PanelHost Panel={Panel} canvasName="未命名实验" canvasId="c" node="agent" host="penguin"
+        api={vi.fn()} overview={overview} localConnection={localConnection} draft={{}} setDraft={noop}
+        bind={noop} round={1} setRound={noop} open={noop} refresh={noop} />
+    </DiscoveryContext.Provider>,
+  );
+  expect(html).toContain('连接本机工作台');
+  expect(html).not.toContain('尚未接入全局来源');
+  expect(html).not.toContain('选择项目目录');
 });
 
 function fakeStorage() {

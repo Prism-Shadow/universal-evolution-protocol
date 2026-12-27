@@ -14,6 +14,7 @@ export interface GuideProps {
   draft?: Draft;
   overview?: Overview;
   experiment?: Experiment;
+  localConnection?: ReactElement;
 }
 
 const STATUS_LABELS = {
@@ -28,6 +29,7 @@ export default function Guide({
   draft,
   overview,
   experiment,
+  localConnection,
 }: GuideProps): ReactElement {
   const view = overview ? buildGuideView(draft ?? {}, overview, experiment) : null;
   const steps = view ? view.stages : GUIDE_STEPS.map((step, idx) => ({
@@ -42,7 +44,7 @@ export default function Guide({
     <div className="modal-guide">
       <p className="guide-lead">{GUIDE_LEAD}</p>
       <p className="guide-note">{GUIDE_TARGET_NOTE}</p>
-      {view && !view.hasSources && (
+      {localConnection ?? (view && !view.hasSources && (
         <div className="guide-cli" role="note">
           <span>当前尚未检测到本机来源，可在终端启动本地栈或打开项目：</span>
           <div className="guide-cli-cmds">
@@ -50,7 +52,7 @@ export default function Guide({
             <code>uep-rsi open --cwd .</code>
           </div>
         </div>
-      )}
+      ))}
       <ol className="guide-steps">
         {steps.map((step, i) => (
           <li key={step.id} className={`guide-step is-${step.status}`}>

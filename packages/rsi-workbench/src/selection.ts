@@ -102,13 +102,26 @@ export function bankSummary(bank: Bank): Benchmark {
     ...(comp.isSingleRealDraft ? { draft_only: true } : {}),
   };
 }
-export function validateBankSelection(training: string[], test: string[]): { error?: string; notice?: string } {
-  if (!training.length || !test.length) {
-    return { error: '训练集和测试集都需要至少 1 道题目。' };
+function questionLabel(index: number, trainingCount: number) {
+  return index < trainingCount ? `训练集第 ${index + 1} 题` : `测试集第 ${index - trainingCount + 1} 题`;
+}
+function statementIssue(training: string[], test: string[]) {
+  if (!training.length && !test.length) return '请在训练集和测试集中各添加至少 1 道题。';
+  if (!training.length || !test.length) return `请在${training.length ? '测试集' : '训练集'}中添加至少 1 道题。`;
+  const seen = new Map<string, number>();
+  for (const [index, statement] of [...training, ...test].entries()) {
+    const text = statement.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!text) return `请补全${questionLabel(index, training.length)}的题干。`;
+    const duplicate = seen.get(text);
+    if (duplicate !== undefined) {
+      return `${questionLabel(index, training.length)}与${questionLabel(duplicate, training.length)}的题干重复，请替换其中一道。`;
+    }
+    seen.set(text, index);
   }
-  const texts = [...training, ...test].map(t => t.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase());
-  if (texts.includes('')) return { error: '请补全题干。' };
-  if (new Set(texts).size !== texts.length) return { error: '有重复的题干，请替换后再继续。' };
+}
+export function validateBankSelection(training: string[], test: string[]): { error?: string; notice?: string } {
+  const error = statementIssue(training, test);
+  if (error) return { error };
   if (Math.abs(training.length - test.length) > 1) {
     return {
       notice: `训练集 ${training.length} 题与测试集 ${test.length} 题数量差超过 1，可选用并用于「固定版本复验」模式。`,
@@ -117,11 +130,9 @@ export function validateBankSelection(training: string[], test: string[]): { err
   return {};
 }
 export function validateGroups(training: string[], test: string[]) {
-  if (!training.length || !test.length || Math.abs(training.length-test.length)>1)
-    return '训练集和测试集都需要题目，题数最多相差 1。';
-  const texts = [...training,...test].map(t => t.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase());
-  if (texts.includes('')) return '请补全题干。';
-  if (new Set(texts).size !== texts.length) return '有重复的题干，请替换后再继续。';
+  const error = statementIssue(training, test);
+  if (error) return error;
+  if (Math.abs(training.length-test.length)>1) return '训练集和测试集的题数最多相差 1 道。';
 }
 export type RecordBody = { type?:string; role?:string; text?:string; content?:unknown };
 export function prompts(records: (RecordBody & {payload?:RecordBody;body?:RecordBody})[]) {
@@ -138,7 +149,9 @@ export function bankPayload(title:string,training:Item[],test:Item[]) {
   const error = validateGroups(training.map(t=>t.statement),test.map(t=>t.statement));
   if (error) throw new Error(error);
   const all = [...training,...test];
-  if (!title.trim() || all.some(t=>!t.rubric.trim())) throw new Error('请填写题库名称和每道题的评分规则。');
+  if (!title.trim()) throw new Error('请填写题库名称。');
+  const missingRubric = all.findIndex(t=>!t.rubric.trim());
+  if (missingRubric !== -1) throw new Error(`请填写${questionLabel(missingRubric, training.length)}的评分规则。`);
   const id = 'bench-' + crypto.randomUUID();
   const cases = all.map(({statement,rubric},i)=>({id:`CASE-${String(i+1).padStart(4,'0')}-question`,
     statement:statement.trim(),prompt:statement.trim(),rubric:rubric.trim(),workspace_files:[]}));
