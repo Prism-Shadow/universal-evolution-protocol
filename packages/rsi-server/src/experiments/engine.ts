@@ -258,6 +258,12 @@ export interface ExperimentRoundState {
   target_proof_ref?: ProofRef;
   publish_grant?: PublishGrant;
   write_receipt?: WriteReceipt;
+  legacy_push?: {
+    proof_sha256: string;
+    rollout_stage: "canary" | "full";
+    response: SkillsPushResponse;
+    retired_request_ids: string[];
+  };
   deployed?: {
     backup_id?: string;
     restore_ref?: string;
@@ -2530,6 +2536,34 @@ export class ExperimentEngine {
       };
     }
 
+    // An L2 Skill rollback retires its push receipts before L3 sees the response.
+    // Replaying a completed deployment at L2 could therefore undo that rollback.
+    const previous = roundState.deployed;
+    const saved = roundState.legacy_push;
+    const sameRequest = previous?.request_id === requestId;
+    const rollout = body.rollout_stage ?? "canary";
+    if (saved?.retired_request_ids.includes(requestId) || (sameRequest && this.wasRolledBack(row, round))) {
+      throw new ConsoleError(409, "request_id_conflict",
+        "This Skill deployment was rolled back or superseded. Review the current version before deploying again.");
+    }
+    if (sameRequest && !saved) {
+      throw new ConsoleError(409, "request_id_conflict",
+        "This Skill deployment predates stored receipts. Check its status before deploying again.");
+    }
+    if (sameRequest && saved && (previous.override === isOverride || body.request_id !== undefined)) {
+      if (previous.override !== isOverride || saved.proof_sha256 !== proof.proof_sha256 || saved.rollout_stage !== rollout) {
+        throw new ConsoleError(409, "request_id_conflict", "This request_id carried another deployment.");
+      }
+      recordAudit(this.deps.repo, this.deps.now, {
+        projectId: row.projectId, sourceId: source.sourceId, actor: auth.actor, tokenId: auth.token.tokenId,
+        action: isOverride ? "experiment.override" : "experiment.deploy", result: "deployed",
+        proofSha256: proof.proof_sha256, backupId: saved.response.backup_id ?? null,
+        details: { exp_id: row.expId, round, request_id: requestId, replay: true },
+      });
+      return { push: { ...saved.response, already_applied: true }, proof_sha256: proof.proof_sha256,
+        gate_decision: proof.gate_decision };
+    }
+
     const pushRes = await this.deps.adapterClient.pushSkills(source, {
       ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
       mode: "merge",
@@ -2537,10 +2571,14 @@ export class ExperimentEngine {
       base_hashes: { [row.skillName]: baseHash },
       request_id: requestId,
       verification: proof,
-      rollout_stage: body.rollout_stage ?? "canary",
+      rollout_stage: rollout,
       backup_before_write: true,
     });
 
+    roundState.legacy_push = {
+      proof_sha256: proof.proof_sha256, rollout_stage: rollout, response: pushRes,
+      retired_request_ids: [...(saved?.retired_request_ids ?? []), ...(previous && !sameRequest ? [previous.request_id] : [])],
+    };
     roundState.deployed = {
       ...(pushRes.backup_id !== undefined ? { backup_id: pushRes.backup_id } : {}),
       request_id: requestId,

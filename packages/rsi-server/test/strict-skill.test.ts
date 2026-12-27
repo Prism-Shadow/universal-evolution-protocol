@@ -384,8 +384,8 @@ it("hydrates default-scope whole-Skill plan version via targets/1 on non-strict 
   const pullSkills = vi.fn();
   const pushTarget = vi.fn();
   const rollbackTarget = vi.fn();
-  const pushSkills = vi.fn(async (_source, req: { skills: SkillBundle[] }) => ({
-    backup_id: "bak_legacy_std_1",
+  const pushSkills = vi.fn(async (_source, req: { skills: SkillBundle[]; request_id: string }) => ({
+    backup_id: req.request_id === "fresh-approval" ? "bak_legacy_std_2" : "bak_legacy_std_1",
     applied: [binding_id],
     skipped: [],
     conflicts: [],
@@ -581,10 +581,31 @@ it("hydrates default-scope whole-Skill plan version via targets/1 on non-strict 
       result: "deployed",
     });
 
-    const rolledBack = await request(`sources/${source_id}/skills/rollback`, {
+    // L2 has restored the file and retired its old push receipts, but L3 has not
+    // received the rollback response yet. An old confirmation must not reach L2.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const rollback = rollbackSkills.getMockImplementation()!;
+    rollbackSkills.mockImplementationOnce(async () => {
+      await held;
+      return rollback();
+    });
+    const rollbackResult = request(`sources/${source_id}/skills/rollback`, {
       backup_id: "bak_legacy_std_1",
       expected_current_hashes: { [binding_id]: candidate_hash },
     });
+    const original = { candidate_hash, request_id: `dep-${experiment.exp_id}-r1-${candidate_hash.slice(0, 12)}` };
+    await vi.waitFor(() => expect(rollbackSkills).toHaveBeenCalledTimes(1));
+    try {
+      const replay = await request(roundPath + "deploy", original);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ push: { already_applied: true, backup_id: "bak_legacy_std_1" } });
+      expect((await request(roundPath + "deploy", { ...original, rollout_stage: "full" })).status).toBe(409);
+      expect(pushSkills).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+    const rolledBack = await rollbackResult;
     expect(rolledBack.status, await rolledBack.clone().text()).toBe(200);
     expect(rollbackSkills).toHaveBeenCalledTimes(1);
     expect(rollbackTarget).not.toHaveBeenCalled();
@@ -603,6 +624,27 @@ it("hydrates default-scope whole-Skill plan version via targets/1 on non-strict 
       applied: false,
       result: "rolled_back",
     });
+    for (const stale of [original, { candidate_hash }]) {
+      const refused = await request(roundPath + "deploy", stale);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: { code: "request_id_conflict" } });
+    }
+    expect(pushSkills).toHaveBeenCalledTimes(1);
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({ rolled_back: true, applied: false });
+    const fresh = await request(roundPath + "deploy", { candidate_hash, request_id: "fresh-approval" });
+    expect(fresh.status).toBe(200);
+    expect(await fresh.json()).toMatchObject({ push: { backup_id: "bak_legacy_std_2" } });
+    expect((await request(roundPath + "deploy", original)).status).toBe(409);
+    expect(pushSkills).toHaveBeenCalledTimes(2);
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({ applied: true });
+
+    // Upgraded databases can contain a deployment ID without a replayable receipt.
+    const older = stack.repo.getExperiment(experiment.exp_id)!;
+    const rounds = older.state.rounds as Record<string, { legacy_push?: unknown }>;
+    delete rounds["1"]!.legacy_push;
+    stack.repo.upsertExperiment(older);
+    expect((await request(roundPath + "deploy", { candidate_hash, request_id: "fresh-approval" })).status).toBe(409);
+    expect(pushSkills).toHaveBeenCalledTimes(2);
   } finally {
     await stack.close();
   }
