@@ -298,9 +298,7 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[]; ended: boolean }
                     stroke={useMeanFallback ? 'var(--eng-signal)' : 'var(--eng-graphite)'}
                     strokeWidth="2"
                   >
-                    <title>
-                      {p.label}: {useMeanFallback ? formatScoreDelta(p.meanDelta) : formatPp(p.actualPp)}
-                    </title>
+                    <title>{`${p.label}: ${useMeanFallback ? formatScoreDelta(p.meanDelta) : formatPp(p.actualPp)}`}</title>
                   </circle>
                 )}
                 {idx > 0 && val != null && (
@@ -316,9 +314,7 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[]; ended: boolean }
                     r={idx === 0 ? 3.5 : 4.5}
                     fill="var(--eng-signal)"
                   >
-                    <title>
-                      {p.label} 累计最佳: {formatPp(bestVal)}
-                    </title>
+                    <title>{`${p.label} 累计最佳: ${formatPp(bestVal)}`}</title>
                   </circle>
                 )}
                 <text

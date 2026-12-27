@@ -174,6 +174,8 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain('极限通过率');
     expect(html).toContain('本版提升');
     expect(html).toContain('+75 pp');
+    expect(html).toContain('<title>V1: +75 pp</title>');
+    expect(html).toContain('<title>V1 累计最佳: +75 pp</title>');
     expect(html).toContain('已完成 · 实际 32 次');
     expect(html).toContain('查看修改');
     expect(html).toContain('存在 1 次非正常试次');
@@ -188,6 +190,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     comp.mean_delta = 38;
     const partialCredit = dashboard();
     expect(partialCredit).toContain('训练集均分变化曲线');
+    expect(partialCredit).toContain('<title>V1: +38.00 分</title>');
     expect(partialCredit).toContain('稳定通过率 0%，与原版持平');
     expect(partialCredit).toContain('+38');
     // Some adapters can report paired means but no precise full-credit counts.
