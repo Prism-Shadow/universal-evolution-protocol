@@ -345,6 +345,11 @@ export default function EnginePlan(props: EnginePlanProps) {
   const splitCheck = validateBenchmarkSplit(benchmark, benchmarkDetail, mode);
   const benchComp = benchmark ? inspectBenchmarkComposition(benchmark, benchmarkDetail) : undefined;
   const canRun = canRunExperiment(session);
+  const readOnlyMode = mode === 'comparison' ? '固定版本复验，只读对照'
+    : mode === 'observe' || verificationPolicy === 'observe' ? '只观测，不签发写回凭证' : null;
+  const permission = canRun && readOnlyMode
+    ? { ok: true, label: '本轮仅可运行验证', detail: readOnlyMode }
+    : prereqs.writebackPermission;
   const runnerBlocked = canRun && prereqs.sourceReadable.ok && !prereqs.runnerReady.ok;
   const prerequisiteError = runnerBlocked ? prereqs.runnerReady.detail
     : healthError || (health?.ok === false ? prereqs.sourceReadable.detail : undefined);
@@ -512,12 +517,13 @@ export default function EnginePlan(props: EnginePlanProps) {
           {!prereqs.sourceReadable.ok ? prereqs.sourceReadable.label
             : !canRun ? '当前连接仅可查看实验'
             : runnerBlocked ? prereqs.runnerReady.label
-            : prereqs.writebackPermission.ok ? '环境已就绪，写回前需要确认' : '可以运行验证，当前无写回权限'}
+            : readOnlyMode ? `环境已就绪，本轮${readOnlyMode}`
+            : permission.ok ? '环境已就绪，写回前需要确认' : '可以运行验证，当前无写回权限'}
         </summary>
         {[
           { key: 'source', title: '来源状态', item: prereqs.sourceReadable },
           { key: 'runner', title: '执行器能力', item: prereqs.runnerReady },
-          { key: 'scope', title: '权限范围', item: prereqs.writebackPermission },
+          { key: 'scope', title: '权限范围', item: permission },
         ].map(({ key, title, item }) => (
           <div key={key} className={`rsi-engine-prereq ${item.ok ? 'ready' : 'blocked'}`}>
             <div className="rsi-engine-prereq-title">
@@ -772,7 +778,8 @@ export default function EnginePlan(props: EnginePlanProps) {
 
         <div className="rsi-engine-actions">
           <span className="rsi-engine-sub">
-            {draft.evidence?.length ? `已附带参考会话 ${draft.evidence.length} 条` : '仅基于训练集诊断'}
+            {mode === 'comparison' ? '只读对照，不使用参考会话'
+              : draft.evidence?.length ? `已附带参考会话 ${draft.evidence.length} 条` : '仅基于训练集诊断'}
           </span>
           <button
             type="button"
@@ -907,7 +914,9 @@ export default function EnginePlan(props: EnginePlanProps) {
                 ? '正在启动…'
                 : confirmed.plan.mode === 'comparison'
                   ? `开始第 ${confirmed.round} 轮复验`
-                  : `开始第 ${confirmed.round} 轮进化`}
+                  : confirmed.plan.mode === 'observe' || confirmed.plan.diagnostic_policy === 'observe'
+                    ? `开始第 ${confirmed.round} 轮观测`
+                    : `开始第 ${confirmed.round} 轮进化`}
             </button>
           </div>
         </div>

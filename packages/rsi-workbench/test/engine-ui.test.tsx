@@ -65,6 +65,23 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toMatch(/disabled="">核对计划<\/button>/);
   });
 
+  it.each(['comparison', 'observe', 'evolve'] as const)('describes the actual writeback and evidence policy for %s', mode => {
+    const { sources, targets, benchmarks, session } = makeOverview();
+    const experiment = { exp_id: 'exp1', source_id: 'src_1', name: '实验', current_round: 2, status: 'ready' };
+    const html = renderToStaticMarkup(<EnginePlan
+      api={vi.fn()} session={parseSession(session)} draft={{ evidence: ['seed'] }} setDraft={vi.fn()}
+      source={sources[0]} target={targets[0]} benchmark={benchmarks[0]} benchmarkDetail={null}
+      health={{ ok: true }} healthError={null} round={2} experiment={experiment}
+      experimentDetail={{ ...experiment, runs_per_case: 2, verification_mode: mode }}
+      bind={vi.fn()} setRound={vi.fn()} onStarted={vi.fn()} refresh={vi.fn()} open={vi.fn()}
+    />);
+    expect(html.includes('写回前需要确认')).toBe(mode === 'evolve');
+    expect(html.includes('允许验证与写回确认')).toBe(mode === 'evolve');
+    expect(html.includes('已附带参考会话 1 条')).toBe(mode !== 'comparison');
+    if (mode === 'comparison') expect(html).toContain('只读对照，不使用参考会话');
+    if (mode === 'observe') expect(html).toContain('只观测，不签发写回凭证');
+  });
+
   it('uses bound settings in a follow-up round and leaves only concurrency editable', () => {
     const { sources, targets, benchmarks, session } = makeOverview();
     const experiment = { exp_id: 'exp1', source_id: 'src_1', name: '实验', current_round: 2, status: 'ready' };
