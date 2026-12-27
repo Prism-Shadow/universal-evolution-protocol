@@ -120,6 +120,15 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
     vi.useRealTimers();
   });
 
+  it('keeps the goal sentence ending when appending the benchmark ID', () => {
+    for (const goal of ['核对金额。', '核对金额！', '金额一致吗？', 'Check totals.', 'Why?', 'Check!']) {
+      const brief = buildExtractionBrief({
+        targetLabel: 'orders', improvementGoal: goal + ' ', benchmarkId: 'bench-1', sessions: [],
+      });
+      expect(brief).toContain(`改进目标：${goal}预设题库 ID：bench-1。`);
+    }
+  });
+
   it('builds exact extraction brief template with preset ID and redacted fields', () => {
     const id = presetBenchmarkId('skill:my-skill#rules', new Date('2026-12-25T00:00:00Z'), 'ab12');
     expect(id).toBe('bench-my-skill-20261225-ab12');

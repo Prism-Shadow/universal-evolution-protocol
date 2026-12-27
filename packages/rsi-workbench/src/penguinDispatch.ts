@@ -192,6 +192,7 @@ export function buildExtractionBrief(params: {
 }): string {
   const safeTarget = sanitizePromptField(params.targetLabel, '目标 Skill');
   const safeGoal = sanitizePromptField(params.improvementGoal, '未指定');
+  const goalEnd = /[。！？.!?…]$/.test(safeGoal) ? '' : '。';
   const safeBenchId = sanitizePromptField(params.benchmarkId, 'bench-skill');
   const sessionList = params.sessions
     .map(s => `${sanitizePromptField(s.source_id, 'source')} / ${sanitizePromptField(s.session_id, 'session')}`)
@@ -201,7 +202,7 @@ export function buildExtractionBrief(params: {
     '[use_skills]',
     'skills: uep-benchmark-extract',
     '[/use_skills]',
-    `请为 ${safeTarget} 提题。改进目标：${safeGoal}。预设题库 ID：${safeBenchId}。`,
+    `请为 ${safeTarget} 提题。改进目标：${safeGoal}${goalEnd}预设题库 ID：${safeBenchId}。`,
     `所选会话：${sessionList}，逐条读取最新内容。`,
     '请按四题规则导入，标明合成测试集并报告实际分组。不要改动当前工作区。',
   ].join('\n');
