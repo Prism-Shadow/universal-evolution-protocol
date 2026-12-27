@@ -2,7 +2,7 @@
 
 [中文](README.zh.md)
 
-Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`) that bundles **L3 `rsi-server`** and **L2 `rsi-adapter`**, exposes `penguin rsi` admin commands, HTTP stack controls, a Settings status card, an Agent Skill, and the four-stage **UEP Workbench** (`rsi-experiment`).
+Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`) that bundles **L3 `rsi-server`** and **L2 `rsi-adapter`**, exposes `penguin rsi` admin commands, HTTP stack controls, a Settings status card, two Agent Skills, and the four-stage **UEP Workbench** (`rsi-experiment`).
 
 ## What ships in the npm package
 
@@ -10,18 +10,32 @@ Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`
 - `dist/rsi-server-bin.js` / `dist/rsi-adapter-bin.js` — bundled stack binaries (`node …/rsi-server-bin.js serve`, etc.)
 - `dist/uep-rsi.js` and `workbench/` — bundled project CLI and optional local browser entry
 - `skills/rsi-workbench/` — Agent Skill for stack + workbench usage
+- `skills/uep-benchmark-extract/` — Agent Skill for extracting benchmark cases from authorized sessions
 - `workbenches/rsi-experiment/` — experiment UI (connects to L3 `/console/v1`)
 - `ifaces.json` — generated contribution manifest (zero runtime npm dependencies)
 
-## Update an installed workbench
+## Install or update from the CLI
 
-`penguin plugin link` updates the server library. Each agent uses a separate workbench copy. Once tasks are idle and local customizations are backed up, sync the plugin on each agent using it, then close and reopen the workbench tab.
+Installing server modules can interrupt running tasks. Wait for tasks to finish and back up local customizations. For a non-default project, pass `--project-id PROJECT_ID` to each command.
+
+With Penguin CLI 0.2.23, replace `./uep.tgz` with the path to the verified release archive. To replace an older version, add `--overwrite` to the install command.
 
 ```sh
-penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id <agent-id>
+penguin plugin install ./uep.tgz --json
+penguin plugin list --json
 ```
 
-The desktop entry loads `desktop.js` and `desktop.css`. A running library module alone does not verify the agent copy.
+CLI 0.2.22 can exit successfully without uploading a large `.tgz`. Extract the verified archive into an empty directory and run `penguin plugin install ./package --json` there, adding `--overwrite` for an upgrade.
+
+Check the package version in the `library` array from `penguin plugin list --json`. UEP includes server modules, so uploading the same package version again sets `installed.unchanged` to `true` and keeps the existing files even with `--overwrite`.
+
+Each Agent has a separate copy of the workbench and Skills. After updating the server library, including via `penguin plugin link`, run the following command for each target Agent. Replace `AGENT_ID` with its ID.
+
+```sh
+penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGENT_ID --json
+```
+
+In `workbenches`, check `pluginVersion` for `rsi-experiment`. Its calendar `version` can stay the same across plugin releases. Check that `skills` includes both `rsi-workbench` and `uep-benchmark-extract`, then close and reopen the workbench tab. The desktop entry loads `desktop.js` and `desktop.css`.
 
 The running local RSI server supplies the browser UI. If Penguin reports a legacy workbench, wait for active runs to finish, then stop and start the local RSI stack in Penguin's UEP Workbench settings. Close the old page and open a new one from the toolbar. Reloading an existing link keeps using the same server.
 

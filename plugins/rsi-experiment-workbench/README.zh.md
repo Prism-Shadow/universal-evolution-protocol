@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-自包含 PenguinHarness 插件（`@penguinharness/rsi-experiment-workbench`）：内置 **L3 rsi-server** 与 **L2 rsi-adapter**，提供 `penguin rsi` 管理命令、HTTP 栈控制、设置页状态卡片、Agent Skill，以及四阶段 **UEP工作台**（`rsi-experiment`）。
+PenguinHarness 插件 `@penguinharness/rsi-experiment-workbench` 内置 **L3 rsi-server** 与 **L2 rsi-adapter**，提供 `penguin rsi` 管理命令、HTTP 栈控制、设置页状态卡片、两份 Agent Skill，以及四阶段 **UEP工作台**（`rsi-experiment`）。
 
 ## npm 包内容
 
@@ -10,18 +10,32 @@
 - `dist/rsi-server-bin.js` / `dist/rsi-adapter-bin.js` — 打包后的栈二进制（`node …/rsi-server-bin.js serve` 等）
 - `dist/uep-rsi.js` 及 `workbench/` — 项目命令和同一界面的浏览器入口
 - `skills/rsi-workbench/` — 栈与工作台使用说明 Skill
+- `skills/uep-benchmark-extract/` — 从已授权会话提取评测题目的 Skill
 - `workbenches/rsi-experiment/` — 实验 UI（对接 L3 `/console/v1`）
 - `ifaces.json` — 生成的贡献清单（**零**运行时 npm 依赖）
 
-## 更新已安装的工作台
+## 用 CLI 安装或更新工作台
 
-`penguin plugin link` 更新服务器插件库。Agent 使用独立的工作台副本。确认没有运行中的任务、已备份本地定制后，在使用该工作台的 Agent 上同步新版，并关闭旧标签重新打开。
+加载服务端模块可能中断正在运行的任务。先等任务结束并备份本地定制。若使用非默认项目，可在以下各条命令中用 `--project-id 项目ID` 指定项目。
+
+使用 Penguin CLI 0.2.23 时，将 `./uep.tgz` 换成已核验的发布包路径。替换旧版本时，在安装命令后加 `--overwrite`。
 
 ```sh
-penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id <agent-id>
+penguin plugin install ./uep.tgz --json
+penguin plugin list --json
 ```
 
-新版入口加载 `desktop.js` 和 `desktop.css`。插件库显示 running 不能证明 Agent 已更新。
+CLI 0.2.22 直接安装较大的 `.tgz` 时可能返回成功却没有上传。将已核验的发布包解压到空目录，进入该目录执行 `penguin plugin install ./package --json`，升级时加 `--overwrite`。
+
+在 `penguin plugin list --json` 返回的 `library` 中核对实际包版本。UEP 含服务端模块，重复上传同一包版本时，即使加了 `--overwrite`，`installed.unchanged` 也会是 `true`，原文件保持不变。
+
+每个 Agent 都有独立的工作台和 Skill 副本。更新服务端插件库后（包括使用 `penguin plugin link` 开发时），将 `AGENT_ID` 换成目标 Agent 的 ID，逐个执行以下命令。
+
+```sh
+penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGENT_ID --json
+```
+
+在返回的 `workbenches` 中核对 `rsi-experiment` 的 `pluginVersion`。不同插件版本可能沿用同一个工作台日期版本 `version`。确认 `skills` 同时包含 `rsi-workbench` 和 `uep-benchmark-extract` 后，关闭旧标签并重新打开工作台。桌面入口加载 `desktop.js` 和 `desktop.css`。
 
 浏览器页面由正在运行的本机 RSI 服务提供。如果顶栏提示仍在使用旧版工作台，先等实验结束，再到 Penguin 的 UEP 工作台设置中停止并重新启动本地 RSI 栈。关闭旧页面，从顶栏重新打开。刷新旧链接不会更换服务版本。
 
