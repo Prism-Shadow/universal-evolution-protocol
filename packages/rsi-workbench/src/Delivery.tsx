@@ -244,6 +244,14 @@ function RoundDelivery(props: PanelProps) {
   const deployButton = useRef<HTMLButtonElement>(null);
   const rollbackButton = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  const revealAfterWrite = useRef(false);
+  // Results appear above a long report. Reveal each submission once, without
+  // stealing focus or scrolling back on subsequent report refreshes.
+  const revealWriteResult = useCallback((banner: HTMLDivElement | null) => {
+    if (!banner || !revealAfterWrite.current) return;
+    revealAfterWrite.current = false;
+    banner.scrollIntoView({ block: 'nearest' });
+  }, []);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -405,6 +413,7 @@ function RoundDelivery(props: PanelProps) {
 
   const executeDeploy = async (state: PendingDeployState) => {
     if (state.phase !== 'confirming' || !deployMatches) return;
+    revealAfterWrite.current = true;
     setPendingDeploy({ ...state, phase: 'submitting', message: null });
     try {
       const result = await deployRound(api, state.expId, state.round, {
@@ -464,6 +473,7 @@ function RoundDelivery(props: PanelProps) {
 
   const executeRollback = async (state: PendingRollbackState) => {
     if (!detail || state.phase !== 'confirming' || !rollbackMatches) return;
+    revealAfterWrite.current = true;
     setPendingRollback({ ...state, phase: 'submitting', message: null });
     try {
       const payload = buildRollbackPayload(
@@ -675,7 +685,7 @@ function RoundDelivery(props: PanelProps) {
       </header>
 
       {loadError ? (
-        <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
+        <div ref={notice ? revealWriteResult : undefined} className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
           <div>
             <span>加载报告失败：{loadError.message}</span>
             <AskPenguinHelp
@@ -698,7 +708,7 @@ function RoundDelivery(props: PanelProps) {
       ) : null}
 
       {feedback ? (
-        <div className={`rsi-delivery__banner rsi-delivery__banner--${feedback.tone}`} aria-live="polite">
+        <div ref={revealWriteResult} className={`rsi-delivery__banner rsi-delivery__banner--${feedback.tone}`} aria-live="polite">
           <span>{feedback.message}</span>
           <button
             type="button"
@@ -716,6 +726,7 @@ function RoundDelivery(props: PanelProps) {
         pendingDeploy.phase === 'conflict' ||
         pendingDeploy.phase === 'error') ? (
         <div
+          ref={revealWriteResult}
           className={`rsi-delivery__banner ${
             pendingDeploy.phase === 'conflict' ? 'rsi-delivery__banner--bad' : 'rsi-delivery__banner--warn'
           }`}
@@ -788,6 +799,7 @@ function RoundDelivery(props: PanelProps) {
         pendingRollback.phase === 'conflict' ||
         pendingRollback.phase === 'error') ? (
         <div
+          ref={revealWriteResult}
           className={`rsi-delivery__banner ${
             pendingRollback.phase === 'conflict' ? 'rsi-delivery__banner--bad' : 'rsi-delivery__banner--warn'
           }`}
