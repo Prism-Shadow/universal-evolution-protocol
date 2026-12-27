@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { sameSessionRead } from '../src/sourceRetry';
 import type { Api } from '../src/contract';
 import type { bankPayload } from '../src/selection';
 import { generateFromSessions, scoringGuide, sessionPage, sessionTasks, splitSessions, taskTexts } from '../src/sessionTasks';
@@ -60,4 +61,19 @@ it('saves only tasks and rubrics, then binds the validated server summary', asyn
   expect(api).toHaveBeenCalledOnce();
   expect(saved.name).toBe('review · 会话题库');
   expect(saved).toMatchObject({diagnostic:3,holdout:2,benchmark_id:expect.stringMatching(/^bench-/)});
+});
+
+it('invalidates a failed read when the session list, selection, turn or filter changes', () => {
+  const draft = {source, selectedSessions:[row], sessionIndex:{items:[row], next:1}};
+  const scope = {draft, search:'', onlySelected:false, turns:new Map<string, number>(), preview:'test'};
+  expect(sameSessionRead(scope, {...scope})).toBe(true);
+  for (const change of [
+    {draft:{...draft, selectedSessions:[]}},
+    {draft:{...draft, sessionIndex:{items:[row], next:null}}},
+    {draft:{...draft, source:{...source, source_id:'other'}}},
+    {experimentId:'running'}, {search:'narrow'}, {onlySelected:true},
+    {turns:new Map([['test',1]])}, {preview:undefined},
+  ]) {
+    expect(sameSessionRead(scope, {...scope, ...change})).toBe(false);
+  }
 });
