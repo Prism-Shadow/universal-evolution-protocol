@@ -14,6 +14,7 @@ import {
   parseSemver,
 } from "../lib/versions.mjs";
 import { fileURLToPath } from "node:url";
+import { runReleaseChecks } from "../release.mjs";
 
 test("parseSemver, compareSemver, and bumpSemver enforce strict X.Y.Z SemVer", () => {
   assert.deepEqual(parseSemver("0.3.2"), { major: 0, minor: 3, patch: 2, raw: "0.3.2" });
@@ -102,6 +103,41 @@ function releaseRepo(t) {
   git("tag", "v0.3.2");
   return { cwd, git, release };
 }
+
+test("release preparation runs the invoking pnpm CLI with the prepared version", t => {
+  const { cwd, git } = releaseRepo(t);
+  const pnpm = path.join(cwd, "test pnpm.cjs");
+  writeFileSync(pnpm, `
+    const assert = require("node:assert/strict");
+    assert.deepEqual(process.argv.slice(2), ["run", "check"]);
+    assert.equal(require("./package.json").version, "0.3.3");
+    console.log("Checked prepared release");
+  `);
+  git("add", ".");
+  git("commit", "-qm", "Install test runner");
+  const output = execFileSync(process.execPath, [cli, "patch", "--prepare"], {
+    cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, npm_execpath: pnpm },
+  });
+  assert.match(output, /Checked prepared release[\s\S]*Prepared release v0\.3\.3/);
+  assert.deepEqual(checkVersionConsistency(cwd), []);
+  assert.equal(git("tag", "--list"), "v0.3.2");
+});
+
+test("release preparation reports check failures without announcing success", t => {
+  const { cwd, git } = releaseRepo(t);
+  const pnpm = path.join(cwd, "test pnpm.cjs");
+  writeFileSync(pnpm, "process.exitCode = 23;");
+  git("add", ".");
+  git("commit", "-qm", "Install failing test runner");
+  assert.throws(() => execFileSync(process.execPath, [cli, "patch", "--prepare"], {
+    cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, npm_execpath: pnpm },
+  }), error => {
+    assert.match(error.stderr, /pnpm check failed during release --prepare \(exit 23\)/);
+    assert.doesNotMatch(error.stdout, /Prepared release/);
+    return true;
+  });
+  assert.throws(() => runReleaseChecks(path.join(cwd, "missing-directory")), /ENOENT/);
+});
 
 test("release preview is read-only and preparation can be repeated at the next version", t => {
   const { cwd, git, release } = releaseRepo(t);

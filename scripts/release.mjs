@@ -214,6 +214,23 @@ function formatPlanText(plan) {
   return lines.join("\n");
 }
 
+export function runReleaseChecks(repoRoot) {
+  const options = { cwd: repoRoot, stdio: "inherit" };
+  const pnpm = process.env.npm_execpath;
+  // Reuse pnpm's JS entry point. Node cannot spawn a Windows .cmd shim directly.
+  // Direct "node scripts/release.mjs" invocations have no npm_execpath.
+  const result = pnpm
+    ? spawnSync(process.execPath, [pnpm, "run", "check"], options)
+    : spawnSync("pnpm run check", { ...options, shell: true });
+  if (result.error) {
+    throw new Error(`Cannot start pnpm check during release --prepare: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    const detail = result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
+    throw new Error(`pnpm check failed during release --prepare (${detail})`);
+  }
+}
+
 function runMain(argv = process.argv.slice(2), repoRoot = process.cwd()) {
   const opts = parseCliArgs(argv);
 
@@ -310,13 +327,7 @@ function runMain(argv = process.argv.slice(2), repoRoot = process.cwd()) {
       throw new Error(`Post-prepare version consistency failed:\n${problems.join("\n")}`);
     }
 
-    if (!opts.noCheck) {
-      const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-      const checkRes = spawnSync(pnpmCmd, ["check"], { cwd: repoRoot, stdio: "inherit" });
-      if (checkRes.status !== 0) {
-        throw new Error(`pnpm check failed during release --prepare (exit ${checkRes.status})`);
-      }
-    }
+    if (!opts.noCheck) runReleaseChecks(repoRoot);
 
     console.log(formatPlanText(plan));
     console.log(`\nPrepared release ${plan.tag}. Review git diff, commit, then run: pnpm release --tag`);
