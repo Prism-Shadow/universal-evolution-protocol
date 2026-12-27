@@ -25,7 +25,8 @@ export default function Panel(p: PanelProps) {
       <button type="button" className="primary" onClick={() => p.open(missingNode)}>{missingLabel}</button>
     </section>;
   }
-  if (p.node === 'engine') return <Engine key={key} {...p}/>;
+  // Late start/control responses must update only the round that issued them.
+  if (p.node === 'engine') return <Engine key={`${key}:${p.round}`} {...p}/>;
   if (p.node === 'bench' && !p.experiment && !p.draft.benchmark && !p.draft.pendingNoticeBenchmark) return null;
   if (p.node === 'sessions' || p.node === 'bench') return <Library key={key} {...p}/>;
   if (p.experiment) {

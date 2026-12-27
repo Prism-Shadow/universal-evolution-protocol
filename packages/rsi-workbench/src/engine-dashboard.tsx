@@ -646,8 +646,9 @@ export default function EngineDashboard(props: EngineDashboardProps) {
     error: '连接异常',
   };
 
+  const canControl = canRun && report?.exp_id === experiment.exp_id && report.round === experiment.current_round;
   async function handleControl(action: 'pause' | 'resume' | 'cancel') {
-    if (controlPending || !canRun || !report) return;
+    if (controlPending || !canControl || !report) return;
     setControlPending(action);
     setControlError(null);
     if (action === 'cancel') cancelDialog.current?.close();
@@ -740,7 +741,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               {connLabel[connectionState]}
             </span>}
 
-            {canRun && (isRunning || isPausing) && (
+            {canControl && (isRunning || isPausing) && (
               <button
                 type="button"
                 className="rsi-engine-btn sm"
@@ -751,7 +752,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               </button>
             )}
 
-            {canRun && isPaused && (
+            {canControl && isPaused && (
               <>
                 {!evaluationUnconfirmed && (
                   <button
@@ -799,7 +800,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           })}
         </div>
 
-        {canRun && isPaused && (
+        {canControl && isPaused && (
           <dialog ref={cancelDialog} className="rsi-engine-end" aria-label="确认结束任务">
             <strong>结束第 {report.round} 轮验证？</strong>
             <p>已完成的得分与退步记录会保留。结束后无法继续本轮。</p>

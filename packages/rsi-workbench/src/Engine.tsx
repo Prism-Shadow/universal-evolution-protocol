@@ -64,7 +64,10 @@ export default function Engine(props: PanelProps) {
   const [experimentDetail, setExperimentDetail] = useState<ExperimentDetail | null>(null);
   const benchmarkId = experiment?.benchmark_id ?? experimentDetail?.benchmark_id ?? activeBenchmark?.benchmark_id;
   const benchmarkDetail = useBenchmarkDetail(api, canRead ? benchmarkId : undefined, props.refreshKey);
-  const [report, setReport] = useState<VerificationReport | null>(null);
+  const activeRound = Math.max(1, round || experiment?.current_round || 1);
+  const [receivedReport, setReport] = useState<VerificationReport | null>(null);
+  const report = receivedReport?.round === activeRound && receivedReport.exp_id === experiment?.exp_id
+    ? receivedReport : null;
   const [events, setEvents] = useState<RunEventItem[]>([]);
   const [connectionState, setConnectionState] = useState<StreamConnectionState>('idle');
   const [connectionNote, setConnectionNote] = useState<string | undefined>(undefined);
@@ -199,8 +202,6 @@ export default function Engine(props: PanelProps) {
     const ended = TERMINAL_RUN_STATUSES.has(report.status) || report.status === 'paused';
     if (ended && (staleDraft || isRunningStatus(experiment.status))) refresh();
   }, [report?.exp_id, report?.round, report?.run_id, report?.status, experiment?.exp_id, experiment?.current_round, experiment?.status, refresh]);
-
-  const activeRound = Math.max(1, round || experiment?.current_round || 1);
 
   const liveRunId = useMemo(() => {
     if (!experiment) return null;
@@ -360,7 +361,9 @@ export default function Engine(props: PanelProps) {
         </div>
       )}
 
-      {showDashboard && experiment ? (
+      {receivedReport && !report ? (
+        <div className="rsi-engine-card danger-box" role="alert">报告与所选实验或轮次不匹配，请刷新后重新核对。</div>
+      ) : showDashboard && experiment ? (
         <EngineDashboard
           key={activeRound}
           api={api}
