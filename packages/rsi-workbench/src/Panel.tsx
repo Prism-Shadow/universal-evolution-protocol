@@ -10,6 +10,7 @@ import Delivery from './Delivery';
 import Library from './Library';
 
 export default function Panel(p: PanelProps) {
+  if (p.localConnection && (p.node === 'agent' || p.node === 'adapter')) return p.localConnection;
   const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
   if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
   if (p.node === 'engine' && !p.experiment && (!p.draft.target || !p.draft.benchmark)) {
