@@ -26,6 +26,7 @@ export const RETRY_REASON_LABELS: Record<string, string> = {
   agent_setup_failed: '执行器初始化失败',
   execution_timeout: '执行超时',
   execution_failed: '执行失败',
+  experiment_failed: '实验执行失败',
   grading_failed: '评分失败',
   missing_trajectory: '缺少有效执行轨迹',
   runtime_mismatch: '执行环境或版本不匹配',

@@ -204,6 +204,55 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(scores).toContain('skillopt · aaaaaaaa · 每题 2 次');
   });
 
+  it.each([
+    ['failed', '未完成'],
+    ['cancelled', '未完成'],
+    ['paused', '已暂停'],
+    ['running', '进行中'],
+    ['pausing', '进行中'],
+    ['queued', '排队中'],
+    ['completed', '无可比分数'],
+  ])('labels an incomplete candidate from a %s run without contradicting its progress', (status, badge) => {
+    const report: VerificationReport = {
+      exp_id: 'exp_1', round: 1, status, stage: 'propose', runs_per_case: 2, completed: 2,
+      ...(status === 'failed' ? { error: 'experiment_failed' } : {}),
+      candidate: '# Edited', attempts: [],
+      statistics: {
+        diagnostic: {
+          planned_cases: 1,
+          versions: [
+            { attempt: 0, complete_cases: 1, scored_trials: 2, summary: null },
+            { attempt: 1, complete_cases: 0, scored_trials: 0, summary: null },
+          ],
+          comparisons: [],
+          cases: [{ case_id: 'case-1', versions: [
+            { attempt: 0, scores: [55, 55], failures: [], source: 'case', statistics: null },
+            { attempt: 1, scores: [], failures: [], source: 'missing', statistics: null, mean_delta: null },
+          ] }],
+        },
+        holdout: null,
+      },
+    };
+    const html = renderToStaticMarkup(
+      <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: report.exp_id, source_id: 'src', current_round: 1, status }}
+        report={report} events={[]} connectionState="idle" observeOnly={false}
+        onSync={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    expect(html).toContain(`>${badge}</span>`);
+    expect(html).toContain('已生成 1 版');
+    expect(html).toContain('暂无候选版本的分次评测摘要。');
+    expect(html).not.toContain('尚未产生候选版本记录');
+    if (status === 'failed') {
+      expect(html).toContain('“生成与验证候选”阶段执行失败');
+      expect(html).not.toContain('experiment_failed');
+    }
+    if (['failed', 'cancelled', 'completed'].includes(status)) {
+      expect(html).not.toContain('等待原版与候选成绩');
+      expect(html).not.toContain('候选版本完成评测后');
+    }
+  });
+
   it('renders paused controls and observe-only degradation cleanly', () => {
     const pausedReport: VerificationReport = {
       exp_id: 'exp_2',

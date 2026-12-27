@@ -60,9 +60,12 @@ export function decisionSummary(report: VerificationReport): { label: string; to
   if (report.applied) return { label: '已应用到目标', tone: 'signal' };
   if (report.status === 'cancelled') return { label: '已结束验证 · 已保留完成记录', tone: 'neutral' };
   if (report.status === 'failed') {
+    const stage = STAGE_STEPS.find((step) => step.key === report.stage);
     const reason = report.evaluation_failure
       ? explainReason(report.evaluation_failure.reason)
-      : report.error || '运行异常';
+      : report.error === 'experiment_failed' && stage
+        ? `“${stage.title}”阶段执行失败`
+        : explainReason(report.error || 'experiment_failed');
     return { label: `验证未完成 · ${reason}`, tone: 'danger' };
   }
   if (report.status === 'paused') {
@@ -164,7 +167,19 @@ export async function controlRoundAction(opts: {
   };
 }
 
-function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
+function roundEnded(status: string) {
+  return status === 'failed' || status === 'cancelled' || status === 'completed';
+}
+
+function pendingComparison(status: string) {
+  if (status === 'paused') return '已暂停';
+  if (status === 'queued') return '排队中';
+  if (status === 'running' || status === 'pausing') return '进行中';
+  if (status === 'failed' || status === 'cancelled') return '未完成';
+  return '无可比分数';
+}
+
+function EvolutionChart(props: { trajectory: TrajectoryPoint[]; ended: boolean }) {
   const { trajectory } = props;
   const candidates = trajectory.slice(1);
   const useMeanFallback = candidates.length > 0 && candidates.every(p => !p.actualPp) &&
@@ -173,7 +188,9 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
   if (!candidates.some(p => p.actualPp != null || p.meanDelta != null)) {
     return <div>
       <strong>训练集对照</strong>
-      <p className="rsi-engine-sub">候选版本完成评测后，这里会显示它与原版的分差。</p>
+      <p className="rsi-engine-sub">{props.ended
+        ? '本轮没有可对比的训练集分数。'
+        : '候选版本完成评测后，这里会显示它与原版的分差。'}</p>
     </div>;
   }
   const values = trajectory.flatMap((p) =>
@@ -394,7 +411,9 @@ function CaseListPanel(props: {
 
       {!splitStats ? (
         <p className="rsi-engine-sub">
-          {split === 'holdout' ? '测试集尚未开始，完成后可查看冻结版本对比。' : '暂无训练集统计。'}
+          {split === 'holdout'
+            ? roundEnded(report.status) ? '本轮没有测试集统计。' : '测试集尚未开始，完成后可查看冻结版本对比。'
+            : '暂无训练集统计。'}
         </p>
       ) : cases.length === 0 ? (
         <div className="rsi-engine-card tint">
@@ -445,7 +464,7 @@ function CaseListPanel(props: {
                               : ''
                         }`}
                       >
-                        {delta == null ? '进行中' : delta === 0 ? '持平' : formatScoreDelta(delta)}
+                        {delta == null ? pendingComparison(report.status) : delta === 0 ? '持平' : formatScoreDelta(delta)}
                       </span>
                     )}
                     <span className="rsi-engine-sub">{isOpen ? '收起' : '展开'}</span>
@@ -901,7 +920,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               ? metrics.candidateImprovement.pp === null
                 ? `配对 ${metrics.candidateImprovement.pairedCases} 题 · 均分 ${metrics.candidateImprovement.meanLabel}`
                 : `${metrics.candidateImprovement.baselineAllPerfect ?? '—'}/${metrics.candidateImprovement.pairedCases} → ${metrics.candidateImprovement.candidateAllPerfect ?? '—'}/${metrics.candidateImprovement.pairedCases} 题 · 均分 ${metrics.candidateImprovement.meanLabel}`
-              : '等待原版与候选成绩'}
+              : roundEnded(report.status) ? '本轮没有可比较的配对成绩' : '等待原版与候选成绩'}
           </span>
         </div>
 
@@ -934,7 +953,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
         <div style={{ display: 'grid', gap: 12 }}>
           <div className="rsi-engine-card">
-            <EvolutionChart trajectory={metrics.trajectory} />
+            <EvolutionChart trajectory={metrics.trajectory} ended={roundEnded(report.status)} />
 
             {/* Holdout summary is strictly separated from the diagnostic improvement curve */}
             <div className="rsi-engine-card tint" style={{ padding: 10 }}>
@@ -1005,7 +1024,9 @@ export default function EngineDashboard(props: EngineDashboardProps) {
             )}
 
             {(report.attempts ?? []).length === 0 ? (
-              <p className="rsi-engine-sub">当前轮次尚未产生候选版本记录。</p>
+              <p className="rsi-engine-sub">{metrics.generatedVersions > 0
+                ? '暂无候选版本的分次评测摘要。'
+                : '本轮未生成候选版本。'}</p>
             ) : (
               <div style={{ display: 'grid', gap: 6 }}>
                 {(report.attempts ?? []).map((att, idx) => (
