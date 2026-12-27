@@ -1,7 +1,7 @@
 ---
 name: uep-benchmark-extract
 description: Extract a 4-case UEP benchmark (2 diagnostic, 2 holdout) from authorized AMSP session records for a single Skill behavior, validate quality, and import it into L3.
-version: 2026.12.25.1
+version: 2026.12.27.1
 ---
 
 # UEP Benchmark Extract

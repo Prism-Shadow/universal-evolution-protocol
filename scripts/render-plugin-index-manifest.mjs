@@ -60,12 +60,6 @@ function escapeTomlString(value) {
   return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function sha512Hex(filePath) {
-  const hash = createHash("sha512");
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest("hex");
-}
-
 function sha512Sri(filePath) {
   const digest = fs.readFileSync(filePath);
   const b64 = createHash("sha512").update(digest).digest("base64");
@@ -79,14 +73,14 @@ function repositoryUrl(pkg) {
   return `https://github.com/${DEFAULT_REPO}`;
 }
 
-function homepageUrl(pkg) {
+function homepageUrl(pkg, tag) {
   if (typeof pkg.homepage === "string" && pkg.homepage.trim()) {
     return pkg.homepage.trim();
   }
   const base = repositoryUrl(pkg);
   const directory = pkg.repository?.directory;
   if (directory) {
-    return `${base}/tree/main/${directory}`;
+    return `${base}/tree/${tag}/${directory}`;
   }
   return base;
 }
@@ -102,34 +96,28 @@ function indexTargetPath(name, version) {
   return `index/@penguinharness/rs/i-/rsi-experiment-workbench/${version}/manifest.toml`;
 }
 
-function renderManifest({ pkg, tag, repo, tarballPath, integrity, sha512 }) {
+function renderManifest({ pkg, tag, repo, tarballPath, integrity }) {
   const version = pkg.version;
   const tarballBase = path.basename(tarballPath);
   const tarballUrl = `https://github.com/${repo}/releases/download/${tag}/${tarballBase}`;
   const target = indexTargetPath(pkg.name, version);
   const repoUrl = repositoryUrl(pkg);
-  const home = homepageUrl(pkg);
-  const nodeEngine = pkg.engines?.node ?? ">=24";
+  const home = homepageUrl(pkg, tag);
   const description = (pkg.description ?? "").replace(/\s+/g, " ").trim();
 
   const lines = [
     `# Target path in Prism-Shadow/penguin-harness-plugins: ${target}`,
-    `# Add categories (1–3) and owners before submitting; see docs/manifest.md.`,
     "",
     `name = ${escapeTomlString(pkg.name)}`,
     `version = ${escapeTomlString(version)}`,
     `description = ${escapeTomlString(description)}`,
+    `authors = [${escapeTomlString(authorLine(pkg))}]`,
     `license = ${escapeTomlString(pkg.license ?? "Apache-2.0")}`,
     `homepage = ${escapeTomlString(home)}`,
     `repository = ${escapeTomlString(repoUrl)}`,
-    `tarball_url = ${escapeTomlString(tarballUrl)}`,
+    'categories = ["rsi"]',
+    'owners = ["Chasen-Liao"]',
     `integrity = ${escapeTomlString(integrity)}`,
-    `sha512 = ${escapeTomlString(sha512)}`,
-    "",
-    "[engines]",
-    `node = ${escapeTomlString(nodeEngine)}`,
-    "",
-    `authors = [${escapeTomlString(authorLine(pkg))}]`,
     "",
     "[[channels]]",
     'kind = "github"',
@@ -158,19 +146,17 @@ function main() {
   const pkg = JSON.parse(fs.readFileSync(PLUGIN_PKG_JSON, "utf8"));
   const version = pkg.version;
   const tag = opts.tag ?? `v${version}`;
-  if (!/^v\d+\.\d+\.\d+/.test(tag)) {
-    process.stderr.write(`tag must look like vX.Y.Z (got ${tag})\n`);
+  if (tag !== `v${version}` || !/^v\d+\.\d+\.\d+$/.test(tag)) {
+    process.stderr.write(`tag must match plugin version v${version} (got ${tag})\n`);
     process.exit(2);
   }
   const integrity = sha512Sri(tarballPath);
-  const sha512 = sha512Hex(tarballPath);
   const body = renderManifest({
     pkg,
     tag,
     repo: opts.repo,
     tarballPath,
     integrity,
-    sha512,
   });
   if (opts.out) {
     const outPath = path.resolve(opts.out);
