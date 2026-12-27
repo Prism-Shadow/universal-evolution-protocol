@@ -44,6 +44,14 @@ function overlay(props: Partial<Parameters<typeof Overlay>[0]> = {}) {
   );
 }
 
+it('explains the system motion override and how to reopen removed experiments', () => {
+  const settings = overlay({ modal: 'settings', systemQuiet: true });
+  expect(settings).toContain('系统已开启减弱动态效果');
+  expect(settings).toMatch(/<input[^>]*type="checkbox"[^>]*disabled=""/);
+  expect(overlay({ modal: 'settings', quiet: false })).not.toContain('disabled=""');
+  expect(overlay({ modal: 'docs' })).toContain('移除画布不会删除实验，可从「运行记录」重新打开');
+});
+
 it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and shows cold-start CLI when no sources exist', () => {
   const html = overlay({ onStartGuide: noop });
   expect(html).toContain('UEP 是面向 Agent 的改进工作台');

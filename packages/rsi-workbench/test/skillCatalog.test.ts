@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Api, Overview, Target } from '../src/contract';
-import { globalSources, selectSkill, selectSource, skillSections, syncGlobalSkills, withCatalog } from '../src/skillCatalog';
+import { globalSources, needsSourceChangeConfirmation, selectSkill, selectSource, skillSections, syncGlobalSkills, withCatalog } from '../src/skillCatalog';
 
 const codex = {source_id:'codex:one', name:'Codex', driver:'codex', global_skills:true};
 const claude = {source_id:'cc', name:'Claude Code', driver:'claude_code', global_skills:true};
@@ -10,6 +10,15 @@ const overview: Overview = {namespace:'test', sources:[codex,project,claude], ta
   benchmarks:[], experiments:[], session:{source:'local_handoff'}};
 
 describe('automatic global Skill discovery', () => {
+  it('requires the same confirmation before either connection picker discards a draft', () => {
+    expect(needsSourceChangeConfirmation({}, codex)).toBe(false);
+    expect(needsSourceChangeConfirmation({ source: codex }, claude)).toBe(false);
+    expect(needsSourceChangeConfirmation({ source: codex, target: t }, codex)).toBe(false);
+    expect(needsSourceChangeConfirmation({ source: codex, target: t }, claude)).toBe(true);
+    expect(needsSourceChangeConfirmation({ source: codex, evidence: ['task'] }, claude)).toBe(true);
+    expect(needsSourceChangeConfirmation({ source: codex, benchmark: { name: 'bank', benchmark_id: 'one' } }, claude)).toBe(true);
+  });
+
   it('never enumerates a project binding, other scopes, sessions or unchanged versions', async () => {
     const twin = {...t,source_id:claude.source_id};
     const add = {...t,target_id:'skill:new'};

@@ -22,7 +22,7 @@ import {
 } from './canvasState.js';
 import { Glyph, UepLogo, SvgIcon } from './boardIcons.js';
 import { Thumbnail } from './board.js';
-import { driverName, globalSources, targetLabel } from './skillCatalog.js';
+import { driverName, globalSources, needsSourceChangeConfirmation, targetLabel } from './skillCatalog.js';
 import { DiscoveryContext } from './discovery.js';
 import Guide from './GuideDialog.js';
 import type { GuideAction } from './guide.js';
@@ -74,6 +74,11 @@ function Rename({ value, onCommit, onCancel }: RenameProps): ReactElement {
       onBlur={commit}
       onClick={(ev) => ev.stopPropagation()}
       onKeyDown={(ev: ReactKeyboardEvent<HTMLInputElement>) => {
+        if (ev.nativeEvent.isComposing) {
+          // Enter and Escape belong to the input method until it finishes composing.
+          ev.stopPropagation();
+          return;
+        }
         if (ev.key === 'Enter') {
           ev.preventDefault();
           commit();
@@ -90,7 +95,7 @@ interface ContextMenuProps {
   canvas: CanvasItem;
   x: number;
   y: number;
-  onClose: () => void;
+  onClose: (restoreFocus?: boolean) => void;
   onRename: () => void;
   onTogglePin: () => void;
   onDuplicate: () => void;
@@ -109,17 +114,15 @@ function ContextMenu({
   onToggleArchive,
   onRequestDelete,
 }: ContextMenuProps): ReactElement {
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    menu.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, []);
+
   useEffect(() => {
     const close = (): void => onClose();
-    const onKey = (ev: globalThis.KeyboardEvent): void => {
-      if (ev.key === 'Escape') onClose();
-    };
     window.addEventListener('pointerdown', close);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('pointerdown', close);
-      window.removeEventListener('keydown', onKey);
-    };
+    return () => window.removeEventListener('pointerdown', close);
   }, [onClose]);
 
   const left = typeof window !== 'undefined' ? Math.min(x, Math.max(12, window.innerWidth - 196)) : x;
@@ -127,10 +130,30 @@ function ContextMenu({
 
   return (
     <div
+      ref={menu}
       className="ctx"
       role="menu"
+      aria-label={`${canvas.name} 操作菜单`}
       style={{ left, top }}
       onPointerDown={(ev) => ev.stopPropagation()}
+      onBlur={(ev) => {
+        if (!ev.currentTarget.contains(ev.relatedTarget)) onClose();
+      }}
+      onKeyDown={(ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onClose(true);
+          return;
+        }
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
+        ev.preventDefault();
+        const items = Array.from(ev.currentTarget.querySelectorAll('button'));
+        const index = items.findIndex(item => item === ev.target);
+        const next = ev.key === 'Home' ? 0 : ev.key === 'End' ? items.length - 1 :
+          (index + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      }}
     >
       <button
         type="button"
@@ -408,7 +431,7 @@ export function Side({
 }: SideProps): ReactElement {
   const scanning = !!useContext(DiscoveryContext)?.frame;
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; trigger: HTMLElement } | null>(null);
 
   const activeList = useMemo(() => workspace.items.filter((c) => !c.archived), [workspace.items]);
   const archivedCount = workspace.items.length - activeList.length;
@@ -418,7 +441,10 @@ export function Side({
   const openMenu = (id: string, ev: ReactMouseEvent<HTMLElement>): void => {
     ev.preventDefault();
     ev.stopPropagation();
-    setMenu({ id, x: ev.clientX, y: ev.clientY });
+    const trigger = ev.currentTarget;
+    const anchor = trigger.getBoundingClientRect();
+    const keyboard = ev.clientX === 0 && ev.clientY === 0;
+    setMenu({ id, trigger, x: keyboard ? anchor.left : ev.clientX, y: keyboard ? anchor.bottom : ev.clientY });
   };
 
   const renderCard = (c: CanvasItem): ReactElement => {
@@ -473,6 +499,8 @@ export function Side({
             className="card-more"
             title="画布操作"
             aria-label={`${c.name} 操作菜单`}
+            aria-haspopup="menu"
+            aria-expanded={menu?.id === c.id}
             onClick={(ev) => openMenu(c.id, ev)}
           >
             <SvgIcon id="dots" size={14} />
@@ -558,7 +586,10 @@ export function Side({
           canvas={menuCanvas}
           x={menu.x}
           y={menu.y}
-          onClose={() => setMenu(null)}
+          onClose={(restoreFocus) => {
+            setMenu(null);
+            if (restoreFocus) menu.trigger.focus();
+          }}
           onRename={() => setRenamingId(menuCanvas.id)}
           onTogglePin={() => onTogglePin(menuCanvas.id)}
           onDuplicate={() => onDuplicate(menuCanvas)}
@@ -704,6 +735,7 @@ export interface OverlayProps {
   overview: Overview;
   theme: ThemeMode;
   quiet: boolean;
+  systemQuiet?: boolean;
   deleteTargetId: string | null;
   onClose: () => void;
   onSelectCanvas: (id: string) => void;
@@ -725,6 +757,7 @@ export function Overlay({
   overview,
   theme,
   quiet,
+  systemQuiet,
   deleteTargetId,
   onClose,
   onSelectCanvas,
@@ -740,12 +773,14 @@ export function Overlay({
   onStartGuide,
 }: OverlayProps): ReactElement | null {
   const [query, setQuery] = useState('');
+  const [pendingSourceId, setPendingSourceId] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {
     const el = dialog.current;
     if (!el) return;
     setQuery('');
+    setPendingSourceId(undefined);
     el.showModal();
     el.querySelector<HTMLInputElement>('.modal-input')?.focus();
     return () => el.close();
@@ -773,6 +808,7 @@ export function Overlay({
     return (
       c.name.toLowerCase().includes(q) ||
       (c.draft.source?.name ?? '').toLowerCase().includes(q) ||
+      (c.draft.source && driverName(c.draft.source).toLowerCase().includes(q)) ||
       (c.draft.target?.scope ?? '').toLowerCase().includes(q) ||
       (targetId && [targetId, targetLabel(targetId)].some(name => name.toLowerCase().includes(q))) ||
       (c.draft.benchmark?.name ?? '').toLowerCase().includes(q) ||
@@ -953,6 +989,23 @@ export function Overlay({
                     {overview.sources.map((s) => {
                       const isActive = s.source_id === activeSourceId;
                       const canConnect = Boolean(onSelectSource) && globalSources(overview).some((g) => g.source_id === s.source_id);
+                      const needsConfirmation = activeCanvas && needsSourceChangeConfirmation(activeCanvas.draft, s);
+                      const connect = () => {
+                        onSelectSource?.(s);
+                        onClose();
+                      };
+                      if (canConnect && needsConfirmation && pendingSourceId === s.source_id) {
+                        return (
+                          <div key={s.source_id} className="modal-docs" role="group" aria-label="确认切换来源">
+                            <strong>切换到 {driverName(s)}？</strong>
+                            <p>切换后需重新选择优化目标、导入会话和生成题库。已保存的题库仍会保留。</p>
+                            <div className="modal-actions">
+                              <button type="button" autoFocus className="top-btn" onClick={() => setPendingSourceId(undefined)}>取消</button>
+                              <button type="button" className="top-btn primary-soft" onClick={connect}>确认切换</button>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
                         <div key={s.source_id} className="modal-row static">
                           <div>
@@ -968,10 +1021,7 @@ export function Overlay({
                               type="button"
                               className="top-btn"
                               aria-pressed={isActive}
-                              onClick={() => {
-                                onSelectSource?.(s);
-                                onClose();
-                              }}
+                              onClick={() => needsConfirmation ? setPendingSourceId(s.source_id) : connect()}
                             >
                               {isActive ? '已连接' : '连接'}
                             </button>
@@ -1034,7 +1084,7 @@ export function Overlay({
                 <li>自动进化：到「自进化引擎」核对计划和预算，确认后启动；候选在隔离环境中评测，不会自动改动原文件。</li>
                 <li>验证与应用：查看得分与退步题，确认没有退步后再写回，写回后可回滚；遇到报错可用「让 Penguin 协助排查」。</li>
               </ol>
-              <p>刷新会清空未保存的草稿。已保存的实验可以在「运行记录」中打开。</p>
+              <p>重新加载页面会清空未保存的草稿。归档的画布可从「归档」恢复。移除画布不会删除实验，可从「运行记录」重新打开。</p>
               <p>拖动画布移动视角，双击空白处复位。按 <code>⌘ / Ctrl + K</code> 搜索，按 <code>Esc</code> 返回。</p>
             </div>
           )}
@@ -1077,11 +1127,12 @@ export function Overlay({
                 <label className="toggle-row">
                   <span>
                     <strong>减弱动态效果</strong>
-                    <small>关闭弹性动效与粒子连线动画</small>
+                    <small>{systemQuiet ? '系统已开启减弱动态效果，工作台跟随系统。' : '关闭弹性动效与粒子连线动画'}</small>
                   </span>
                   <input
                     type="checkbox"
                     checked={quiet}
+                    disabled={systemQuiet}
                     onChange={(ev) => onChangeQuiet(ev.target.checked)}
                   />
                 </label>
@@ -1094,7 +1145,7 @@ export function Overlay({
               <p>
                 确定要从本地工作台移除画布 <strong>{deleteTarget.name}</strong> 吗？
                 {deleteTarget.expId
-                  ? '该画布已关联实验，移除仅清除本地视图与视角状态，不会删除实验数据。'
+                  ? '仅移除本地画布及视角设置，实验数据会保留。可从「运行记录」重新打开。'
                   : '移除后该画布当前的配置与视角状态将无法恢复。'}
               </p>
               <div className="modal-actions">

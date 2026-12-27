@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Experiment, Overview } from '../src/contract.js';
 import {
   NODE_ORDER,
@@ -315,6 +315,35 @@ describe('namespace & per-canvas isolation', () => {
     const named = renameCanvas(ws, ws.currentId!, '自定义标题');
     expect(bindCanvasExperiment(named, named.currentId!, exp).items[0]?.name).toBe('自定义标题');
     expect(reconcileOverview(null, { ...ov, experiments: [exp] }).items[0]?.name).toBe('review / query rules');
+  });
+
+  it('keeps a removed experiment out of refreshes until it is reopened from history', () => {
+    vi.stubGlobal('localStorage', makeMemoryStorage());
+    try {
+      const overview = populatedOverview();
+      const exp = overview.experiments[0]!;
+      const initial = reconcileOverview(null, overview);
+      const removed = removeLocalCanvas(initial, initial.currentId!);
+      const refreshed = reconcileOverview(removed, overview);
+      expect(refreshed.items).toHaveLength(1);
+      expect(refreshed.items[0]?.expId).toBeUndefined();
+      expect(refreshed.boundExperiments[exp.exp_id]).toEqual(exp);
+      saveWorkspace(refreshed);
+      const reloaded = reconcileOverview(loadWorkspace(overview.namespace), overview);
+      expect(reloaded.items.some(item => item.expId === exp.exp_id)).toBe(false);
+      const next = { ...exp, exp_id: 'other' };
+      const withNew = reconcileOverview(reloaded, { ...overview, experiments: [exp, next] });
+      expect(withNew.items.map(item => item.expId).filter(Boolean)).toEqual(['other']);
+      expect(reconcileOverview(reloaded, populatedOverview('another')).items[0]?.expId).toBe(exp.exp_id);
+      const restored = openRunRecord(reloaded, exp);
+      expect(restored.removedExpIds).not.toContain(exp.exp_id);
+      saveWorkspace(restored);
+      const reopened = reconcileOverview(loadWorkspace(overview.namespace), overview);
+      expect(reopened.items.filter(item => item.expId === exp.exp_id)).toHaveLength(1);
+      expect(reopened.items.find(item => item.id === reopened.currentId)?.expId).toBe(exp.exp_id);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('allows binding an experiment and removing local canvases safely', () => {

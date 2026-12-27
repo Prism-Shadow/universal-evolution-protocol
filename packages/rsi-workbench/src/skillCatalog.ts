@@ -125,6 +125,11 @@ export function withCatalog(draft: Draft, catalog: SkillCatalog): Draft {
   return { ...draft, source, catalog, sessionIndex: retained ? draft.sessionIndex : undefined };
 }
 
+export function needsSourceChangeConfirmation(draft: Draft, source: Source): boolean {
+  return Boolean(draft.source && draft.source.source_id !== source.source_id &&
+    (draft.target || draft.imported?.length || draft.benchmark || draft.evidence?.length));
+}
+
 export function selectSource(draft: Draft, source: Source): Draft {
   if (draft.source?.source_id === source.source_id) return draft;
   const target = draft.target?.source_id === source.source_id ? draft.target : undefined;

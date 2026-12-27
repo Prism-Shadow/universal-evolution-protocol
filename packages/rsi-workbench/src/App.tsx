@@ -864,6 +864,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
         overview={overview}
         theme={prefs.theme}
         quiet={quiet}
+        systemQuiet={systemQuiet}
         deleteTargetId={deleteTargetId}
         activeSourceId={draft.source?.source_id}
         onSelectSource={
@@ -880,9 +881,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           setDeleteTargetId(null);
         }}
         onStartGuide={startGuide}
-        onSelectCanvas={(id) =>
-          setWorkspace((prev) => (prev ? selectCanvas(prev, id) : prev))
-        }
+        onSelectCanvas={select}
         onUnarchiveCanvas={(id) =>
           setWorkspace((prev) => (prev ? unarchiveCanvas(prev, id) : prev))
         }

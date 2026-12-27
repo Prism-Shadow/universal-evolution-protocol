@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PanelProps, Source, Target } from './contract';
 import { host } from './client';
 import { targetKey } from './selection';
-import { driverName, globalSources, sameSkillVersion, sectionLabel, selectSkill, selectSource, skillSections, targetLabel, wholeSkillId } from './skillCatalog';
+import { driverName, globalSources, needsSourceChangeConfirmation, sameSkillVersion, sectionLabel, selectSkill, selectSource, skillSections, targetLabel, wholeSkillId } from './skillCatalog';
 import { SvgIcon } from './boardIcons';
 import AskPenguinHelp from './AskPenguinHelp';
 import Engine from './Engine';
@@ -98,8 +98,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
   }
 
   function connectHarness(source: Source) {
-    const reset = draft.source && draft.source.source_id !== source.source_id;
-    if (reset && (draft.target || draft.imported?.length || draft.benchmark || draft.evidence?.length)) {
+    if (needsSourceChangeConfirmation(draft, source)) {
       confirmSource(source);
       return;
     }

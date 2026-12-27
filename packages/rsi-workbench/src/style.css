@@ -883,6 +883,11 @@ body,
   min-width: 0;
 }
 
+.top-left .top-btn,
+.top-right {
+  flex: none;
+}
+
 .top-title {
   padding: 4px 7px;
   border-radius: 7px;
@@ -1927,6 +1932,7 @@ body,
   align-items: center;
   justify-content: space-between;
   text-align: left;
+  overflow-wrap: anywhere;
   gap: 10px;
 }
 
@@ -1991,6 +1997,7 @@ body,
 
 .modal-docs {
   display: flex;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: 10px;
   font-size: 13px;
@@ -2415,7 +2422,7 @@ body,
 }
 
 @media (max-width: 840px) {
-  .top-right { flex: none; gap: 4px; }
+  .top-right { gap: 4px; }
   .top-left { gap: 4px; }
   .top-right .top-btn:not(.primary-soft) { width: 28px; padding: 0; font-size: 0; gap: 0; }
   .exp-pill { display: none; }
