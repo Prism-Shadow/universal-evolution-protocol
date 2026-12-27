@@ -79,6 +79,29 @@ describe('extraction drafts and late results', () => {
     expect(ws.items[0]!.draft).toEqual({ ...original, benchmark: saved, pendingNoticeBenchmark: summary });
   });
 
+  it.each([
+    { benchmark: { benchmark_id: 'manual-2', name: '另选题库' } },
+    { runs: '4' },
+    { algorithm: 'sample' },
+    { evidence: ['01'] },
+    { improvementGoal: '随后撤回的目标' },
+  ])('keeps late results out of the selection after changing and reverting %o', patch => {
+    const canvas = { ...createCanvas('手工选择', pending), id: 'canvas-1' };
+    let ws: WorkspaceState = { namespace, currentId: canvas.id, items: [canvas], boundExperiments: {} };
+    ws = setCanvasDraft(ws, canvas.id, { ...pending, ...patch });
+    ws = setCanvasDraft(ws, canvas.id, current => ({ ...original, pendingBenchmarkId: current.pendingBenchmarkId }));
+    expect(receiveCanvasExtraction(ws, task(), summary, 'dock-B')?.items[0]?.draft).toEqual({
+      ...original, pendingNoticeBenchmark: summary,
+    });
+  });
+
+  it('keeps the pending task through a session index refresh', () => {
+    const canvas = { ...createCanvas('扫描', pending), id: 'canvas-1' };
+    const ws: WorkspaceState = { namespace, currentId: canvas.id, items: [canvas], boundExperiments: {} };
+    const refreshed = setCanvasDraft(ws, canvas.id, current => ({ ...current, sessionIndex: { items: [], next: null } }));
+    expect(receiveCanvasExtraction(refreshed, task(), summary, 'dock-B')?.items[0]?.draft.benchmark).toEqual(summary);
+  });
+
   it('applies a delayed Skill scan to the latest selection without reviving a completed task', () => {
     const canvas = { ...createCanvas('扫描', pending), id: 'canvas-1' };
     const ws: WorkspaceState = { namespace, currentId: canvas.id, items: [canvas], boundExperiments: {} };
