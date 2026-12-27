@@ -205,6 +205,17 @@ export function detectRolledBackFromVersions(
   return false;
 }
 
+export function isRoundRolledBack(
+  detail: ExperimentDetail | null | undefined,
+  report: RoundReport | null | undefined,
+  summary: ExperimentRoundSummary | undefined,
+  versions?: TargetVersionRow[],
+): boolean {
+  return Boolean(report?.rolled_back) || report?.result === 'rolled_back' || summary?.status === 'rolled_back' ||
+    (summary != null && summary.round === detail?.current_round && detail?.status === 'rolled_back') ||
+    detectRolledBackFromVersions(summary, versions, detail?.target_replica, detail?.exp_id);
+}
+
 export function checkProofValidity(
   report: RoundReport | null | undefined,
   roundSummary: ExperimentRoundSummary | undefined,
@@ -326,28 +337,13 @@ export function deriveReportStatus(
     rawStatus === 'stopping';
 
   const isComparison =
-    report?.mode === 'comparison' || detail?.operation === 'comparison';
+    report?.mode === 'comparison' || detail?.verification_mode === 'comparison' || detail?.operation === 'comparison';
   const isObserve =
     report?.mode === 'observe' ||
     report?.diagnostic_policy === 'observe' ||
     detail?.verification_mode === 'observe';
 
-  const expectedRestoreRef =
-    roundSummary?.write_receipt?.restore_ref ??
-    roundSummary?.deployed?.restore_ref ??
-    roundSummary?.deployed?.backup_id ??
-    null;
-
-  const isRolledBack =
-    Boolean(report?.rolled_back) ||
-    (roundSummary != null && roundSummary.round === detail?.current_round && detail?.status === 'rolled_back') ||
-    detectRolledBackFromVersions(
-      roundSummary,
-      targetVersions,
-      detail?.target_replica,
-      detail?.exp_id,
-      expectedRestoreRef,
-    );
+  const isRolledBack = isRoundRolledBack(detail, report, roundSummary, targetVersions);
 
   const isApplied =
     !isRolledBack &&

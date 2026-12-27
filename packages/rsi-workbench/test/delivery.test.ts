@@ -27,6 +27,7 @@ import {
   stableDeployRequestId,
   stableRollbackRequestId,
   writeFailure,
+  writeNotice,
 } from '../src/deliveryModel';
 import { deriveReportStatus, extractPermissions, findRoundSummary } from '../src/reportModel';
 import type { ExperimentDetail, RoundReport } from '../src/reportTypes';
@@ -101,6 +102,16 @@ function makeReport(overrides: Partial<RoundReport> = {}): RoundReport {
 }
 
 describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
+  it.each(['comparison', 'observe'])('treats a %s experiment as read-only even without the report mode', mode => {
+    const detail = makeDetail({ verification_mode: mode });
+    const report = makeReport();
+    const summary = findRoundSummary(detail, 1);
+    const status = deriveReportStatus(detail, report, summary);
+    const permissions = extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] });
+    expect(status.verdictKind).toBe(mode);
+    expect(evaluateApplyEligibility(report, summary, permissions, status).allowed).toBe(false);
+  });
+
   it('allows apply only when approved, holdout tested, proof valid, and skills:deploy_approved granted', () => {
     const detail = makeDetail();
     const report = makeReport();
@@ -285,6 +296,30 @@ describe('classifyWriteError & timeout receipt reconciliation', () => {
     const snap = await reconcileDeployStatus(api, 'exp_001', 1, reqId, 'cand_digest_222');
     expect(snap.reconcile.settled).toBe(true);
     expect(snap.reconcile.outcome).toBe('conflict_external');
+  });
+
+  it.each(['report', 'round'])('honors a later rollback in the %s over a matching deployment receipt', async source => {
+    const detail = makeDetail({
+      current_round: 2,
+      rounds: [{ round: 1, status: source === 'round' ? 'rolled_back' : 'deployed',
+        deployed: { request_id: pending.requestId, restore_ref: 'restore-1' } }],
+    });
+    const report = makeReport({ rolled_back: source === 'report' });
+    const api: Api = async path => (path.endsWith('/report') ? report : { experiment: detail }) as never;
+    const { reconcile } = await reconcileDeployStatus(api, 'exp_001', 1, pending.requestId, 'cand_digest_222');
+    expect(reconcile).toMatchObject({ settled: true, outcome: 'rolled_back' });
+    expect(checkedWrite({ ...pending, ...writeFailure('写回', { status: 504 }) }, reconcile)).toBeNull();
+    const status = deriveReportStatus(detail, report, findRoundSummary(detail, 1));
+    expect(writeNotice('deploy', status, 'old success')).toEqual({ tone: 'warn', message: expect.stringContaining('已回滚') });
+    expect(writeNotice('rollback', status).tone).toBe('good');
+  });
+
+  it('only reports success when the latest report confirms the action', () => {
+    const detail = makeDetail();
+    const status = deriveReportStatus(detail, makeReport({ applied: true }), findRoundSummary(detail, 1));
+    expect(writeNotice('deploy', status, 'receipt')).toEqual({ tone: 'good', message: 'receipt' });
+    expect(writeNotice('rollback', status).tone).toBe('warn');
+    expect(writeNotice('deploy', { ...status, isApplied: false }).tone).toBe('warn');
   });
 });
 

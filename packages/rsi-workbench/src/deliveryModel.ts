@@ -11,7 +11,7 @@ import type {
   RollbackEligibility,
   TargetRollbackRequestBody,
 } from './deliveryTypes';
-import type { ReportStatusView } from './reportModel';
+import { isRoundRolledBack, type ReportStatusView } from './reportModel';
 import type {
   ExperimentDetail,
   ExperimentRoundSummary,
@@ -585,8 +585,19 @@ export function classifyWriteError(error: unknown): ClassifiedWriteError {
 
 export interface ReconcileResult {
   settled: boolean;
-  outcome: 'confirmed' | 'conflict_external' | 'not_found_yet';
+  outcome: 'confirmed' | 'rolled_back' | 'conflict_external' | 'not_found_yet';
   message: string;
+}
+
+const revertedMessage = '本轮曾写回，但已回滚。当前未应用本轮候选。';
+
+// A successful idempotent replay can return a historical receipt after a rollback.
+export function writeNotice(action: 'deploy' | 'rollback', status: ReportStatusView, message?: string) {
+  if (action === 'deploy' && status.isRolledBack) return { tone: 'warn', message: revertedMessage };
+  if (action === 'deploy' ? !status.isApplied : !status.isRolledBack) {
+    return { tone: 'warn', message: '报告尚未确认本次操作的结果，请刷新后核对，避免重复操作。' };
+  }
+  return { tone: 'good', message: message ?? (action === 'deploy' ? '已确认写回目标并记录回滚点。' : '已回滚到写回前版本。') };
 }
 
 export function writeFailure(operation: '写回' | '回滚', error: unknown) {
@@ -608,7 +619,7 @@ export function writeFailure(operation: '写回' | '回滚', error: unknown) {
 
 // A successful read with no receipt cannot turn a rejected write into a retryable one.
 export function checkedWrite<T extends PendingWriteState>(pending: T, result: ReconcileResult): T | null {
-  if (result.outcome === 'confirmed') return null;
+  if (result.outcome === 'confirmed' || result.outcome === 'rolled_back') return null;
   const conflict = result.outcome === 'conflict_external';
   return {
     ...pending,
@@ -633,6 +644,10 @@ export function reconcileDeployFromState(
   const roundSummary = detail?.rounds?.find((r) => r.round === round);
   const deployed = roundSummary?.deployed;
   const receipt = roundSummary?.write_receipt;
+
+  if (isRoundRolledBack(detail, report, roundSummary)) {
+    return { settled: true, outcome: 'rolled_back', message: revertedMessage };
+  }
 
   if (deployed?.request_id && deployed.request_id === expectedRequestId) {
     return {

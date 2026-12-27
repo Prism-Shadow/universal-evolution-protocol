@@ -29,6 +29,7 @@ import {
   stableDeployRequestId,
   stableRollbackRequestId,
   writeFailure,
+  writeNotice,
 } from './deliveryModel';
 import type { ConfirmationTargetInfo, PendingDeployState, PendingRollbackState } from './deliveryTypes';
 import { computeLineDiff } from './reportDiff';
@@ -235,7 +236,7 @@ function RoundDelivery(props: PanelProps) {
   const [proofError, setProofError] = useState<DeliveryError | null>(null);
   const [nextRoundBusy, setNextRoundBusy] = useState(false);
   const [nextRoundError, setNextRoundError] = useState<DeliveryError | null>(null);
-  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ action: 'deploy' | 'rollback'; message?: string } | null>(null);
 
   const fetchSeqRef = useRef(0);
   const fetchAbortRef = useRef<AbortController | null>(null);
@@ -390,7 +391,7 @@ function RoundDelivery(props: PanelProps) {
 
   const openApplyConfirm = () => {
     if (!expId || !canStartWrite || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
-    setNoticeMessage(null);
+    setNotice(null);
     setPendingDeploy({
       phase: 'confirming',
       requestId: stableDeployRequestId(expId, activeRound, applyEligibility.candidateHash),
@@ -413,7 +414,7 @@ function RoundDelivery(props: PanelProps) {
       });
       if (!mounted.current) return;
       setPendingDeploy(null);
-      setNoticeMessage('已确认写回目标并记录回滚点。');
+      setNotice({ action: 'deploy' });
       await loadRoundData(state.expId, state.round);
       if (mounted.current) refresh();
     } catch (err) {
@@ -436,8 +437,8 @@ function RoundDelivery(props: PanelProps) {
       setDetail(snap.detail);
       setReport(snap.report);
       setPendingDeploy(checkedWrite(pendingDeploy, snap.reconcile));
-      if (snap.reconcile.outcome === 'confirmed') {
-        setNoticeMessage(snap.reconcile.message);
+      if (snap.reconcile.outcome === 'confirmed' || snap.reconcile.outcome === 'rolled_back') {
+        setNotice({ action: 'deploy', message: snap.reconcile.message });
         refresh();
       }
     } catch (err) {
@@ -447,7 +448,7 @@ function RoundDelivery(props: PanelProps) {
 
   const openRollbackConfirm = () => {
     if (!expId || !canStartWrite || !rollbackEligibility.allowed || !rollbackEligibility.restoreRef) return;
-    setNoticeMessage(null);
+    setNotice(null);
     setRollbackReason('');
     setPendingRollback({
       phase: 'confirming',
@@ -475,7 +476,7 @@ function RoundDelivery(props: PanelProps) {
       await rollbackTargetOrSkill(api, detail.source_id, rollbackEligibility, payload.body);
       if (!mounted.current) return;
       setPendingRollback(null);
-      setNoticeMessage('已回滚到写回前版本。');
+      setNotice({ action: 'rollback' });
       await loadRoundData(state.expId, state.round);
       if (mounted.current) refresh();
     } catch (err) {
@@ -501,7 +502,7 @@ function RoundDelivery(props: PanelProps) {
       setTargetVersions(snap.targetVersions);
       setPendingRollback(checkedWrite(pendingRollback, snap.reconcile));
       if (snap.reconcile.outcome === 'confirmed') {
-        setNoticeMessage(snap.reconcile.message);
+        setNotice({ action: 'rollback', message: snap.reconcile.message });
         refresh();
       }
     } catch (err) {
@@ -614,11 +615,12 @@ function RoundDelivery(props: PanelProps) {
   }
 
   const roundsList = [...(detail?.rounds ?? [])].sort((a, b) => b.round - a.round);
+  const feedback = notice && ready ? writeNotice(notice.action, statusView, notice.message) : null;
   const badgeTone = loadError ? 'bad' : report ? statusView.verdictTone : 'neutral';
   const badgeClass = `rsi-report__badge rsi-report__badge--${badgeTone}`;
   const permBadge = !permissions.canReview
     ? '只读摘要模式'
-    : !permissions.canDeploy && !permissions.canRollback
+    : statusView.isComparison || statusView.isObserve || (!permissions.canDeploy && !permissions.canRollback)
       ? '只读评审模式'
       : statusView.isPushOnly
         ? 'Push-only 源（仅导出 Proof Bundle）'
@@ -695,13 +697,13 @@ function RoundDelivery(props: PanelProps) {
         </div>
       ) : null}
 
-      {noticeMessage ? (
-        <div className="rsi-delivery__banner rsi-delivery__banner--good" aria-live="polite">
-          <span>{noticeMessage}</span>
+      {feedback ? (
+        <div className={`rsi-delivery__banner rsi-delivery__banner--${feedback.tone}`} aria-live="polite">
+          <span>{feedback.message}</span>
           <button
             type="button"
             className="rsi-delivery__btn rsi-delivery__btn--ghost"
-            onClick={() => setNoticeMessage(null)}
+            onClick={() => setNotice(null)}
           >
             关闭
           </button>
