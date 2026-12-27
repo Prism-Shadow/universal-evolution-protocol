@@ -646,7 +646,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                   <div className="tool-line">
                     <strong>
                       已发送提题任务至 Penguin 会话 {dispatchOutcome.sessionId}
-                      {dispatchOutcome.queued ? '（已加入队列）' : ''}
+                      {dispatchOutcome.queued ? '。提交时已入队，当前状态以会话为准。如已撤回，可停止等待。' : ''}
                     </strong>
                     {dispatchOutcome.sessionId && effectiveHost === 'penguin' && !targetResolution.crossOrigin && (
                       <button

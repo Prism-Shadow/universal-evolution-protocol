@@ -277,7 +277,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
         <div className="rsi-help-box__notice rsi-help-box__notice--ok" role="status">
           <span>
             已将排查任务发送至会话 {outcome.sessionId}
-            {outcome.queued ? '（已加入队列）' : ''}，不会自动修改文件或启动题库轮询。
+            {outcome.queued ? '（提交时已入队，当前状态以会话为准）' : ''}，不会自动修改文件或启动题库轮询。
           </span>
           {outcome.sessionId && host === 'penguin' && !targetResolution.crossOrigin && (
             <button
