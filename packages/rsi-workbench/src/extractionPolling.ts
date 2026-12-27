@@ -64,14 +64,14 @@ export function createExtractionPolls(api: Api, onReady: OnReady, update: () => 
     poll.stop();
   }
 
-  function start(task: ExtractionTask, automatic: boolean) {
+  function start(task: ExtractionTask, automatic: boolean, initialStatus?: string) {
     const { canvasId, benchmarkId } = task;
     discard(canvasId);
     let controller: BenchmarkPollController | undefined;
     let manual: AbortController | undefined;
     const poll: Poll = {
       task,
-      status: automatic ? `正在等待 Penguin 导入题库 ${benchmarkId}…` : `导入题库 ${benchmarkId} 后，请点击「立即检查」。`,
+      status: initialStatus ?? (automatic ? `正在等待 Penguin 导入题库 ${benchmarkId}…` : `导入题库 ${benchmarkId} 后，请点击「立即检查」。`),
       running: automatic,
       checking: false,
       ready: false,

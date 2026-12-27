@@ -78,17 +78,24 @@ export async function sendPenguinTask(
     signal: AbortSignal;
     useNewSession: boolean;
     queueSessionId?: string;
+    onInterruptedPost?: () => void;
     onBoundSessionChange?: (sessionId: string) => void;
     hostFetch?: HostFetch;
   },
 ) {
   const { context, resolution } = target;
-  const { signal, prompt, title, queueSessionId } = options;
+  const { signal, prompt, title, queueSessionId, onInterruptedPost } = options;
   const current = () => !signal.aborted && target.isCurrent();
   if (!current() || !target.available) return;
   // The parent can change while GET /sessions/:id or POST /sessions is in flight.
+  let posted = false;
   const hostFetch: HostFetch = async (url, init) => {
     if (!current()) throw new DOMException('投递目标已切换', 'AbortError');
+    // Aborting a request cannot retract a task the host may already have accepted.
+    if (onInterruptedPost && init?.method === 'POST' && url.endsWith('/tasks')) {
+      posted = true;
+      signal.addEventListener('abort', onInterruptedPost, { once: true });
+    }
     return (options.hostFetch ?? globalThis.fetch)(url, init);
   };
   const common = { signal, prompt, hostFetch, apiBase: context.apiBase };
@@ -96,7 +103,11 @@ export async function sendPenguinTask(
   const result = sessionId
     ? await dispatchToExistingSession({ ...common, sessionId, queueIfBusy: Boolean(queueSessionId), overviewProjectId: context.projectId })
     : await createAndDispatchSession({ ...common, title, projectId: context.projectId, agentId: context.agentId });
-  if (!current()) return;
+  if (posted && onInterruptedPost) signal.removeEventListener('abort', onInterruptedPost);
+  if (!current()) {
+    if (posted && !signal.aborted) onInterruptedPost?.();
+    return;
+  }
   const createdNew = !sessionId || sessionId !== resolution.sessionId;
   if (result.ok && shouldUpdateBoundSession(resolution, createdNew, result.sessionId)) {
     options.onBoundSessionChange?.(result.sessionId);

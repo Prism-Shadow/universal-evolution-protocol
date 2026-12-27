@@ -111,7 +111,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   if (poll?.ready) {
     if (draft.benchmark?.benchmark_id !== poll.task.benchmarkId) activePollText = '';
   } else if (poll && (poll.task.contextSignature !== signature || draft.pendingBenchmarkId !== poll.task.benchmarkId)) {
-    activePollText = `草稿已变更，上次提题的结果不会自动选用。${poll.status}`;
+    activePollText = `上次提题的结果不会自动选用。${poll.status}`;
   }
   const dispatchOutcome = attempt?.outcome;
   const materializeFailures = attempt?.failures ?? [];
@@ -313,7 +313,6 @@ export default function SessionLibrary(props: SessionExtractProps) {
   ) {
     const { task, preparedCount, brief, cli } = prepared;
     if (!isCurrent(task, signal)) return;
-    polls.discard(canvasId);
     setAttempt(undefined);
     const create = !opts.queueSessionId && Boolean(opts.forceNew || useNewSession || !targetResolution.sessionId);
     const outcome: DispatchOutcome | undefined = target.available && (!create || canCreateNewSession)
@@ -323,6 +322,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
           signal,
           useNewSession: create,
           queueSessionId: opts.queueSessionId,
+          onInterruptedPost: () => polls.start(task, false,
+            `未确认提题任务是否送达。请先核对 Penguin 会话，或检查题库 ${task.benchmarkId}，避免重复发送。`),
           onBoundSessionChange,
         })
       : {
@@ -348,7 +349,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
       contextSignature: signature,
       benchmarkId: presetBenchmarkId(draft.target?.target_id),
     };
-    polls.discard(canvasId);
+    // The previous task remains checkable until a new dispatch or fallback replaces it.
+    if (poll?.ready) polls.discard(canvasId);
     setAttempt(undefined);
     if (draft.pendingBenchmarkId) setDraft({ ...draft, pendingBenchmarkId: undefined });
 

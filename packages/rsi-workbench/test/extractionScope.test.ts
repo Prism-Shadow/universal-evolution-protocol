@@ -245,15 +245,45 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
     const win = { location, parent: { location: { ...location, href: 'https://host.test/apps' } } };
     const target = readPenguinTarget({ host: 'penguin', overview, boundSessionId: 'B', win });
     const onBoundSessionChange = vi.fn();
+    const onInterruptedPost = vi.fn();
     const hostFetch = vi.fn(async (url: string) => {
       if (!url.endsWith('/tasks')) return Response.json({ sessionId: 'B', status: 'idle' });
       win.parent.location.href = 'https://host.test/chat/A';
       return Response.json({ sessionId: 'redirected-B' });
     });
-    expect(await sendPenguinTask(target, { ...options, hostFetch, onBoundSessionChange })).toBeUndefined();
+    expect(await sendPenguinTask(target, { ...options, hostFetch, onBoundSessionChange, onInterruptedPost })).toBeUndefined();
     expect(hostFetch).toHaveBeenCalledTimes(2);
     expect(onBoundSessionChange).not.toHaveBeenCalled();
+    expect(onInterruptedPost).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['preflight', 'create', 'post', 'queue', 'acknowledged'])(
+    'only offers a manual check for an interrupted task POST (%s)', async phase => {
+      const win = { location, parent: { location: { ...location, href: 'https://host.test/chat/B' } } };
+      const target = readPenguinTarget({ host: 'penguin', overview, win });
+      const active = new AbortController();
+      const onInterruptedPost = vi.fn();
+      let callsAtAbort = 0;
+      const hostFetch = vi.fn(async (url: string) => {
+        if (phase === 'preflight' || phase === 'create' || (url.endsWith('/tasks') && phase !== 'acknowledged')) {
+          active.abort();
+          callsAtAbort = onInterruptedPost.mock.calls.length;
+        }
+        return Response.json({ sessionId: 'B', status: phase === 'queue' ? 'running' : 'idle' });
+      });
+      const result = await sendPenguinTask(target, {
+        ...options, hostFetch, onInterruptedPost, signal: active.signal,
+        useNewSession: phase === 'create', queueSessionId: phase === 'queue' ? 'B' : undefined,
+      });
+      active.abort();
+      if (phase === 'acknowledged') expect(result?.ok).toBe(true);
+      else expect(result).toBeUndefined();
+      const posted = hostFetch.mock.calls.filter(([url]) => url.endsWith('/tasks'));
+      expect(posted).toHaveLength(phase === 'preflight' || phase === 'create' ? 0 : 1);
+      expect(callsAtAbort).toBe(phase === 'post' || phase === 'queue' ? 1 : 0);
+      expect(onInterruptedPost).toHaveBeenCalledTimes(callsAtAbort);
+    },
+  );
 
   it('never contacts the host for a browser or a cross-origin embedding, even if bound', async () => {
     const win = { location, parent: { location: { origin: 'https://other.test', href: 'https://other.test/chat/B' } } };
