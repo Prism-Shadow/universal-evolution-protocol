@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { Api } from '../src/contract';
 import type { bankPayload } from '../src/selection';
-import { generateFromSessions, scoringGuide, sessionPage, sessionTasks, splitSessions, taskTexts } from '../src/sessionTasks';
+import { generateFromSessions, importedTask, scoringGuide, sessionPage, sessionTasks, splitSessions, taskTexts } from '../src/sessionTasks';
 
 const source = { source_id:'codex:local', name:'Codex', driver:'codex' };
 const row = {source_id:source.source_id, session_id:'test 1'};
@@ -35,6 +35,17 @@ it('balances distinct tasks and never splits one session across groups', () => {
   expect(split.test.map(s=>s.session_id)).toEqual(['test-1','test-3']);
   expect(split.skipped).toBe(3);
   expect(()=>splitSessions(rows,'foreign')).toThrow('不一致');
+});
+
+it('keeps edits, the selected benchmark and evidence when returning to the original turn', () => {
+  const previous = { ...row, statement: 'Review code', rubric: 'Custom rubric' };
+  // The importer treats a changed task identity as a new benchmark input.
+  expect(importedTask({ ...row }, previous.statement, previous)).toBe(previous);
+  const different = importedTask(row, 'Check SQL', previous);
+  expect(different).toEqual({ ...row, statement: 'Check SQL', rubric: scoringGuide('Check SQL') });
+  for (const other of [{ ...row, session_id: 'other' }, { ...row, source_id: 'other' }]) {
+    expect(importedTask(other, previous.statement, previous).rubric).not.toBe(previous.rubric);
+  }
 });
 
 it('does not save invalid samples or accept mismatched server splits', async () => {

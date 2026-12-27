@@ -244,6 +244,13 @@ export function scoringGuide(statement: string) {
   return `60 分 · ${criteria}\n25 分 · 遵守题干规定的输入范围、约束和输出格式。\n15 分 · 给出可复核的依据，说明必要假设和未验证的部分。`;
 }
 
+export function importedTask(row: SessionItem, statement: string, existing?: ImportedSession): ImportedSession {
+  // Keep the same object when a preview round-trip ends on the original turn.
+  // A changed import invalidates the associated evidence and benchmark.
+  if (existing && sessionKey(existing) === sessionKey(row) && existing.statement === statement) return existing;
+  return { ...row, statement, rubric: scoringGuide(statement) };
+}
+
 // Take at most one task from each session. A follow-up must never leak
 // into the other split. Repeated user requests also count only once.
 export function splitSessions(rows: ImportedSession[], source: string) {
