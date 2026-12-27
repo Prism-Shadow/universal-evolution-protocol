@@ -694,7 +694,7 @@ async function postSessionTask(
       ok: false,
       reason: 'delivery_unknown',
       sessionId,
-      error: `未确认任务是否送达。请先核对 Penguin 会话 ${sanitizeSingleLine(sessionId)}，避免重复发送。`,
+      error: `未确认任务是否送达，请避免重复发送。会话 ${sanitizeSingleLine(sessionId)}`,
     };
   }
 }
