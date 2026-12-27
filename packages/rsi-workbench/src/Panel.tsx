@@ -8,6 +8,8 @@ import AskPenguinHelp from './AskPenguinHelp';
 import Engine from './Engine';
 import Delivery from './Delivery';
 import Library from './Library';
+import { extractErrorDetails } from './sessionTasks';
+import { retrySourceRead, type SourceRequest } from './sourceRetry';
 
 export default function Panel(p: PanelProps) {
   const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
@@ -41,7 +43,7 @@ export default function Panel(p: PanelProps) {
 }
 
 function Selection({draft, overview, open, setDraft, node, api, refresh, scanSkills, scanError, host: propHost}: PanelProps) {
-  const [error, fail] = useState('');
+  const [error, fail] = useState<{request: SourceRequest; message: string; status?: number}>();
   const [busy, setBusy] = useState(false);
   const [search, filter] = useState('');
   const [expanded, expand] = useState<Record<string, boolean>>({});
@@ -63,17 +65,24 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
     : sources;
   const items = other?.targets ?? (catalog?.skills ?? overview.targets).filter(t =>
     t.scope === 'default' && /^skill:[^#]+$/.test(t.target_id) && activeSources.some(s => s.source_id === t.source_id));
-  const query = async (action: (signal: AbortSignal) => Promise<void>) => {
+  const query = async (request: SourceRequest, action: (signal: AbortSignal) => Promise<void>) => {
     if (controller.current) return;
     const task = new AbortController();
-    controller.current = task; setBusy(true); fail('');
+    controller.current = task; setBusy(true); fail(undefined);
     try { await action(task.signal); }
-    catch (e) { if (!task.signal.aborted) fail((e as Error).message); }
+    catch (e) { if (!task.signal.aborted) fail({request, ...extractErrorDetails(e)}); }
     finally { if (!task.signal.aborted) { controller.current = null; setBusy(false); } }
   };
 
+  function chooseWorkspace() {
+    void query({kind:'workspace'}, async signal => {
+      const result = await api<{cancelled: boolean}>('/workspaces/choose', {}, signal);
+      if (!signal.aborted && !result.cancelled) refresh();
+    });
+  }
+
   function previewExplicitProjectSource(source: Source) {
-    void query(async signal => {
+    void query({kind:'preview', source}, async signal => {
       const result = await api<{targets: Target[]}>(`/sources/${encodeURIComponent(source.source_id)}/targets/preview`, {kind:'skill', include_sections:true}, signal);
       if (!signal.aborted) browse({ source, targets: result.targets.filter(t =>
         /^skill:[^#]+$/.test(t.target_id) && t.source_id === source.source_id && t.version) });
@@ -87,7 +96,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
       apply();
       return;
     }
-    void query(async signal => {
+    void query({kind:'import', source}, async signal => {
       const {target: saved} = await api<{target: Target}>(`/sources/${encodeURIComponent(source.source_id)}/targets/import`, {
         target_id: parent.target_id, scope: target.scope, version: target.version,
       }, signal);
@@ -123,8 +132,10 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
     return byName || sections.length ? [{t, sections, byName}] : [];
   });
   const effectiveHost = propHost ?? host;
-  const activeError = error || scanError;
-  const isImportWriteError = Boolean(error && other);
+  const activeError = error?.message || scanError;
+  const failed = error?.request;
+  const diagnosticSource = failed ? failed.source : draft.source;
+  const scan = () => { fail(undefined); scanSkills?.(); };
   return <section className="desktop-tools skill-picker" aria-busy={busy}>
     {activeError && (
       <div className="rsi-help-stack">
@@ -132,15 +143,17 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
         <AskPenguinHelp
           host={effectiveHost}
           overview={overview}
-          operation={isImportWriteError ? '导入项目 Skill 目标' : '扫描 Skill 目标'}
-          driver={other?.source.driver ?? draft.source?.driver}
-          sourceId={other?.source.source_id ?? draft.source?.source_id}
+          operation={failed?.kind === 'import' ? '导入项目 Skill 目标' : failed?.kind === 'preview' ? '预览已授权来源'
+            : failed?.kind === 'workspace' ? '选择项目目录' : '扫描 Skill 目标'}
+          driver={diagnosticSource?.driver}
+          sourceId={diagnosticSource?.source_id}
+          status={error?.status}
           targetId={draft.target?.target_id}
           error={activeError}
-          retryKind={isImportWriteError ? 'confirm' : 'readonly'}
+          retryKind={failed?.kind === 'import' ? 'confirm' : 'readonly'}
           onRetry={() => {
-            fail('');
-            if (!isImportWriteError) scanSkills?.();
+            fail(undefined);
+            retrySourceRead(failed, overview.sources, {preview:previewExplicitProjectSource, chooseWorkspace, scanSkills});
           }}
           compact
         />
@@ -169,7 +182,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
       <small>1. 扫描全局 Skills → 2. 选择 Harness → 3. 连接</small>
       {eligible.map(s => <button type="button" className="source-row" key={s.source_id}
         aria-pressed={selectedSource?.source_id === s.source_id}
-        onClick={() => setChosenSourceId(s.source_id)}>
+        disabled={busy} onClick={() => {fail(undefined); setChosenSourceId(s.source_id);}}>
         <div><strong>{driverName(s)}</strong>{s.name !== driverName(s) && <small>{s.name}</small>}</div>
         <span>{catalog?.sources.some(item => item.source_id === s.source_id)
           ? `已同步 ${catalog.skills.filter(t => t.source_id === s.source_id).length} 个 Skill` : '已发现 · 待扫描'}
@@ -179,9 +192,9 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
       {eligible.length > 0 && (catalog ? <>
         <button disabled={busy || !selectedSource} className="primary" onClick={() => selectedSource && connectHarness(selectedSource)}>
           连接 {selectedSource ? driverName(selectedSource) : 'Harness'}</button>
-        <button disabled={busy} onClick={scanSkills}>重新扫描全局 Skills</button>
+        <button disabled={busy} onClick={scan}>重新扫描全局 Skills</button>
       </> : <>
-        <button disabled={busy} className="primary" onClick={scanSkills}>启动扫描</button>
+        <button disabled={busy} className="primary" onClick={scan}>启动扫描</button>
         {selectedSource && <button disabled={busy} onClick={() => connectHarness(selectedSource)}>
           连接 {driverName(selectedSource)}</button>}
       </>)}
@@ -190,17 +203,14 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
         <small>仅在你点击时读取该来源的全部授权目录，包括项目 Skills。</small>
         {overview.sources.filter(s => ['codex', 'claude_code'].includes(s.driver)).map(s =>
           <button key={s.source_id} disabled={busy} onClick={() => previewExplicitProjectSource(s)}>{s.name}</button>)}
-        {host === 'penguin' && <button disabled={busy} onClick={() => void query(async signal => {
-          const result = await api<{cancelled: boolean}>('/workspaces/choose', {}, signal);
-          if (!signal.aborted && !result.cancelled) refresh();
-        })}>选择项目目录</button>}
+        {host === 'penguin' && <button disabled={busy} onClick={chooseWorkspace}>选择项目目录</button>}
         <button disabled={busy} onClick={refresh}>刷新来源</button>
       </details>
     </> : <>
       <div className="tool-line">
         <strong>{other ? '选择要导入的 Skill' : `已同步 ${items.length} 个全局 Skill`}</strong>
-        {other ? <button className="quiet-link" disabled={busy} onClick={() => {browse(undefined); filter('');}}>返回来源</button>
-          : <button className="quiet-link" onClick={scanSkills}><SvgIcon id="scan" size={14}/> 重新扫描</button>}
+        {other ? <button className="quiet-link" disabled={busy} onClick={() => {fail(undefined); browse(undefined); filter('');}}>返回来源</button>
+          : <button className="quiet-link" onClick={scan}><SvgIcon id="scan" size={14}/> 重新扫描</button>}
       </div>
       {!other && sources.length > 1 && <div className="seg-group" role="group" aria-label="选择 Harness">
         {sources.map(s => <button key={s.source_id} type="button"

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { retrySourceRead } from '../src/sourceRetry';
 import type { Api, Overview, Target } from '../src/contract';
 import { globalSources, selectSkill, selectSource, skillSections, syncGlobalSkills, withCatalog } from '../src/skillCatalog';
 
@@ -117,5 +118,18 @@ describe('automatic global Skill discovery', () => {
     });
     await expect(syncGlobalSkills(api as Api,overview,controller.signal,vi.fn())).rejects.toMatchObject({name:'AbortError'});
     expect(issued).toBe(4);
+  });
+
+  it('retries only the failed source read and never repeats an import or a removed source', () => {
+    const actions = { preview:vi.fn(), chooseWorkspace:vi.fn(), scanSkills:vi.fn() };
+    retrySourceRead({kind:'preview',source:project}, overview.sources, actions);
+    retrySourceRead({kind:'preview',source:project}, [codex], actions);
+    retrySourceRead({kind:'workspace'}, overview.sources, actions);
+    retrySourceRead({kind:'import',source:project}, overview.sources, actions);
+    expect(actions.preview.mock.calls).toEqual([[project]]);
+    expect(actions.chooseWorkspace).toHaveBeenCalledOnce();
+    expect(actions.scanSkills).not.toHaveBeenCalled();
+    retrySourceRead(undefined, overview.sources, actions);
+    expect(actions.scanSkills).toHaveBeenCalledOnce();
   });
 });
