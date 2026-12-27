@@ -25,7 +25,7 @@ import type {
   TrialRecordView,
   VerificationReport,
 } from './engine-types';
-import { describeRunEvent } from './run-stream';
+import { describeRunEvent, TERMINAL_RUN_EVENTS } from './run-stream';
 import { Engine as StageMotor } from './boardMotor';
 
 export const STAGE_STEPS = [
@@ -599,6 +599,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   const [controlPending, setControlPending] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const [syncPending, setSyncPending] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const canRun = canRunExperiment(session);
   const status = report?.status ?? experiment.active_run?.status ?? experiment.latest_run?.status ?? experiment.status;
@@ -613,8 +614,13 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   const metrics = useMemo(() => (report ? computeDashboardMetrics(report, planned) : null), [report, planned]);
   const decision = useMemo(() => (report ? decisionSummary(report) : null), [report]);
 
-  const isRunning = status === 'running' || status === 'queued';
-  const isPausing = status === 'pausing' || controlPending === 'pause';
+  // A run can finish before its final report is readable. Older runs share this timeline.
+  const lastEvent = report?.run_id ? events.findLast(item => item.run_id === report.run_id) : undefined;
+  const awaitingFinal = !!lastEvent && TERMINAL_RUN_EVENTS.has(lastEvent.event) &&
+    (status === 'running' || status === 'queued' || status === 'pausing');
+  const syncNote = roundEnded(status) ? undefined : syncError ?? connectionNote;
+  const isRunning = !awaitingFinal && (status === 'running' || status === 'queued');
+  const isPausing = !awaitingFinal && (status === 'pausing' || controlPending === 'pause');
   const isPaused = status === 'paused' && controlPending !== 'resume';
   const evaluationUnconfirmed = report?.pause_reason === 'evaluation_unconfirmed';
 
@@ -673,7 +679,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   async function handleManualSync() {
     if (syncPending || !report || observeOnly) return;
     setSyncPending(true);
-    setControlError(null);
+    setSyncError(null);
     try {
       const expPath = `/experiments/${encodeURIComponent(experiment.exp_id)}`;
       const [expRes, reportRes] = await Promise.all([
@@ -686,7 +692,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
       });
       onRefresh();
     } catch (err) {
-      setControlError(err instanceof Error ? err.message : '重新同步失败，请稍后重试。');
+      setSyncError(err instanceof Error ? err.message : '重新同步失败，请稍后重试。');
     } finally {
       setSyncPending(false);
     }
@@ -721,7 +727,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <span className={`rsi-engine-badge ${decision.tone === 'danger' ? 'danger' : decision.tone === 'signal' ? 'signal' : ''}`}>
               {(isRunning || isPausing) && <span className={`rsi-engine-pulse ${isRunning ? 'live' : ''}`} />}
-              {decision.label}
+              {awaitingFinal ? '运行已结束 · 等待同步最终报告' : decision.label}
             </span>
             <span className="rsi-engine-chip">{currentCandidateLabel}</span>
             <span className="rsi-engine-chip">
@@ -822,12 +828,12 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           </div>
         )}
 
-        {(controlError || connectionNote) && (
+        {(controlError || syncNote) && (
           <div
             className={controlError || connectionState === 'error' ? 'rsi-engine-alert' : 'rsi-engine-sub'}
             role={controlError || connectionState === 'error' ? 'alert' : 'status'}
           >
-            <span>{controlError ?? connectionNote}</span>
+            <span>{controlError ?? syncNote}</span>
             {!controlError && connectionState === 'error' && !observeOnly && (
               <>
                 {' '}

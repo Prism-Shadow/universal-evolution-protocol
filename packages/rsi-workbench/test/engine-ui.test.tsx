@@ -256,6 +256,23 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     }
   });
 
+  it.each(['completed', 'cancelled', 'failed'])('keeps %s events distinct from a stale report and clears recovered sync errors', status => {
+    const render = (reportStatus: string, runId = 'live') => renderToStaticMarkup(
+      <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: 'exp', source_id: 'src_1', current_round: 1, status: reportStatus }}
+        report={{ exp_id: 'exp', round: 1, run_id: 'live', status: reportStatus, runs_per_case: 2, completed: 4 }}
+        events={[{ run_id: runId, seq: 1, ts: '2026-01-01', event: 'run.' + status }]}
+        connectionState="error" connectionNote="最终报告同步失败" observeOnly={false}
+        onSync={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    const pending = render('running');
+    expect(pending).toContain('运行已结束 · 等待同步最终报告');
+    expect(pending).toContain('重新同步');
+    expect(pending).not.toMatch(/正在隔离环境中运行验证|>暂停<|rsi-engine-pulse/);
+    expect(render('running', 'previous')).toContain('>暂停<');
+    expect(render(status)).not.toMatch(/同步失败|重新同步|等待同步最终报告/);
+  });
+
   it('renders paused controls and observe-only degradation cleanly', () => {
     const pausedReport: VerificationReport = {
       exp_id: 'exp_2',
