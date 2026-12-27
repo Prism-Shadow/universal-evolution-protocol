@@ -21,6 +21,7 @@ import {
   evaluateNextRoundGate,
   evaluateRollbackEligibility,
   reconcileRollbackFromState,
+  refreshedWrite,
   resolveConfirmationTargetInfo,
   resolveCandidateHash,
   rollbackRetryLabel,
@@ -211,6 +212,20 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
 describe('classifyWriteError & timeout receipt reconciliation', () => {
   const pending = { requestId: 'request-1', expId: 'exp_001', round: 1 };
   const unconfirmed = { outcome: 'not_found_yet', settled: false, message: '没有回执' } as const;
+
+  it.each(['写回', '回滚'] as const)('lets a newer refresh settle %s without enabling a retry', operation => {
+    const timeout = { ...pending, ...writeFailure(operation, { status: 504, message: 'timeout' }) };
+    const receipt = { settled: true, outcome: 'confirmed', message: '已确认' } as const;
+    const checked = checkedWrite(timeout, unconfirmed)!;
+    expect(refreshedWrite(checked, receipt)).toBeNull();
+    expect(refreshedWrite(checked, { ...receipt, outcome: 'rolled_back' })).toBeNull();
+    expect(canRetryWrite(refreshedWrite(checked, unconfirmed)!)).toBe(false);
+    expect(refreshedWrite(checked, { ...receipt, outcome: 'conflict_external' })?.phase).toBe('conflict');
+    for (const phase of ['confirming', 'submitting', 'error', 'conflict'] as const) {
+      const unchanged = { ...pending, phase, lastCheckedAt: null, message: null };
+      expect(refreshedWrite(unchanged, receipt)).toBe(unchanged);
+    }
+  });
 
   it.each(['写回', '回滚'] as const)('keeps rejected %s attempts blocked after an inconclusive lookup', operation => {
     for (const status of [403, 409, 422]) {

@@ -635,6 +635,13 @@ export function canRetryWrite(pending: PendingWriteState): boolean {
   return pending.phase === 'uncertain' && Boolean(pending.lastCheckedAt) && !pending.checkError;
 }
 
+// A refresh can confirm a receipt, but an incomplete read is not an explicit lookup.
+export function refreshedWrite<T extends PendingWriteState>(pending: T, result: ReconcileResult): T | null {
+  if (pending.phase !== 'uncertain') return pending;
+  if (result.settled) return checkedWrite(pending, result);
+  return { ...pending, lastCheckedAt: null, message: '刷新尚未确认操作结果，请重新查单。' };
+}
+
 export function reconcileDeployFromState(
   detail: ExperimentDetail | null | undefined,
   report: RoundReport | null | undefined,

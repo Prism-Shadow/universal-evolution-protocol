@@ -24,6 +24,9 @@ import {
   evaluateApplyEligibility,
   evaluateNextRoundGate,
   evaluateRollbackEligibility,
+  reconcileDeployFromState,
+  reconcileRollbackFromState,
+  refreshedWrite,
   resolveConfirmationTargetInfo,
   rollbackRetryLabel,
   stableDeployRequestId,
@@ -228,8 +231,16 @@ function RoundDelivery(props: PanelProps) {
   const [caseSplit, setCaseSplit] = useState<'holdout' | 'diagnostic'>('holdout');
   const [showFullContent, setShowFullContent] = useState(false);
 
-  const [pendingDeploy, setPendingDeploy] = useState<PendingDeployState | null>(null);
-  const [pendingRollback, setPendingRollback] = useState<PendingRollbackState | null>(null);
+  const [deployState, setPendingDeploy] = useState<PendingDeployState | null>(null);
+  const [rollbackState, setPendingRollback] = useState<PendingRollbackState | null>(null);
+  // Keep the original failure intact when a newer report read supersedes a lookup.
+  const [checking, setChecking] = useState(false);
+  const pendingDeploy = checking && deployState
+    ? { ...deployState, phase: 'reconciling' as const, checkError: undefined, message: '正在查单核对目标版本与写回凭据…' }
+    : deployState;
+  const pendingRollback = checking && rollbackState
+    ? { ...rollbackState, phase: 'reconciling' as const, checkError: undefined, message: '正在查单核对目标回滚状态…' }
+    : rollbackState;
   const [rollbackReason, setRollbackReason] = useState('');
   const [proof, setProof] = useState<{ json: string; url?: string } | null>(null);
   const [proofBusy, setProofBusy] = useState(false);
@@ -272,6 +283,7 @@ function RoundDelivery(props: PanelProps) {
       const seq = ++fetchSeqRef.current;
       const controller = new AbortController();
       fetchAbortRef.current = controller;
+      setChecking(false);
       setLoading(true);
       setLoadError(null);
       try {
@@ -287,6 +299,7 @@ function RoundDelivery(props: PanelProps) {
 
         const replicaTargetId = expDetail.target_replica?.target_id ?? expDetail.target_id;
         const replicaScope = expDetail.target_replica?.scope ?? expDetail.scope;
+        let versions: TargetVersionRow[] | undefined;
         if (expDetail.source_id && replicaTargetId) {
           const versionsRes = await fetchTargetVersions(
             api,
@@ -296,10 +309,15 @@ function RoundDelivery(props: PanelProps) {
             controller.signal,
           ).catch(() => ({ versions: undefined }));
           if (seq !== fetchSeqRef.current) return;
-          setTargetVersions(versionsRes.versions);
-        } else {
-          setTargetVersions(undefined);
+          versions = versionsRes.versions;
         }
+        setTargetVersions(versions);
+        setPendingDeploy(pending => pending && refreshedWrite(pending, reconcileDeployFromState(
+          expDetail, roundReport, targetRound, pending.requestId, pending.candidateHash,
+        )));
+        setPendingRollback(pending => pending && refreshedWrite(pending, reconcileRollbackFromState(
+          expDetail, roundReport, targetRound, versions,
+        )));
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         setReport(null);
@@ -432,8 +450,9 @@ function RoundDelivery(props: PanelProps) {
   };
 
   const handleReconcileDeploy = async () => {
-    if (!pendingDeploy || pendingDeploy.phase === 'reconciling') return;
-    setPendingDeploy({ ...pendingDeploy, phase: 'reconciling', checkError: undefined, message: '正在查单核对目标版本与写回凭据…' });
+    if (!pendingDeploy || loading || checking) return;
+    const seq = fetchSeqRef.current;
+    setChecking(true);
     try {
       const snap = await reconcileDeployStatus(
         api,
@@ -442,7 +461,9 @@ function RoundDelivery(props: PanelProps) {
         pendingDeploy.requestId,
         pendingDeploy.candidateHash,
       );
-      if (!mounted.current) return;
+      if (seq !== fetchSeqRef.current) return;
+      if (snap.detail.source_id !== sourceId) throw new Error('实验来源与当前画布不匹配，请刷新后重新核对。');
+      setLoadError(null);
       setDetail(snap.detail);
       setReport(snap.report);
       setPendingDeploy(checkedWrite(pendingDeploy, snap.reconcile));
@@ -451,7 +472,9 @@ function RoundDelivery(props: PanelProps) {
         refresh();
       }
     } catch (err) {
-      if (mounted.current) setPendingDeploy({ ...pendingDeploy, lastCheckedAt: null, checkError: extractErrorDetails(err) });
+      if (seq === fetchSeqRef.current) setPendingDeploy({ ...pendingDeploy, lastCheckedAt: null, checkError: extractErrorDetails(err) });
+    } finally {
+      if (seq === fetchSeqRef.current) setChecking(false);
     }
   };
 
@@ -495,8 +518,9 @@ function RoundDelivery(props: PanelProps) {
   };
 
   const handleReconcileRollback = async () => {
-    if (!pendingRollback || !detail || pendingRollback.phase === 'reconciling') return;
-    setPendingRollback({ ...pendingRollback, phase: 'reconciling', checkError: undefined, message: '正在查单核对目标回滚状态…' });
+    if (!pendingRollback || !detail || loading || checking) return;
+    const seq = fetchSeqRef.current;
+    setChecking(true);
     try {
       const snap = await reconcileRollbackStatus(
         api,
@@ -506,7 +530,9 @@ function RoundDelivery(props: PanelProps) {
         detail.target_replica?.target_id ?? detail.target_id,
         detail.target_replica?.scope ?? detail.scope,
       );
-      if (!mounted.current) return;
+      if (seq !== fetchSeqRef.current) return;
+      if (snap.detail.source_id !== sourceId) throw new Error('实验来源与当前画布不匹配，请刷新后重新核对。');
+      setLoadError(null);
       setDetail(snap.detail);
       setReport(snap.report);
       setTargetVersions(snap.targetVersions);
@@ -516,7 +542,9 @@ function RoundDelivery(props: PanelProps) {
         refresh();
       }
     } catch (err) {
-      if (mounted.current) setPendingRollback({ ...pendingRollback, lastCheckedAt: null, checkError: extractErrorDetails(err) });
+      if (seq === fetchSeqRef.current) setPendingRollback({ ...pendingRollback, lastCheckedAt: null, checkError: extractErrorDetails(err) });
+    } finally {
+      if (seq === fetchSeqRef.current) setChecking(false);
     }
   };
 
@@ -747,7 +775,7 @@ function RoundDelivery(props: PanelProps) {
               {pendingDeploy.lastCheckedAt ? `（上次查单：${pendingDeploy.lastCheckedAt}）` : ''}
               {pendingDeploy.checkError && <div>写回查单失败：{pendingDeploy.checkError.message}</div>}
             </div>
-            {pendingDeploy.message && pendingDeploy.phase !== 'reconciling' && (
+            {pendingDeploy.message && !loading && !checking && (
               <AskPenguinHelp
                 {...help}
                 operation={pendingDeploy.checkError ? '写回查单' : '应用候选 Skill 到目标'}
@@ -766,7 +794,7 @@ function RoundDelivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn"
-              disabled={pendingDeploy.phase === 'reconciling'}
+              disabled={loading || checking}
               onClick={() => void handleReconcileDeploy()}
             >
               {pendingDeploy.phase === 'reconciling' ? '查单中…' : '超时查单'}
@@ -819,7 +847,7 @@ function RoundDelivery(props: PanelProps) {
               {pendingRollback.lastCheckedAt ? `（上次查单：${pendingRollback.lastCheckedAt}）` : ''}
               {pendingRollback.checkError && <div>回滚查单失败：{pendingRollback.checkError.message}</div>}
             </div>
-            {pendingRollback.message && pendingRollback.phase !== 'reconciling' && (
+            {pendingRollback.message && !loading && !checking && (
               <AskPenguinHelp
                 {...help}
                 operation={pendingRollback.checkError ? '回滚查单' : '回滚 Skill 到上一版本'}
@@ -838,7 +866,7 @@ function RoundDelivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn"
-              disabled={pendingRollback.phase === 'reconciling'}
+              disabled={loading || checking}
               onClick={() => void handleReconcileRollback()}
             >
               {pendingRollback.phase === 'reconciling' ? '查单中…' : '回滚查单'}
