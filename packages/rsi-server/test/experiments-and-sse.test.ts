@@ -629,12 +629,15 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
       expect(pushedRecords).toHaveLength(1);
       expect(pushedRecords[0]?.verification.signature?.alg).toBe("ed25519");
 
-      const overrideDeploy = await stack.app.request(
+      // Omitting the ID reuses the same default key. Changing approval cannot
+      // bypass the receipt for an earlier deployment under that key.
+      const overrideDeployment = (request_id?: string) => stack.app.request(
         `/console/v1/experiments/${expId}/rounds/1/deploy`,
         {
           method: "POST",
           headers: bearer(conOverride, true),
           body: JSON.stringify({
+            request_id,
             candidate_hash: candidateHash,
             rollout_stage: "full",
             override: {
@@ -644,6 +647,11 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
           }),
         },
       );
+      const reused = await overrideDeployment();
+      expect(reused.status).toBe(409);
+      expect(await reused.json()).toMatchObject({ error: { code: "request_id_conflict" } });
+      expect(pushedRecords).toHaveLength(1);
+      const overrideDeploy = await overrideDeployment("approved-override");
       expect(overrideDeploy.status).toBe(200);
 
       // Rollback proxies through L2 and records audit log.

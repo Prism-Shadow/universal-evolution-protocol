@@ -2546,11 +2546,11 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "request_id_conflict",
         "This Skill deployment was rolled back or superseded. Review the current version before deploying again.");
     }
-    if (sameRequest && !saved) {
-      throw new ConsoleError(409, "request_id_conflict",
-        "This Skill deployment predates stored receipts. Check its status before deploying again.");
-    }
-    if (sameRequest && saved && (previous.override === isOverride || body.request_id !== undefined)) {
+    if (sameRequest) {
+      if (!saved) {
+        throw new ConsoleError(409, "request_id_conflict",
+          "This Skill deployment predates stored receipts. Check its status before deploying again.");
+      }
       if (previous.override !== isOverride || saved.proof_sha256 !== proof.proof_sha256 || saved.rollout_stage !== rollout) {
         throw new ConsoleError(409, "request_id_conflict", "This request_id carried another deployment.");
       }

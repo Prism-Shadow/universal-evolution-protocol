@@ -576,6 +576,12 @@ it("hydrates default-scope whole-Skill plan version via targets/1 on non-strict 
     expect(deployed.status, await deployed.clone().text()).toBe(200);
     expect(pushSkills).toHaveBeenCalledTimes(1);
     expect(pushTarget).not.toHaveBeenCalled();
+    expect(stack.repo.getExperiment(experiment.exp_id)?.state).toHaveProperty("rounds.1.legacy_push.response");
+    for (const route of ["experiments", expPath, roundPath + "report"]) {
+      const response = await request(route);
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toMatch(/"legacy_push"|"retired_request_ids"|"diffs"/);
+    }
     expect(await (await request(roundPath + "report")).json()).toMatchObject({
       applied: true,
       result: "deployed",
