@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,10 +9,10 @@ import { RsiStackService } from "../src/stack-service.js";
 
 const homes: string[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   for (const home of homes.splice(0)) {
-    rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+    await rm(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }
 });
 
