@@ -16,7 +16,7 @@ it.each(['detail', 'report'])('recovers a failed %s read without replaying a wri
   else api.mockResolvedValueOnce({ experiment }).mockRejectedValueOnce(unavailable);
   api.mockResolvedValueOnce({ events: [] });
   const first = await readEngineRound(api, experiment, 1, signal);
-  expect(first?.error).toMatchObject({ field, expId: 'exp/a', round: 1, message: unavailable.message });
+  expect(first?.error).toMatchObject({ field, expId: 'exp/a', round: 1, status: 503, message: unavailable.message });
   expect(field === 'detail' ? first?.report : first?.detail).toEqual(field === 'detail' ? report : experiment);
 
   api.mockResolvedValueOnce({ experiment }).mockResolvedValueOnce(report).mockRejectedValueOnce(unavailable);
@@ -43,6 +43,24 @@ it('discards a late error when the selected round has already changed', async ()
   const read = readEngineRound(api, experiment, 1, controller.signal);
   controller.abort();
   expect(await read).toBeUndefined();
+});
+
+it.each(['report', 'detail'] as const)('keeps the latest %s from a live sync over late data and errors', async field => {
+  for (const fail of [false, true]) {
+    const synced = { detail: false, report: false };
+    const api = vi.fn();
+    if (fail && field === 'detail') api.mockRejectedValueOnce(unavailable);
+    else api.mockResolvedValueOnce({ experiment });
+    if (fail && field === 'report') api.mockRejectedValueOnce(unavailable);
+    else api.mockResolvedValueOnce(report);
+    api.mockResolvedValueOnce({ events: [] });
+    const read = readEngineRound(api, experiment, 1, new AbortController().signal, synced);
+    synced[field] = true;
+    const snapshot = await read;
+    expect(snapshot?.error).toBeNull();
+    expect(snapshot?.[field]).toBeUndefined();
+    expect(field === 'detail' ? snapshot?.report : snapshot?.detail).toEqual(field === 'detail' ? report : experiment);
+  }
 });
 
 it('does not present a failed round read as still loading', () => {

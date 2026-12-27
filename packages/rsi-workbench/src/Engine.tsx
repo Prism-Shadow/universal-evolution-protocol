@@ -3,6 +3,7 @@ import { host as defaultHost } from './client';
 import type { Api, Experiment, PanelProps } from './contract';
 import AskPenguinHelp from './AskPenguinHelp';
 import { driverName, targetLabel } from './skillCatalog';
+import { extractErrorDetails } from './sessionTasks';
 import { useBenchmarkDetail } from './useBenchmarkDetail';
 import { isPlanningRound, isRunningStatus, isUnstartedStatus } from './canvasState';
 import './engine.css';
@@ -53,10 +54,14 @@ interface RoundReadError {
   expId: string;
   round: number;
   field: 'detail' | 'report';
+  status?: number;
   message: string;
 }
 
-export async function readEngineRound(api: Api, experiment: Experiment, round: number, signal: AbortSignal) {
+export async function readEngineRound(
+  api: Api, experiment: Experiment, round: number, signal: AbortSignal,
+  synced = { detail: false, report: false },
+) {
   const expId = experiment.exp_id;
   const path = `/experiments/${encodeURIComponent(expId)}`;
   const [details, reportRead, timeline] = await Promise.allSettled([
@@ -65,15 +70,16 @@ export async function readEngineRound(api: Api, experiment: Experiment, round: n
     api<{ events?: RunEventItem[] }>(`${path}/rounds/${round}/timeline`, undefined, signal),
   ]);
   if (signal.aborted) return;
-  const detail = details.status === 'fulfilled' ? details.value?.experiment : undefined;
-  const report = reportRead.status === 'fulfilled' ? reportRead.value : undefined;
+  // Stream and control updates can settle either read while the other is still pending.
+  const detail = !synced.detail && details.status === 'fulfilled' ? details.value?.experiment : undefined;
+  const report = !synced.report && reportRead.status === 'fulfilled' ? reportRead.value : undefined;
   const events = timeline.status === 'fulfilled' ? timeline.value?.events : undefined;
   let error: RoundReadError | null = null;
-  if (details.status === 'rejected') {
-    error = { expId, round, field: 'detail', message: String(details.reason?.message || '读取实验失败') };
-  } else if (reportRead.status === 'rejected' && (!isPlanningRound(experiment, round) ||
+  if (!synced.detail && details.status === 'rejected') {
+    error = { expId, round, field: 'detail', ...extractErrorDetails(details.reason) };
+  } else if (!synced.report && reportRead.status === 'rejected' && (!isPlanningRound(experiment, round) ||
     shouldShowDashboard({ experiment, experimentDetail: detail ?? null, report: null, round }))) {
-    error = { expId, round, field: 'report', message: String(reportRead.reason?.message || '读取报告失败') };
+    error = { expId, round, field: 'report', ...extractErrorDetails(reportRead.reason) };
   }
   return { detail, report, events, error };
 }
@@ -100,7 +106,7 @@ export default function Engine(props: PanelProps) {
   const [readRetry, setReadRetry] = useState(0);
   const [readError, setReadError] = useState<RoundReadError | null>(null);
 
-  const contextGenRef = useRef(0);
+  const syncedDuringRead = useRef({ detail: false, report: false });
 
   useEffect(() => {
     const sourceId = activeSource?.source_id;
@@ -137,9 +143,6 @@ export default function Engine(props: PanelProps) {
 
   useEffect(() => {
     const expId = experiment?.exp_id;
-    contextGenRef.current += 1;
-    const gen = contextGenRef.current;
-
     if (!expId) {
       setExperimentDetail(null);
       setConnectionState('idle');
@@ -180,8 +183,10 @@ export default function Engine(props: PanelProps) {
       return () => ac.abort();
     }
 
-    void readEngineRound(api, experiment, targetRound, ac.signal).then(snapshot => {
-      if (!snapshot || ac.signal.aborted || contextGenRef.current !== gen) return;
+    const synced = { detail: false, report: false };
+    syncedDuringRead.current = synced;
+    void readEngineRound(api, experiment, targetRound, ac.signal, synced).then(snapshot => {
+      if (!snapshot || ac.signal.aborted || syncedDuringRead.current !== synced) return;
       const { detail, report, events, error } = snapshot;
       setReadError(error);
       if (detail) {
@@ -243,8 +248,14 @@ export default function Engine(props: PanelProps) {
       payload: { experiment?: ExperimentDetail; report?: VerificationReport },
     ) => {
       if (experiment?.exp_id !== expectedExpId || activeRound !== expectedRound) return;
-      if (payload.experiment) setExperimentDetail(payload.experiment);
-      if (payload.report) setReport(payload.report);
+      if (payload.experiment) {
+        syncedDuringRead.current.detail = true;
+        setExperimentDetail(payload.experiment);
+      }
+      if (payload.report) {
+        syncedDuringRead.current.report = true;
+        setReport(payload.report);
+      }
       setReadError(error => (error?.field === 'detail' ? payload.experiment : payload.report) ? null : error);
     },
     [experiment?.exp_id, activeRound],
@@ -367,6 +378,7 @@ export default function Engine(props: PanelProps) {
             driver={activeSource?.driver}
             sourceId={activeSource?.source_id}
             targetId={experiment?.target_id ?? draft.target?.target_id}
+            status={loadError.status}
             error={loadError.message}
             retryKind="readonly"
             onRetry={() => setReadRetry(n => n + 1)}
