@@ -231,6 +231,15 @@ export function checkProofValidity(
   };
 }
 
+export function selectedCandidate<T extends { attempt: number }>(
+  versions: T[] | undefined,
+  selectedAttempt: number | null | undefined,
+): T | undefined {
+  return selectedAttempt == null
+    ? versions?.filter((v) => v.attempt > 0).at(-1)
+    : versions?.find((v) => v.attempt === selectedAttempt);
+}
+
 function collectUnifiedRegressions(
   report: RoundReport | null | undefined,
   roundSummary: ExperimentRoundSummary | undefined,
@@ -258,7 +267,7 @@ function collectUnifiedRegressions(
     add(item);
   }
   for (const item of roundSummary?.regressions ?? []) {
-    add(item);
+    add({ ...item, split: item.split ?? 'holdout' });
   }
 
   if (report?.statistics) {
@@ -266,9 +275,7 @@ function collectUnifiedRegressions(
       const splitData = report.statistics[split];
       for (const row of splitData?.cases ?? []) {
         const base = row.versions.find((v) => v.attempt === 0)?.statistics?.mean ?? null;
-        const cand =
-          row.versions.find((v) => v.attempt > 0 && v.mean_delta != null) ??
-          row.versions[row.versions.length - 1];
+        const cand = selectedCandidate(row.versions, report.selected_attempt);
         if (cand && cand.attempt > 0 && cand.mean_delta != null && cand.mean_delta < -1e-9) {
           const key = `${split}:${row.case_id}`;
           if (!map.has(key)) {
@@ -561,9 +568,9 @@ export function buildCaseRows(
   if (statsSplit?.cases && statsSplit.cases.length > 0) {
     return statsSplit.cases.map((row: SplitCaseRow) => {
       const baseline = row.versions.find((v) => v.attempt === 0) ?? null;
-      const nonBaseline = row.versions.filter((v) => v.attempt > 0);
-      const candidate = nonBaseline.length > 0 ? (nonBaseline[nonBaseline.length - 1] ?? null) : null;
-      const otherAttempts = nonBaseline.length > 1 ? nonBaseline.slice(0, -1) : [];
+      const candidate = selectedCandidate(row.versions, report?.selected_attempt) ?? null;
+      const otherAttempts = row.versions.filter((v) => v.attempt > 0 && v !== candidate);
+      const compared = row.versions.filter((v) => v === baseline || v === candidate);
       const meanDelta =
         candidate?.mean_delta ??
         (baseline?.statistics?.mean != null && candidate?.statistics?.mean != null
@@ -572,11 +579,11 @@ export function buildCaseRows(
       const isRegressed =
         regressionSet.has(row.case_id) ||
         (meanDelta != null && meanDelta < -1e-9);
-      const hasIncomplete = row.versions.some((v) => v.source === 'missing' || v.source === 'ledger');
-      const hasConflict = row.versions.some((v) => v.source === 'conflict');
-      const hasImprecise = row.versions.some((v) => v.statistics != null && !hasKnownFullRate(v.statistics));
+      const hasIncomplete = !baseline || !candidate || compared.some((v) => v.source === 'missing' || v.source === 'ledger');
+      const hasConflict = compared.some((v) => v.source === 'conflict');
+      const hasImprecise = compared.some((v) => v.statistics != null && !hasKnownFullRate(v.statistics));
       const findings: CaseFindingTag[] = [];
-      for (const v of row.versions) {
+      for (const v of compared) {
         for (const f of v.findings ?? []) {
           findings.push(f);
         }

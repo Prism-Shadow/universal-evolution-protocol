@@ -329,7 +329,8 @@ export interface ExperimentRoundSummary {
   stages?: Record<string, { status?: string } | undefined>;
   gate_status?: string | null;
   gate_reasons?: string[];
-  regressions?: RegressionItem[];
+  // The proof issuer records holdout comparisons without a split.
+  regressions?: Array<Omit<RegressionItem, 'split'> & { split?: RegressionItem['split'] }>;
   base_version_tag?: string;
   candidate_version_tag?: string | null;
   base_binding?: BindingVersion | null;

@@ -42,13 +42,13 @@ import {
   formatScore,
   formatSignedDelta,
   formatTokens,
+  selectedCandidate,
   versionLabel,
 } from './reportModel';
 import type {
   CaseVersionColumn,
   ExperimentDetail,
   RoundReport,
-  SplitComparison,
   SplitReport,
   TargetVersionRow,
 } from './reportTypes';
@@ -95,16 +95,14 @@ function renderSplitComparisonSummary(
   split: SplitReport | null | undefined,
   legacyBaselineScore: number | null | undefined,
   legacyCandidateScore: number | null | undefined,
+  selectedAttempt: number | null | undefined,
 ) {
-  const latestComp: SplitComparison | undefined =
-    split?.comparisons && split.comparisons.length > 0
-      ? split.comparisons[split.comparisons.length - 1]
-      : undefined;
+  const comparison = selectedCandidate(split?.comparisons, selectedAttempt);
 
-  const baseMean = latestComp?.baseline?.mean ?? legacyBaselineScore ?? null;
-  const candMean = latestComp?.candidate?.mean ?? legacyCandidateScore ?? null;
+  const baseMean = comparison?.baseline?.mean ?? legacyBaselineScore ?? null;
+  const candMean = comparison?.candidate?.mean ?? legacyCandidateScore ?? null;
   const meanDelta =
-    latestComp?.mean_delta ??
+    comparison?.mean_delta ??
     (baseMean != null && candMean != null ? candMean - baseMean : null);
 
   return (
@@ -118,8 +116,8 @@ function renderSplitComparisonSummary(
             <div className="rsi-report__metric-label">原版均值</div>
             <div className="rsi-report__metric-value">{formatScore(baseMean)}</div>
             <div className="rsi-report__metric-sub">
-              {latestComp?.baseline
-                ? `满分率 ${formatRate(latestComp.baseline.full_rate, latestComp.baseline.unknown_full_cases === 0)} · 标准差 ${formatScore(latestComp.baseline.pooled_stddev)}`
+              {comparison?.baseline
+                ? `满分率 ${formatRate(comparison.baseline.full_rate, comparison.baseline.unknown_full_cases === 0)} · 标准差 ${formatScore(comparison.baseline.pooled_stddev)}`
                 : '基线参考'}
             </div>
           </div>
@@ -127,8 +125,8 @@ function renderSplitComparisonSummary(
             <div className="rsi-report__metric-label">候选均值</div>
             <div className="rsi-report__metric-value">{formatScore(candMean)}</div>
             <div className="rsi-report__metric-sub">
-              {latestComp?.candidate
-                ? `满分率 ${formatRate(latestComp.candidate.full_rate, latestComp.candidate.unknown_full_cases === 0)} · 标准差 ${formatScore(latestComp.candidate.pooled_stddev)}`
+              {comparison?.candidate
+                ? `满分率 ${formatRate(comparison.candidate.full_rate, comparison.candidate.unknown_full_cases === 0)} · 标准差 ${formatScore(comparison.candidate.pooled_stddev)}`
                 : '候选参考'}
             </div>
           </div>
@@ -136,18 +134,18 @@ function renderSplitComparisonSummary(
             <div className="rsi-report__metric-label">均分变化</div>
             <div className="rsi-report__metric-value">{formatSignedDelta(meanDelta)}</div>
             <div className="rsi-report__metric-sub">
-              {latestComp
-                ? latestComp.full_rate_delta_pp == null ? '当前精度无法判定满分率' : `满分率变化 ${formatPpDelta(latestComp.full_rate_delta_pp)}`
+              {comparison
+                ? comparison.full_rate_delta_pp == null ? '当前精度无法判定满分率' : `满分率变化 ${formatPpDelta(comparison.full_rate_delta_pp)}`
                 : '单次汇总'}
             </div>
           </div>
-          {latestComp ? (
+          {comparison ? (
             <div className="rsi-report__metric">
-              <div className="rsi-report__metric-label">逐题胜负（配对 {latestComp.paired_cases} 题）</div>
+              <div className="rsi-report__metric-label">逐题胜负（配对 {comparison.paired_cases} 题）</div>
               <div className="rsi-report__metric-value">
-                +{latestComp.improved} / -{latestComp.regressed}
+                +{comparison.improved} / -{comparison.regressed}
               </div>
-              <div className="rsi-report__metric-sub">持平 {latestComp.unchanged} 题</div>
+              <div className="rsi-report__metric-sub">持平 {comparison.unchanged} 题</div>
             </div>
           ) : null}
         </div>
@@ -929,12 +927,14 @@ export default function Delivery(props: PanelProps) {
                   report?.statistics?.holdout,
                   report?.holdout?.baseline?.score ?? roundSummary?.holdout_baseline_score,
                   report?.holdout?.candidate?.score ?? roundSummary?.holdout_candidate_score,
+                  report?.selected_attempt,
                 )}
                 {renderSplitComparisonSummary(
                   '训练集',
                   report?.statistics?.diagnostic,
                   report?.diagnostic?.baseline?.score ?? roundSummary?.diagnostic_baseline_score,
                   report?.diagnostic?.candidate?.score ?? roundSummary?.diagnostic_candidate_score,
+                  report?.selected_attempt,
                 )}
 
                 <div className="rsi-report__section">
@@ -1030,7 +1030,7 @@ export default function Delivery(props: PanelProps) {
                                 <strong className="rsi-report__question" title={row.caseId}>{titles.get(row.caseId) ?? row.caseId}</strong>
                                 {row.otherAttempts.length > 0 ? (
                                   <div className="rsi-delivery__hint">
-                                    含 {row.otherAttempts.length} 个中间候选
+                                    另有 {row.otherAttempts.length} 个候选
                                   </div>
                                 ) : null}
                               </td>

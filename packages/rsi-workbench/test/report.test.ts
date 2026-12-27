@@ -10,7 +10,7 @@ import {
   hasKnownFullRate,
   versionLabel,
 } from '../src/reportModel';
-import type { ExperimentDetail, RoundReport, TargetVersionRow } from '../src/reportTypes';
+import type { CaseVersionColumn, ExperimentDetail, RoundReport, TargetVersionRow } from '../src/reportTypes';
 
 function makeDetail(overrides: Partial<ExperimentDetail> = {}): ExperimentDetail {
   return {
@@ -125,6 +125,54 @@ describe('extractPermissions', () => {
 });
 
 describe('deriveReportStatus', () => {
+  const version = (attempt: number, mean: number): CaseVersionColumn => ({
+    attempt, scores: [mean, mean], source: 'case', failures: [],
+    statistics: { count: 2, mean, sample_variance: 0, sample_stddev: 0 },
+    mean_delta: attempt ? mean - 55 : null,
+  });
+
+  it('counts a holdout loss once across the report, proof summary and repeated scores', () => {
+    const loss = { case_id: 'CASE-0002-question', baseline_score: 55, candidate_score: 35 };
+    const detail = makeDetail();
+    const summary = { ...detail.rounds![0]!, gate_status: 'rejected', regressions: [loss] };
+    const report = makeReport({
+      gate: 'rejected', selected_attempt: 1, regressions: [{ ...loss, split: 'holdout' }],
+      statistics: {
+        diagnostic: { planned_cases: 0, versions: [], comparisons: [] },
+        holdout: { planned_cases: 1, versions: [], comparisons: [],
+          cases: [{ case_id: loss.case_id, versions: [version(0, 55), version(1, 35)] }] },
+      },
+    });
+    const status = deriveReportStatus(detail, report, summary);
+    expect(status.holdoutAnswer).toContain('有 1 题退步');
+    expect(status.regressionsAnswer).toBe('CASE-0002-question（共 1 题）');
+    expect(deriveReportStatus(detail, { ...report, regressions: [{ ...loss, split: 'diagnostic' }] }, summary)
+      .regressions.map(r => r.split)).toEqual(['diagnostic', 'holdout']);
+  });
+
+  it.each([1, 2])('compares only the selected candidate in attempt %i across summary and rows', selected => {
+    const discarded = selected === 1 ? 2 : 1;
+    const candidates = [
+      version(selected, 75),
+      { ...version(discarded, 35), source: 'conflict' as const, findings: [{ label: 'old', kind: 'regression' }] },
+    ].sort((a, b) => a.attempt - b.attempt);
+    const report = makeReport({
+      selected_attempt: selected,
+      statistics: {
+        holdout: null,
+        diagnostic: { planned_cases: 1, versions: [], comparisons: [],
+          cases: [{ case_id: 'case', versions: [version(0, 55), ...candidates] }] },
+      },
+    });
+    expect(deriveReportStatus(makeDetail(), report, undefined).regressions).toEqual([]);
+    expect(buildCaseRows(report, 'diagnostic')[0]).toMatchObject({
+      candidate: { attempt: selected }, otherAttempts: [{ attempt: discarded }],
+      isRegressed: false, meanDelta: 20, hasConflict: false, findings: [],
+    });
+    expect(deriveReportStatus(makeDetail(), { ...report, selected_attempt: discarded }, undefined)
+      .regressions).toMatchObject([{ caseId: 'case', delta: -20 }]);
+  });
+
   it('distinguishes completed + inconclusive and never marks ready_apply', () => {
     const detail = makeDetail({
       rounds: [
