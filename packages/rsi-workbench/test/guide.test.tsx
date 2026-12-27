@@ -221,6 +221,8 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
     .toEqual({ type: 'open', node: 'sessions' });
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal))
     .toEqual({ type: 'open', node: 'engine' });
+  expect(buildGuideView({ source: codex, target, benchmark: bench }, withGlobal).primaryLabel)
+    .toBe('继续 · 核对计划与启动');
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, running))
     .toEqual({ type: 'open', node: 'engine' });
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, finished))
@@ -230,6 +232,37 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
   expect(midView.completedCount).toBe(1);
   expect(midView.stages.map((s) => s.status)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
   expect(midView.primaryLabel).toBe('继续 · 扫描历史会话');
+});
+
+it.each([
+  ['ready', 'engine', '查看计划', '待启动', 'current'],
+  ['running', 'engine', '查看进度', '运行中', 'current'],
+  ['paused', 'engine', '查看与恢复', '已暂停', 'current'],
+  ['cancelled', 'delivery', '查看验证记录', '已结束', 'ended'],
+  ['canceled', 'delivery', '查看验证记录', '已结束', 'ended'],
+  ['failed', 'delivery', '查看结果', '执行异常', 'ended'],
+  ['completed', 'delivery', '查看结果', '已完成', 'done'],
+  ['awaiting_deploy', 'delivery', '审阅并应用', '已通过', 'done'],
+  ['deployed', 'delivery', '查看报告', '已应用', 'done'],
+  ['rolled_back', 'delivery', '查看报告', '已回滚', 'done'],
+])('uses the bound %s round even after draft imports are forgotten', (status, node, label, summary, stage) => {
+  const overview = overviewOf([{ source_id: 's', name: 'Codex', driver: 'codex', global_skills: true }]);
+  const exp = { exp_id: 'e', source_id: 's', target_id: 'skill:S', benchmark_id: 'b', current_round: 3, name: 'E', status };
+  const view = buildGuideView({}, overview, exp);
+  expect(view.primaryAction).toEqual({ type: 'open', node });
+  expect(view.primaryLabel).toBe(`第 3 轮 · ${label}`);
+  expect(view.stages[2]?.status).toBe(stage);
+  expect(view.stages.map(s => s.summary).join(' ')).toContain(summary);
+  expect(view.stages.map(s => s.actionLabel).join(' ')).not.toMatch(/启动|扫描/);
+  expect(view.stages.map(s => s.action.type)).toEqual(['open', 'open', 'open', 'open']);
+});
+
+it('keeps the selected historical round in the guide while a newer round is running', () => {
+  const exp = { exp_id: 'e', source_id: 's', current_round: 3, name: 'E', status: 'running' };
+  const view = buildGuideView({}, overviewOf(), exp, 1);
+  expect(view.primaryAction).toEqual({ type: 'open', node: 'delivery' });
+  expect(view.primaryLabel).toBe('第 1 轮 · 查看报告');
+  expect(view.stages[2]?.summary).toBe('第 1 轮历史记录');
 });
 
 it('renders direct jump actions on Engine and Delivery empty states when prerequisites are missing', () => {

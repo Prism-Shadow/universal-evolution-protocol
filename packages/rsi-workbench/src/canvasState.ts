@@ -302,7 +302,7 @@ export function resolveExperiment(
 }
 
 export function resolveSource(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'draft'>,
   overview: Overview,
   exp?: Experiment,
 ): Source | undefined {
@@ -477,7 +477,7 @@ const FINISHED_STATUSES = new Set([
 
 const FAILED_STATUSES = new Set(['failed', 'error']);
 
-function wasCancelled(status?: string): boolean {
+export function wasCancelled(status?: string): boolean {
   return ['canceled', 'cancelled'].includes(normStatus(status));
 }
 
@@ -578,7 +578,7 @@ export function statusLabel(
   return { text: '准备实验', tone: 'idle' };
 }
 
-export function stageIndex(canvas: CanvasItem, overview: Overview, exp?: Experiment): 0 | 1 | 2 | 3 {
+export function stageIndex(canvas: Pick<CanvasItem, 'draft' | 'round'>, overview: Overview, exp?: Experiment): 0 | 1 | 2 | 3 {
   if (exp) {
     if (canvas.round < exp.current_round || wasCancelled(exp.status)) return 3;
     if (isPlanningRound(exp, canvas.round)) return 2;
@@ -687,7 +687,7 @@ export interface NodeContent {
 }
 
 export function computeNodeContent(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'draft' | 'round'>,
   overview: Overview,
   id: NodeId,
   exp?: Experiment,

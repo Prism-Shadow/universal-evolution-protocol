@@ -1,15 +1,17 @@
 import type { Draft, Experiment, NodeId, Overview } from './contract.js';
 import {
+  computeNodeContent,
   isAppliedStatus,
   isFailedStatus,
-  isFinishedStatus,
+  stageIndex,
+  wasCancelled,
 } from './canvasState.js';
 import { driverName, globalSources, targetLabel } from './skillCatalog.js';
 
 export const GUIDE_STORAGE_KEY = 'uep-workbench-guide-v1';
 
 export type GuideStageId = 'connect' | 'prepare' | 'evolve' | 'deliver';
-export type GuideStageStatus = 'done' | 'current' | 'upcoming';
+export type GuideStageStatus = 'done' | 'ended' | 'current' | 'upcoming';
 
 export interface GuideStep {
   id: GuideStageId;
@@ -104,7 +106,13 @@ export function nextGuideAction(
   draft: Draft,
   overview: Overview,
   experiment?: Experiment,
+  round = experiment?.current_round ?? 1,
 ): GuideAction {
+  // A restored experiment has no draft imports or catalog. Its selected round is authoritative.
+  if (experiment) {
+    const atDelivery = stageIndex({ draft, round }, overview, experiment) === 3;
+    return { type: 'open', node: atDelivery ? 'delivery' : 'engine' };
+  }
   if (!draft.source) {
     return globalSources(overview).length > 0
       ? { type: 'scanSkills' }
@@ -113,16 +121,11 @@ export function nextGuideAction(
   if (!draft.target) {
     return draft.catalog?.skills.length ? { type: 'open', node: 'skill' } : { type: 'scanSkills' };
   }
+  if (draft.benchmark) return { type: 'open', node: 'engine' };
   if (!draft.imported?.length) {
     return draft.sessionIndex ? { type: 'open', node: 'sessions' } : { type: 'scanSessions' };
   }
-  if (!draft.benchmark) return { type: 'open', node: 'sessions' };
-  if (!experiment) return { type: 'open', node: 'engine' };
-  const atDelivery =
-    isAppliedStatus(experiment.status) ||
-    isFinishedStatus(experiment.status) ||
-    isFailedStatus(experiment.status);
-  return { type: 'open', node: atDelivery ? 'delivery' : 'engine' };
+  return { type: 'open', node: 'sessions' };
 }
 
 export function guideActionLabel(action: GuideAction): string {
@@ -135,8 +138,9 @@ export function guideActionLabel(action: GuideAction): string {
     case 'skill':
       return '选择优化目标';
     case 'sessions':
-    case 'bench':
       return '准备测试题库';
+    case 'bench':
+      return '查看测试题库';
     case 'engine':
       return '核对计划与启动';
     case 'delivery':
@@ -163,6 +167,7 @@ export function buildGuideView(
   draft: Draft,
   overview: Overview,
   experiment?: Experiment,
+  round = experiment?.current_round ?? 1,
 ): GuideView {
   const globals = globalSources(overview);
   const activeSource =
@@ -170,19 +175,22 @@ export function buildGuideView(
     (experiment ? overview.sources.find((s) => s.source_id === experiment.source_id) : undefined);
   const targetId = draft.target?.target_id ?? experiment?.target_id;
   const hasBenchmark = Boolean(draft.benchmark || experiment?.benchmark_id);
-  const expDone = Boolean(
-    experiment &&
-      (isAppliedStatus(experiment.status) ||
-        isFinishedStatus(experiment.status) ||
-        isFailedStatus(experiment.status)),
-  );
-  const expApplied = Boolean(experiment && isAppliedStatus(experiment.status));
+  const primaryAction = nextGuideAction(draft, overview, experiment, round);
+  const atDelivery = primaryAction.type === 'open' && primaryAction.node === 'delivery';
+  const currentStatus = round === experiment?.current_round ? experiment.status : undefined;
+  const content = (node: NodeId) => computeNodeContent({ draft, round }, overview, node, experiment);
+  const label = (action: GuideAction) => {
+    if (!experiment || action.type !== 'open') return guideActionLabel(action);
+    if (action.node === 'agent') return '查看来源';
+    if (action.node === 'delivery' && wasCancelled(currentStatus)) return '查看验证记录';
+    return content(action.node).action;
+  };
 
   const doneFlags: Record<GuideStageId, boolean> = {
     connect: Boolean(activeSource || targetId || hasBenchmark || experiment),
     prepare: Boolean((targetId && hasBenchmark) || experiment),
-    evolve: expDone,
-    deliver: expApplied,
+    evolve: atDelivery,
+    deliver: isAppliedStatus(currentStatus) || currentStatus === 'rolled_back',
   };
 
   const summaries: Record<GuideStageId, string> = {
@@ -197,27 +205,13 @@ export function buildGuideView(
         : targetId
           ? `已选 ${targetLabel(targetId)} · 待生成测试题库`
           : '待选择 Target 与测试题库',
-    evolve: !experiment
-      ? '待核对计划并启动评测'
-      : expDone
-        ? `已完成第 ${experiment.current_round} 轮评测`
-        : `第 ${experiment.current_round} 轮进行中`,
-    deliver: !experiment
-      ? '评测完成后核对退步与写回'
-      : expApplied
-        ? '已确认写回原文件'
-        : '待核对独立测试集得分与写回',
+    evolve: experiment ? content('engine').detail : '待核对计划并启动评测',
+    deliver: experiment ? content('delivery').detail : '评测完成后核对退步与写回',
   };
 
   const actions: Record<GuideStageId, GuideAction> = {
-    connect: globals.length > 0 && !draft.catalog ? { type: 'scanSkills' } : { type: 'open', node: 'agent' },
-    prepare: !targetId
-      ? draft.catalog?.skills.length
-        ? { type: 'open', node: 'skill' }
-        : { type: 'scanSkills' }
-      : !draft.imported?.length && !draft.sessionIndex
-        ? { type: 'scanSessions' }
-        : { type: 'open', node: 'sessions' },
+    connect: !experiment && globals.length > 0 && !draft.catalog ? { type: 'scanSkills' } : { type: 'open', node: 'agent' },
+    prepare: experiment || hasBenchmark ? { type: 'open', node: 'bench' } : primaryAction,
     evolve: { type: 'open', node: 'engine' },
     deliver: { type: 'open', node: 'delivery' },
   };
@@ -226,9 +220,11 @@ export function buildGuideView(
   let completedCount = 0;
   const stages: GuideStageView[] = GUIDE_STEPS.map((step) => {
     const isDone = doneFlags[step.id];
-    if (isDone) completedCount += 1;
     let status: GuideStageStatus = 'upcoming';
-    if (isDone) {
+    if (step.id === 'evolve' && (wasCancelled(currentStatus) || isFailedStatus(currentStatus))) {
+      status = 'ended';
+    } else if (isDone) {
+      completedCount += 1;
       status = 'done';
     } else if (!foundCurrent) {
       status = 'current';
@@ -240,14 +236,12 @@ export function buildGuideView(
       status,
       summary: summaries[step.id],
       action,
-      actionLabel: guideActionLabel(action),
+      actionLabel: label(action),
     };
   });
 
-  const primaryAction = nextGuideAction(draft, overview, experiment);
-  const actionText = guideActionLabel(primaryAction);
-  const primaryLabel =
-    completedCount === 0 ? `开始第一步 · ${actionText}` : `继续 · ${actionText}`;
+  const prefix = experiment ? `第 ${round} 轮` : completedCount === 0 ? '开始第一步' : '继续';
+  const primaryLabel = `${prefix} · ${label(primaryAction)}`;
 
   return {
     stages,

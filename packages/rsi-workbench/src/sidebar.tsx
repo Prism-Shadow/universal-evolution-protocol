@@ -1047,6 +1047,7 @@ export function Overlay({
               draft={activeCanvas?.draft}
               overview={overview}
               experiment={activeExperiment}
+              round={activeCanvas?.round}
               onStart={onStartGuide ?? (() => onClose())}
               onSkip={onClose}
             />

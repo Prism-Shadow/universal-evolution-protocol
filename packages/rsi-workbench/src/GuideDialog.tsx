@@ -14,11 +14,13 @@ export interface GuideProps {
   draft?: Draft;
   overview?: Overview;
   experiment?: Experiment;
+  round?: number;
   localConnection?: ReactElement;
 }
 
 const STATUS_LABELS = {
   done: '已完成',
+  ended: '已结束',
   current: '当前步骤',
   upcoming: '待完成',
 } as const;
@@ -29,9 +31,10 @@ export default function Guide({
   draft,
   overview,
   experiment,
+  round,
   localConnection,
 }: GuideProps): ReactElement {
-  const view = overview ? buildGuideView(draft ?? {}, overview, experiment) : null;
+  const view = overview ? buildGuideView(draft ?? {}, overview, experiment, round) : null;
   const steps = view ? view.stages : GUIDE_STEPS.map((step, idx) => ({
     ...step,
     status: idx === 0 ? ('current' as const) : ('upcoming' as const),
@@ -99,7 +102,7 @@ export default function Guide({
         <button type="button" className="top-btn" onClick={onSkip}>
           跳过，不再提示
         </button>
-        <button type="button" className="primary" onClick={() => onStart()}>
+        <button type="button" className="primary" onClick={() => onStart(view?.primaryAction)}>
           {view ? view.primaryLabel : '开始第一步'}
         </button>
       </div>
