@@ -418,8 +418,10 @@ describe("UEP Workbench L3 bridge", () => {
 
   it("prefers saved config over env and local handoff and forwards the winning token", async () => {
     const { dir, main } = makeHandler();
-    const workbenchNotice = vi.fn(() => ({ textZh: "本机版本待确认" }));
-    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { workbenchNotice });
+    const workbenchNotice = vi.fn(async () => ({ textZh: "本机版本待确认" }));
+    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", {
+      up: vi.fn(), openLocalBrowser: vi.fn(), localWorkbenchNotice: workbenchNotice,
+    });
     const overview = async () => (await main.handle(req({ method: "GET", path: "/canvas/overview" }))).body;
     writeFileSync(
       path.join(dir, "l3-config.json"),

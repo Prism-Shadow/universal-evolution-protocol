@@ -279,6 +279,21 @@ describe("CLI handlers", () => {
 });
 
 describe("status provider", () => {
+  it("waits for plugin setup on the first local overview without starting the stack", async () => {
+    const service = new RsiStackService({ get: () => ({}), watch: () => () => {} });
+    let done!: (result: RsiStatusResult) => void;
+    const check = vi.spyOn(service, "status").mockReturnValue(new Promise(resolve => { done = resolve; }));
+    const notice = vi.spyOn(service, "workbenchNotice").mockReturnValue({ text: "unknown", textZh: "待确认" });
+    const setup = service.refreshStatus();
+    const first = service.localWorkbenchNotice("http://127.0.0.1:7373");
+    expect(await service.localWorkbenchNotice("http://127.0.0.1:9731")).toBeUndefined();
+    expect(notice).not.toHaveBeenCalled();
+    done(await mockStack().status());
+    await setup;
+    expect((await first)?.textZh).toBe("待确认");
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
   it("checks only a live local handoff and distinguishes an unmarked desktop from a different build", async () => {
     const status = await mockStack().status();
     const reply = (digest?: string) => new Response(null, { headers: {

@@ -800,6 +800,7 @@ function publicConnectionView(resolved: ResolvedConfig) {
 interface EmbeddedStackHandle {
   openLocalBrowser?: () => Promise<void>;
   workbenchNotice?: (l3Url?: string) => { textZh: string } | undefined;
+  localWorkbenchNotice?: (l3Url: string) => Promise<{ textZh: string } | undefined>;
   defaultUpOptions?: () => { serverBin?: string };
   chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
@@ -1211,11 +1212,12 @@ export default {
                   : await resolveL3Config(stateDir);
 
                 if (request.method === "GET" && route === "/canvas/overview") {
-                  const embedded = (globalThis as Record<string, unknown>).__PENGUIN_RSI_WORKBENCH_STACK__ as EmbeddedStackHandle | undefined;
+                  const localUrl = !host.localConsole && resolved.source === "local_handoff" && resolved.config?.l3_url;
+                  const embedded = localUrl ? await resolveEmbeddedStackService() : null;
+                  const notice = localUrl ? await embedded?.localWorkbenchNotice?.(localUrl) : undefined;
                   return buildCanvasOverview({
                     resolved,
-                    workbenchNotice: !host.localConsole && resolved.source === "local_handoff" && resolved.config
-                      ? embedded?.workbenchNotice?.(resolved.config.l3_url)?.textZh : undefined,
+                    workbenchNotice: notice?.textZh,
                     hostKind: host.localConsole ? "browser" : "penguin",
                     activeLocalSourceIds:
                       resolved.source === "local_handoff" ? await readActiveLocalSourceIds() : null,

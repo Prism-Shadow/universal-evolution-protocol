@@ -191,6 +191,8 @@ export class RsiStackService implements RsiWorkbenchStack {
   private readonly fx: RsiStackEffects;
   private cached: RsiStatusResult | null = null;
   private desktopNotice?: { text: string; textZh: string };
+  private lastRefresh?: Promise<RsiStatusResult>;
+  private statusGeneration = 0;
   private lastAutoStart = false;
   private upInFlight: Promise<RsiUpResult> | null = null;
   private autoStartLeaseTimer: ReturnType<typeof setInterval> | null = null;
@@ -398,11 +400,13 @@ export class RsiStackService implements RsiWorkbenchStack {
   }
 
   async status(overrides?: Partial<RsiUpOptions>): Promise<RsiStatusResult> {
+    const generation = ++this.statusGeneration;
     const result = await rsiStatus(this.mergeOptions(overrides), this.fx);
-    this.cached = result;
-    this.desktopNotice = undefined;
     const notice = await checkLocalDesktop(result, this.fx).catch(() => undefined);
-    if (this.cached === result) this.desktopNotice = notice;
+    if (generation === this.statusGeneration) {
+      this.cached = result;
+      this.desktopNotice = notice;
+    }
     return result;
   }
 
@@ -410,6 +414,13 @@ export class RsiStackService implements RsiWorkbenchStack {
     if (this.desktopNotice && this.cached?.l3_url === l3Url && this.cached.l3.pid && this.fx.isPidAlive(this.cached.l3.pid)) {
       return this.desktopNotice;
     }
+  }
+
+  async localWorkbenchNotice(l3Url: string) {
+    if (l3Url !== `http://127.0.0.1:${this.settings().l3Port}`) return;
+    // The first overview can arrive while plugin setup is still checking the handoff.
+    if (!this.cached) await (this.lastRefresh ?? this.refreshStatus()).catch(() => undefined);
+    return this.workbenchNotice(l3Url);
   }
 
   async down(overrides?: Partial<RsiUpOptions>): Promise<RsiDownResult> {
@@ -515,8 +526,9 @@ export class RsiStackService implements RsiWorkbenchStack {
     return this.cached;
   }
 
-  async refreshStatus(): Promise<RsiStatusResult> {
-    return this.status();
+  refreshStatus(): Promise<RsiStatusResult> {
+    this.lastRefresh = this.status();
+    return this.lastRefresh;
   }
 
   startInBackgroundIfNeeded(): void {
