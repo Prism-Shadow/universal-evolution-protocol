@@ -418,6 +418,9 @@ describe("UEP Workbench L3 bridge", () => {
 
   it("prefers saved config over env and local handoff and forwards the winning token", async () => {
     const { dir, main } = makeHandler();
+    const workbenchNotice = vi.fn(() => ({ textZh: "本机版本待确认" }));
+    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { workbenchNotice });
+    const overview = async () => (await main.handle(req({ method: "GET", path: "/canvas/overview" }))).body;
     writeFileSync(
       path.join(dir, "l3-config.json"),
       JSON.stringify({ l3_url: "http://127.0.0.1:7373", console_token: "saved_tok" }),
@@ -449,12 +452,15 @@ describe("UEP Workbench L3 bridge", () => {
     expect(JSON.stringify(connRes.body)).not.toContain("saved_tok");
     await main.handle(req({ method: "GET", path: "/workbench/sessions" }));
     expect(seenAuth.at(-1)).toBe("Bearer saved_tok");
+    expect(await overview()).not.toHaveProperty("session.workbench_notice");
 
     rmSync(path.join(dir, "l3-config.json"));
     const connEnv = await main.handle(req({ method: "GET", path: "/workbench/connection" }));
     expect(connEnv.body).toMatchObject({ source: "env", configured: true });
     await main.handle(req({ method: "GET", path: "/workbench/sessions" }));
     expect(seenAuth.at(-1)).toBe("Bearer env_tok");
+    expect(await overview()).not.toHaveProperty("session.workbench_notice");
+    expect(workbenchNotice).not.toHaveBeenCalled();
 
     vi.unstubAllEnvs();
     vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", handoffFile);
@@ -462,6 +468,8 @@ describe("UEP Workbench L3 bridge", () => {
     expect(connHandoff.body).toMatchObject({ source: "local_handoff", configured: true });
     await main.handle(req({ method: "GET", path: "/workbench/sessions" }));
     expect(seenAuth.at(-1)).toBe("Bearer handoff_tok");
+    expect(await overview()).toHaveProperty("session.workbench_notice", "本机版本待确认");
+    expect(workbenchNotice).toHaveBeenCalledWith("http://127.0.0.1:7373");
   });
 
   it("stays disconnected after /connection/remove even when local handoff exists, and reconnects via /connection/use-local", async () => {
@@ -1750,6 +1758,10 @@ it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权�
   expect(openLocalBrowser).not.toHaveBeenCalled();
   expect(await launch({})).toMatchObject({ status: 200, body: { ok: true } });
   expect(openLocalBrowser).toHaveBeenCalledTimes(1);
+  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", {
+    up: vi.fn(), openLocalBrowser, workbenchNotice: () => ({ textZh: "请等实验结束后再重启" }),
+  });
+  expect(await launch({})).toMatchObject({ status: 200, body: { ok: true, warning: "请等实验结束后再重启" } });
   openLocalBrowser.mockRejectedValueOnce(Object.assign(new Error("private-ticket"), { code: "legacy_workbench" }));
   const legacy = await launch({});
   expect(legacy).toMatchObject({ status: 409, body: { error: { code: "legacy_workbench", message: expect.stringContaining("旧版工作台") } } });

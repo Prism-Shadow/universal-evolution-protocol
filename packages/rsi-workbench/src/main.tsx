@@ -30,7 +30,7 @@ function Desktop() {
     }
   }
   const openBrowser = () => {
-    void api('/stack/open-browser', {}).then(() => setNotice(browserNotice),
+    void api<{ warning?: string }>('/stack/open-browser', {}).then(result => setNotice(result?.warning || browserNotice),
       (e: Error) => setNotice(e.message));
   };
   const send = useCallback(desktopApi, []);

@@ -34,6 +34,7 @@ export interface RsiWorkbenchStack {
     opts?: SessionReadOptions,
   ): Promise<SessionReadResult>;
   cachedStatus(): RsiStatusResult | null;
+  workbenchNotice?(l3Url?: string): { text: string; textZh: string } | undefined;
   refreshStatus(): Promise<RsiStatusResult>;
   handleSaved(): Promise<void>;
   acquireLease?(clientId: string): void;

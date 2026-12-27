@@ -414,6 +414,7 @@ function mapExperiments(
 
 export async function buildCanvasOverview(opts: {
   resolved: OverviewResolvedConfig;
+  workbenchNotice?: string;
   hostKind: OverviewHostKind;
   callL3Read: CallL3Read;
   timeoutMs?: number;
@@ -636,6 +637,7 @@ export async function buildCanvasOverview(opts: {
     experiments,
     session: {
       connected: true,
+      ...(opts.workbenchNotice && { workbench_notice: opts.workbenchNotice }),
       configured: true,
       authorized: canReadExperiments,
       status: degraded ? "degraded" : "ready",

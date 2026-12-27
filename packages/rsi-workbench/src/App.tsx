@@ -196,6 +196,13 @@ export function SessionDegradationBanner({
   onBoundSessionChange?: (sessionId: string) => void;
 }): ReactElement | null {
   const notice = describeSessionDegradation(session);
+  if (!notice && host === 'penguin' && session?.source === 'local_handoff' &&
+      session.connected === true && typeof session.workbench_notice === 'string') {
+    return <div className="inline-banner inline-banner--warn" role="status">
+      <SvgIcon id="alert" size={14} />
+      <span>{session.workbench_notice}</span>
+    </div>;
+  }
   if (!notice) return null;
   const recoverableLocal = isRecoverableLocalOffline(host, session);
   return (

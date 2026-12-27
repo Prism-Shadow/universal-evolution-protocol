@@ -6,7 +6,7 @@ function tierHealthy(healthy: boolean): "ok" | "action" {
   return healthy ? "ok" : "action";
 }
 
-function healthSummary(status: RsiStatusResult | null): { state: "ready" | "attention" | "unknown"; text: string; textZh: string } {
+function healthSummary(status: RsiStatusResult | null, notice?: { text: string; textZh: string }): { state: "ready" | "attention" | "unknown"; text: string; textZh: string } {
   if (status === null) {
     return {
       state: "unknown",
@@ -18,6 +18,7 @@ function healthSummary(status: RsiStatusResult | null): { state: "ready" | "atte
   const l2 = tierHealthy(status.l2.healthy);
   const handoffOk = status.handoff.present && status.handoff.valid;
   if (l3 === "ok" && l2 === "ok" && handoffOk) {
+    if (notice) return { state: "attention", ...notice };
     return {
       state: "ready",
       text: "Local L3/L2 RSI stack is up and handoff is valid.",
@@ -53,7 +54,7 @@ export function createRsiWorkbenchStatus(
     report() {
       const stack = getStack();
       const status = stack.cachedStatus();
-      const summary = healthSummary(status);
+      const summary = healthSummary(status, stack.workbenchNotice?.());
       const driver = status?.driver ?? stack.settings().driver;
       return {
         summary,
@@ -108,7 +109,7 @@ export function createRsiWorkbenchStatus(
     ) {
       const stack = getStack();
       const status = stack.cachedStatus();
-      const summary = healthSummary(status);
+      const summary = healthSummary(status, stack.workbenchNotice?.());
       const notices: Array<{
         tone: "attention" | "muted" | "progress";
         text: string;
@@ -190,6 +191,8 @@ export function createRsiWorkbenchStatus(
           }
           if (action === "open-browser") await desktop.openBrowser(result, stack.settings().concurrency);
           await stack.refreshStatus();
+          const notice = stack.workbenchNotice?.(result.l3_url);
+          if (notice) return { ok: true, message: notice.text, messageZh: notice.textZh };
           return cwd ? { ok: true, message: "Project connected.", messageZh: "已连接本机项目。" }
             : { ok: true, message: "Workbench opened.", messageZh: "已打开独立工作台。" };
         } catch {
@@ -199,6 +202,8 @@ export function createRsiWorkbenchStatus(
       if (action === "start") {
         const result = await stack.up();
         await stack.refreshStatus();
+        const notice = result.ok && stack.workbenchNotice?.(result.l3_url);
+        if (notice) return { ok: true, message: notice.text, messageZh: notice.textZh };
         return result.ok
           ? { ok: true, message: "Local RSI stack is up.", messageZh: "本地 RSI 栈已启动。" }
           : {

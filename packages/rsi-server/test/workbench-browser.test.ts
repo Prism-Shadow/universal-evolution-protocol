@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,6 +18,10 @@ it('requires one-time loopback authorization, excludes the host widget and isola
   let ms = Date.now(), enabled = true;
   const lease = vi.fn();
   mountBrowser(app, { origin, valid: token => enabled && token === 'secret', lease, now: () => new Date(ms) }, pathToFileURL(dir + '/'));
+  const probe = await app.request(origin + '/workbench/', { method: 'HEAD', headers: { host } });
+  expect(probe.headers.get('x-uep-desktop-sha256')).toBe(createHash('sha256').update(readFileSync(join(dir, 'desktop.js'))).digest('hex'));
+  expect(probe.headers.has('set-cookie')).toBe(false);
+  expect(lease).not.toHaveBeenCalled();
   const post = async (path: string, headers: Record<string, string>, body = {}) => app.request(origin + path, {
     method: 'POST', headers: { host, origin, ...headers }, body: JSON.stringify(body),
   });

@@ -116,6 +116,15 @@ it('aligns the collapsed rail header bar and ring with the topbar', () => {
   expect(ringBlock).toContain('height: 100%;');
 });
 
+it('shows a local desktop update as advice, without asking for a retry or affecting remote connections', () => {
+  const render = (source: string) => renderToStaticMarkup(<SessionDegradationBanner host="penguin"
+    session={{ connected: true, source, workbench_notice: '实验结束后重启' }} onRefresh={() => {}} />);
+  expect(render('local_handoff')).toContain('实验结束后重启');
+  expect(render('local_handoff')).not.toContain('重试');
+  expect(render('saved')).toBe('');
+  expect(render('env')).toBe('');
+});
+
 it('handles Penguin local_handoff offline recovery, sanitized session errors, and degraded banners', () => {
   // Penguin local_handoff disconnected is recoverable local-offline (not a dead-end error).
   expect(

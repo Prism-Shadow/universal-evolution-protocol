@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +78,30 @@ export async function isLegacyWorkbench(stack: RsiUpResult, request = fetch): Pr
     method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500),
   }).catch(() => null);
   return res?.status === 200 && /^text\/css(?:;|$)/i.test(res.headers.get("content-type") ?? "");
+}
+
+// Only inspect our live local stack. Older desktop servers have no digest;
+// they can still be used, and a failed probe must never interrupt a run.
+export async function checkLocalDesktop(status: RsiStatusResult, fx: Pick<RsiStackEffects, "fetch" | "readTextFile">) {
+  if (!status.l3.healthy || !status.l3.pid || !status.handoff.valid ||
+      status.l3_url !== `http://127.0.0.1:${status.l3.port}`) return;
+  const response = await fx.fetch(`${status.l3_url}/workbench/`, {
+    method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500),
+  }).catch(() => null);
+  if (response?.status !== 200 || !/^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "")) return;
+  const digest = response.headers.get("x-uep-desktop-sha256");
+  const known = digest && /^[a-f0-9]{64}$/.test(digest);
+  if (known) {
+    const dir = path.dirname(resolveBundledBinary("server"));
+    const script = await fx.readTextFile(path.join(dir, "browser", "desktop.js"));
+    if (!script || createHash("sha256").update(script).digest("hex") === digest) return;
+  }
+  return {
+    text: (known ? "The running desktop differs from the installed plugin." : "The running desktop version could not be verified.") +
+      " After experiments finish, stop and start the local RSI stack in Penguin's UEP settings to use the installed version.",
+    textZh: (known ? "本机服务的工作台脚本与已安装的插件不同。" : "无法确认本机服务是否已加载新版工作台。") +
+      "请等实验结束后，在 Penguin 的 UEP 设置中停止并重新启动本地 RSI 栈。",
+  };
 }
 
 const KNOWN_ADAPTER_SOURCE_IDS = [
@@ -165,6 +190,7 @@ async function stopPidWithFx(pid: number, fx: RsiStackEffects): Promise<boolean>
 export class RsiStackService implements RsiWorkbenchStack {
   private readonly fx: RsiStackEffects;
   private cached: RsiStatusResult | null = null;
+  private desktopNotice?: { text: string; textZh: string };
   private lastAutoStart = false;
   private upInFlight: Promise<RsiUpResult> | null = null;
   private autoStartLeaseTimer: ReturnType<typeof setInterval> | null = null;
@@ -374,7 +400,16 @@ export class RsiStackService implements RsiWorkbenchStack {
   async status(overrides?: Partial<RsiUpOptions>): Promise<RsiStatusResult> {
     const result = await rsiStatus(this.mergeOptions(overrides), this.fx);
     this.cached = result;
+    this.desktopNotice = undefined;
+    const notice = await checkLocalDesktop(result, this.fx).catch(() => undefined);
+    if (this.cached === result) this.desktopNotice = notice;
     return result;
+  }
+
+  workbenchNotice(l3Url = `http://127.0.0.1:${this.settings().l3Port}`) {
+    if (this.desktopNotice && this.cached?.l3_url === l3Url && this.cached.l3.pid && this.fx.isPidAlive(this.cached.l3.pid)) {
+      return this.desktopNotice;
+    }
   }
 
   async down(overrides?: Partial<RsiUpOptions>): Promise<RsiDownResult> {

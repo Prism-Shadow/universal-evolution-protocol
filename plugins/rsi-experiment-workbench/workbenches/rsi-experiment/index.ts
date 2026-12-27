@@ -799,6 +799,7 @@ function publicConnectionView(resolved: ResolvedConfig) {
 
 interface EmbeddedStackHandle {
   openLocalBrowser?: () => Promise<void>;
+  workbenchNotice?: (l3Url?: string) => { textZh: string } | undefined;
   defaultUpOptions?: () => { serverBin?: string };
   chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
@@ -998,7 +999,8 @@ export default {
                     const stack = await resolveEmbeddedStackService();
                     if (!stack?.openLocalBrowser) return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
                     await stack.openLocalBrowser();
-                    return { status: 200, body: { ok: true } };
+                    const notice = stack.workbenchNotice?.();
+                    return { status: 200, body: { ok: true, ...(notice && { warning: notice.textZh }) } };
                   } catch (err) {
                     if (isPlainObject(err) && err.code === "legacy_workbench") {
                       return errorResponse(409, "legacy_workbench", "本机服务仍在提供旧版工作台。请在实验结束后，到 Penguin 的 UEP 设置中重启本地 RSI 栈，再打开浏览器。");
@@ -1209,8 +1211,11 @@ export default {
                   : await resolveL3Config(stateDir);
 
                 if (request.method === "GET" && route === "/canvas/overview") {
+                  const embedded = (globalThis as Record<string, unknown>).__PENGUIN_RSI_WORKBENCH_STACK__ as EmbeddedStackHandle | undefined;
                   return buildCanvasOverview({
                     resolved,
+                    workbenchNotice: !host.localConsole && resolved.source === "local_handoff" && resolved.config
+                      ? embedded?.workbenchNotice?.(resolved.config.l3_url)?.textZh : undefined,
                     hostKind: host.localConsole ? "browser" : "penguin",
                     activeLocalSourceIds:
                       resolved.source === "local_handoff" ? await readActiveLocalSourceIds() : null,

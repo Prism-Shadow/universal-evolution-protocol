@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
@@ -54,7 +54,14 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     tickets.set(ticket, { token, concurrency, expires: now().getTime() + 90_000 });
     return c.json({ ticket });
   });
-  app.get('/workbench/', c => c.html('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>UEP 工作台</title><link rel="icon" href="data:,"><p>请从本机启动入口打开工作台。</p><script src="./launch.js"></script></html>'));
+  // Identify the desktop that was present at startup without issuing a browser ticket.
+  const desktopHash = readFile(new URL('desktop.js', root))
+    .then(bytes => createHash('sha256').update(bytes).digest('hex')).catch(() => undefined);
+  app.get('/workbench/', async c => {
+    const hash = await desktopHash;
+    if (hash) c.header('X-UEP-Desktop-SHA256', hash);
+    return c.html('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>UEP 工作台</title><link rel="icon" href="data:,"><p>请从本机启动入口打开工作台。</p><script src="./launch.js"></script></html>');
+  });
   app.get('/workbench/launch.js', c => c.body(`const ticket = location.hash.slice(1);
     history.replaceState(null, '', location.pathname);
     if (/^[a-f0-9]{64}$/.test(ticket)) fetch('./redeem', {method:'POST', headers:{'x-uep-ticket': ticket}})

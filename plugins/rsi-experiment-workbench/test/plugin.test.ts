@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,7 @@ import {
 import type { RsiWorkbenchStack } from "../src/config.js";
 import { createRsiWorkbenchRoutes, sanitizeStackJson } from "../src/routes.js";
 import { createRsiWorkbenchStatus } from "../src/status.js";
-import { isLegacyWorkbench, resolveBundledBinary, RsiStackService } from "../src/stack-service.js";
+import { checkLocalDesktop, isLegacyWorkbench, resolveBundledBinary, RsiStackService } from "../src/stack-service.js";
 
 function cliCtx(): CliCommandContext & { code: number; out: string; err: string } {
   const state = { code: 0, out: "", err: "" };
@@ -278,6 +279,40 @@ describe("CLI handlers", () => {
 });
 
 describe("status provider", () => {
+  it("checks only a live local handoff and distinguishes an unmarked desktop from a different build", async () => {
+    const status = await mockStack().status();
+    const reply = (digest?: string) => new Response(null, { headers: {
+      "content-type": "text/html; charset=utf-8", ...(digest && { "x-uep-desktop-sha256": digest }),
+    } });
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(reply())
+      .mockResolvedValueOnce(reply(createHash("sha256").update("same").digest("hex")))
+      .mockResolvedValueOnce(reply("b".repeat(64))).mockRejectedValueOnce(new Error("timeout"));
+    const fx = { fetch: request, readTextFile: async () => "same" };
+    for (const other of [
+      { ...status, l3_url: "https://example.org" }, { ...status, l3: { ...status.l3, pid: null } },
+      { ...status, handoff: { present: true, valid: false } },
+    ]) expect(await checkLocalDesktop(other, fx)).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+    expect((await checkLocalDesktop(status, fx))?.textZh).toContain("无法确认");
+    expect(await checkLocalDesktop(status, fx)).toBeUndefined();
+    expect((await checkLocalDesktop(status, fx))?.textZh).toContain("不同");
+    expect(await checkLocalDesktop(status, fx)).toBeUndefined();
+    expect(request).toHaveBeenCalledWith(status.l3_url + "/workbench/", {
+      method: "HEAD", redirect: "error", signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("shows the update notice without interrupting the stack or blocking browser launch", async () => {
+    const warning = { text: "Check this desktop", textZh: "请等实验结束后再重启" };
+    const stack = mockStack({ workbenchNotice: () => warning });
+    const desktop = { chooseWorkspace: vi.fn(), openBrowser: vi.fn() };
+    const status = createRsiWorkbenchStatus(() => stack, desktop);
+    expect(status.report?.().summary).toMatchObject({ state: "attention", ...warning });
+    expect(await status.run?.("open-browser")).toMatchObject({ ok: true, messageZh: warning.textZh });
+    expect(desktop.openBrowser).toHaveBeenCalledTimes(1);
+    expect(stack.down).not.toHaveBeenCalled();
+  });
+
   it("keeps the existing stack running and does not launch a legacy page", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { headers: { "content-type": "text/css" } }));
     const service = new RsiStackService({ get: () => ({}), watch: () => () => {} }, { fetch: request });
