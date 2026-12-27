@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { host as defaultHost } from './client';
 import type { PanelProps } from './contract';
 import AskPenguinHelp from './AskPenguinHelp';
+import { extractErrorDetails } from './sessionTasks';
 import { targetLabel } from './skillCatalog';
 import { isPlanningRound } from './canvasState';
 import { caseTitles, useBenchmarkDetail } from './useBenchmarkDetail';
@@ -18,7 +19,8 @@ import {
 } from './deliveryClient';
 import {
   buildRollbackPayload,
-  classifyWriteError,
+  canRetryWrite,
+  checkedWrite,
   evaluateApplyEligibility,
   evaluateNextRoundGate,
   evaluateRollbackEligibility,
@@ -26,6 +28,7 @@ import {
   rollbackRetryLabel,
   stableDeployRequestId,
   stableRollbackRequestId,
+  writeFailure,
 } from './deliveryModel';
 import type { ConfirmationTargetInfo, PendingDeployState, PendingRollbackState } from './deliveryTypes';
 import { computeLineDiff } from './reportDiff';
@@ -56,6 +59,7 @@ import './report.css';
 import './delivery.css';
 
 type ReportTab = 'overview' | 'cases' | 'diff' | 'diagnosis' | 'resources';
+type DeliveryError = ReturnType<typeof extractErrorDetails>;
 const resourceStage = { diagnostic: '训练集评测', holdout: '测试集评测', diagnose: '诊断问题', propose: '生成候选' };
 
 function formatColumnCell(col: CaseVersionColumn | null): {
@@ -195,7 +199,15 @@ function WriteConfirmation({ title, target, busy, onCancel, children }: {
 }
 
 export default function Delivery(props: PanelProps) {
-  const { api, overview, experiment, round, setRound, bind, open, refresh } = props;
+  // A new selection must never inherit an old report, pending confirmation or download.
+  const { experiment } = props;
+  const round = props.round || experiment?.current_round || 1;
+  const key = JSON.stringify([props.overview.namespace, props.canvasId, experiment?.source_id, experiment?.exp_id, round]);
+  return <RoundDelivery key={key} {...props} round={round} />;
+}
+
+function RoundDelivery(props: PanelProps) {
+  const { api, overview, experiment, round: activeRound, setRound, bind, open, refresh } = props;
   const effectiveHost = props.host ?? defaultHost;
   const expId = experiment?.exp_id ?? null;
 
@@ -208,7 +220,7 @@ export default function Delivery(props: PanelProps) {
   const [report, setReport] = useState<RoundReport | null>(null);
   const [targetVersions, setTargetVersions] = useState<TargetVersionRow[] | undefined>(undefined);
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<DeliveryError | null>(null);
 
   const [activeTab, setActiveTab] = useState<ReportTab>('overview');
   const [caseSplit, setCaseSplit] = useState<'holdout' | 'diagnostic'>('holdout');
@@ -217,14 +229,32 @@ export default function Delivery(props: PanelProps) {
   const [pendingDeploy, setPendingDeploy] = useState<PendingDeployState | null>(null);
   const [pendingRollback, setPendingRollback] = useState<PendingRollbackState | null>(null);
   const [rollbackReason, setRollbackReason] = useState('');
-  const [proofJson, setProofJson] = useState<string | null>(null);
-  const [proofError, setProofError] = useState<string | null>(null);
+  const [proof, setProof] = useState<{ json: string; url?: string } | null>(null);
+  const [proofBusy, setProofBusy] = useState(false);
+  const [proofError, setProofError] = useState<DeliveryError | null>(null);
   const [nextRoundBusy, setNextRoundBusy] = useState(false);
-  const [nextRoundError, setNextRoundError] = useState<string | null>(null);
+  const [nextRoundError, setNextRoundError] = useState<DeliveryError | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   const fetchSeqRef = useRef(0);
   const fetchAbortRef = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+  const deployButton = useRef<HTMLButtonElement>(null);
+  const rollbackButton = useRef<HTMLButtonElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      fetchSeqRef.current++;
+      fetchAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => () => {
+    if (proof?.url) URL.revokeObjectURL(proof.url);
+  }, [proof]);
 
   const loadRoundData = useCallback(
     async (targetExpId: string, targetRound: number) => {
@@ -239,22 +269,7 @@ export default function Delivery(props: PanelProps) {
         if (seq !== fetchSeqRef.current) return;
         setDetail(expDetail);
 
-        const resolvedRound =
-          targetRound > 0
-            ? targetRound
-            : expDetail.current_round > 0
-              ? expDetail.current_round
-              : 1;
-
-        const roundReport = await fetchRoundReport(
-          api,
-          targetExpId,
-          resolvedRound,
-          controller.signal,
-        ).catch((err) => {
-          if (seq !== fetchSeqRef.current) throw err;
-          return null;
-        });
+        const roundReport = await fetchRoundReport(api, targetExpId, targetRound, controller.signal);
 
         if (seq !== fetchSeqRef.current) return;
         setReport(roundReport);
@@ -276,7 +291,9 @@ export default function Delivery(props: PanelProps) {
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        setLoadError(err instanceof Error ? err.message : String(err));
+        setReport(null);
+        setTargetVersions(undefined);
+        setLoadError(extractErrorDetails(err));
       } finally {
         if (seq === fetchSeqRef.current) {
           setLoading(false);
@@ -287,30 +304,13 @@ export default function Delivery(props: PanelProps) {
   );
 
   useEffect(() => {
-    setPendingDeploy(null);
-    setPendingRollback(null);
-    setRollbackReason('');
-    setProofJson(null);
-    setProofError(null);
-    setNextRoundError(null);
-    setNoticeMessage(null);
-    if (!expId) {
-      fetchAbortRef.current?.abort();
-      setDetail(null);
-      setReport(null);
-      setTargetVersions(undefined);
-    }
-  }, [expId, round]);
-
-  useEffect(() => {
-    if (!expId) return;
-    void loadRoundData(expId, round);
+    if (!expId || !permissions.canRead) return;
+    void loadRoundData(expId, activeRound);
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, [expId, round, loadRoundData, props.refreshKey, experiment?.status]);
+  }, [expId, activeRound, loadRoundData, props.refreshKey, experiment?.status, permissions.canRead]);
 
-  const activeRound = report?.round ?? (round > 0 ? round : detail?.current_round ?? 1);
   const benchmark = useBenchmarkDetail(api, permissions.canReview ? detail?.benchmark_id : undefined);
   const titles = useMemo(() => caseTitles(benchmark), [benchmark]);
   const roundSummary = useMemo(
@@ -363,8 +363,31 @@ export default function Delivery(props: PanelProps) {
     [report, caseSplit],
   );
 
+  const ready = !loading && !loadError && !nextRoundBusy && report?.round === activeRound && !!detail;
+  const canStartWrite = ready && !pendingDeploy && !pendingRollback;
+  const deployMatches = ready && applyEligibility.allowed && pendingDeploy?.candidateHash === applyEligibility.candidateHash;
+  const rollbackMatches = ready && rollbackEligibility.allowed &&
+    pendingRollback?.restoreRef === rollbackEligibility.restoreRef && pendingRollback?.mode === rollbackEligibility.mode;
+  const help = {
+    host: effectiveHost, overview,
+    driver: detail ? targetInfo.driver : overview.sources.find(s => s.source_id === experiment?.source_id)?.driver,
+    sourceId: detail?.source_id ?? experiment?.source_id,
+    targetId: detail?.target_id ?? experiment?.target_id ?? targetInfo.targetId,
+    boundSessionId: props.boundSessionId,
+    onBoundSessionChange: props.onBoundSessionChange,
+    compact: true,
+  };
+
+  const cancelConfirmation = () => {
+    const original = pendingDeploy ? deployButton : rollbackButton;
+    if (pendingDeploy) setPendingDeploy(pendingDeploy.lastCheckedAt ? { ...pendingDeploy, phase: 'uncertain' } : null);
+    if (pendingRollback) setPendingRollback(pendingRollback.lastCheckedAt ? { ...pendingRollback, phase: 'uncertain' } : null);
+    // Closing a native dialog cannot restore a disabled or temporarily unmounted trigger.
+    requestAnimationFrame(() => (retryButton.current ?? original.current)?.focus());
+  };
+
   const openApplyConfirm = () => {
-    if (!expId || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
+    if (!expId || !canStartWrite || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
     setNoticeMessage(null);
     setPendingDeploy({
       phase: 'confirming',
@@ -378,6 +401,7 @@ export default function Delivery(props: PanelProps) {
   };
 
   const executeDeploy = async (state: PendingDeployState) => {
+    if (state.phase !== 'confirming' || !deployMatches) return;
     setPendingDeploy({ ...state, phase: 'submitting', message: null });
     try {
       await deployRound(api, state.expId, state.round, {
@@ -385,38 +409,19 @@ export default function Delivery(props: PanelProps) {
         rollout_stage: 'full',
         request_id: state.requestId,
       });
-
+      if (!mounted.current) return;
       setPendingDeploy(null);
       setNoticeMessage('已确认写回目标并记录回滚点。');
       await loadRoundData(state.expId, state.round);
-      refresh();
+      if (mounted.current) refresh();
     } catch (err) {
-      const classified = classifyWriteError(err);
-      if (classified.kind === 'conflict') {
-        setPendingDeploy({
-          ...state,
-          phase: 'conflict',
-          message: `检测到目标版本冲突（HTTP 409）：外部目标已发生变更，本次写回已拦截以防覆盖。(${classified.message})`,
-        });
-      } else if (classified.kind === 'uncertain') {
-        setPendingDeploy({
-          ...state,
-          phase: 'uncertain',
-          message: `写回请求超时或连接中断，结果未明。请先查单确认是否已落盘，再决定是否用原请求号 ${state.requestId} 重试。`,
-        });
-      } else {
-        setPendingDeploy({
-          ...state,
-          phase: 'error',
-          message: classified.message,
-        });
-      }
+      if (mounted.current) setPendingDeploy({ ...state, ...writeFailure('写回', err) });
     }
   };
 
   const handleReconcileDeploy = async () => {
-    if (!pendingDeploy) return;
-    setPendingDeploy({ ...pendingDeploy, phase: 'reconciling', message: '正在查单核对目标版本与写回凭据…' });
+    if (!pendingDeploy || pendingDeploy.phase === 'reconciling') return;
+    setPendingDeploy({ ...pendingDeploy, phase: 'reconciling', checkError: undefined, message: '正在查单核对目标版本与写回凭据…' });
     try {
       const snap = await reconcileDeployStatus(
         api,
@@ -425,40 +430,21 @@ export default function Delivery(props: PanelProps) {
         pendingDeploy.requestId,
         pendingDeploy.candidateHash,
       );
+      if (!mounted.current) return;
       setDetail(snap.detail);
       setReport(snap.report);
-      const checkedAt = new Date().toLocaleTimeString();
-
+      setPendingDeploy(checkedWrite(pendingDeploy, snap.reconcile));
       if (snap.reconcile.outcome === 'confirmed') {
-        setPendingDeploy(null);
         setNoticeMessage(snap.reconcile.message);
         refresh();
-      } else if (snap.reconcile.outcome === 'conflict_external') {
-        setPendingDeploy({
-          ...pendingDeploy,
-          phase: 'conflict',
-          message: snap.reconcile.message,
-          lastCheckedAt: checkedAt,
-        });
-      } else {
-        setPendingDeploy({
-          ...pendingDeploy,
-          phase: 'uncertain',
-          message: snap.reconcile.message,
-          lastCheckedAt: checkedAt,
-        });
       }
     } catch (err) {
-      setPendingDeploy({
-        ...pendingDeploy,
-        phase: 'uncertain',
-        message: `查单失败：${err instanceof Error ? err.message : String(err)}`,
-      });
+      if (mounted.current) setPendingDeploy({ ...pendingDeploy, lastCheckedAt: null, checkError: extractErrorDetails(err) });
     }
   };
 
   const openRollbackConfirm = () => {
-    if (!expId || !rollbackEligibility.restoreRef) return;
+    if (!expId || !canStartWrite || !rollbackEligibility.allowed || !rollbackEligibility.restoreRef) return;
     setNoticeMessage(null);
     setRollbackReason('');
     setPendingRollback({
@@ -474,7 +460,7 @@ export default function Delivery(props: PanelProps) {
   };
 
   const executeRollback = async (state: PendingRollbackState) => {
-    if (!detail) return;
+    if (!detail || state.phase !== 'confirming' || !rollbackMatches) return;
     setPendingRollback({ ...state, phase: 'submitting', message: null });
     try {
       const payload = buildRollbackPayload(
@@ -485,37 +471,19 @@ export default function Delivery(props: PanelProps) {
         state.requestId,
       );
       await rollbackTargetOrSkill(api, detail.source_id, rollbackEligibility, payload.body);
+      if (!mounted.current) return;
       setPendingRollback(null);
       setNoticeMessage('已回滚到写回前版本。');
       await loadRoundData(state.expId, state.round);
-      refresh();
+      if (mounted.current) refresh();
     } catch (err) {
-      const classified = classifyWriteError(err);
-      if (classified.kind === 'conflict') {
-        setPendingRollback({
-          ...state,
-          phase: 'conflict',
-          message: `回滚冲突（HTTP 409）：外部目标在写回后已被其他修改更新，无法自动覆盖。(${classified.message})`,
-        });
-      } else if (classified.kind === 'uncertain') {
-        setPendingRollback({
-          ...state,
-          phase: 'uncertain',
-          message: `回滚请求超时或连接中断，请先查单确认目标是否已恢复。`,
-        });
-      } else {
-        setPendingRollback({
-          ...state,
-          phase: 'error',
-          message: classified.message,
-        });
-      }
+      if (mounted.current) setPendingRollback({ ...state, ...writeFailure('回滚', err) });
     }
   };
 
   const handleReconcileRollback = async () => {
-    if (!pendingRollback || !detail) return;
-    setPendingRollback({ ...pendingRollback, phase: 'reconciling', message: '正在查单核对目标回滚状态…' });
+    if (!pendingRollback || !detail || pendingRollback.phase === 'reconciling') return;
+    setPendingRollback({ ...pendingRollback, phase: 'reconciling', checkError: undefined, message: '正在查单核对目标回滚状态…' });
     try {
       const snap = await reconcileRollbackStatus(
         api,
@@ -525,59 +493,58 @@ export default function Delivery(props: PanelProps) {
         detail.target_replica?.target_id ?? detail.target_id,
         detail.target_replica?.scope ?? detail.scope,
       );
+      if (!mounted.current) return;
       setDetail(snap.detail);
       setReport(snap.report);
-      if (snap.targetVersions) setTargetVersions(snap.targetVersions);
-
+      setTargetVersions(snap.targetVersions);
+      setPendingRollback(checkedWrite(pendingRollback, snap.reconcile));
       if (snap.reconcile.outcome === 'confirmed') {
-        setPendingRollback(null);
         setNoticeMessage(snap.reconcile.message);
         refresh();
-      } else {
-        setPendingRollback({
-          ...pendingRollback,
-          phase: 'uncertain',
-          message: snap.reconcile.message,
-          lastCheckedAt: new Date().toLocaleTimeString(),
-        });
       }
     } catch (err) {
-      setPendingRollback({
-        ...pendingRollback,
-        phase: 'uncertain',
-        message: `回滚查单失败：${err instanceof Error ? err.message : String(err)}`,
-      });
+      if (mounted.current) setPendingRollback({ ...pendingRollback, lastCheckedAt: null, checkError: extractErrorDetails(err) });
     }
   };
 
+  const proofFilename = `proof-bundle-${expId}-round-${activeRound}.json`;
   const handleExportProofBundle = async () => {
-    if (!expId) return;
+    if (!expId || !ready || proofBusy) return;
+    setProofBusy(true);
+    setProof(null);
     setProofError(null);
     try {
       const bundle = await exportProofBundle(api, expId, activeRound);
-      const formatted = JSON.stringify(bundle, null, 2);
-      setProofJson(formatted);
-      if (typeof URL !== 'undefined' && typeof Blob !== 'undefined' && typeof document !== 'undefined') {
-        const blob = new Blob([formatted], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
+      if (!mounted.current) return;
+      const json = JSON.stringify(bundle, null, 2);
+      let url: string | undefined;
+      try {
+        url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
         const anchor = document.createElement('a');
         anchor.href = url;
-        anchor.download = `proof-bundle-${expId}-round-${activeRound}.json`;
+        anchor.download = proofFilename;
         anchor.click();
-        URL.revokeObjectURL(url);
+      } catch {
+        // Some embedded browsers disallow downloads. Keep the original JSON available.
       }
-      setNoticeMessage('已生成并导出 Proof Bundle。');
+      setProof({ json, url });
     } catch (err) {
-      setProofError(err instanceof Error ? err.message : String(err));
+      if (mounted.current) setProofError(extractErrorDetails(err));
+    } finally {
+      if (mounted.current) setProofBusy(false);
     }
   };
 
   const handleNextRound = async () => {
-    if (!expId || !nextRoundGate.allowed || loading || loadError) return;
+    if (!expId || !nextRoundGate.allowed || !canStartWrite) return;
     setNextRoundBusy(true);
     setNextRoundError(null);
     try {
       const nextExp = await startNextRound(api, expId);
+      if (!mounted.current) return;
+      if (nextExp.current_round !== activeRound + 1 || nextExp.source_id !== detail?.source_id) {
+        throw new Error('服务端返回的来源或轮次与预期不匹配，已停止跳转。');
+      }
       bind({
         exp_id: nextExp.exp_id,
         source_id: nextExp.source_id,
@@ -590,9 +557,12 @@ export default function Delivery(props: PanelProps) {
       refresh();
       open('engine');
     } catch (err) {
-      setNextRoundError(err instanceof Error ? err.message : String(err));
+      if (!mounted.current) return;
+      setNextRoundError(extractErrorDetails(err));
+      // Creating a round is not idempotent. Read its state before offering another attempt.
+      await loadRoundData(expId, activeRound);
     } finally {
-      setNextRoundBusy(false);
+      if (mounted.current) setNextRoundBusy(false);
     }
   };
 
@@ -641,7 +611,8 @@ export default function Delivery(props: PanelProps) {
   }
 
   const roundsList = [...(detail?.rounds ?? [])].sort((a, b) => b.round - a.round);
-  const badgeClass = `rsi-report__badge rsi-report__badge--${statusView.verdictTone}`;
+  const badgeTone = loadError ? 'bad' : report ? statusView.verdictTone : 'neutral';
+  const badgeClass = `rsi-report__badge rsi-report__badge--${badgeTone}`;
   const permBadge = !permissions.canReview
     ? '只读摘要模式'
     : !permissions.canDeploy && !permissions.canRollback
@@ -655,7 +626,7 @@ export default function Delivery(props: PanelProps) {
       <header className="rsi-delivery__header">
         <div className="rsi-delivery__title-block">
           <div className="rsi-delivery__eyebrow">
-            <span className={badgeClass}>{statusView.verdictLabel}</span>
+            <span className={badgeClass}>{loadError ? '报告加载失败' : report ? statusView.verdictLabel : '正在读取报告…'}</span>
             <span className="rsi-report__badge rsi-report__badge--neutral">{permBadge}</span>
             {detail?.scope && detail.scope !== 'default' ? (
               <span className="rsi-report__badge rsi-report__badge--neutral">
@@ -701,18 +672,14 @@ export default function Delivery(props: PanelProps) {
       {loadError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
           <div>
-            <span>加载报告失败：{loadError}</span>
+            <span>加载报告失败：{loadError.message}</span>
             <AskPenguinHelp
-              host={effectiveHost}
-              overview={overview}
+              {...help}
               operation="加载验证报告"
-              driver={targetInfo.driver}
-              sourceId={detail?.source_id ?? experiment?.source_id}
-              targetId={detail?.target_id ?? experiment?.target_id}
-              error={loadError}
+              status={loadError.status}
+              error={loadError.message}
               retryKind="readonly"
               onRetry={() => void loadRoundData(expId, activeRound)}
-              compact
             />
           </div>
           <button
@@ -754,27 +721,28 @@ export default function Delivery(props: PanelProps) {
               {pendingDeploy.phase === 'conflict'
                 ? '写回版本冲突'
                 : pendingDeploy.phase === 'reconciling'
-                  ? '正在超时查单'
+                  ? '正在核对写回结果'
                   : pendingDeploy.phase === 'uncertain'
-                    ? '写回结果未明（需先查单）'
+                    ? pendingDeploy.lastCheckedAt ? '已查单，写回结果未明' : '写回结果未明（需先查单）'
                     : '写回失败'}
             </strong>
             <div className="rsi-delivery__hint">
               {pendingDeploy.message}
               {pendingDeploy.lastCheckedAt ? `（上次查单：${pendingDeploy.lastCheckedAt}）` : ''}
+              {pendingDeploy.checkError && <div>写回查单失败：{pendingDeploy.checkError.message}</div>}
             </div>
             {pendingDeploy.message && pendingDeploy.phase !== 'reconciling' && (
               <AskPenguinHelp
-                host={effectiveHost}
-                overview={overview}
-                operation="应用候选 Skill 到目标"
-                driver={targetInfo.driver}
-                sourceId={detail?.source_id ?? experiment?.source_id}
-                targetId={targetInfo.targetId}
-                error={pendingDeploy.message}
+                {...help}
+                operation={pendingDeploy.checkError ? '写回查单' : '应用候选 Skill 到目标'}
+                status={(pendingDeploy.checkError ?? pendingDeploy).status}
+                error={pendingDeploy.checkError?.message ?? pendingDeploy.message}
                 retryKind="confirm"
-                onRetry={() => setPendingDeploy(null)}
-                compact
+                onRetry={() => {
+                  if (pendingDeploy.phase === 'uncertain') return void handleReconcileDeploy();
+                  setPendingDeploy(null);
+                  void loadRoundData(expId, activeRound);
+                }}
               />
             )}
           </div>
@@ -787,11 +755,12 @@ export default function Delivery(props: PanelProps) {
             >
               {pendingDeploy.phase === 'reconciling' ? '查单中…' : '超时查单'}
             </button>
-            {pendingDeploy.phase === 'uncertain' ? (
+            {canRetryWrite(pendingDeploy) && deployMatches ? (
               <button
                 type="button"
                 className="rsi-delivery__btn rsi-delivery__btn--warn"
-                onClick={() => void executeDeploy(pendingDeploy)}
+                ref={retryButton}
+                onClick={() => setPendingDeploy({ ...pendingDeploy, phase: 'confirming' })}
               >
                 用原请求号重试
               </button>
@@ -799,6 +768,7 @@ export default function Delivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--ghost"
+              disabled={pendingDeploy.phase === 'reconciling'}
               onClick={() => setPendingDeploy(null)}
             >
               关闭提示
@@ -824,21 +794,26 @@ export default function Delivery(props: PanelProps) {
                 ? '回滚版本冲突'
                 : pendingRollback.phase === 'reconciling'
                   ? '正在查单回滚结果'
-                  : '回滚状态待确认'}
+                  : pendingRollback.phase === 'error' ? '回滚失败'
+                    : pendingRollback.lastCheckedAt ? '已查单，回滚状态待确认' : '回滚结果未明（需先查单）'}
             </strong>
-            <div className="rsi-delivery__hint">{pendingRollback.message}</div>
+            <div className="rsi-delivery__hint">
+              {pendingRollback.message}
+              {pendingRollback.lastCheckedAt ? `（上次查单：${pendingRollback.lastCheckedAt}）` : ''}
+              {pendingRollback.checkError && <div>回滚查单失败：{pendingRollback.checkError.message}</div>}
+            </div>
             {pendingRollback.message && pendingRollback.phase !== 'reconciling' && (
               <AskPenguinHelp
-                host={effectiveHost}
-                overview={overview}
-                operation="回滚 Skill 到上一版本"
-                driver={targetInfo.driver}
-                sourceId={detail?.source_id ?? experiment?.source_id}
-                targetId={targetInfo.targetId}
-                error={pendingRollback.message}
+                {...help}
+                operation={pendingRollback.checkError ? '回滚查单' : '回滚 Skill 到上一版本'}
+                status={(pendingRollback.checkError ?? pendingRollback).status}
+                error={pendingRollback.checkError?.message ?? pendingRollback.message}
                 retryKind="confirm"
-                onRetry={() => setPendingRollback(null)}
-                compact
+                onRetry={() => {
+                  if (pendingRollback.phase === 'uncertain') return void handleReconcileRollback();
+                  setPendingRollback(null);
+                  void loadRoundData(expId, activeRound);
+                }}
               />
             )}
           </div>
@@ -851,11 +826,12 @@ export default function Delivery(props: PanelProps) {
             >
               {pendingRollback.phase === 'reconciling' ? '查单中…' : '回滚查单'}
             </button>
-            {pendingRollback.phase === 'uncertain' ? (
+            {canRetryWrite(pendingRollback) && rollbackMatches ? (
               <button
                 type="button"
                 className="rsi-delivery__btn rsi-delivery__btn--warn"
-                onClick={() => void executeRollback(pendingRollback)}
+                ref={retryButton}
+                onClick={() => setPendingRollback({ ...pendingRollback, phase: 'confirming' })}
               >
                 {rollbackRetryLabel(pendingRollback.mode)}
               </button>
@@ -863,6 +839,7 @@ export default function Delivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--ghost"
+              disabled={pendingRollback.phase === 'reconciling'}
               onClick={() => setPendingRollback(null)}
             >
               关闭提示
@@ -871,7 +848,7 @@ export default function Delivery(props: PanelProps) {
         </div>
       ) : null}
 
-      <div className="rsi-report">
+      <div className="rsi-report" hidden={!report}>
         <div className="rsi-report__summary-grid">
           <div className="rsi-report__q-card">
             <div className="rsi-report__q-label">独立测试是否通过</div>
@@ -1284,57 +1261,62 @@ export default function Delivery(props: PanelProps) {
       {proofError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
           <div>
-            <span>导出 Proof Bundle 失败：{proofError}</span>
+            <span>导出 Proof Bundle 失败：{proofError.message}</span>
             <AskPenguinHelp
-              host={effectiveHost}
-              overview={overview}
+              {...help}
               operation="导出 Proof Bundle"
-              driver={targetInfo.driver}
-              sourceId={detail?.source_id ?? experiment?.source_id}
-              targetId={targetInfo.targetId}
-              error={proofError}
+              status={proofError.status}
+              error={proofError.message}
               retryKind="readonly"
-              onRetry={() => void handleExportProofBundle()}
-              compact
+              onRetry={ready ? () => void handleExportProofBundle() : undefined}
             />
           </div>
         </div>
       ) : null}
 
-      {proofJson ? (
-        <details className="rsi-report__section">
-          <summary>查看已导出的 Proof Bundle</summary>
-          <pre className="rsi-report__code">{proofJson}</pre>
-        </details>
+      {proof ? (
+        <div className="rsi-report__section">
+          <div className="rsi-delivery__banner rsi-delivery__banner--info" role="status">
+            <span>已生成 Proof Bundle。{proof.url ? '请在浏览器下载列表确认。' : '此环境不支持下载。'}也可展开 JSON 手动保存。</span>
+            {proof.url && (
+              <a className="rsi-delivery__btn" href={proof.url} download={proofFilename}>重新下载 Proof Bundle</a>
+            )}
+          </div>
+          <details>
+            <summary>查看 Proof Bundle JSON</summary>
+            <pre className="rsi-report__code">{proof.json}</pre>
+          </details>
+        </div>
       ) : null}
 
       {nextRoundError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
           <div>
-            <span>开启下一轮失败：{nextRoundError}</span>
+            <span>未能确认下一轮创建结果：{nextRoundError.message}</span>
+            {detail && detail.current_round > activeRound && (
+              <div>已查到第 {detail.current_round} 轮，请在历史轮次中查看，无需重复创建。</div>
+            )}
             <AskPenguinHelp
-              host={effectiveHost}
-              overview={overview}
+              {...help}
               operation="开启下一轮实验"
-              driver={targetInfo.driver}
-              sourceId={detail?.source_id ?? experiment?.source_id}
-              targetId={targetInfo.targetId}
-              error={nextRoundError}
+              status={nextRoundError.status}
+              error={nextRoundError.message}
               retryKind="confirm"
               onRetry={() => setNextRoundError(null)}
-              compact
             />
           </div>
         </div>
       ) : null}
 
-      <footer className="rsi-delivery__actions" aria-label="交付与流转操作">
+      {!loadError && <footer className="rsi-delivery__actions" aria-label="交付与流转操作">
         <div className="rsi-delivery__action-group">
           {applyEligibility.allowed ? (
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--primary"
-              onClick={() => openApplyConfirm()}
+              disabled={!canStartWrite}
+              ref={deployButton}
+              onClick={openApplyConfirm}
             >
               应用到目标（需确认）
             </button>
@@ -1344,9 +1326,10 @@ export default function Delivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn"
+              disabled={proofBusy || !ready}
               onClick={() => void handleExportProofBundle()}
             >
-              导出 Proof Bundle
+              {proofBusy ? '生成中…' : '导出 Proof Bundle'}
             </button>
           ) : null}
 
@@ -1354,6 +1337,8 @@ export default function Delivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--danger"
+              disabled={!canStartWrite}
+              ref={rollbackButton}
               onClick={openRollbackConfirm}
             >
               回滚到上一版本
@@ -1378,7 +1363,7 @@ export default function Delivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn"
-              disabled={!nextRoundGate.allowed || nextRoundBusy || loading || Boolean(loadError)}
+              disabled={!nextRoundGate.allowed || !canStartWrite}
               title={nextRoundGate.reason ?? undefined}
               onClick={() => void handleNextRound()}
             >
@@ -1389,11 +1374,11 @@ export default function Delivery(props: PanelProps) {
             <span className="rsi-delivery__hint">{nextRoundGate.reason}</span>
           ) : null}
         </div>
-      </footer>
+      </footer>}
 
       {pendingDeploy && (pendingDeploy.phase === 'confirming' || pendingDeploy.phase === 'submitting') ? (
         <WriteConfirmation title="确认应用新版 Skill" target={targetInfo}
-          busy={pendingDeploy.phase === 'submitting'} onCancel={() => setPendingDeploy(null)}>
+          busy={pendingDeploy.phase === 'submitting'} onCancel={cancelConfirmation}>
           <p className="rsi-confirm-dialog__description">
             {targetInfo.targetId.includes('#') ? '只写入所选分段。' : '将更新整个 Skill。'}
             新增 {diffResult.addedCount} 行，删除 {diffResult.removedCount} 行。写入前会保留恢复点。
@@ -1437,14 +1422,14 @@ export default function Delivery(props: PanelProps) {
               type="button"
               data-cancel className="rsi-delivery__btn rsi-delivery__btn--ghost"
               disabled={pendingDeploy.phase === 'submitting'}
-              onClick={() => setPendingDeploy(null)}
+              onClick={cancelConfirmation}
             >
               取消
             </button>
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--primary"
-              disabled={pendingDeploy.phase === 'submitting'}
+              disabled={pendingDeploy.phase === 'submitting' || !deployMatches}
               onClick={() => void executeDeploy(pendingDeploy)}
             >
               {pendingDeploy.phase === 'submitting' ? '写回中…' : '确认写回'}
@@ -1455,7 +1440,7 @@ export default function Delivery(props: PanelProps) {
 
       {pendingRollback && (pendingRollback.phase === 'confirming' || pendingRollback.phase === 'submitting') ? (
         <WriteConfirmation title="回滚到应用前的版本" target={targetInfo}
-          busy={pendingRollback.phase === 'submitting'} onCancel={() => setPendingRollback(null)}>
+          busy={pendingRollback.phase === 'submitting'} onCancel={cancelConfirmation}>
           <p className="rsi-confirm-dialog__description">
             将恢复第 {pendingRollback.round} 轮写入前的文件。如果文件已有其他更改，回滚会停止。
           </p>
@@ -1485,14 +1470,14 @@ export default function Delivery(props: PanelProps) {
               type="button"
               data-cancel className="rsi-delivery__btn rsi-delivery__btn--ghost"
               disabled={pendingRollback.phase === 'submitting'}
-              onClick={() => setPendingRollback(null)}
+              onClick={cancelConfirmation}
             >
               取消
             </button>
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--danger"
-              disabled={pendingRollback.phase === 'submitting'}
+              disabled={pendingRollback.phase === 'submitting' || !rollbackMatches}
               onClick={() => void executeRollback(pendingRollback)}
             >
               {pendingRollback.phase === 'submitting' ? '回滚中…' : '确认回滚'}

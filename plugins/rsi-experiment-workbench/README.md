@@ -36,6 +36,12 @@ Open **UEP Workbench** in Penguin. Use **在浏览器打开** to open the same w
 
 The server owns experiment history. This browser remembers canvas labels and views, but not unsent drafts. Read access alone does not provide an evaluation runner. Dedicated project commands use separate grants.
 
+### Verify a delivery
+
+Check the selected candidate and round. The report counts each regressed case once per split. If a write or rollback times out, use **超时查单** or **回滚查单** to check the result without repeating the write. Review the target and confirm again before retrying. For a version conflict, review the external changes first.
+
+After **导出 Proof Bundle**, check the browser's downloads. If no file appears, click **重新下载 Proof Bundle** or expand **查看 Proof Bundle JSON** to save the generated content manually.
+
 ## Local stack
 
 Run this example from the UEP repository root.

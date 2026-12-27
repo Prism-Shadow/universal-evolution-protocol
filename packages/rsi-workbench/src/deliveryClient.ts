@@ -26,10 +26,9 @@ export async function fetchExperimentDetail(
     undefined,
     signal,
   );
-  if (res && typeof res === 'object' && 'experiment' in res && res.experiment) {
-    return res.experiment;
-  }
-  return res as ExperimentDetail;
+  const detail = res && 'experiment' in res ? res.experiment : res;
+  if (detail?.exp_id !== expId) throw new Error('实验详情与所选实验不匹配，请重新加载。');
+  return detail;
 }
 
 export async function fetchRoundReport(
@@ -38,11 +37,15 @@ export async function fetchRoundReport(
   round: number,
   signal?: AbortSignal,
 ): Promise<RoundReport> {
-  return api<RoundReport>(
+  const report = await api<RoundReport>(
     `/experiments/${encodeURIComponent(expId)}/rounds/${round}/report`,
     undefined,
     signal,
   );
+  if (report?.exp_id !== expId || report.round !== round) {
+    throw new Error('报告与所选实验或轮次不匹配，请重新加载。');
+  }
+  return report;
 }
 
 export async function fetchTargetVersions(
@@ -80,11 +83,15 @@ export async function exportProofBundle(
   round: number,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  return api<Record<string, unknown>>(
+  const bundle = await api<Record<string, unknown>>(
     `/experiments/${encodeURIComponent(expId)}/rounds/${round}/proof-bundle`,
     {},
     signal,
   );
+  if (bundle?.exp_id !== expId || bundle.round !== round) {
+    throw new Error('Proof Bundle 与所选实验或轮次不匹配，已停止下载。');
+  }
+  return bundle;
 }
 
 export async function rollbackTargetOrSkill(
@@ -111,10 +118,9 @@ export async function startNextRound(
     {},
     signal,
   );
-  if (res && typeof res === 'object' && 'experiment' in res && res.experiment) {
-    return res.experiment;
-  }
-  return res as ExperimentDetail;
+  const detail = res && 'experiment' in res ? res.experiment : (res as ExperimentDetail);
+  if (detail?.exp_id !== expId) throw new Error('新轮次与所选实验不匹配，已停止跳转。');
+  return detail;
 }
 
 export interface ReconciledSnapshot {
@@ -159,13 +165,15 @@ export async function reconcileRollbackStatus(
     fetchExperimentDetail(api, expId, signal),
     fetchRoundReport(api, expId, round, signal),
     targetId
-      ? fetchTargetVersions(api, sourceId, targetId, scope, signal).catch(() => ({
-          versions: undefined,
+      ? fetchTargetVersions(api, sourceId, targetId, scope, signal).catch((error: unknown) => ({
+          versions: undefined, error,
         }))
       : Promise.resolve({ versions: undefined }),
   ]);
   const targetVersions = versionsRes.versions;
   const reconcile = reconcileRollbackFromState(detail, report, round, targetVersions);
+  // A positive receipt is sufficient, but an unavailable ledger is not evidence of absence.
+  if (!reconcile.settled && 'error' in versionsRes) throw versionsRes.error;
   return {
     detail,
     report,
