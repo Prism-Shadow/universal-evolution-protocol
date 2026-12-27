@@ -54,7 +54,7 @@ export class ProjectLifetime {
   private lastCliAt: number | null = null;
   private lastBusyAt: number | null = null;
   private pending = 0;
-  private stopping = false;
+  private stopping: "idle" | "requested" | null = null;
   private everHadLease = false;
   private releaseGraceUntil: number | null = null;
   private readonly activeLeases = new Map<string, number>();
@@ -94,15 +94,16 @@ export class ProjectLifetime {
     }
   }
 
-  acquireLease(clientId: string): void {
+  acquireLease(clientId: string): boolean {
     const id = clientId.trim();
-    if (!id) return;
+    if (!id || (!this.sharedStack && this.stopping === "requested")) return false;
     const now = this.clock();
     this.sweepLeases(now);
     this.everHadLease = true;
     this.releaseGraceUntil = null;
-    this.stopping = false;
+    this.stopping = null;
     this.activeLeases.set(id, now + this.leaseTtlMs);
+    return true;
   }
 
   releaseLease(clientId: string): void {
@@ -116,12 +117,10 @@ export class ProjectLifetime {
     }
   }
 
-  lease(clientId: string, release = false): void {
-    if (release) {
-      this.releaseLease(clientId);
-    } else {
-      this.acquireLease(clientId);
-    }
+  lease(clientId: string, release = false): boolean {
+    if (!release) return this.acquireLease(clientId);
+    this.releaseLease(clientId);
+    return true;
   }
 
   activeLeaseCount(): number {
@@ -189,10 +188,13 @@ export class ProjectLifetime {
       if (this.activeBindings.size > 0 || this.activeLeaseCount() > 0) {
         return false;
       }
-    } else if (bindingId !== undefined) {
-      this.activeBindings.delete(bindingId.trim());
+    } else {
+      if (bindingId !== undefined) this.activeBindings.delete(bindingId.trim());
+      // An accepted dedicated project stop owns this instance. A late page
+      // heartbeat may reverse an idle exit, but cannot cancel that command.
+      this.activeLeases.clear();
     }
-    this.stopping = true;
+    this.stopping = "requested";
     return true;
   }
 
@@ -217,13 +219,13 @@ export class ProjectLifetime {
     }
     if (this.everHadLease) {
       if (this.releaseGraceUntil !== null && now >= this.releaseGraceUntil) {
-        this.stopping = true;
+        this.stopping = "idle";
         return true;
       }
       return false;
     }
     if (now - this.lastUsed >= this.binding.idleMs) {
-      this.stopping = true;
+      this.stopping = "idle";
       return true;
     }
     return false;

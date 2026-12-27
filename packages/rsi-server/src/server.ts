@@ -402,7 +402,12 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
               { status: 400 },
             );
           }
-          lifetime.lease(clientId, pathname === "/stack/release");
+          if (!lifetime.lease(clientId, pathname === "/stack/release")) {
+            return Response.json(
+              { error: { code: "project_stopping", message: "Project services are stopping." } },
+              { status: 409 },
+            );
+          }
           return Response.json({ ok: true });
         }
         if (
