@@ -15,6 +15,7 @@ export interface DeployRequestBody {
 
 export interface DeployResponse {
   applied?: boolean;
+  push?: { already_applied?: boolean };
   deployed?: RoundDeployedInfo;
   write_receipt?: WriteReceipt;
   experiment?: ExperimentDetail;

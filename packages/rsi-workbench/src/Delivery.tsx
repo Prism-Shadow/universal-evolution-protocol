@@ -236,7 +236,7 @@ function RoundDelivery(props: PanelProps) {
   const [proofError, setProofError] = useState<DeliveryError | null>(null);
   const [nextRoundBusy, setNextRoundBusy] = useState(false);
   const [nextRoundError, setNextRoundError] = useState<DeliveryError | null>(null);
-  const [notice, setNotice] = useState<{ action: 'deploy' | 'rollback'; message?: string } | null>(null);
+  const [notice, setNotice] = useState<{ action: 'deploy' | 'rollback' | 'replay'; message?: string } | null>(null);
 
   const fetchSeqRef = useRef(0);
   const fetchAbortRef = useRef<AbortController | null>(null);
@@ -407,14 +407,14 @@ function RoundDelivery(props: PanelProps) {
     if (state.phase !== 'confirming' || !deployMatches) return;
     setPendingDeploy({ ...state, phase: 'submitting', message: null });
     try {
-      await deployRound(api, state.expId, state.round, {
+      const result = await deployRound(api, state.expId, state.round, {
         candidate_hash: state.candidateHash,
         rollout_stage: 'full',
         request_id: state.requestId,
       });
       if (!mounted.current) return;
       setPendingDeploy(null);
-      setNotice({ action: 'deploy' });
+      setNotice({ action: result?.push?.already_applied === true ? 'replay' : 'deploy' });
       await loadRoundData(state.expId, state.round);
       if (mounted.current) refresh();
     } catch (err) {

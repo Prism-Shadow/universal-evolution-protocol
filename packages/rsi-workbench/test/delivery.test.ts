@@ -318,6 +318,8 @@ describe('classifyWriteError & timeout receipt reconciliation', () => {
     const detail = makeDetail();
     const status = deriveReportStatus(detail, makeReport({ applied: true }), findRoundSummary(detail, 1));
     expect(writeNotice('deploy', status, 'receipt')).toEqual({ tone: 'good', message: 'receipt' });
+    expect(writeNotice('replay', status)).toEqual({ tone: 'info', message: expect.stringContaining('未再次写入') });
+    expect(writeNotice('replay', { ...status, isRolledBack: true }).message).toContain('已回滚');
     expect(writeNotice('rollback', status).tone).toBe('warn');
     expect(writeNotice('deploy', { ...status, isApplied: false }).tone).toBe('warn');
   });

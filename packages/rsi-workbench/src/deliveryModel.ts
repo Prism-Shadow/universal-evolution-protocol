@@ -592,8 +592,9 @@ export interface ReconcileResult {
 const revertedMessage = '本轮曾写回，但已回滚。当前未应用本轮候选。';
 
 // A successful idempotent replay can return a historical receipt after a rollback.
-export function writeNotice(action: 'deploy' | 'rollback', status: ReportStatusView, message?: string) {
-  if (action === 'deploy' && status.isRolledBack) return { tone: 'warn', message: revertedMessage };
+export function writeNotice(action: 'deploy' | 'rollback' | 'replay', status: ReportStatusView, message?: string) {
+  if (action !== 'rollback' && status.isRolledBack) return { tone: 'warn', message: revertedMessage };
+  if (action === 'replay') return { tone: 'info', message: '收到历史写回回执，未再次写入。请刷新核对当前版本。' };
   if (action === 'deploy' ? !status.isApplied : !status.isRolledBack) {
     return { tone: 'warn', message: '报告尚未确认本次操作的结果，请刷新后核对，避免重复操作。' };
   }
