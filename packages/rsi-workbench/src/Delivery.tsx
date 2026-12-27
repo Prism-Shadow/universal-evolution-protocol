@@ -210,6 +210,7 @@ function RoundDelivery(props: PanelProps) {
   const { api, overview, experiment, round: activeRound, setRound, bind, open, refresh } = props;
   const effectiveHost = props.host ?? defaultHost;
   const expId = experiment?.exp_id ?? null;
+  const sourceId = experiment?.source_id;
 
   const permissions = useMemo(
     () => extractPermissions(overview.session),
@@ -267,6 +268,7 @@ function RoundDelivery(props: PanelProps) {
       try {
         const expDetail = await fetchExperimentDetail(api, targetExpId, controller.signal);
         if (seq !== fetchSeqRef.current) return;
+        if (expDetail.source_id !== sourceId) throw new Error('实验来源与当前画布不匹配，请刷新后重新核对。');
         setDetail(expDetail);
 
         const roundReport = await fetchRoundReport(api, targetExpId, targetRound, controller.signal);
@@ -300,7 +302,7 @@ function RoundDelivery(props: PanelProps) {
         }
       }
     },
-    [api],
+    [api, sourceId],
   );
 
   useEffect(() => {
@@ -536,15 +538,12 @@ function RoundDelivery(props: PanelProps) {
   };
 
   const handleNextRound = async () => {
-    if (!expId || !nextRoundGate.allowed || !canStartWrite) return;
+    if (!expId || !sourceId || !nextRoundGate.allowed || !canStartWrite) return;
     setNextRoundBusy(true);
     setNextRoundError(null);
     try {
-      const nextExp = await startNextRound(api, expId);
+      const nextExp = await startNextRound(api, expId, activeRound, sourceId);
       if (!mounted.current) return;
-      if (nextExp.current_round !== activeRound + 1 || nextExp.source_id !== detail?.source_id) {
-        throw new Error('服务端返回的来源或轮次与预期不匹配，已停止跳转。');
-      }
       bind({
         exp_id: nextExp.exp_id,
         source_id: nextExp.source_id,
@@ -558,8 +557,12 @@ function RoundDelivery(props: PanelProps) {
       open('engine');
     } catch (err) {
       if (!mounted.current) return;
-      setNextRoundError(extractErrorDetails(err));
-      // Creating a round is not idempotent. Read its state before offering another attempt.
+      const failure = extractErrorDetails(err);
+      if (failure.code === 'round_conflict') failure.message = '轮次已变更，本次请求未创建新轮次。';
+      if (failure.code === 'binding_conflict') failure.message = '实验来源已变更，请重新核对连接。';
+      setNextRoundError(failure);
+      // Older servers may ignore the preconditions. Reconcile with reads only.
+      refresh();
       await loadRoundData(expId, activeRound);
     } finally {
       if (mounted.current) setNextRoundBusy(false);
@@ -1292,7 +1295,7 @@ function RoundDelivery(props: PanelProps) {
       {nextRoundError ? (
         <div className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
           <div>
-            <span>未能确认下一轮创建结果：{nextRoundError.message}</span>
+            <span>{nextRoundError.code === 'round_conflict' ? nextRoundError.message : `未能确认下一轮创建结果：${nextRoundError.message}`}</span>
             {detail && detail.current_round > activeRound && (
               <div>已查到第 {detail.current_round} 轮，请在历史轮次中查看，无需重复创建。</div>
             )}

@@ -631,7 +631,7 @@ describe('next-round gate & bridge POST calls', () => {
   it('rejects mismatched experiments and rounds before showing results or exporting a proof', async () => {
     const wrongExp = vi.fn(async () => ({ experiment: makeDetail({ exp_id: 'exp_other' }) })) as Api;
     await expect(fetchExperimentDetail(wrongExp, 'exp_001')).rejects.toThrow('不匹配');
-    await expect(startNextRound(wrongExp, 'exp_001')).rejects.toThrow('不匹配');
+    await expect(startNextRound(wrongExp, 'exp_001', 1, 'src_1')).rejects.toThrow('不匹配');
     for (const ids of [{ exp_id: 'exp_other', round: 1 }, { exp_id: 'exp_001', round: 2 }]) {
       const api = vi.fn(async () => ids) as Api;
       await expect(fetchRoundReport(api, 'exp_001', 1)).rejects.toThrow('不匹配');
@@ -639,7 +639,7 @@ describe('next-round gate & bridge POST calls', () => {
     }
   });
 
-  it('sends POST with {} body for startNextRound and exportProofBundle', async () => {
+  it('binds the next round to the current source and round, leaving proof export unchanged', async () => {
     const api = vi.fn(async (path: string) => {
       if (path.endsWith('/rounds/next')) {
         return { experiment: makeDetail({ current_round: 2 }) };
@@ -647,13 +647,26 @@ describe('next-round gate & bridge POST calls', () => {
       return { schema: 'uep.proof_bundle.v1', exp_id: 'exp_001', round: 1 };
     });
 
-    const nextExp = await startNextRound(api as Api, 'exp_001');
+    const nextExp = await startNextRound(api as Api, 'exp_001', 1, 'src_1');
     expect(nextExp.current_round).toBe(2);
-    expect(api).toHaveBeenCalledWith('/experiments/exp_001/rounds/next', {}, undefined);
+    expect(api).toHaveBeenCalledWith('/experiments/exp_001/rounds/next', {
+      expected_current_round: 1, expected_source_id: 'src_1',
+    }, undefined);
 
     const bundle = await exportProofBundle(api as Api, 'exp_001', 1);
     expect(bundle.schema).toBe('uep.proof_bundle.v1');
     expect(api).toHaveBeenCalledWith('/experiments/exp_001/rounds/1/proof-bundle', {}, undefined);
+  });
+
+  it('never falls back to another write on an older server or a stale response', async () => {
+    for (const detail of [makeDetail({ current_round: 3 }), makeDetail({ current_round: 2, source_id: 'other' })]) {
+      const api = vi.fn(async () => ({ experiment: detail }));
+      await expect(startNextRound(api as Api, 'exp_001', 1, 'src_1')).rejects.toThrow('不匹配');
+      expect(api).toHaveBeenCalledTimes(1);
+    }
+    const rejected = vi.fn(async () => { throw Object.assign(new Error('conflict'), { status: 409 }); });
+    await expect(startNextRound(rejected, 'exp_001', 1, 'src_1')).rejects.toMatchObject({ status: 409 });
+    expect(rejected).toHaveBeenCalledTimes(1);
   });
 });
 

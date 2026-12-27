@@ -118,6 +118,8 @@ The local Console helper `node skills/uep/scripts/uep.mjs` and Penguin use the s
 
 The Console advertises `features.verification.version = 1` at `GET /console/v1/session`. Create planned experiments with `POST /console/v1/verifications`. Use `POST` for `plan`, `verify`, `pause`, `resume` and `cancel` below `/console/v1/experiments/:expId/rounds/:round/`. `GET report` also supports saved manual rounds. `experiment:read` gives aggregate access. `experiment:run` enables plan operations and detailed reports. The independent project service continues to use its own directory-scoped permissions.
 
+To open the next round, send the reviewed round and source to `POST /console/v1/experiments/:expId/rounds/next`, for example `{"expected_current_round":2,"expected_source_id":"src-1"}`. A stale round or source returns HTTP 409 without creating a round. On conflict or a lost response, read the experiment again before deciding whether to proceed. Never retry automatically. Legacy clients may still send an empty request or `{}`. Upgrade the server before using multiple windows because older servers may ignore the preconditions.
+
 ## Commands
 
 ### `up`

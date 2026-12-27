@@ -1819,6 +1819,27 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
     }
   });
 
+  it("advances a reviewed round once and rejects stale or mismatched next-round requests", async () => {
+    const { stack, con } = await openGuardStack();
+    expect((await importGuardBenchmark(stack, con)).status).toBe(201);
+    const id = await createGuardExperiment(stack, con);
+    const next = (body: unknown) => stack.app.request(`/console/v1/experiments/${id}/rounds/next`, {
+      method: "POST", headers: bearer(con, true), body: JSON.stringify(body),
+    });
+    const reviewed = { expected_current_round: 1, expected_source_id: "src-guard" };
+    for (const round of [null, "1", 0, -1, 1.5]) {
+      expect((await next({ expected_current_round: round })).status).toBe(400);
+    }
+    expect((await next({ ...reviewed, expected_source_id: "other" })).status).toBe(409);
+    const results = await Promise.all([next(reviewed), next(reviewed)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(await results.find(r => !r.ok)!.json()).toMatchObject({ error: { code: "round_conflict" } });
+    expect(stack.repo.getExperiment(id)?.currentRound).toBe(2);
+    expect((await next({ expected_current_round: 2 })).status).toBe(200);
+    expect((await next(reviewed)).status).toBe(409);
+    expect(stack.repo.getExperiment(id)?.currentRound).toBe(3);
+  });
+
   it("returns case detail with workspace_diff when exp_id is set", async () => {
     const stack = await openStack(() => NOW);
     stacks.push(stack);

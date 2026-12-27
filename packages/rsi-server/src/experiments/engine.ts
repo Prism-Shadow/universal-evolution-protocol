@@ -1869,9 +1869,22 @@ export class ExperimentEngine {
     });
   }
 
-  async startNextRound(auth: ConsoleAuthContext, expId: string): Promise<Record<string, unknown>> {
+  async startNextRound(
+    auth: ConsoleAuthContext,
+    expId: string,
+    expectedCurrentRound?: number,
+    expectedSourceId?: string,
+  ): Promise<Record<string, unknown>> {
     return this.withExperimentLock(expId, async () => {
       const row = this.assertExperimentOwned(auth, expId);
+      this.experimentSource(auth, row);
+      if (expectedSourceId !== undefined && expectedSourceId !== row.sourceId) {
+        throw new ConsoleError(409, "binding_conflict", "The experiment source has changed.");
+      }
+      // A second queued request must compare against the round saved by the first.
+      if (expectedCurrentRound !== undefined && expectedCurrentRound !== row.currentRound) {
+        throw new ConsoleError(409, "round_conflict", "The current round has changed. Refresh the experiment.");
+      }
       this.assertNoActiveRun(expId);
       const state = this.stateOf(row);
       if (projectPlan(row)) conflict();

@@ -111,15 +111,19 @@ export async function rollbackTargetOrSkill(
 export async function startNextRound(
   api: Api,
   expId: string,
+  currentRound: number,
+  sourceId: string,
   signal?: AbortSignal,
 ): Promise<ExperimentDetail> {
   const res = await api<NextRoundResponse | ExperimentDetail>(
     `/experiments/${encodeURIComponent(expId)}/rounds/next`,
-    {},
+    { expected_current_round: currentRound, expected_source_id: sourceId },
     signal,
   );
   const detail = res && 'experiment' in res ? res.experiment : (res as ExperimentDetail);
-  if (detail?.exp_id !== expId) throw new Error('新轮次与所选实验不匹配，已停止跳转。');
+  if (detail?.exp_id !== expId || detail.source_id !== sourceId || detail.current_round !== currentRound + 1) {
+    throw new Error('新轮次与所选实验、来源或轮次不匹配，已停止跳转。');
+  }
   return detail;
 }
 

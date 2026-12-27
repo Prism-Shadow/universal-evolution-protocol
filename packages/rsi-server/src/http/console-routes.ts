@@ -1589,10 +1589,19 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
   app.post(
     "/experiments/:expId/rounds/next",
+    limitJsonBody,
     requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
     async (c) => {
       const auth = c.get("consoleAuth");
-      const experiment = await deps.experiments.startNextRound(auth, c.req.param("expId") ?? "");
+      // Older clients send an empty POST or {}.
+      const body = (await c.req.text()) ? await readJsonObject(c, fail) : {};
+      const round = body.expected_current_round;
+      if (round !== undefined && (typeof round !== "number" || !Number.isSafeInteger(round) || round < 1)) {
+        fail(400, "invalid_request", "expected_current_round must be a positive integer.");
+      }
+      const source = body.expected_source_id === undefined ? undefined :
+        sourceIdValue(requireString(body, "expected_source_id", fail), fail);
+      const experiment = await deps.experiments.startNextRound(auth, c.req.param("expId") ?? "", round, source);
       return c.json({ experiment });
     },
   );
