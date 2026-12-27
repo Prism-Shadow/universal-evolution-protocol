@@ -17,9 +17,10 @@ it('disambiguates a renamed section and uses the latest round status in run hist
   const exp = { exp_id: 'e', name: 'orders', target_id: 'skill:orders#query_rules',
     source_id: 's', current_round: 2, status: 'ready' };
   const canvas = { ...createCanvas('订单核对'), expId: 'e', round: 1 };
+  const removed = { ...exp, exp_id: 'removed', status: 'failed' };
   const noop = () => {};
   const history = renderToStaticMarkup(<Overlay modal="history" theme="auto" quiet={false} deleteTargetId={null}
-    overview={{ namespace: 'local', session: {}, benchmarks: [], experiments: [exp], targets: [],
+    overview={{ namespace: 'local', session: {}, benchmarks: [], experiments: [exp, removed], targets: [],
       sources: [{ source_id: 's', name: 'local-codex', driver: 'codex' }] }}
     workspace={{ items: [canvas], currentId: canvas.id, boundExperiments: { e: exp }, namespace: 'local' }}
     onClose={noop} onSelectCanvas={noop} onUnarchiveCanvas={noop} onRequestDelete={noop} onDeleteCanvas={noop}
@@ -27,6 +28,8 @@ it('disambiguates a renamed section and uses the latest round status in run hist
   expect(history).toContain('订单核对');
   expect(history).toContain('orders / query rules · Codex · 第 2 轮');
   expect(history).toContain('待启动');
+  expect(history).toContain('执行异常');
+  expect(history).not.toContain('>failed<');
 });
 
 it.each([false, true])('keeps the bank visible and disabled before generation (other banks: %s)', existing => {

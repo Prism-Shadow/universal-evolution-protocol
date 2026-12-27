@@ -956,7 +956,7 @@ export function Overlay({
                           {[target !== name && target, srcName, `第 ${exp.current_round} 轮`].filter(Boolean).join(' · ')}
                         </span>
                       </div>
-                      <span className="modal-tag">{bound ? statusLabel({ ...bound, round: exp.current_round }, overview, exp).text : exp.status}</span>
+                      <span className="modal-tag">{statusLabel({ draft: bound?.draft ?? {}, round: exp.current_round }, overview, exp).text}</span>
                     </button>
                   );
                 })

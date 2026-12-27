@@ -311,7 +311,7 @@ export function resolveExperiment(
 }
 
 export function resolveSource(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'draft'>,
   overview: Overview,
   exp?: Experiment,
 ): Source | undefined {
@@ -549,7 +549,7 @@ export function isSessionFault(overview: Overview, source?: Source): boolean {
 }
 
 export function statusLabel(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'round' | 'draft'>,
   overview: Overview,
   exp?: Experiment,
 ): { text: string; tone: 'idle' | 'ok' | 'live' | 'bad' } {
