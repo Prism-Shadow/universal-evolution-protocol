@@ -122,6 +122,8 @@
 }
 
 .rsi-delivery__banner {
+  /* Keep the result below the sticky report navigation when revealed. */
+  scroll-margin-block-start: 64px;
   border-radius: var(--rd-radius);
   border: 1px solid var(--rd-line);
   background: var(--rd-surface);
