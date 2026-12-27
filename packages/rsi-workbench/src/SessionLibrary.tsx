@@ -876,6 +876,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       </div>
                       {expanded && (
                         <section className="task-preview">
+                          {!locked && !!list?.length && <small>选题仅影响手动导入，Penguin 按会话提题。</small>}
                           {!list ? (
                             <small>{busy || '暂时无法预览'}</small>
                           ) : list.length === 0 ? (
