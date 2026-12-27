@@ -1751,6 +1751,20 @@ it("切换本机插件链接后复用原配置，启动新目录的服务", asyn
   expect(old.up).not.toHaveBeenCalled();
 });
 
+it("explains an unmanaged local launch without exposing unrelated stack errors or stopping it", async () => {
+  const { main } = makeHandler();
+  const down = vi.fn();
+  const up = vi.fn().mockResolvedValueOnce({ ok: false, code: "managed_server_required" })
+    .mockResolvedValueOnce({ ok: false, detail: "Cannot verify the managed server." });
+  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up, down, openLocalBrowser: vi.fn() });
+  const connect = () => main.handle(req({ method: "POST", path: "/workbench/stack/up", body: {} }));
+  expect(await connect()).toMatchObject({ status: 502, body: {
+    error: { code: "managed_server_required", message: expect.stringContaining("uep-rsi up") },
+  } });
+  expect((await connect()).body).not.toHaveProperty("error");
+  expect(down).not.toHaveBeenCalled();
+});
+
 it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权链接", async () => {
   const { main } = makeHandler();
   const openLocalBrowser = vi.fn().mockResolvedValue("private-ticket");

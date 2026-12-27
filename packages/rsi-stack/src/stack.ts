@@ -183,6 +183,7 @@ export interface RsiStackEffects {
 
 export interface RsiUpResult {
   ok: boolean;
+  code?: "managed_server_required";
   l3_url: string;
   l2_url: string;
   project_id: string;
@@ -1808,7 +1809,15 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
       const response = await effects.fetch(`${l3Url}/healthz`, {
         headers: { "x-uep-nonce": nonce }, redirect: "error", signal: AbortSignal.timeout(3000),
       });
-      const health = await response.json() as { workbench_instance?: string };
+      const health = await response.json() as { ok?: boolean; service?: string; workbench_instance?: string; project_instance?: string };
+      if (l3.status === "already_running" && response.ok && health.ok === true && health.service === "rsi-server" &&
+          health.workbench_instance === undefined && health.project_instance === undefined) {
+        return {
+          ...base, ok: false, code: "managed_server_required",
+          l3: { status: l3.status, healthy: true }, l2: { status: "not_started", healthy: false },
+          detail: "The running server does not advertise a managed workbench. Check how the local stack was started.",
+        };
+      }
       if (!response.ok || health.workbench_instance !== projectServiceProof(adminToken, "rsi-server", nonce)) {
         throw new Error("Cannot verify the managed server. Check the local stack before retrying.");
       }

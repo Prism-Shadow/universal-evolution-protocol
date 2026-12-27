@@ -1056,6 +1056,10 @@ export default {
                   }
                   if (clientId) stackSvc.acquireLease?.(clientId);
                   const res = await stackSvc.up();
+                  if (res.ok === false && res.code === "managed_server_required") {
+                    return errorResponse(502, res.code,
+                      "当前本机服务未提供工作台托管身份。若通过 uep-rsi up 启动，请等实验结束后按原配置停止该栈，再从 Penguin 的 UEP 设置启动本地 RSI 栈。");
+                  }
                   return {
                     status: res.ok === false ? 502 : 200,
                     body: sanitizeStackResponse(res),

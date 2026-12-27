@@ -869,6 +869,29 @@ describe("driver auto resolution", () => {
     expect(result.source_id).toBe("claude_code-local");
   });
 
+  it.each([
+    [{}, 200, true],
+    [{ workbench_instance: "invalid" }, 200, false],
+    [{ project_instance: "dedicated" }, 200, false],
+    [{}, 503, false],
+  ] as const)("only identifies an existing server that omits managed identity (%j, HTTP %i)", async (identity, status, expected) => {
+    const l3DataDir = path.join(root, "l3");
+    const fx = baseEffects(root, {
+      isPidAlive: pid => pid === 42,
+      files: { [path.join(l3DataDir, "server.lock")]: JSON.stringify({
+        pid: 42, port: 7373, host: "127.0.0.1", startedAt: "2026-01-01T00:00:00.000Z",
+      }) },
+    });
+    const request = fx.fetch;
+    fx.fetch = async (input, init) => new Headers(init?.headers).has("x-uep-nonce")
+      ? Response.json({ ok: true, service: "rsi-server", ...identity }, { status })
+      : request(input, init);
+    const result = await rsiUp({ l3DataDir, l2StateDir: path.join(root, "l2"), managed: true, installHooks: false }, fx);
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe(expected ? "managed_server_required" : undefined);
+    if (!expected) expect(result.detail).toContain("Cannot verify the managed server");
+  });
+
   it("mounts both codex-local and claude_code-local in managed mode when both are available", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");
