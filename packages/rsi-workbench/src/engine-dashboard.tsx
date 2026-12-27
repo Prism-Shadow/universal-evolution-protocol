@@ -616,12 +616,18 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
   // A run can finish before its final report is readable. Older runs share this timeline.
   const lastEvent = report?.run_id ? events.findLast(item => item.run_id === report.run_id) : undefined;
-  const awaitingFinal = !!lastEvent && TERMINAL_RUN_EVENTS.has(lastEvent.event) &&
-    (status === 'running' || status === 'queued' || status === 'pausing');
-  const syncNote = roundEnded(status) ? undefined : syncError ?? connectionNote;
+  const latest = experiment.latest_run;
+  const runEnded = (!!lastEvent && TERMINAL_RUN_EVENTS.has(lastEvent.event)) ||
+    (!!report?.run_id && latest?.run_id === report.run_id && latest.round === report.round && roundEnded(latest.status));
+  const awaitingFinal = runEnded && (status === 'running' || status === 'queued' || status === 'pausing' || status === 'paused');
+  // Paused runs have no live stream to retry the final read after a cancellation.
+  const pausedSync = awaitingFinal && status === 'paused';
+  const syncFailed = connectionState === 'error' || pausedSync;
+  const syncNote = roundEnded(status) ? undefined : syncError ?? connectionNote ??
+    (pausedSync ? '最终报告尚未同步，请点击重新同步。' : undefined);
   const isRunning = !awaitingFinal && (status === 'running' || status === 'queued');
   const isPausing = !awaitingFinal && (status === 'pausing' || controlPending === 'pause');
-  const isPaused = status === 'paused' && controlPending !== 'resume';
+  const isPaused = !awaitingFinal && status === 'paused' && controlPending !== 'resume';
   const evaluationUnconfirmed = report?.pause_reason === 'evaluation_unconfirmed';
 
   const latestAttempt: AttemptView | undefined = report?.attempts?.at(-1);
@@ -679,6 +685,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   async function handleManualSync() {
     if (syncPending || !report || observeOnly) return;
     setSyncPending(true);
+    setControlError(null);
     setSyncError(null);
     try {
       const expPath = `/experiments/${encodeURIComponent(experiment.exp_id)}`;
@@ -828,13 +835,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           </div>
         )}
 
-        {(controlError || syncNote) && (
+        {controlError && <div className="rsi-engine-alert" role="alert">{controlError}</div>}
+        {syncNote && (
           <div
-            className={controlError || connectionState === 'error' ? 'rsi-engine-alert' : 'rsi-engine-sub'}
-            role={controlError || connectionState === 'error' ? 'alert' : 'status'}
+            className={syncFailed ? 'rsi-engine-alert' : 'rsi-engine-sub'}
+            role={syncFailed ? 'alert' : 'status'}
           >
-            <span>{controlError ?? syncNote}</span>
-            {!controlError && connectionState === 'error' && !observeOnly && (
+            <span>{syncNote}</span>
+            {syncFailed && !observeOnly && (
               <>
                 {' '}
                 <button

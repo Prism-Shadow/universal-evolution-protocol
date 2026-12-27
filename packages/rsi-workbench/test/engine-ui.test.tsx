@@ -273,6 +273,24 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(render(status)).not.toMatch(/同步失败|重新同步|等待同步最终报告/);
   });
 
+  it('offers sync instead of paused controls if the same run ended without a live stream', () => {
+    const render = (source: 'timeline' | 'summary', runId = 'live', round = 1) => renderToStaticMarkup(
+      <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: 'exp', source_id: 'src_1', current_round: 1, status: 'cancelled',
+          latest_run: source === 'summary' ? { run_id: runId, round, status: 'cancelled' } : null }}
+        report={{ exp_id: 'exp', round: 1, run_id: 'live', status: 'paused', runs_per_case: 2, completed: 4 }}
+        events={source === 'timeline' ? [{ run_id: runId, seq: 2, ts: '2026-01-01', event: 'run.cancelled' }] : []}
+        connectionState="idle" observeOnly={false} onSync={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    for (const source of ['timeline', 'summary'] as const) {
+      const pending = render(source);
+      expect(pending).toContain('重新同步');
+      expect(pending).not.toMatch(/继续验证|结束任务|确认结束/);
+      expect(render(source, 'previous')).toContain('继续验证');
+    }
+    expect(render('summary', 'live', 2)).toContain('继续验证');
+  });
+
   it('renders paused controls and observe-only degradation cleanly', () => {
     const pausedReport: VerificationReport = {
       exp_id: 'exp_2',
