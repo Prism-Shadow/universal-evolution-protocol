@@ -282,10 +282,12 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     };
     const html = renderToStaticMarkup(
       <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
-        experiment={{ exp_id: report.exp_id, source_id: 'src', current_round: 1, status }}
+        experiment={{ exp_id: report.exp_id, source_id: 'src', current_round: 1, status,
+          runtime: { model_id: 'student' }, optimizer_model_id: 'teacher' }}
         report={report} events={[]} connectionState="idle" observeOnly={false}
         onSync={vi.fn()} onRefresh={vi.fn()} />,
     );
+    expect(html).toContain('答题 student · 诊断与改写 teacher');
     expect(html).toContain(`>${badge}</span>`);
     expect(html).toContain('已生成 1 版');
     expect(html).toContain('暂无候选版本的分次评测摘要。');

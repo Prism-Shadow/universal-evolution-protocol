@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   applyTargetChange,
   computeLoopAssetSha256,
@@ -273,6 +274,20 @@ export interface ExperimentRoundState {
   };
 }
 
+interface OptimizerBinding {
+  model_id: string;
+  wire_api: "chat" | "responses";
+  endpoint_digest: string;
+}
+
+function optimizerSummary(optimizer?: OptimizerBinding, runtime?: ProofRuntime) {
+  return optimizer ? {
+    optimizer_model_id: optimizer.model_id,
+    optimizer_wire_api: optimizer.wire_api,
+    ...(runtime && { runtime }),
+  } : {};
+}
+
 export interface ExperimentState {
   initial_scoped_binding?: BindingVersion;
   project?: ProjectPlan;
@@ -284,7 +299,7 @@ export interface ExperimentState {
   algorithm_version?: string;
   requested_algorithm?: string;
   /** Runner binding only. Never store provider URLs, keys or local paths. */
-  isolated_harbor?: { codex_version: string | null };
+  isolated_harbor?: { codex_version: string | null; optimizer?: OptimizerBinding };
   /** Baseline Skill bundle supplied directly at experiment creation. */
   seeded_skill_bundle?: SkillBundle;
   /** Stored session IDs supplied as diagnostic evidence for this experiment. */
@@ -360,7 +375,7 @@ export interface ExperimentEngineDeps {
    */
   algorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   codexModel?: string;
-  isolatedHarbor?: { model: string; codexVersion?: string };
+  isolatedHarbor?: { model: string; codexVersion?: string; optimizer?: OptimizerBinding };
   diagnosticPolicy?: DiagnosticPolicy;
   evalConcurrency?: number;
 }
@@ -1043,6 +1058,7 @@ export class ExperimentEngine {
       provider: "openai",
       model_id: model,
       codex_version: this.deps.isolatedHarbor?.codexVersion,
+      ...optimizerSummary(this.deps.isolatedHarbor?.optimizer),
       thinking: this.deps.codexModel ? ["medium"] : ["low", "medium", "high", "xhigh"],
     };
   }
@@ -1104,6 +1120,10 @@ export class ExperimentEngine {
     const binding = this.stateOf(row).isolated_harbor;
     if (binding && (profile?.runner !== "harbor" || binding.codex_version !== (profile.codex_version ?? null))) {
       throw new ConsoleError(409, "unsupported_capability", "Restore the isolated Harbor runner used to create this experiment.");
+    }
+    if (binding && !projectPlan(row)?.comparison && row.state.verification_mode !== "comparison" &&
+        !isDeepStrictEqual(binding.optimizer, this.deps.isolatedHarbor?.optimizer)) {
+      throw new ConsoleError(409, "unsupported_capability", "Restore the optimizer model used to create this experiment.");
     }
     if (projectPlan(row) && !profile && await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId)) {
       throw new ConsoleError(409, "unsupported_capability", "Project Harbor checks require the isolated runner.");
@@ -1253,6 +1273,7 @@ export class ExperimentEngine {
     return {
       ...report,
       ...(plan?.comparison ? {} : { algorithm: this.algorithmOf(row), algorithm_version: state.algorithm_version }),
+      ...optimizerSummary(state.isolated_harbor?.optimizer),
       exp_id: expId, round, run_id: run?.runId, status, result: rolledBack ? "rolled_back" : current.status, error: run?.error?.code,
       stage: stage?.stage, attempt: stage?.attempt,
       pause_reason: status === "paused" ? events?.at(-1)?.data.reason : undefined,
@@ -1416,7 +1437,10 @@ export class ExperimentEngine {
       project,
       ...(body.verification_mode ? { verification_mode: body.verification_mode } : {}),
       ...(this.deps.isolatedHarbor
-        ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
+        ? { isolated_harbor: {
+            codex_version: this.deps.isolatedHarbor.codexVersion ?? null,
+            ...(!comparison && this.deps.isolatedHarbor.optimizer && { optimizer: this.deps.isolatedHarbor.optimizer }),
+          } }
         : {}),
       ...(seededSkillBundle !== undefined ? { seeded_skill_bundle: seededSkillBundle } : {}),
       ...(seedIds.length ? { seed_session_ids: seedIds, seed_previews: seedPreviews } : {}),
@@ -1575,6 +1599,7 @@ export class ExperimentEngine {
       status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
       algorithm: this.algorithmOf(row),
       algorithm_version: row.state.algorithm_version,
+      ...optimizerSummary((row.state as Partial<ExperimentState>).isolated_harbor?.optimizer, row.runtime),
       updated_at: row.updatedAt,
     }));
   }
@@ -4346,6 +4371,7 @@ export class ExperimentEngine {
       runs_per_case: row.runsPerCase,
       ...(state.concurrency !== undefined ? { concurrency: state.concurrency } : {}),
       runtime: row.runtime,
+      ...optimizerSummary(state.isolated_harbor?.optimizer),
       gate_policy: row.gatePolicy,
       algorithm: this.algorithmOf(row),
       algorithm_version: row.state.algorithm_version,

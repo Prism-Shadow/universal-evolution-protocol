@@ -3,9 +3,9 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } fro
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
-import { writeOwnerOnlyFile } from "../../service/secure-file.js";
+import { assertOwnerOnly, writeOwnerOnlyFile } from "../../service/secure-file.js";
 
-/** An operator-selected provider shared by L3 and the Codex agent in Harbor. */
+/** The Codex provider, also used for optimization unless a separate provider is configured. */
 export interface HarborProfile {
   url: string;
   apiKey: string;
@@ -14,22 +14,60 @@ export interface HarborProfile {
   revision: string;
 }
 
-/** Detect a stale listener without exposing the file path or hashing credentials. */
-export function harborProfileRevision(file: string, model: string, version?: string): string {
+function fileRevision(file: string, setting: string): string[] {
   try {
     const stat = statSync(file, { bigint: true });
     if (stat.isFile()) {
-      return createHash("sha256").update(JSON.stringify([
-        path.resolve(file), String(stat.ino), String(stat.mtimeNs), String(stat.ctimeNs), model, version,
-      ])).digest("hex");
+      return [path.resolve(file), String(stat.ino), String(stat.mtimeNs), String(stat.ctimeNs)];
     }
   } catch {
     // Do not include local paths in CLI errors.
   }
-  throw new Error("RSI_EXPERIMENT_ENV_FILE must point to a readable file.");
+  throw new Error(`${setting} must point to a readable file.`);
 }
 
-export function readHarborProfile(file: string, model: string, codexVersion?: string): HarborProfile {
+/** Detect a stale listener without exposing file paths or hashing credentials. */
+export function harborProfileRevision(file: string, model: string, version?: string, optimizerFile?: string): string {
+  const fields = [...fileRevision(file, "RSI_EXPERIMENT_ENV_FILE"), model, version];
+  if (optimizerFile) fields.push(...fileRevision(optimizerFile, "RSI_OPTIMIZER_ENV_FILE"));
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
+export interface OptimizerProfile extends Pick<HarborProfile, "url" | "apiKey" | "model"> {
+  wireApi: "chat" | "responses";
+}
+
+function providerBase(value?: string): string | undefined {
+  const base = new URL(value ?? "");
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname);
+  if ((base.protocol === "https:" || (base.protocol === "http:" && local)) &&
+      !/\/(chat\/completions|responses)\/*$/i.test(base.pathname) &&
+      !base.username && !base.password && !base.search && !base.hash) {
+    return base.href.replace(/\/+$/, "");
+  }
+  return undefined;
+}
+
+/** Read L3-only settings. Never merge these into the Harbor environment or fall back on invalid input. */
+export function readOptimizerProfile(file: string): OptimizerProfile {
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid())) throw new Error();
+    assertOwnerOnly(file);
+    const values = parseEnv(readFileSync(file, "utf8"));
+    const { OPENAI_API_KEY: apiKey, OPENAI_MODEL: model, OPENAI_WIRE_API: wireApi = "responses" } = values;
+    const url = providerBase(values.OPENAI_BASE_URL);
+    if (url && apiKey && !/\s/.test(apiKey) && model && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(model)
+      && (wireApi === "chat" || wireApi === "responses")) {
+      return { url, apiKey, model, wireApi };
+    }
+  } catch {
+    // Keep credentials, file names and parser diagnostics out of startup logs.
+  }
+  throw new Error("RSI_OPTIMIZER_ENV_FILE requires a private file with OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL and optional OPENAI_WIRE_API (responses or chat).");
+}
+
+export function readHarborProfile(file: string, model: string, codexVersion?: string, optimizerFile?: string): HarborProfile {
   // Harbor interprets a slash as a provider prefix and strips it before calling Codex.
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(model)) {
     throw new Error("Use an unprefixed model ID for the isolated Harbor runner.");
@@ -38,7 +76,7 @@ export function readHarborProfile(file: string, model: string, codexVersion?: st
     throw new Error("RSI_HARBOR_CODEX_VERSION must be a release version such as 0.178.0.");
   }
   // Never source a shell script, expand variables, or install these entries in process.env.
-  const revision = harborProfileRevision(file, model, codexVersion);
+  const revision = harborProfileRevision(file, model, codexVersion, optimizerFile);
   try {
     const values = parseEnv(readFileSync(file, "utf8"));
     const short = values.apikey !== undefined || values.base_url !== undefined;
@@ -46,14 +84,9 @@ export function readHarborProfile(file: string, model: string, codexVersion?: st
       throw new Error("Conflicting provider settings.");
     }
     const apiKey = short ? values.apikey : values.OPENAI_API_KEY;
-    const base = new URL((short ? values.base_url : values.OPENAI_BASE_URL) ?? "");
-    const allowedScheme =
-      base.protocol === "https:" ||
-      (base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname));
-    if (apiKey && !/\s/.test(apiKey) && allowedScheme &&
-        !/\/(chat\/completions|responses)\/*$/i.test(base.pathname) &&
-        !base.username && !base.password && !base.search && !base.hash) {
-      return { url: base.href.replace(/\/+$/, ""), apiKey, model, codexVersion, revision };
+    const url = providerBase(short ? values.base_url : values.OPENAI_BASE_URL);
+    if (apiKey && !/\s/.test(apiKey) && url) {
+      return { url, apiKey, model, codexVersion, revision };
     }
   } catch {
     // Neither parser diagnostics nor URLs are safe to include in a log.

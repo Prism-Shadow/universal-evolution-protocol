@@ -574,8 +574,9 @@ describe("harbor compatibility layer", () => {
       algorithms: { skillopt: drivers, uepopt: drivers },
       bundledAlgorithms: new Set(["skillopt", "uepopt"]),
     };
+    const optimizer = { model_id: "teacher", wire_api: "responses" as const, endpoint_digest: "redacted-digest" };
     const engine = new ExperimentEngine({
-      ...deps, isolatedHarbor: profile,
+      ...deps, isolatedHarbor: mode === "isolated" ? { ...profile!, optimizer } : profile,
       diagnosticPolicy: mode === "env_observe_project" ? "observe" : mode === "require_improvement" ? mode : "auto",
     });
 
@@ -986,6 +987,21 @@ describe("harbor compatibility layer", () => {
     const expId = String(created.exp_id);
     if (isolated) {
       expect(JSON.stringify(repo.getExperiment(expId))).not.toMatch(/test-only-key|provider\.invalid/);
+      if (mode === "isolated") {
+        expect(engine.runtimeProfile()).toMatchObject({ model_id: "deepseek-flash", optimizer_model_id: "teacher" });
+        const view = (await engine.getExperimentOverview(auth, expId)).overview;
+        expect(view).toMatchObject({ runtime: { model_id: "deepseek-flash" }, optimizer_model_id: "teacher", optimizer_wire_api: "responses" });
+        expect(engine.listExperiments(auth).find(e => e.exp_id === expId))
+          .toMatchObject({ runtime: { model_id: "deepseek-flash" }, optimizer_model_id: "teacher" });
+        expect(JSON.stringify(view)).not.toContain("redacted-digest");
+        for (const changed of [undefined, { ...optimizer, model_id: "other" },
+          { ...optimizer, wire_api: "chat" as const }, { ...optimizer, endpoint_digest: "other" }]) {
+          const restarted = new ExperimentEngine({ ...deps, isolatedHarbor: { ...profile!, optimizer: changed } });
+          await expect(restarted.startStageRun(auth, expId, 1, "auto", "first_start"))
+            .rejects.toMatchObject({ code: "unsupported_capability" });
+        }
+        expect(runHarborJob).not.toHaveBeenCalled();
+      }
       await expect(engine.createExperiment(auth, {
         source_id: "codex-local", benchmark_id: "office-sql-smoke", skill_name: v0.name,
         runtime: { model_id: "wrong-model" },

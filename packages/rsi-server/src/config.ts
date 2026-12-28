@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { parseCidrList } from "./client/ssrf.js";
-import { readHarborProfile, type HarborProfile } from "./experiments/drivers/harbor-profile.js";
+import { readHarborProfile, readOptimizerProfile, type HarborProfile, type OptimizerProfile } from "./experiments/drivers/harbor-profile.js";
 
 export type DiagnosticPolicy = "auto" | "require_improvement" | "observe";
 
@@ -22,6 +22,7 @@ export interface RsiServerConfig {
   gcIntervalMs: number;
   experimentDriversModule?: string;
   harborProfile?: HarborProfile;
+  optimizerProfile?: OptimizerProfile;
   diagnosticPolicy?: DiagnosticPolicy;
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
@@ -51,6 +52,7 @@ export interface RsiServerOptions {
   gcIntervalMs?: number;
   experimentDriversModule?: string;
   experimentEnvFile?: string;
+  optimizerEnvFile?: string;
   harborCodexVersion?: string;
   diagnosticPolicy?: DiagnosticPolicy;
   experimentModelDriver?: "openai-compatible" | "codex-cli";
@@ -177,6 +179,10 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     throw new Error("RSI_DIAGNOSTIC_POLICY must be auto, require_improvement or observe.");
   }
   const envFile = opts.experimentEnvFile ?? envString("RSI_EXPERIMENT_ENV_FILE");
+  const optimizerFile = opts.optimizerEnvFile ?? envString("RSI_OPTIMIZER_ENV_FILE");
+  if (optimizerFile !== undefined && (!envFile || !optimizerFile.trim())) {
+    throw new Error("RSI_OPTIMIZER_ENV_FILE requires an isolated Harbor runner configured with RSI_EXPERIMENT_ENV_FILE.");
+  }
   let experimentModelUrl = opts.experimentModelUrl ?? envString("RSI_EXPERIMENT_MODEL_URL");
   let experimentModelApiKey =
     opts.experimentModelApiKey ?? envString("RSI_EXPERIMENT_MODEL_API_KEY");
@@ -193,7 +199,7 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
       throw new Error("RSI_EXPERIMENT_ENV_FILE requires the OpenAI-compatible driver, RSI_EXPERIMENT_MODEL and no competing endpoint, key or module.");
     }
     harborProfile = readHarborProfile(
-      envFile, experimentModel, opts.harborCodexVersion ?? envString("RSI_HARBOR_CODEX_VERSION"),
+      envFile, experimentModel, opts.harborCodexVersion ?? envString("RSI_HARBOR_CODEX_VERSION"), optimizerFile,
     );
     experimentModelUrl = harborProfile.url;
     experimentModelApiKey = harborProfile.apiKey;
@@ -263,6 +269,7 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     gcIntervalMs,
     ...(experimentDriversModule !== undefined ? { experimentDriversModule } : {}),
     ...(harborProfile ? { harborProfile } : {}),
+    ...(optimizerFile ? { optimizerProfile: readOptimizerProfile(optimizerFile) } : {}),
     diagnosticPolicy,
     ...(experimentModelUrl !== undefined ? { experimentModelUrl } : {}),
     ...(experimentModelApiKey !== undefined ? { experimentModelApiKey } : {}),

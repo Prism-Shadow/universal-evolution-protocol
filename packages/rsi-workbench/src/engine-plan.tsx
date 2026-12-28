@@ -881,6 +881,9 @@ export default function EnginePlan(props: EnginePlanProps) {
                 {[
                   session.features.experiment_runtime?.runner,
                   session.features.experiment_runtime?.model_id,
+                  session.features.experiment_runtime?.optimizer_model_id
+                    ? `诊断与改写 ${session.features.experiment_runtime.optimizer_model_id}`
+                    : null,
                 ]
                   .filter(Boolean)
                   .join(' · ') || '默认执行器'}

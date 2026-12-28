@@ -88,13 +88,17 @@ function readHandoff(file) {
 
 function summary(exp) {
   const { exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id } = exp;
-  return { exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id };
+  const { optimizer_model_id, optimizer_wire_api } = exp;
+  return {
+    exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id,
+    ...(optimizer_model_id && { model_id: exp.runtime?.model_id, optimizer_model_id, optimizer_wire_api }),
+  };
 }
 
 function runtimeSummary(profile) {
   if (!profile) return undefined;
-  const { runner, provider, model_id, codex_version, thinking } = profile;
-  return { runner, provider, model_id, codex_version, thinking };
+  const { runner, provider, model_id, codex_version, thinking, optimizer_model_id, optimizer_wire_api } = profile;
+  return { runner, provider, model_id, codex_version, thinking, optimizer_model_id, optimizer_wire_api };
 }
 
 function report(exp, run = exp.active_run ?? exp.latest_run) {

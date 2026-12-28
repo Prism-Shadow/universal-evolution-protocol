@@ -178,6 +178,7 @@ describe("reference experiment drivers", () => {
       adapterClient: { runEval, getEvalJob, pullSkills } as never,
       benchmarks: { getCaseDetail } as never,
       model: model(),
+      optimizerModel: { completeJson: async () => { throw new Error("Never send grading data to the optimizer"); } },
       pollIntervalMs: 1,
     });
     const onCaseDone = vi.fn();
@@ -489,7 +490,8 @@ describe("reference experiment drivers", () => {
           evaluations: [],
         }),
       } as never,
-      model: {
+      model: { completeJson: async () => { throw new Error("Do not diagnose with the student"); } },
+      optimizerModel: {
         completeJson(args) {
           systems.push(args.system);
           return baseModel.completeJson(args);
@@ -527,7 +529,8 @@ describe("reference experiment drivers", () => {
     const drivers = createReferenceExperimentDrivers({
       adapterClient: { runEval: vi.fn(), getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
       benchmarks: { getCaseDetail: vi.fn() } as never,
-      model: {
+      model: { completeJson: async () => { throw new Error("Do not propose with the student"); } },
+      optimizerModel: {
         completeJson(args) {
           systems.push(args.system);
           return baseModel.completeJson(args);

@@ -27,6 +27,50 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("optimizer endpoint", () => {
+  const config = { model: "teacher", apiKey: "fixture", url: "https://teacher.invalid/v1/", jsonMode: true, timeoutMs: 1000 };
+  const prompt = { system: "Return JSON", user: "Training traces only" };
+  it.each(["chat", "responses"] as const)("uses only the selected %s protocol and counts cached tokens", async wireApi => {
+    const isResponses = wireApi === "responses";
+    let requests = 0;
+    const teacher = createExperimentModelClient({ ...config, wireApi }, { fetch: async (url, init) => {
+      requests++;
+      expect(url).toBe(config.url + (isResponses ? "responses" : "chat/completions"));
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture");
+      expect(init.redirect).toBe("error");
+      const body = JSON.parse(String(init.body));
+      expect(body.model).toBe("teacher");
+      expect(body.temperature).toBeUndefined();
+      expect(body.stream).toBe(false);
+      if (isResponses) {
+        expect(body).toMatchObject({ instructions: prompt.system, input: prompt.user, store: false,
+          text: { format: { type: "json_object" } } });
+        return Response.json({ status: "completed", output: [{ type: "reasoning" }, {
+          type: "message", role: "assistant", content: [{ type: "output_text", text: '{"ok":true}' }],
+        }], usage: { input_tokens: 20, output_tokens: 5, input_tokens_details: { cached_tokens: 8 } } });
+      }
+      expect(body.messages.map((m: { content: string }) => m.content)).toEqual([prompt.system, prompt.user]);
+      return Response.json({ choices: [{ message: { content: '{"ok":true}' } }],
+        usage: { prompt_tokens: 20, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 8 } } });
+    } });
+    expect(await teacher.completeJsonDetailed!(prompt)).toMatchObject({
+      value: { ok: true }, metrics: { tokens: { input: 20, output: 5, cached_input: 8 } },
+    });
+    expect(requests).toBe(1);
+  });
+
+  it("never treats a truncated response or a refusal as a candidate", async () => {
+    for (const status of ["incomplete", "failed", "completed"]) {
+      const teacher = createExperimentModelClient({ ...config, wireApi: "responses" }, {
+        fetch: async () => Response.json({ status, output: [{ type: "message", role: "assistant",
+          content: [{ type: status === "completed" ? "refusal" : "output_text", text: '{"ok":true}' }],
+        }] }),
+      });
+      await expect(teacher.completeJson(prompt)).rejects.toMatchObject({ reason: "invalid_json" });
+    }
+  });
+});
+
 describe("experiment model client", () => {
   it("opts into JSON mode without following redirects or exposing provider errors", async () => {
     const client = createExperimentModelClient(

@@ -249,6 +249,11 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       isolatedHarbor: config.harborProfile && {
         model: config.harborProfile.model,
         codexVersion: config.harborProfile.codexVersion,
+        ...(config.optimizerProfile && { optimizer: {
+          model_id: config.optimizerProfile.model,
+          wire_api: config.optimizerProfile.wireApi,
+          endpoint_digest: createHash("sha256").update(config.optimizerProfile.url).digest("hex"),
+        } }),
       },
       diagnosticPolicy: config.diagnosticPolicy,
       evalConcurrency: config.experimentEvalConcurrency,
@@ -602,10 +607,18 @@ function createDefaultExperimentDrivers(
       timeoutMs: config.experimentModelTimeoutMs,
     });
   }
+  const optimizerModel = config.optimizerProfile
+    ? createExperimentModelClient({
+        ...config.optimizerProfile,
+        timeoutMs: config.experimentModelTimeoutMs,
+        jsonMode: true,
+      })
+    : model;
   const reference = createReferenceExperimentDrivers({
     adapterClient: deps.adapterClient,
     benchmarks: deps.benchmarks,
     model,
+    optimizerModel,
     codexCell,
     concurrency: config.experimentEvalConcurrency,
     platformMirror: {
@@ -619,7 +632,7 @@ function createDefaultExperimentDrivers(
     profile: config.harborProfile,
     benchmarks: deps.benchmarks,
     adapterClient: deps.adapterClient,
-    model,
+    model: optimizerModel,
     ingest: deps.ingest,
     now: deps.now,
     concurrency: config.experimentEvalConcurrency,
@@ -627,7 +640,7 @@ function createDefaultExperimentDrivers(
   });
   const algorithms = createBuiltinExperimentAlgorithms({
     benchmarks: deps.benchmarks,
-    model,
+    model: optimizerModel,
   });
   return { drivers, cell, algorithms: {
     ...algorithms,

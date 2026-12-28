@@ -320,6 +320,11 @@ describe("rsiUp", () => {
       return Response.json({ ...healthzBodyForUrl(String(url)), harbor_profile_revision: revision });
     });
     expect((await rsiStatus(opts, fx)).l3.healthy).toBe(true);
+    const optimizer = path.join(root, "teacher.env");
+    fs.writeFileSync(optimizer, "fixture");
+    expect((await rsiStatus(opts, {
+      ...fx, env: { ...env, RSI_OPTIMIZER_ENV_FILE: optimizer },
+    })).l3.healthy).toBe(false);
     expect((await rsiUp(opts, {
       ...fx, env: { ...env, RSI_DIAGNOSTIC_POLICY: "require_improvement" },
     })).ok).toBe(false);

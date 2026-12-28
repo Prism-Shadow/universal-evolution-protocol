@@ -7,6 +7,8 @@ export interface ExperimentModelConfig {
   apiKey?: string;
   timeoutMs: number;
   jsonMode?: boolean;
+  /** Explicit optimizer transports omit temperature for reasoning models. */
+  wireApi?: "chat" | "responses";
 }
 
 /** A failed call may still have billed tokens, even when it is unsafe to retry. */
@@ -79,6 +81,22 @@ function chatCompletionsUrl(base: string): string {
   return trimmed.endsWith("/chat/completions") ? trimmed : `${trimmed}/chat/completions`;
 }
 
+function responsesText(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const { status, output, error } = body as { status?: string; output?: unknown; error?: unknown };
+  if (error || (status && status !== "completed") || !Array.isArray(output)) return undefined;
+  const parts: string[] = [];
+  for (const item of output) {
+    if (item?.type !== "message" || item.role !== "assistant") continue;
+    if ((item.status && item.status !== "completed") || !Array.isArray(item.content)) return undefined;
+    for (const part of item.content) {
+      if (part?.type !== "output_text" || typeof part.text !== "string") return undefined;
+      parts.push(part.text);
+    }
+  }
+  return parts.length ? parts.join("") : undefined;
+}
+
 function parseJsonContent(content: string): unknown {
   const trimmed = content.trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
@@ -95,13 +113,14 @@ function parseJsonContent(content: string): unknown {
   }
 }
 
-/** OpenAI-compatible chat client used by the reference experiment drivers. */
+/** OpenAI-compatible JSON client used by the reference experiment drivers. */
 export function createExperimentModelClient(
   config: ExperimentModelConfig,
   options: ExperimentModelClientOptions = {},
 ): ExperimentModelClient {
   const fetchImpl = options.fetch ?? fetch;
-  const endpoint = chatCompletionsUrl(config.url);
+  const responses = config.wireApi === "responses";
+  const endpoint = responses ? config.url.replace(/\/+$/, "") + "/responses" : chatCompletionsUrl(config.url);
   async function readMessageContent(
     args: ModelPrompt,
   ): Promise<{ raw: string; metrics: ModelCallMetrics }> {
@@ -113,13 +132,20 @@ export function createExperimentModelClient(
         "content-type": "application/json",
         ...(config.apiKey !== undefined ? { authorization: `Bearer ${config.apiKey}` } : {}),
       },
-      body: JSON.stringify({
+      body: JSON.stringify(responses ? {
+        model: config.model,
+        instructions: args.system,
+        input: args.user,
+        store: false,
+        stream: false,
+        ...(config.jsonMode ? { text: { format: { type: "json_object" } } } : {}),
+      } : {
         model: config.model,
         messages: [
           { role: "system", content: args.system },
           { role: "user", content: args.user },
         ],
-        temperature: 0,
+        ...(config.wireApi === undefined ? { temperature: 0 } : {}),
         stream: false,
         ...(config.jsonMode ? { response_format: { type: "json_object" } } : {}),
       }),
@@ -154,7 +180,7 @@ export function createExperimentModelClient(
       provider?.completion_tokens ?? provider?.output_tokens,
       details?.cached_tokens ?? provider?.prompt_cache_hit_tokens ?? provider?.cached_input_tokens);
     const metrics = { duration_ms: Math.max(0, Date.now() - startedAt), ...(tokens ? { tokens } : {}) };
-    const content = (parsed as { choices?: Array<{ message?: { content?: unknown } }> } | null)
+    const content = responses ? responsesText(parsed) : (parsed as { choices?: Array<{ message?: { content?: unknown } }> } | null)
       ?.choices?.[0]?.message?.content;
     if (typeof content !== "string") {
       throw new ModelReplyError("invalid_json", "Experiment model returned no message content.", metrics);

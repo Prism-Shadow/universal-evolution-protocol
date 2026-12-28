@@ -408,6 +408,9 @@ type ExpectedServiceHealth =
   | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
 
 function expectedServer(env: NodeJS.ProcessEnv): ExpectedServiceHealth {
+  if (env.RSI_OPTIMIZER_ENV_FILE && !env.RSI_EXPERIMENT_ENV_FILE) {
+    throw new Error("RSI_OPTIMIZER_ENV_FILE requires RSI_EXPERIMENT_ENV_FILE.");
+  }
   const model = env.RSI_EXPERIMENT_MODEL;
   const configured = model || env.RSI_EXPERIMENT_MODEL_DRIVER || env.RSI_EXPERIMENT_MODEL_URL ||
     env.RSI_EXPERIMENT_DRIVERS_MODULE;
@@ -416,7 +419,8 @@ function expectedServer(env: NodeJS.ProcessEnv): ExpectedServiceHealth {
     diagnosticPolicy: env.RSI_DIAGNOSTIC_POLICY,
     codexModel: env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" ? model : undefined,
     harborRevision: env.RSI_EXPERIMENT_ENV_FILE
-      ? harborProfileRevision(env.RSI_EXPERIMENT_ENV_FILE, model ?? "", env.RSI_HARBOR_CODEX_VERSION || undefined)
+      ? harborProfileRevision(env.RSI_EXPERIMENT_ENV_FILE, model ?? "", env.RSI_HARBOR_CODEX_VERSION || undefined,
+          env.RSI_OPTIMIZER_ENV_FILE)
       : configured ? null : undefined,
   };
 }
@@ -688,6 +692,7 @@ async function ensureL2Running(
   const logFile = path.join(opts.l2StateDir, "rsi-adapter.log");
   const adapterEnv = { ...fx.env };
   delete adapterEnv.RSI_EXPERIMENT_ENV_FILE;
+  delete adapterEnv.RSI_OPTIMIZER_ENV_FILE;
   delete adapterEnv.RSI_EXPERIMENT_MODEL_API_KEY;
   if (adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
     adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";

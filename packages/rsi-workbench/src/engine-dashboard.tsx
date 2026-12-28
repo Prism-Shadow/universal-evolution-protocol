@@ -863,6 +863,9 @@ export default function EngineDashboard(props: EngineDashboardProps) {
         <div className="rsi-engine-sub" title={[report.algorithm_version, report.benchmark_id ?? experiment.benchmark_id, report.run_id].filter(Boolean).join(' · ')}>
           {[
             report.mode === 'comparison' ? '固定版本复验' : algoLabel ? `优化器 ${algoLabel}` : null,
+            experiment.optimizer_model_id && experiment.runtime?.model_id
+              ? `答题 ${experiment.runtime.model_id} · 诊断与改写 ${experiment.optimizer_model_id}`
+              : null,
             `每题 ${report.runs_per_case} 次`,
           ]
             .filter(Boolean)

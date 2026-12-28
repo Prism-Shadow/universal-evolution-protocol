@@ -36,6 +36,8 @@ export interface ReferenceDriverDeps {
   codexCell?: { version: string; model: string };
   benchmarks: Pick<BenchmarkStore, "getCaseDetail">;
   model: ExperimentModelClient;
+  /** Diagnosis and edits only. Model-based graders must keep using model. */
+  optimizerModel?: ExperimentModelClient;
   pollIntervalMs?: number;
   evalTimeoutMs?: number;
   concurrency?: number;
@@ -703,6 +705,7 @@ async function evaluateCases(
 export function createReferenceExperimentDrivers(
   deps: ReferenceDriverDeps,
 ): Partial<ExperimentDrivers> {
+  const optimizer = deps.optimizerModel ?? deps.model;
   const experimentGates = new Map<string, ConcurrencyGate>();
   function requireMirror() {
     const mirror = deps.platformMirror;
@@ -827,7 +830,7 @@ export function createReferenceExperimentDrivers(
       }));
       const algorithm = ctx.experiment.state?.algorithm === "uepopt" ? "uepopt" : undefined;
       const attribution = attributionReader(cases, ctx.retryFeedback, algorithm);
-      const recorded = await recordedModelJson<DiagnosisReply>(deps.model, {
+      const recorded = await recordedModelJson<DiagnosisReply>(optimizer, {
         system: diagnosisPrompt(ctx.currentSkill !== undefined, algorithm),
         user: JSON.stringify({
           selected_user_excerpts: ctx.projectExcerpts,
@@ -881,7 +884,7 @@ export function createReferenceExperimentDrivers(
         fileCount: ctx.baseBundle?.files.length ?? 0,
       });
       if (operation === "replace_text") {
-        const recorded = await recordedModelJson<ProposalReply>(deps.model, {
+        const recorded = await recordedModelJson<ProposalReply>(optimizer, {
           system: PROPOSE_TEXT_SYSTEM_PROMPT,
           user: JSON.stringify({
             target_kind: targetKind,
@@ -917,7 +920,7 @@ export function createReferenceExperimentDrivers(
       }
 
       if (operation === "set_parameter" || targetKind === "loop") {
-        const recorded = await recordedModelJson<ProposalReply>(deps.model, {
+        const recorded = await recordedModelJson<ProposalReply>(optimizer, {
           system:
             'You tune a Loop parameter. Return ONLY JSON {"rationale": <string>, "parameter_value": <number|string|boolean>}.',
           user: JSON.stringify({
@@ -951,7 +954,7 @@ export function createReferenceExperimentDrivers(
         };
       }
 
-      const recorded = await recordedModelJson<ProposalReply>(deps.model, {
+      const recorded = await recordedModelJson<ProposalReply>(optimizer, {
         system: ctx.experiment.state?.algorithm === "uepopt" ? UEPOPT_PROPOSE_SKILL_SYSTEM_PROMPT : PROPOSE_SKILL_SYSTEM_PROMPT,
         outputSchema: SKILL_PROPOSAL_SCHEMA,
         user: JSON.stringify({

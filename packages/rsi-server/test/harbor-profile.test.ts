@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveConfig } from "../src/config.js";
 import { readHarborProfile, sweepHarborHomes, withHarborHome } from "../src/experiments/drivers/harbor-profile.js";
 import { startRsiServer } from "../src/server.js";
+import { writeOwnerOnlyFile } from "../src/service/secure-file.js";
 
 describe("operator-selected Harbor credentials", () => {
   let dir: string;
@@ -88,6 +89,35 @@ describe("operator-selected Harbor credentials", () => {
     expect(read).toThrow(/RSI_EXPERIMENT_ENV_FILE/);
     expect(read).not.toThrow(/private-value/);
   });
+
+  it("keeps the optimizer key and endpoint out of Codex and invalidates a stale Harbor listener", async () => {
+    const teacher = path.join(dir, "optimizer.env");
+    writeOwnerOnlyFile(teacher, "OPENAI_BASE_URL=https://teacher.invalid/v1\nOPENAI_API_KEY=teacher-fixture\nOPENAI_MODEL=reasoning-model\n");
+    const opts = { experimentEnvFile: file, experimentModel: model };
+    const single = resolveConfig(opts);
+    expect(single.optimizerProfile).toBeUndefined();
+    vi.stubEnv("RSI_OPTIMIZER_ENV_FILE", teacher);
+    const config = resolveConfig(opts);
+    expect(config.optimizerProfile).toEqual({
+      model: "reasoning-model", apiKey: "teacher-fixture", url: "https://teacher.invalid/v1", wireApi: "responses",
+    });
+    expect(config.harborProfile!.revision).not.toBe(single.harborProfile!.revision);
+    await withHarborHome(dir, config.harborProfile!, async env => {
+      expect(env.OPENAI_BASE_URL).toBe("https://example.invalid/openai");
+      expect(JSON.stringify(env)).not.toMatch(/teacher-fixture|optimizer\.env|teacher\.invalid/);
+      expect(JSON.parse(readFileSync(env.CODEX_AUTH_JSON_PATH!, "utf8"))).toEqual({ OPENAI_API_KEY: "private-value" });
+    });
+    expect(() => resolveConfig({})).toThrow(/RSI_EXPERIMENT_ENV_FILE/);
+  });
+
+  it.each(["", "OPENAI_MODEL=gpt\nOPENAI_WIRE_API=other", "OPENAI_MODEL=bad model"])(
+    "fails closed instead of falling back to the student on invalid optimizer settings (%#)", extra => {
+      const teacher = path.join(dir, "optimizer.env");
+      writeOwnerOnlyFile(teacher, "OPENAI_BASE_URL=https://sensitive.invalid/v1\nOPENAI_API_KEY=teacher-fixture\n" + extra);
+      const resolve = () => resolveConfig({ experimentEnvFile: file, experimentModel: model, optimizerEnvFile: teacher });
+      expect(resolve).toThrow(/RSI_OPTIMIZER_ENV_FILE/);
+      expect(resolve).not.toThrow(/sensitive|teacher-fixture|optimizer\.env/);
+    });
 
   it("rejects ambiguous runner configuration before listening", async () => {
     const opts = { experimentEnvFile: file, experimentModel: model };

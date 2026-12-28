@@ -25,6 +25,7 @@ export interface SessionFeatures {
   experiment_stages?: Record<string, unknown>;
   experiment_algorithms?: SessionAlgorithm[];
   experiment_runtime?: {
+    optimizer_model_id?: string;
     runner?: string;
     endpoint?: string;
     provider?: string;
@@ -105,6 +106,7 @@ export interface RunSummaryRef {
 }
 
 export interface ExperimentDetail {
+  optimizer_model_id?: string;
   target_id?: string;
   scope?: string;
   binding_id?: string;

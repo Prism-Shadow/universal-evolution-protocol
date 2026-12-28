@@ -40,6 +40,29 @@ node "$helper" project open
 3. **观察运行。** 每题每版默认重复 2 次。以 2 道训练集题目、2 道测试集题目为例，首次通过共计分 16 次，另预留 4 次用于第二版候选回测，合计上限 20 次。诊断与生成的模型调用另计。重复次数不增加独立题数。看板、对话可以按相同实验编号查看进度、暂停或继续。关掉页面不会取消运行。
 4. **审阅结果。** 分开查看训练集题目和测试集题目，展开每次得分，检查 `SKILL.md` 差异。写回和回滚都要单独确认。保留原版也可以结束任务。
 
+## 在 Harbor 中分开配置答题和优化模型
+
+默认沿用同一个提供方。要让 Codex 使用 Student 做题、让 L3 使用 Teacher 诊断训练轨迹并改写 Skill，在启动独立服务前设置以下变量。
+
+```bash
+export RSI_EXPERIMENT_ENV_FILE=/absolute/path/env-student
+export RSI_EXPERIMENT_MODEL=deepseek-flash
+export RSI_OPTIMIZER_ENV_FILE=/absolute/path/env-teacher
+```
+
+Student 文件仍按原格式配置。Teacher 文件由 L3 单独读取，使用仅当前用户可读写的普通文件（Linux 权限 600）。将两份文件都放在项目、题库和 Skill 目录以外，避免提交到仓库。Teacher 文件填写如下四项。
+
+```dotenv
+OPENAI_BASE_URL=
+OPENAI_API_KEY=
+OPENAI_MODEL=
+OPENAI_WIRE_API=responses
+```
+
+填入服务商的 HTTPS 基础地址、密钥和实际模型 ID。地址不含末尾的 `/responses` 或 `/chat/completions`。接口可选 `responses`（默认）或 `chat`，需支持非流式 JSON 输出。答题的思考等级只作用于 Codex。Teacher 请求不指定温度或思考等级。
+
+Teacher 将接收诊断所需的训练记录和 Skill 内容，请先确认允许发送给该服务。Harbor 容器继续使用 Student 凭据。独立测试、评分、门禁和写回规则保持原样。工作台和 `uep.mjs show` 可查看两种模型，服务不会自动切换提供方。修改 Teacher 的模型、接口类型或地址后，请新建实验。已完成的记录仍可查阅。
+
 ## 题集和复验
 
 在同一目录执行 `node "$helper" project import --dir /absolute/path/to/suite`。可使用官方格式题集或受信任的 Harbor 任务目录。只导入你有权运行的评测，检查验证脚本及环境。项目模式沿用[现有的运行器配置](cli.md)。请在第一次打开项目前配置，切换配置时可先停掉已空闲的项目实例。隔离 Harbor 使用 `RSI_EXPERIMENT_ENV_FILE` 和 `RSI_EXPERIMENT_MODEL`。不要将密钥放进指令、仓库或浏览器。只浏览和准备草案时不需要模型。内置项目执行器要求隔离 Harbor 或能核对 Codex 版本、模型和镜像的 Codex CLI。单配 HTTP 评分模型无法确认实际答题模型，项目看板会保留草案入口。
