@@ -62,6 +62,18 @@ test("imports, type imports, re-exports and dynamic imports obey package boundar
     'void import("@prismshadow/rsi-stack/bin");',
     'require("@prismshadow/rsi-eval-cell");',
   ]) assert.equal(lint(source).length, 1, source);
+  assert.match(
+    lint('import "@prismshadow/rsi-server";')[0],
+    /Forbidden or undeclared dependency @prismshadow\/rsi-server; allowed workspace dependencies: rsi-protocol, rsi-eval-cell/,
+  );
+  assert.match(
+    lint('require("@prismshadow/rsi-eval-cell");')[0],
+    /Forbidden or undeclared dependency @prismshadow\/rsi-eval-cell; allowed workspace dependencies: rsi-protocol, rsi-eval-cell/,
+  );
+  assert.match(
+    lintSource("packages/rsi-protocol/src/sample.ts", 'import "@prismshadow/rsi-eval-cell";', {})[0],
+    /Forbidden or undeclared dependency @prismshadow\/rsi-eval-cell; allowed workspace dependencies: none/,
+  );
   assert.equal(lintSource("packages/rsi-adapter/test/t.ts", 'it.only("a", () => {});', {}).length, 1);
 });
 

@@ -23,6 +23,7 @@ export function lintSource(file, text, deps) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const [group, pkg, kind] = file.split("/");
   const core = group === "packages" && kind === "src";
+  const allowed = layers.get(pkg) ?? [];
   function fail(node, msg) {
     const { line } = source.getLineAndCharacterOfPosition(node.getStart());
     errors.push(file + ":" + (line + 1) + " " + msg);
@@ -35,8 +36,9 @@ export function lintSource(file, text, deps) {
       if (target === ".." || target.startsWith(".." + sep)) fail(node, "Cross-package relative import " + name);
     } else if (workspace(name) || /^@(?:prismshadow\/penguin-|penguinharness\/)/.test(name)) {
       const dep = name.split("/").slice(0, 2).join("/");
-      if (!layers.get(pkg)?.includes(workspace(name)) || !Object.hasOwn(deps, dep)) {
-        fail(node, "Forbidden or undeclared dependency " + name);
+      if (!allowed.includes(workspace(name)) || !Object.hasOwn(deps, dep)) {
+        fail(node, "Forbidden or undeclared dependency " + name +
+          "; allowed workspace dependencies: " + (allowed.length ? allowed.join(", ") : "none"));
       }
     }
   }
