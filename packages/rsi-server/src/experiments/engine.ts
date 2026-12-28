@@ -1315,7 +1315,8 @@ export class ExperimentEngine {
         "A Benchmark needs at least one case in each split; import at least two cases.",
       );
     }
-    if (!project?.comparison && body.verification_mode !== "comparison" && Math.abs(benchmark.split.diagnostic.length - benchmark.split.holdout.length) > 1) {
+    if (!project?.comparison && body.verification_mode !== "comparison" &&
+        !benchmark.allow_uneven_split && Math.abs(benchmark.split.diagnostic.length - benchmark.split.holdout.length) > 1) {
       throw new ConsoleError(409, "comparison_only", "Uneven splits require a fixed, read-only comparison.");
     }
     const profile = this.runtimeProfile();

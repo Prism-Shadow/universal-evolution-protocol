@@ -96,7 +96,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment,s
   const banks = filterBanks(overview.benchmarks,filter);
   const byId = new Map(detail?.cases.map(item=>[item.case_id,item]));
   const statements = (g:Group)=>detail!.split[g].map(id=>byId.get(id)?.statement ?? '');
-  const selectionCheck = detail ? validateBankSelection(statements('diagnostic'),statements('holdout')) : undefined;
+  const selectionCheck = detail ? validateBankSelection(statements('diagnostic'),statements('holdout'),detail.allow_uneven_split) : undefined;
   const detailComp = detail ? inspectBenchmarkComposition(bankSummary(detail), detail) : undefined;
   const issue = detailComp?.draftReason ?? selectionCheck?.error;
   const notice = selectionCheck?.notice;

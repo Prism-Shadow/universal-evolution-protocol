@@ -59,6 +59,7 @@ export interface SourceHealthResponse {
 
 export interface BenchmarkDetail {
   benchmark_id: string;
+  allow_uneven_split?: boolean;
   name?: string;
   content_sha256?: string;
   split?: {

@@ -13,6 +13,7 @@ import {
 } from "../src/benchmarks/harbor.js";
 import { BenchmarkStore } from "../src/benchmarks/store.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
+import { resolveConfig } from "../src/config.js";
 import { openRsiDatabase } from "../src/db.js";
 import { createHarborExperimentDrivers, type HarborJobRunInput } from "../src/experiments/drivers/harbor.js";
 import { ExperimentEngine } from "../src/experiments/engine.js";
@@ -185,6 +186,41 @@ describe("harbor compatibility layer", () => {
     tempDirs.push(dir);
     return dir;
   }
+
+  it("opts in to unequal Harbor splits without relaxing partition checks or reshuffling on restart", async () => {
+    const data = mkTemp("rsi-splits-");
+    const root = mkTemp("rsi-split-tasks-");
+    const tasks = Object.entries(writeFakeHarborTasks(root)).map(([task_id, task_dir], i) => ({
+      task_id, task_dir, instruction: task_id, task_toml: "[metadata]\n",
+      split: i === 0 ? "train" as const : "test" as const,
+    }));
+    const payload = { format: "harbor_ref" as const, benchmark_id: "uneven", source_dir: root, tasks };
+    const now = NOW.toISOString();
+    const standard = new BenchmarkStore(data);
+    await expect(standard.importBenchmark("p1", payload, now, () => false)).rejects.toThrow(/balanced/);
+    vi.stubEnv("RSI_ALLOW_UNEVEN_HARBOR_SPLITS", "true");
+    try {
+      const enabled = new BenchmarkStore(data, false, resolveConfig({}).allowUnevenHarborSplits);
+      const summary = await enabled.importBenchmark("p1", payload, now, () => false);
+      expect(summary.allow_uneven_split).toBe(true);
+      const { diagnostic, holdout } = summary.split;
+      expect(diagnostic).toHaveLength(1);
+      expect(holdout).toHaveLength(3);
+      for (const invalid of [
+        { diagnostic: [], holdout: [...diagnostic, ...holdout] },
+        { diagnostic, holdout: [...diagnostic, ...holdout] },
+        { diagnostic, holdout: holdout.slice(1) },
+        { diagnostic, holdout: [...holdout, ...holdout] },
+      ]) {
+        await expect(enabled.validateSplitFor("p1", "uneven", invalid, now)).rejects.toMatchObject({ name: "BenchmarkError" });
+      }
+      const reopened = await standard.getBenchmarkDetail("p1", "uneven");
+      expect(reopened.allow_uneven_split).toBeUndefined();
+      expect(reopened.split).toEqual(summary.split);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("imports harbor_ref safely and rejects path traversal or under-sized task lists", async () => {
     const dataDir = mkTemp("rsi-harbor-store-");
@@ -643,6 +679,10 @@ describe("harbor compatibility layer", () => {
         ...(mode === "uepopt_project" || mode === "rejected_project" || mode === "observe_project" ? { algorithm: "uepopt" } : {}),
         ...(observe ? { diagnostic_policy: "observe" } : {}) };
       if (comparison) {
+        const optedIn = new BenchmarkStore(dataDir, true, true);
+        const enabled = { ...ctx, deps: { ...ctx.deps, benchmarks: optedIn } };
+        expect(await projectOperation(enabled, "plan", selection))
+          .toMatchObject({ can_start: true, diagnostic: 3, holdout: 1 });
         expect(await projectOperation(ctx, "plan", selection)).toMatchObject({ can_start: false, reason: "comparison_only" });
         await expect(engine.createExperiment(auth, {
           source_id: "codex-local", benchmark_id: selection.benchmark_id, skill_name: v0.name,

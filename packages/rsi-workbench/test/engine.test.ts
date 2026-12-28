@@ -113,6 +113,13 @@ describe('A2 config validation and algorithm compatibility', () => {
     expect(pickDefaultAlgorithm(list,'skillopt')).toBe('gepa');
   });
 
+  it('allows a server-enabled 30/50 split while still requiring two nonempty groups', () => {
+    const bank = { benchmark_id: 'b', name: 'b', diagnostic: 30, holdout: 50, allow_uneven_split: true };
+    expect(validateBenchmarkSplit(bank, null, 'evolve')).toMatchObject({ balanced: false, canRunMode: true });
+    expect(validateBenchmarkSplit(bank, { benchmark_id: 'b' }, 'evolve').errorCode).toBe('comparison_only');
+    expect(validateBenchmarkSplit({ ...bank, holdout: 0 }, null, 'observe').errorCode).toBe('missing_checks');
+  });
+
   it('validates benchmark splits and invalidates confirmed plans on config change', () => {
     expect(
       validateBenchmarkSplit(

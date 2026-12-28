@@ -63,6 +63,7 @@ export interface BenchmarkSummary {
   case_ids: string[];
   split: BenchmarkSplit;
   evaluations_count: number;
+  allow_uneven_split?: true;
 }
 
 export interface BenchmarkDetail extends BenchmarkSummary {
@@ -184,8 +185,16 @@ export class BenchmarkStore {
   private readonly rootDir: string;
   private readonly scoreboardWrites = new Map<string, Promise<void>>();
 
-  constructor(dataDir: string, private readonly allowComparisonSplits = false) {
+  constructor(
+    dataDir: string,
+    private readonly allowComparisonSplits = false,
+    private readonly allowUnevenHarborSplits = false,
+  ) {
     this.rootDir = path.join(path.resolve(dataDir), "benchmarks");
+  }
+
+  private get acceptUnevenHarborImport(): boolean {
+    return this.allowComparisonSplits || this.allowUnevenHarborSplits;
   }
 
   private projectDir(projectId: string): string {
@@ -233,7 +242,7 @@ export class BenchmarkStore {
       const converted = convertHarborRefToOfficial(
         obj as unknown as HarborRefBenchmarkPayload,
         nowIso,
-        this.allowComparisonSplits,
+        this.acceptUnevenHarborImport,
       );
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
@@ -333,7 +342,7 @@ export class BenchmarkStore {
       );
       const initialSplit =
         explicitSplit !== undefined
-          ? { ...validateSplit(explicitSplit, caseIds, obj.format === "harbor_ref" && this.allowComparisonSplits), updated_at: nowIso }
+          ? { ...validateSplit(explicitSplit, caseIds, obj.format === "harbor_ref" && this.acceptUnevenHarborImport), updated_at: nowIso }
           : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),
@@ -404,7 +413,8 @@ export class BenchmarkStore {
     };
     const contentSha = await hashBenchmarkDirectory(dir);
     const caseIds = await listCaseIds(dir);
-    const split = await this.readOrInitSplit(projectId, benchmarkId, caseIds);
+    const harbor = fs.existsSync(path.join(dir, RSI_SIDECAR_DIR, HARBOR_SIDECAR_FILE));
+    const split = await this.readOrInitSplit(projectId, benchmarkId, caseIds, harbor);
     const evaluations = await this.readEvaluations(dir);
     return {
       benchmark_id: benchmarkId,
@@ -414,6 +424,7 @@ export class BenchmarkStore {
       case_ids: caseIds,
       split,
       evaluations_count: evaluations.length,
+      ...(harbor && this.allowUnevenHarborSplits ? { allow_uneven_split: true } : {}),
       evaluations,
     };
   }
@@ -494,7 +505,8 @@ export class BenchmarkStore {
       );
     }
     const caseIds = await listCaseIds(dir);
-    const normalized = validateSplit(body, caseIds);
+    const allowUneven = this.allowUnevenHarborSplits && fs.existsSync(path.join(dir, RSI_SIDECAR_DIR, HARBOR_SIDECAR_FILE));
+    const normalized = validateSplit(body, caseIds, allowUneven);
     return { ...normalized, updated_at: nowIso };
   }
 
@@ -601,6 +613,7 @@ export class BenchmarkStore {
     projectId: string,
     benchmarkId: string,
     caseIds: readonly string[],
+    harbor: boolean,
   ): Promise<BenchmarkSplit> {
     const file = path.join(this.benchDir(projectId, benchmarkId), RSI_SIDECAR_DIR, SPLIT_FILE);
     if (fs.existsSync(file)) {
@@ -614,15 +627,16 @@ export class BenchmarkStore {
       try {
         const checked = validateSplit(
           { diagnostic: parsed.diagnostic, holdout: parsed.holdout },
-          caseIds, this.allowComparisonSplits,
+          // Disabling the opt-in must never reshuffle a saved Harbor test set.
+          caseIds, harbor || this.allowComparisonSplits,
         );
         return {
           ...checked,
           updated_at: typeof parsed.updated_at === "string" ? parsed.updated_at : "",
         };
       } catch (error) {
-        // A local plan must not silently replace an operator's test partition.
-        if (this.allowComparisonSplits) throw error;
+        // Never replace an operator's explicit test partition on a validation error.
+        if (this.allowComparisonSplits || (harbor && this.allowUnevenHarborSplits)) throw error;
         // Re-initialize split if cases changed on disk.
       }
     }

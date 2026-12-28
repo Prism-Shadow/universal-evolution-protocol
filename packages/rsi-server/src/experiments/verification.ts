@@ -92,7 +92,7 @@ export async function prepareVerification(
     if (base.section) {
       applyTargetChange(base.section, exp.targetId!, {operation: "replace_text", value: comparison});
     } else projectBundle(base.bundle, comparison);
-  } else if (comparison !== undefined || Math.abs(diagnostic.length - holdout.length) > 1) {
+  } else if (comparison !== undefined || (!benchmark.allow_uneven_split && Math.abs(diagnostic.length - holdout.length) > 1)) {
     throw new ConsoleError(409, "comparison_only", "Use fixed comparison for supplied candidates or uneven splits.");
   } else if (overlapsHoldout({ ...benchmark, split: { ...benchmark.split, ...split } }, messages)) {
     throw new ConsoleError(409, "overlapping_checks", "Holdout overlaps diagnostic or selected evidence.");

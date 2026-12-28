@@ -51,6 +51,7 @@ export interface ImportedSession extends SessionItem {
 }
 export interface Benchmark {
   benchmark_id: string;
+  allow_uneven_split?: boolean;
   name: string;
   diagnostic?: number;
   holdout?: number;

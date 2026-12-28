@@ -336,7 +336,8 @@ export function validateBenchmarkSplit(
         : explainReason('missing_checks'),
     };
   }
-  if (mode !== 'comparison' && !balanced) {
+  const allowUneven = detail ? detail.allow_uneven_split : benchmark.allow_uneven_split;
+  if (mode !== 'comparison' && !balanced && !allowUneven) {
     return {
       diagnosticCount,
       holdoutCount,

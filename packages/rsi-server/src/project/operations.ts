@@ -162,7 +162,7 @@ async function prepare(ctx: Context, action: string, body: Body) {
   const harbor = bench && await deps.benchmarks.readHarborConfig(auth.projectId, bench.benchmark_id);
   const reason = action === "draft" ? "draft_only" : !diagnostic.length || !holdout.length ? "missing_checks"
     : !candidate && bench && overlapsHoldout(bench, excerpts.map(e => e.text)) ? "overlapping_checks"
-    : !candidate && Math.abs(diagnostic.length - holdout.length) > 1 ? "comparison_only"
+    : !candidate && !bench?.allow_uneven_split && Math.abs(diagnostic.length - holdout.length) > 1 ? "comparison_only"
     : runtime.ready === false || (candidate ? !stages.holdout_eval : !optimizer) ? "missing_runner"
     : !!harbor !== (runtime.runner === "harbor") ? "runner_mismatch" : null;
   const tasks = !reason && harbor && bench ? await taskDigests(harbor, bench.case_ids, bench.cases) : undefined;

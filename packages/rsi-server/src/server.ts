@@ -173,7 +173,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const now = opts.now ?? (() => new Date());
     const adapterClient = new AdapterClient({ masterKey, ssrfPolicy, caCert, projectInstance: opts.localProject?.instance });
     const proofKeys = ProofKeyStore.loadOrCreate(config.dataDir, now);
-    const benchmarks = new BenchmarkStore(config.dataDir, !!opts.localProject);
+    const benchmarks = new BenchmarkStore(config.dataDir, !!opts.localProject, config.allowUnevenHarborSplits);
     eventBus = new RunEventBus();
     const repo = new RsiRepo(db);
     const ingest = new RsiIngestService({

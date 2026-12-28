@@ -23,6 +23,7 @@ export interface RsiServerConfig {
   experimentDriversModule?: string;
   harborProfile?: HarborProfile;
   diagnosticPolicy?: DiagnosticPolicy;
+  allowUnevenHarborSplits?: boolean;
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
@@ -53,6 +54,7 @@ export interface RsiServerOptions {
   experimentEnvFile?: string;
   harborCodexVersion?: string;
   diagnosticPolicy?: DiagnosticPolicy;
+  allowUnevenHarborSplits?: boolean;
   experimentModelDriver?: "openai-compatible" | "codex-cli";
   experimentModelUrl?: string;
   experimentModelApiKey?: string;
@@ -264,6 +266,8 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     ...(experimentDriversModule !== undefined ? { experimentDriversModule } : {}),
     ...(harborProfile ? { harborProfile } : {}),
     diagnosticPolicy,
+    allowUnevenHarborSplits: opts.allowUnevenHarborSplits ??
+      parseBoolean(envString("RSI_ALLOW_UNEVEN_HARBOR_SPLITS"), "RSI_ALLOW_UNEVEN_HARBOR_SPLITS", false),
     ...(experimentModelUrl !== undefined ? { experimentModelUrl } : {}),
     ...(experimentModelApiKey !== undefined ? { experimentModelApiKey } : {}),
     ...(experimentModel !== undefined ? { experimentModel } : {}),

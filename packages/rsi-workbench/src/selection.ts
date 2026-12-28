@@ -3,6 +3,7 @@ import type { Benchmark, Draft, Target } from './contract';
 export interface Question { case_id: string; workspace_files?:string[]; statement: string; rubric: string }
 export interface Bank {
   benchmark_id: string;
+  allow_uneven_split?: boolean;
   manifest: { title: string; origin?: { kind?: string } };
   split: { diagnostic: string[]; holdout: string[] };
   cases: Question[];
@@ -106,6 +107,7 @@ export function bankSummary(bank: Bank): Benchmark {
   return {
     benchmark_id: bank.benchmark_id,
     name: bank.manifest.title || bank.benchmark_id,
+    ...(bank.allow_uneven_split ? { allow_uneven_split: true } : {}),
     diagnostic: bank.split.diagnostic.length,
     holdout: bank.split.holdout.length,
     ...(comp.originKind ? { origin_kind: comp.originKind } : {}),
@@ -130,10 +132,10 @@ function statementIssue(training: string[], test: string[]) {
     seen.set(text, index);
   }
 }
-export function validateBankSelection(training: string[], test: string[]): { error?: string; notice?: string } {
+export function validateBankSelection(training: string[], test: string[], allowUneven = false): { error?: string; notice?: string } {
   const error = statementIssue(training, test);
   if (error) return { error };
-  if (Math.abs(training.length - test.length) > 1) {
+  if (!allowUneven && Math.abs(training.length - test.length) > 1) {
     return {
       notice: `训练集 ${training.length} 题与测试集 ${test.length} 题数量差超过 1，可选用并用于「固定版本复验」模式。`,
     };
