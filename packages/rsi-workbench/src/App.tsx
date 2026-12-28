@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -50,7 +51,15 @@ import { manualBenchmarkDraft } from './selection.js';
 import { receiveCanvasExtraction, useExtractionPolls } from './extractionPolling.js';
 import { readPenguinTarget } from './usePenguinTarget.js';
 import AskPenguinHelp from './AskPenguinHelp.js';
-import { dismissGuide, guideDismissed, nextGuideAction, shouldAutoShowGuide, type GuideAction } from './guide.js';
+import GuideTour from './GuideTour.js';
+import {
+  buildTourProgress,
+  dismissGuide,
+  guideDismissed,
+  GUIDE_TOUR_STEPS,
+  shouldAutoShowGuide,
+  type GuideAction,
+} from './guide.js';
 import './style.css';
 
 export interface AppProps {
@@ -244,6 +253,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const [error, setError] = useState<string | null>(null);
   const [scanError, setScanError] = useState('');
   const [modal, setModal] = useState<ModalId>(null);
+  const [guideStep, setGuideStep] = useState(0);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [systemQuiet, setSystemQuiet] = useState<boolean>(() => prefersReducedMotion());
   const [narrow, setNarrow] = useState(false);
@@ -369,14 +379,14 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     return resolveExperiment(workspace, overview, activeCanvas);
   }, [workspace, overview, activeCanvas]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!overview || !workspace || !activeCanvas || guideCheckedRef.current) return;
     guideCheckedRef.current = true;
     if (shouldAutoShowGuide({
       dismissed: guideDismissed(),
       draft: activeCanvas.draft,
       openNode: activeCanvas.openNode,
-      hasExperiment: Boolean(activeExperiment),
+      hasExperiment: Boolean(activeCanvas.expId || activeExperiment),
     })) {
       setModal((current) => current ?? 'guide');
     }
@@ -416,7 +426,6 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       }
       if (ev.key === 'Escape') {
         if (modal) {
-          if (modal === 'guide') dismissGuide();
           setModal(null);
           return;
         }
@@ -590,14 +599,38 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     setDrawer(false);
     setWorkspace(prev => prev ? addCanvas(prev) : prev);
   };
-  const startGuide = (override?: GuideAction) => {
+  const showTour = (index = 0) => {
+    if (scanning || (activeCanvas.openNode && !isDetailPage(activeCanvas.openNode))) return;
+    setDrawer(false);
+    setGuideStep(GUIDE_TOUR_STEPS[index] ? index : 0);
+    setModal('guide');
+  };
+  const openModal = (id: ModalId) => {
+    if (id === 'guide') {
+      const progress = buildTourProgress(draft, overview, activeExperiment, activeCanvas.round);
+      return showTour(progress.resumeIndex);
+    }
+    setDrawer(false);
+    setModal(id);
+  };
+  const closeGuide = () => {
     dismissGuide();
     setModal(null);
-    if (!overview || !workspace || !activeCanvas) return;
-    const action = override ?? nextGuideAction(activeCanvas.draft, overview, activeExperiment);
+  };
+  const finishGuideAction = (action: GuideAction) => {
+    closeGuide();
     if (action.type === 'scanSkills') scanSkills();
     else if (action.type === 'scanSessions') scanSessions();
     else open(action.node);
+  };
+  const openBoardNode = (node: NodeId, action?: boolean) => {
+    if (scanning || states[node] === 'locked') return;
+    if (node === 'agent' && !activeExperiment && !draft.source && overview.sources.length) return scanSkills();
+    if (node === 'sessions') {
+      if (!draft.imported?.length) return draft.sessionIndex ? open(node) : scanSessions();
+      if (action && !draft.benchmark && !generationIssue(draft)) return generateBench();
+    }
+    open(node);
   };
 
   // Modal dialogs make the desktop notice inert, even when it hasn't been dismissed.
@@ -643,6 +676,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     />
   );
   const detailPage = panel && isDetailPage(activeCanvas.openNode);
+  const tourNode = modal === 'guide' ? GUIDE_TOUR_STEPS[guideStep]?.id : undefined;
 
   const desktop = (
     <div
@@ -662,7 +696,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           onSelect={select}
           onCreate={create}
           onExpand={expand}
-          onOpenModal={setModal}
+          onOpenModal={openModal}
         />
       ) : (
         <Side
@@ -695,11 +729,11 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
             setModal('delete');
           }}
           onCollapse={collapse}
-          onOpenModal={(id) => { setDrawer(false); setModal(id); }}
+          onOpenModal={openModal}
         />
       )}
 
-      <main id="main" inert={drawer}>
+      <main id="main" inert={drawer} data-tour-node={tourNode}>
         <Top
           canvas={activeCanvas}
           overview={overview}
@@ -719,7 +753,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           }}
           onOpenBrowser={openBrowser}
           onCycleTheme={() => setPrefs((p) => ({ ...p, theme: nextTheme(p.theme) }))}
-          onOpenModal={setModal}
+          onOpenModal={openModal}
         />
 
         {error && (
@@ -774,21 +808,15 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           </div>
         )}
 
-        {detailPage ? panel : <section id="canvasArea" aria-label="七节点进化画布">
+        {detailPage && panel}
+        {(!detailPage || tourNode) && <section id="canvasArea" aria-label="七节点进化画布">
           <Board
             canvas={activeCanvas}
             overview={overview}
             experiment={activeExperiment}
+            touring={!!tourNode}
             onCameraChange={(camera) => handleCameraChange(boundCanvasId, camera)}
-            open={(node, action) => {
-              if (scanning || states[node] === 'locked') return;
-              if (node === 'agent' && !activeExperiment && !draft.source && overview.sources.length) return scanSkills();
-              if (node === 'sessions') {
-                if (!draft.imported?.length) return draft.sessionIndex ? open(node) : scanSessions();
-                if (action && !draft.benchmark && !generationIssue(draft)) return generateBench();
-              }
-              open(node);
-            }}
+            open={openBoardNode}
             quiet={quiet}
           />
         </section>}
@@ -815,11 +843,11 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
             : undefined
         }
         onClose={() => {
-          if (modal === 'guide') dismissGuide();
-          setModal(null);
+          setModal(modal === 'tourDocs' ? 'guide' : null);
           setDeleteTargetId(null);
         }}
-        onStartGuide={startGuide}
+        onStartGuide={finishGuideAction}
+        onShowTour={showTour}
         onSelectCanvas={select}
         onUnarchiveCanvas={(id) =>
           setWorkspace((prev) => (prev ? unarchiveCanvas(prev, id) : prev))
@@ -838,6 +866,26 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
         onChangeTheme={(theme) => setPrefs((p) => ({ ...p, theme }))}
         onChangeQuiet={(nextQuiet) => setPrefs((p) => ({ ...p, reduced: nextQuiet }))}
       />
+
+      {tourNode && (
+        <GuideTour
+          stepIndex={guideStep}
+          draft={activeCanvas.draft}
+          overview={overview}
+          experiment={activeExperiment}
+          round={activeCanvas.round}
+          localConnection={localConnection}
+          onManual={() => setModal('tourDocs')}
+          onTarget={states[tourNode] === 'locked' ? undefined : () => {
+            closeGuide();
+            if (activeExperiment || localConnection) open(tourNode);
+            else openBoardNode(tourNode);
+          }}
+          onStepChange={setGuideStep}
+          onClose={closeGuide}
+          onFinishAction={finishGuideAction}
+        />
+      )}
     </div>
   );
   return <DiscoveryContext.Provider value={discovery}>{desktop}</DiscoveryContext.Provider>;

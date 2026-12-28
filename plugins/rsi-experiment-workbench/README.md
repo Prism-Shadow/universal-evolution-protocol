@@ -43,6 +43,10 @@ The running local RSI server supplies the browser UI. If Penguin reports a legac
 
 Open **UEP Workbench** in Penguin. Use **在浏览器打开** to open the same workspace in a browser. External agents can run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.
 
+On your first visit to an empty canvas, **新手引导** highlights six controls in turn. Click **下一步** or use the arrow keys to browse. Click an available highlighted node to act on it. Browsing alone never starts a scan, evaluation, or write. Click **跳过** or press Esc to dismiss the tour and prevent it from reopening automatically.
+
+Choose **新手引导** in the sidebar to resume at the current step. Open **用户手册** to read about all four stages, click **在画布上看** to locate a stage, or restart the tour from the top of the manual. On narrow screens, expand the sidebar from the upper left.
+
 If the local service is disconnected, click **连接本机工作台** in the guide or the **连接 Agent** panel. After dismissing the desktop notice, use **接入 Agent** on the canvas to reopen the panel.
 
 1. Click **启动扫描** to discover authorized local Codex, Penguin, Claude Code and OpenCode sources and sync their global Skills. Unchanged versions are reused. Select a name to optimize the whole Skill or expand its sections to choose one editable target advertised by the adapter. Switching sections within the same version keeps imported tasks and the saved benchmark. Scanning other authorized directories is a separate action.

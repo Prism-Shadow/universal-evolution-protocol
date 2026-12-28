@@ -3,6 +3,7 @@ import {
   computeNodeContent,
   isAppliedStatus,
   isFailedStatus,
+  isSessionFault,
   stageIndex,
   wasCancelled,
 } from './canvasState.js';
@@ -16,7 +17,6 @@ export type GuideStageStatus = 'done' | 'ended' | 'current' | 'upcoming';
 export interface GuideStep {
   id: GuideStageId;
   title: string;
-  nodes: readonly string[];
   body: string;
 }
 
@@ -24,38 +24,34 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
   {
     id: 'connect',
     title: '连接环境',
-    nodes: ['连接 Agent', '连接检查'],
     body:
-      '在「连接 Agent」启动扫描全局 Skills → 选择 Harness → 连接。已安装 Codex、Claude Code、OpenCode 或 Penguin 时可直接切换，也可在「其他已授权来源」接入项目目录。',
+      '在「连接 Agent」启动扫描全局 Skills → 选择 Harness → 连接。支持 Codex、Claude Code、OpenCode 和 Penguin。「连接检查」会显示连接器是否就绪。项目目录请在「其他已授权来源」中选择。',
   },
   {
     id: 'prepare',
     title: '准备实验',
-    nodes: ['优化目标', '历史会话', '测试题库'],
     body:
-      '选择要优化的 Target（整份或其中一节）。扫描历史会话，勾选 1–32 条后点「让 Penguin 提题」，或「导入所选会话」手动整理题目，再生成训练集与测试集分开的测试题库。',
+      '在「优化目标」选择整个 Skill 或其中一节。打开「历史会话」，勾选 1–32 条，点「让 Penguin 提题」或「导入所选会话」。核对任务和评分规则，清除敏感信息后点「生成测试题库」。在「测试题库」核对训练集与独立测试集。',
   },
   {
     id: 'evolve',
     title: '自动进化',
-    nodes: ['自进化引擎'],
     body:
-      '到「自进化引擎」核对计划与预算，确认后启动。候选在隔离环境中评测，不会自动改动原文件。',
+      '到「自进化引擎」核对计划与预算，确认优化范围、算法和评测上限后再启动。评测可能产生费用。候选方案在隔离环境中运行，不会自动改动原文件。',
   },
   {
     id: 'deliver',
     title: '验证与应用',
-    nodes: ['验证与应用'],
     body:
-      '到「验证与应用」查看独立测试集得分、退步题与改动对比，确认没有退步后再写回，写回后可回滚；哪一步报错，都可以点「让 Penguin 协助排查」。',
+      '在「验证与应用」核对独立测试集得分、退步题和文件差异。确认改进后再写回，写回后可回滚。遇到报错时，可在 Penguin 中点「让 Penguin 协助排查」，或在浏览器里复制排查信息。',
   },
 ];
 
 export const GUIDE_LEAD =
-  'UEP 是面向 Agent 的改进工作台：选一个优化目标（Target）和测试题库，它在隔离环境里自动迭代候选方案，用独立测试集验证；确认没有退步后，再由你确认写回原文件，写回后可以回滚。';
+  'UEP 是面向 Agent 的改进工作台。用真实任务比较原版和候选方案，再决定是否应用改动。点「在画布上看」可预览各阶段的操作，不会启动评测。';
 
 export const GUIDE_TARGET_NOTE =
-  '优化对象是 Target，不限于 Skill：协议定义了 Skill、Prompt、Loop、上下文记忆、工具策略五类；目前可迭代优化的是 Skill、Prompt、Loop，工作台支持从本机全局 Skill 或已授权项目目录中选择。';
+  '优化对象是 Target，不限于 Skill。协议定义了 Skill、Prompt、Loop、上下文记忆、工具策略五类目标。目前可迭代优化前 3 类，工作台支持从本机全局 Skill 或已授权项目目录中选择。';
 
 export function guideDismissed(): boolean {
   try {
@@ -84,6 +80,8 @@ export function isFreshCanvas(draft: Draft, openNode: NodeId | null, hasExperime
     !draft.pendingNoticeBenchmark &&
     !draft.pendingBenchmarkId &&
     !draft.evidence?.length &&
+    !draft.runs &&
+    !draft.algorithm &&
     !draft.improvementGoal
   );
 }
@@ -113,13 +111,17 @@ export function nextGuideAction(
     const atDelivery = stageIndex({ draft, round }, overview, experiment) === 3;
     return { type: 'open', node: atDelivery ? 'delivery' : 'engine' };
   }
+  if (overview.session.connected === false || isSessionFault(overview, draft.source)) {
+    return { type: 'open', node: 'agent' };
+  }
   if (!draft.source) {
     return globalSources(overview).length > 0
       ? { type: 'scanSkills' }
       : { type: 'open', node: 'agent' };
   }
   if (!draft.target) {
-    return draft.catalog?.skills.length ? { type: 'open', node: 'skill' } : { type: 'scanSkills' };
+    if (draft.catalog) return { type: 'open', node: 'skill' };
+    return globalSources(overview).length ? { type: 'scanSkills' } : { type: 'open', node: 'agent' };
   }
   if (draft.benchmark) return { type: 'open', node: 'engine' };
   if (!draft.imported?.length) {
@@ -176,6 +178,7 @@ export function buildGuideView(
   const targetId = draft.target?.target_id ?? experiment?.target_id;
   const hasBenchmark = Boolean(draft.benchmark || experiment?.benchmark_id);
   const primaryAction = nextGuideAction(draft, overview, experiment, round);
+  const disconnected = !experiment && (overview.session.connected === false || isSessionFault(overview, activeSource));
   const atDelivery = primaryAction.type === 'open' && primaryAction.node === 'delivery';
   const currentStatus = round === experiment?.current_round ? experiment.status : undefined;
   const content = (node: NodeId) => computeNodeContent({ draft, round }, overview, node, experiment);
@@ -187,14 +190,14 @@ export function buildGuideView(
   };
 
   const doneFlags: Record<GuideStageId, boolean> = {
-    connect: Boolean(activeSource || targetId || hasBenchmark || experiment),
+    connect: !disconnected && Boolean(activeSource || targetId || hasBenchmark || experiment),
     prepare: Boolean((targetId && hasBenchmark) || experiment),
     evolve: atDelivery,
     deliver: isAppliedStatus(currentStatus) || currentStatus === 'rolled_back',
   };
 
   const summaries: Record<GuideStageId, string> = {
-    connect: activeSource
+    connect: disconnected ? '来源连接异常，请重新连接' : activeSource
       ? `已连接 ${driverName(activeSource)}`
       : globals.length > 0
         ? `已发现 ${globals.length} 个全局来源，待扫描连接`
@@ -210,7 +213,7 @@ export function buildGuideView(
   };
 
   const actions: Record<GuideStageId, GuideAction> = {
-    connect: !experiment && globals.length > 0 && !draft.catalog ? { type: 'scanSkills' } : { type: 'open', node: 'agent' },
+    connect: !experiment && !disconnected && globals.length > 0 && !draft.catalog ? { type: 'scanSkills' } : { type: 'open', node: 'agent' },
     prepare: experiment || hasBenchmark ? { type: 'open', node: 'bench' } : primaryAction,
     evolve: { type: 'open', node: 'engine' },
     deliver: { type: 'open', node: 'delivery' },
@@ -249,5 +252,118 @@ export function buildGuideView(
     primaryLabel,
     hasSources: overview.sources.length > 0,
     completedCount,
+  };
+}
+
+export interface TourStep {
+  id: Exclude<NodeId, 'adapter'>;
+  stage: GuideStageId;
+  title: string;
+  body: string;
+  placement: 'top' | 'bottom' | 'left' | 'right';
+}
+
+export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
+  {
+    id: 'agent', stage: 'connect', placement: 'top',
+    title: '连接本机 Agent',
+    body: '点框内的「启动扫描」，选好 Agent 后连接。看到「连接检查」已就绪，就可以选择优化目标了。',
+  },
+  {
+    id: 'skill', stage: 'prepare', placement: 'bottom',
+    title: '选择优化目标',
+    body: '连接后，点击名称选择整个 Skill。只改一段时，展开右侧箭头，选中对应章节。',
+  },
+  {
+    id: 'sessions', stage: 'prepare', placement: 'bottom',
+    title: '从历史会话提题',
+    body: '点「扫描会话」，勾选 1–32 条。可点「让 Penguin 提题」或「导入所选会话」手动整理。',
+  },
+  {
+    id: 'bench', stage: 'prepare', placement: 'bottom',
+    title: '生成测试题库',
+    body: '在历史会话中核对题目和评分规则，点「生成测试题库」。再到这里检查训练集和独立测试集。',
+  },
+  {
+    id: 'engine', stage: 'evolve', placement: 'left',
+    title: '启动自进化引擎',
+    body: '先点「核对计划」，确认优化范围与预算。启动后才会在隔离环境中评测，可能产生费用。',
+  },
+  {
+    id: 'delivery', stage: 'deliver', placement: 'left',
+    title: '确认无退步再写回',
+    body: '对照独立测试集得分、退步题和文件差异。确认改进后再写回，需要时可回滚到原版本。',
+  },
+];
+
+function describeTourStep(step: TourStep, stage: GuideStageView, draft: Draft, experiment?: Experiment) {
+  if (step.id === 'agent' && draft.source && !experiment) {
+    return stage.status === 'done'
+      ? { ...step, title: '查看已连接的 Agent', body: `${stage.summary}。点这里查看或切换来源，再到「优化目标」选择 Skill。` }
+      : { ...step, title: '重新连接 Agent', body: '当前来源不可用。打开「连接 Agent」，检查本机服务并重新选择来源。' };
+  }
+  if (!experiment) return step;
+  // Restored rounds may have no editable draft. Describe the actual read-only
+  // controls so that a review never invites a second scan or run.
+  switch (step.id) {
+    case 'agent':
+      return { ...step, title: '查看本轮来源', body: '这里显示本轮连接的 Agent。来源已锁定，如需更换，请先复制草稿。' };
+    case 'skill':
+      return { ...step, title: '查看本轮优化目标', body: '点这里查看本轮使用的目标。要调整 Skill 或分段，请先复制草稿。' };
+    case 'sessions':
+      return { ...step, title: '查看历史会话', body: '历史会话用于整理任务与评分规则。要查看本轮实际使用的题目，请打开「测试题库」。' };
+    case 'bench':
+      return { ...step, title: '查看本轮题库', body: '检查训练集与独立测试集的题目。训练集用于改进候选方案，测试集用于验证效果。' };
+    case 'engine':
+      return { ...step, title: stage.actionLabel, body: `${stage.summary}。打开「自进化引擎」查看本轮计划和执行状态。` };
+    case 'delivery':
+      return {
+        ...step,
+        title: stage.actionLabel || '等待验证结果',
+        body: `${stage.summary}。在「验证与应用」查看本轮记录，核对独立测试集得分和文件差异。`,
+      };
+  }
+}
+
+export function buildTourProgress(
+  draft: Draft,
+  overview: Overview,
+  experiment?: Experiment,
+  round = experiment?.current_round ?? 1,
+) {
+  const view = buildGuideView(draft, overview, experiment, round);
+  const stages = new Map(view.stages.map(stage => [stage.id, stage]));
+  const hasBenchmark = Boolean(draft.benchmark || experiment);
+  // Split the preparation stage into three stops. A bound run can outlive all draft data.
+  const prepared = {
+    skill: Boolean(draft.target || experiment),
+    sessions: Boolean(draft.imported?.length || hasBenchmark),
+    bench: hasBenchmark,
+  };
+  const statuses = {} as Record<TourStep['id'], GuideStageStatus>;
+  let preparing = stages.get('prepare')!.status === 'current';
+  for (const { id, stage } of GUIDE_TOUR_STEPS) {
+    if (id === 'skill' || id === 'sessions' || id === 'bench') {
+      statuses[id] = prepared[id] ? 'done' : preparing ? 'current' : 'upcoming';
+      if (!prepared[id]) preparing = false;
+    } else {
+      statuses[id] = stages.get(stage)!.status;
+    }
+  }
+  const completedCount = Object.values(statuses).filter(status => status === 'done').length;
+  const complete = statuses.delivery === 'done';
+  const currentIndex = GUIDE_TOUR_STEPS.findIndex(step => statuses[step.id] === 'current');
+  return {
+    statuses,
+    steps: GUIDE_TOUR_STEPS.map(step => {
+      const stage = stages.get(step.stage)!;
+      return { ...describeTourStep(step, stage, draft, experiment), stageTitle: stage.title };
+    }),
+    completedCount,
+    complete,
+    resumeIndex: Math.max(0, currentIndex),
+    primaryAction: view.primaryAction,
+    primaryHint: experiment ? view.primaryLabel : guideActionLabel(view.primaryAction),
+    primaryLabel: complete ? '完成' : completedCount === 0 ? '开始第一步' : '继续当前步骤',
   };
 }

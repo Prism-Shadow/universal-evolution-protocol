@@ -562,6 +562,7 @@ function CanvasNode({
 }
 
 export interface BoardProps {
+  touring?: boolean;
   canvas: CanvasItem;
   overview: Overview;
   experiment?: Experiment;
@@ -579,6 +580,7 @@ interface CameraRig {
 }
 
 export function Board({
+  touring,
   canvas,
   overview,
   experiment,
@@ -638,7 +640,8 @@ export function Board({
     size.h || 620,
   );
   const squash = short ? boardH / 800 : 1;
-  const cam = canvas.camera;
+  // Fit the entire tour without overwriting a saved pan or zoom.
+  const cam = touring ? { x: 0, y: 0, zoom: 1 } : canvas.camera;
   const zoom = fit * cam.zoom;
   const { states, live, badge, scan } = useBoardState(canvas, overview, experiment);
   const heights = computeNodeHeights(states, portrait, false, short);
@@ -670,7 +673,7 @@ export function Board({
       paint();
       return a || b || d;
     };
-    const snap = Boolean(dragRef.current) || quiet || rig.portrait !== portrait;
+    const snap = touring || Boolean(dragRef.current) || quiet || rig.portrait !== portrait;
     if (snap) {
       rig.x.snap(tx);
       rig.y.snap(ty);
@@ -686,7 +689,7 @@ export function Board({
       if (!rig.step) rig.step = step;
       wakeLoop(rig.step);
     }
-  }, [tx, ty, zoom, quiet, portrait, size.w, canvas.id]);
+  }, [tx, ty, zoom, touring, quiet, portrait, size.w, canvas.id]);
 
   function move(nextX: number, nextY: number, nextZoom = latestRef.current.canvas.camera.zoom): void {
     const clamped = clampCameraMove(

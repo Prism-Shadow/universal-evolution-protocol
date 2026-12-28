@@ -343,6 +343,31 @@ export function ensureWorkbenchBuild(noBuild, { rootDir = repoRoot, env = proces
   }
 }
 
+const tourNodes = ["agent", "skill", "sessions", "bench", "engine", "delivery"];
+
+async function checkSpotlight(cdp, node) {
+  await cdp.waitFor(`(() => {
+    const tour = document.querySelector('.tour-layer[open][data-tour-step="${node}"]');
+    const ring = tour?.querySelector(".tour-ring")?.getBoundingClientRect();
+    const target = document.querySelector('#board [data-node="${node}"]')?.getBoundingClientRect();
+    const card = tour?.querySelector(".tour-card")?.getBoundingClientRect();
+    const next = tour?.querySelector(".tour-next")?.getBoundingClientRect();
+    if (!ring || !target || !card || !next || !tour.contains(document.activeElement)) return false;
+    const aligned = [target.left - ring.left, target.top - ring.top, ring.right - target.right,
+      ring.bottom - target.bottom].every(pad => pad >= 4 && pad <= 12);
+    return aligned && target.width > 0 && target.height > 0 && next.top >= card.top && next.bottom <= card.bottom &&
+      card.width > 200 && card.height > 100 && card.left >= 0 && card.top >= 0 &&
+      card.right <= innerWidth && card.bottom <= innerHeight &&
+      (card.right <= ring.left || card.left >= ring.right || card.bottom <= ring.top || card.top >= ring.bottom);
+  })()`, `visible spotlight and unobscured ${node} node`);
+}
+
+async function pressTourKey(cdp, key, windowsVirtualKeyCode) {
+  for (const type of ["keyDown", "keyUp"]) {
+    await cdp.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode });
+  }
+}
+
 async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
   ensureWorkbenchBuild(noBuild);
 
@@ -432,8 +457,8 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     await cdp.send("Page.navigate", { url: launchUrlRaw });
 
     await cdp.waitFor(
-      `/^\\/workbench\\/[a-f0-9]{64}\\/$/.test(window.location.pathname) && Boolean(document.querySelector(".modal-guide"))`,
-      "ticket redemption redirect and .modal-guide render",
+      `/^\\/workbench\\/[a-f0-9]{64}\\/$/.test(window.location.pathname) && Boolean(document.querySelector(".tour-layer[open]"))`,
+      "ticket redemption redirect and spotlight render",
     );
 
     const pagePath = await cdp.evaluate("window.location.pathname");
@@ -528,27 +553,38 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
       "Same-origin selection POST must return updated selection payload",
     );
 
+    await checkSpotlight(cdp, "agent");
+    assert.ok(await cdp.evaluate('document.activeElement.matches(".tour-next")'), "Focus the first Next button");
+    await pressTourKey(cdp, "ArrowRight", 39);
+    await checkSpotlight(cdp, "skill");
+    assert.equal(await cdp.evaluate('document.querySelector(".tour-ring button")'), null, "Locked nodes stay locked");
+    await cdp.clickButton(".tour-prev", "previous tour step");
+    for (const node of tourNodes) {
+      await checkSpotlight(cdp, node);
+      if (node !== "delivery") await cdp.clickButton(".tour-next", "next tour step", "下一步");
+    }
+    await cdp.clickButton(".tour-manual", "open user manual");
+    await cdp.waitFor(`Boolean(document.querySelector(".guide-page[open]"))`, "user manual");
     const guideInfo = await cdp.evaluate(`(() => {
-      const modal = document.querySelector(".modal-guide");
-      if (!modal) return null;
-      const dialog = modal.closest(".modal-card") || modal;
-      const rect = dialog.getBoundingClientRect();
-      const steps = Array.from(modal.querySelectorAll(".guide-step strong")).map(el => el.textContent.trim());
+      const manual = document.querySelector(".guide-page");
+      const rect = manual.getBoundingClientRect();
       return {
-        width: rect.width,
-        height: rect.height,
-        inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1,
-        steps
+        inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1,
+        width: rect.width, height: rect.height,
+        steps: Array.from(manual.querySelectorAll(".guide-step h2"), el => el.textContent.trim())
       };
     })()`);
-    assert.ok(guideInfo, "Expected .modal-guide to be present");
-    assert.ok(guideInfo.width > 200 && guideInfo.height > 100, "Guide modal must have non-zero layout box");
-    assert.equal(guideInfo.inViewport, true, "Guide modal must fit inside the viewport");
+    assert.ok(guideInfo.width > 200 && guideInfo.height > 100 && guideInfo.inViewport, "Manual must fit in the viewport");
     assert.deepEqual(guideInfo.steps, ["连接环境", "准备实验", "自动进化", "验证与应用"]);
-
-    await cdp.clickButton(".modal-guide button.top-btn", "guide dismissal button");
+    await cdp.clickButton(".guide-page .page-path button", "return to the previous tour step", "返回引导");
+    await checkSpotlight(cdp, "delivery");
+    await cdp.clickButton(".tour-manual", "read manual again");
+    await cdp.clickButton(".guide-locate", "locate preparation", "在画布上查看准备实验");
+    await checkSpotlight(cdp, "skill");
+    assert.equal(await cdp.evaluate('localStorage.getItem("uep-workbench-guide-v1")'), null, "Reading must not dismiss the guide");
+    await cdp.clickButton(".tour-skip", "guide dismissal button", "跳过");
     await cdp.waitFor(
-      `document.querySelector(".modal-guide") === null && localStorage.getItem("uep-workbench-guide-v1") === "1"`,
+      `!document.querySelector(".tour-layer, .guide-page") && localStorage.getItem("uep-workbench-guide-v1") === "1"`,
       "guide dismissal and localStorage persistence",
     );
 
@@ -568,11 +604,54 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
         document.readyState === "complete" && document.querySelectorAll("#board .node[data-node]").length >= 4`,
       "fresh document and board render after reload",
     );
-    const guideAfterReload = await cdp.evaluate(`document.querySelector(".modal-guide") !== null`);
+    const guideAfterReload = await cdp.evaluate(`document.querySelector(".tour-layer, .guide-page") !== null`);
     assert.equal(guideAfterReload, false, "Guide must remain dismissed after reload");
 
-    await cdp.clickButton("button.foot-btn, button[aria-label='新手引导']", "sidebar guide button", "新手引导");
-    await cdp.waitFor(`Boolean(document.querySelector(".modal-guide"))`, "guide reopen from sidebar");
+    const reopenTour = () => cdp.clickButton("button.foot-btn, button[aria-label='新手引导']", "sidebar guide button", "新手引导");
+    await cdp.clickButton("#controls [aria-label='放大']", "zoom control");
+    const zoom = await cdp.waitFor(`document.querySelector("#zoom").textContent !== "100%" && document.querySelector("#zoom").textContent`, "user zoom");
+    await reopenTour();
+    await checkSpotlight(cdp, "agent");
+    assert.equal(await cdp.evaluate('document.querySelector("#zoom").textContent'), "100%");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390, height: 844, deviceScaleFactor: 1, mobile: false,
+    });
+    await cdp.waitFor(`document.querySelector("#board")?.classList.contains("tall")`, "portrait layout");
+    for (const node of tourNodes) {
+      await checkSpotlight(cdp, node);
+      if (node !== "delivery") await cdp.clickButton(".tour-next", "next portrait tour step");
+    }
+    await cdp.send("Emulation.setEmulatedMedia", { features: [
+      { name: "prefers-reduced-motion", value: "reduce" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ] });
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 568, height: 320, deviceScaleFactor: 1, mobile: false,
+    });
+    await cdp.waitFor(`document.querySelector('#app[data-motion="quiet"]') &&
+      getComputedStyle(document.querySelector(".tour-ring")).transitionDuration === "0s"`, "reduced motion");
+    await cdp.clickButton(".tour-dot:nth-child(2)", "jump to the second step");
+    await checkSpotlight(cdp, "skill");
+    await pressTourKey(cdp, "ArrowLeft", 37);
+    await checkSpotlight(cdp, "agent");
+    await pressTourKey(cdp, "Escape", 27);
+    await cdp.waitFor(`!document.querySelector(".tour-layer")`, "escape from spotlight");
+    assert.equal(await cdp.evaluate('document.querySelector("#zoom").textContent'), zoom, "Tour must restore zoom");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+    });
+    await reopenTour();
+    await checkSpotlight(cdp, "agent");
+    await cdp.clickButton(".tour-ring button", "highlighted Agent action");
+    await cdp.waitFor(`!document.querySelector(".tour-layer") &&
+      document.querySelector(".skill-picker .primary")?.textContent.includes("连接")`, "fixture source scan");
+    await cdp.clickButton(".skill-picker .primary", "connect selected fixture");
+    await cdp.clickButton(".skill-picker .picker-row", "choose a fixture Skill");
+    await cdp.waitFor(`!document.querySelector(".panel-backdrop")`, "back to canvas after Skill selection");
+    await reopenTour();
+    await checkSpotlight(cdp, "sessions");
+    await cdp.clickButton(".tour-close", "close resumed guide");
+    await cdp.waitFor(`!document.querySelector(".tour-layer")`, "resume dismissal");
 
     assert.deepEqual(cdp.pageErrors, [], `Unexpected page errors: ${cdp.pageErrors.join("; ")}`);
     assert.deepEqual(cdp.consoleErrors, [], `Unexpected console errors: ${cdp.consoleErrors.join("; ")}`);

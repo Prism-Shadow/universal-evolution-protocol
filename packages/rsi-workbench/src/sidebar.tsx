@@ -34,6 +34,7 @@ export type ModalId =
   | 'history'
   | 'connections'
   | 'docs'
+  | 'tourDocs'
   | 'guide'
   | 'settings'
   | 'delete';
@@ -361,6 +362,15 @@ export function CompactRail({
         <button
           type="button"
           className="rail-btn"
+          title="用户手册"
+          aria-label="用户手册"
+          onClick={() => onOpenModal('docs')}
+        >
+          <SvgIcon id="book" size={15} />
+        </button>
+        <button
+          type="button"
+          className="rail-btn"
           title="新手引导"
           aria-label="新手引导"
           onClick={() => onOpenModal('guide')}
@@ -569,7 +579,7 @@ export function Side({
       <div className="side-foot">
         <button type="button" className="foot-btn" onClick={() => onOpenModal('docs')}>
           <SvgIcon id="book" size={14} />
-          使用文档
+          用户手册
         </button>
         <button type="button" className="foot-btn" onClick={() => onOpenModal('guide')}>
           <SvgIcon id="target" size={14} />
@@ -748,7 +758,8 @@ export interface OverlayProps {
   onChangeQuiet: (quiet: boolean) => void;
   activeSourceId?: string;
   onSelectSource?: (source: Source) => void;
-  onStartGuide?: (action?: GuideAction) => void;
+  onStartGuide?: (action: GuideAction) => void;
+  onShowTour?: (index?: number) => void;
   localConnection?: ReactElement;
 }
 
@@ -772,6 +783,7 @@ export function Overlay({
   activeSourceId,
   onSelectSource,
   onStartGuide,
+  onShowTour,
   localConnection,
 }: OverlayProps): ReactElement | null {
   const [query, setQuery] = useState('');
@@ -788,16 +800,35 @@ export function Overlay({
     return () => el.close();
   }, [modal]);
 
-  if (!modal) return null;
+  if (!modal || modal === 'guide') return null;
 
   const archived = workspace.items.filter((c) => c.archived);
   const activeCanvas =
     workspace.items.find((c) => c.id === workspace.currentId && !c.archived) ??
     workspace.items.find((c) => !c.archived) ??
     workspace.items[0];
-  const activeExperiment = activeCanvas
-    ? resolveExperiment(workspace, overview, activeCanvas)
-    : undefined;
+  if (modal === 'docs' || modal === 'tourDocs') {
+    return (
+      <dialog
+        ref={dialog}
+        className="guide-page"
+        aria-labelledby="guide-heading"
+        onCancel={ev => { ev.preventDefault(); onClose(); }}
+      >
+        <Guide
+          returnToTour={modal === 'tourDocs'}
+          localConnection={localConnection}
+          draft={activeCanvas?.draft ?? {}}
+          overview={overview}
+          experiment={activeCanvas && resolveExperiment(workspace, overview, activeCanvas)}
+          round={activeCanvas?.round}
+          onStart={onStartGuide ?? onClose}
+          onShowTour={onShowTour}
+          onClose={onClose}
+        />
+      </dialog>
+    );
+  }
   const deleteTarget = deleteTargetId
     ? workspace.items.find((c) => c.id === deleteTargetId)
     : undefined;
@@ -835,8 +866,6 @@ export function Overlay({
             {modal === 'archive' && '已归档画布'}
             {modal === 'history' && '实验记录'}
             {modal === 'connections' && '环境连接概览'}
-            {modal === 'docs' && '工作台操作说明'}
-            {modal === 'guide' && '新手引导'}
             {modal === 'settings' && '显示与主题设置'}
             {modal === 'delete' && '移除画布'}
           </strong>
@@ -1077,31 +1106,6 @@ export function Overlay({
               </details>
             </div>
           ))}
-
-          {modal === 'docs' && (
-            <div className="modal-docs">
-              <ol>
-                <li>连接环境：启动扫描全局 Skills → 选择 Harness → 连接。已安装 Codex、Claude Code、OpenCode 或 Penguin 时可直接切换，也可在「其他已授权来源」接入项目目录。</li>
-                <li>准备实验：选择要优化的 Target（整份或其中一节）；扫描历史会话后勾选 1–32 条，点「让 Penguin 提题」，或「导入所选会话」手动整理题目，再生成测试题库。</li>
-                <li>自动进化：到「自进化引擎」核对计划和预算，确认后启动；候选在隔离环境中评测，不会自动改动原文件。</li>
-                <li>验证与应用：查看得分与退步题，确认没有退步后再写回，写回后可回滚；遇到报错可用「让 Penguin 协助排查」。</li>
-              </ol>
-              <p>重新加载页面会清空未保存的草稿。归档的画布可从「归档」恢复。移除画布不会删除实验，可从「运行记录」重新打开。</p>
-              <p>拖动画布移动视角，双击空白处复位。按 <code>⌘ / Ctrl + K</code> 搜索，按 <code>Esc</code> 返回。</p>
-            </div>
-          )}
-
-          {modal === 'guide' && (
-            <Guide
-              localConnection={localConnection}
-              draft={activeCanvas?.draft}
-              overview={overview}
-              experiment={activeExperiment}
-              round={activeCanvas?.round}
-              onStart={onStartGuide ?? (() => onClose())}
-              onSkip={onClose}
-            />
-          )}
 
           {modal === 'settings' && (
             <div className="modal-sections">
