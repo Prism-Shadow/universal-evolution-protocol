@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { bindReproduction, readiness, splitDigest } from "./reproduction.js";
 import { externalSettings } from "./external.js";
 import { applyTargetChange, extractTargetValue, type BindingVersion, type SkillBundle, type TargetAsset } from "@prismshadow/rsi-protocol";
 import type { BenchmarkStore } from "../benchmarks/store.js";
@@ -74,7 +75,7 @@ export function evidenceDigest(seeds: SeedSessionEvidence[]) {
 export async function prepareVerification(
   exp: RsiExperimentRow, mode: VerificationMode, policy: DiagnosticPolicy, benchmarks: BenchmarkStore,
   base: { version: BindingVersion; bundle: SkillBundle; strict: boolean; section?: TargetAsset },
-  seeds: SeedSessionEvidence[], input: Record<string, unknown>,
+  seeds: SeedSessionEvidence[], input: Record<string, unknown>, harness: string,
 ) {
   const benchmark = await benchmarks.getBenchmarkDetail(exp.projectId, exp.benchmarkId);
   if (exp.benchmarkContentSha256 !== benchmark.content_sha256) conflict();
@@ -114,6 +115,24 @@ export async function prepareVerification(
     validConcurrency(exp.state.concurrency ?? exp.state.eval_concurrency),
   );
   const target = { scope: exp.scope ?? "default", target_id: exp.targetId ?? "skill:" + exp.skillName, version: base.version };
+  const split_digest = splitDigest(split);
+  const origin = benchmark.manifest.origin;
+  // Only a fixed release asset is portable. Never publish local paths or arbitrary origin URLs.
+  const benchmark_release = origin?.kind === "zip" && origin.ref && /^[a-f0-9]{64}$/.test(origin.ref) &&
+    origin.url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[\w.%+-]+\/[\w.%+-]+\.zip$/i.test(origin.url)
+    ? {url:origin.url, sha256:origin.ref} : undefined;
+  if (settings.reproduction) {
+    if (!explicitConcurrency || explicitConcurrency !== exp.state.concurrency) conflict();
+    const reproduction = bindReproduction(settings.reproduction, {
+      harness, runtime: exp.runtime, target_id: target.target_id, skill_digest: base.version.digest,
+      benchmark_id: exp.benchmarkId, benchmark_digest: benchmark.content_sha256, split_digest,
+      algorithm: String(exp.state.algorithm), algorithm_version: String(exp.state.algorithm_version),
+      train_runs_per_case: settings.train_runs_per_case, runs_per_case: exp.runsPerCase, concurrency: explicitConcurrency,
+    });
+    settings.reproduction = reproduction;
+    budget.max_trials = (1 + reproduction.max_updates) * diagnostic.length * settings.train_runs_per_case +
+      (reproduction.test_versions === "accepted" ? 1 + reproduction.max_updates : 2) * holdout.length * exp.runsPerCase;
+  }
   const seedEvidence = evidenceDigest(seeds);
   const id = createHash("sha256").update(JSON.stringify([
     exp.expId, exp.currentRound, exp.sourceId, exp.agentId, target, base.strict, exp.benchmarkContentSha256,
@@ -126,6 +145,10 @@ export async function prepareVerification(
   return {
     preview: {
       ...settings,
+      ...(settings.execution ? {
+        preflight: readiness(exp.runtime.model_id), runtime: exp.runtime, harness,
+        benchmark_digest: benchmark.content_sha256, split_digest, benchmark_release,
+      } : {}),
       ...(mode !== "comparison" ? { algorithm: exp.state.algorithm, algorithm_version: exp.state.algorithm_version } : {}),
       plan_id: id, gate_policy: exp.gatePolicy, mode, target, before, benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase,
       ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),

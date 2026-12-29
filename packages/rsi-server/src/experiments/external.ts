@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { ConsoleError } from "../http/console-auth.js";
 import { evaluationStatistics } from "../project/statistics.js";
+import { diagnosticText } from "./diagnostic-feedback.js";
 import type { RsiExperimentRow } from "../store/types.js";
+import { executionChecks, readiness, type Preflight, type Reproduction } from "./reproduction.js";
 
 type ReportRow = Pick<RsiExperimentRow, "state" | "runsPerCase" | "status">;
 type Split = "train" | "test";
@@ -11,31 +13,39 @@ type Trial = {
   case_id: string; repeat: number; score: number | null; passed?: boolean;
   error_reason?: string; trace_filepath?: string; trial_id?: string;
 } & Partial<Record<typeof usage[number], number>>;
-type Group = "train_baseline" | `train_candidate:${string}` | `test_${Side}`;
-type Candidate = { candidate_id: string; text: string };
+type Group = "train_baseline" | `train_candidate:${string}` | `test_${Side}` | `test_candidate:${string}`;
+type Candidate = { candidate_id: string; text: string; parent_id?: string; reason?: string };
 
 // This ledger is untrusted reporting data. Never convert it to ExperimentRoundState or proof evidence.
 export interface ExternalRecord {
+  preflight?: Preflight;
   before: string;
   inputs: Record<string, unknown>;
   trials: Partial<Record<Group, Record<string, Trial>>>;
   failures?: Array<{group: Group; trial: Trial}>;
   candidates?: Candidate[];
+  intermediate_test_ids?: string[];
   final_candidate_id?: string;
   final_side?: Side;
   completed?: boolean;
 }
 
-export function externalSettings(row: ReportRow) {
+export function externalSettings(row: ReportRow): {
+  execution: "external"; train_runs_per_case: number; reproduction?: Reproduction; harness_version?: string;
+} | { execution?: never; train_runs_per_case?: never; reproduction?: never; harness_version?: never } {
   return row.state.execution === "external"
-    ? { execution: "external" as const, train_runs_per_case: Number(row.state.train_runs_per_case) } : {};
+    ? {
+        execution: "external" as const, train_runs_per_case: Number(row.state.train_runs_per_case),
+        ...(row.state.reproduction ? { reproduction: row.state.reproduction as Reproduction } : {}),
+        ...(row.state.harness_version ? { harness_version: String(row.state.harness_version) } : {}),
+      } : {};
 }
 
 function invalid(): never {
   throw new ConsoleError(400, "invalid_request", "请核对题号、重复序号、成绩和字段。");
 }
-function conflict(): never {
-  throw new ConsoleError(409, "plan_mismatch", "上报与已确认的阶段、版本或已有成绩不一致。");
+function conflict(message = "上报与已确认的阶段、版本或已有成绩不一致。"): never {
+  throw new ConsoleError(409, "plan_mismatch", message);
 }
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
@@ -93,7 +103,7 @@ function candidateId(id: unknown) {
   return id;
 }
 
-// Never infer the winner from arrival order or scores. A single candidate may omit its ID.
+// Only the unconstrained mode permits an unnamed single candidate.
 function candidateFor(data: ExternalRecord, id: unknown) {
   if (id === undefined && data.candidates?.length === 1) return data.candidates[0]!;
   if (id === undefined) conflict();
@@ -101,32 +111,133 @@ function candidateFor(data: ExternalRecord, id: unknown) {
   return data.candidates?.find(c => c.candidate_id === name) ?? conflict();
 }
 
+function strictPlan(data: ExternalRecord) {
+  const plan = data.inputs.reproduction as Reproduction | undefined;
+  return plan?.selection === "strict_train_improvement" ? plan : undefined;
+}
+
+// Sum the reported decimals exactly. Floating-point addition can turn a tie into a
+// strict gain (0.1 + 0.2 vs 0.3). Only the comparison uses these integers.
+function trainingTotal(row: ReportRow, data: ExternalRecord, group: Group) {
+  const {ids,count} = cases(row,"train");
+  const entries = data.trials[group];
+  if (!entries || !ids.length || count < 1) return;
+  let total = 0n;
+  for (const id of ids) for (let r=1; r<=count; r++) {
+    const t = entries[key(id,r)];
+    if (!t?.trial_id || !t.trace_filepath || t.score === null) return;
+    const [mantissa, exponent] = t.score.toExponential().split("e");
+    const digits = mantissa!.replace(".","");
+    // A JS number has at most 17 significant decimal digits and exponent >= -324.
+    total += BigInt(digits) * 10n ** BigInt(340 + Number(exponent) - (digits.length-1));
+  }
+  return total;
+}
+
+// The Agent must declare the parent and the frozen version. This checks its
+// decisions against the agreed policy without changing either of them.
+function selection(row: ReportRow, data: ExternalRecord, requireComplete = false) {
+  const accepted: string[] = [];
+  let retained = trainingTotal(row,data,"train_baseline");
+  let measured = 0;
+  for (const c of data.candidates ?? []) {
+    if (retained === undefined || c.parent_id !== (accepted.at(-1) ?? "V0")) break;
+    const score = trainingTotal(row,data,`train_candidate:${c.candidate_id}`);
+    if (score === undefined) break;
+    measured++;
+    if (score > retained) {
+      accepted.push(c.candidate_id);
+      retained = score;
+    }
+  }
+  if (requireComplete && (retained === undefined || measured !== (data.candidates?.length ?? 0))) {
+    conflict("请先补齐 V0 和所有已登记候选的训练成绩及轨迹引用。");
+  }
+  return {accepted,measured};
+}
+
+export function testCandidateIds(data: ExternalRecord): string[] {
+  if (data.final_side !== "candidate" || !data.final_candidate_id) return [];
+  return [...(data.intermediate_test_ids ?? []),data.final_candidate_id];
+}
+
 /** Validate a whole batch before the caller persists the experiment. Identical retries are harmless. */
 export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown) {
   const body = object(value);
+  const strict = strictPlan(data);
+  if (body.kind === "preflight") {
+    if (body.failed_checks !== undefined) {
+      fields(body, ["kind", "failed_checks"]);
+      if (!strict || data.preflight?.matched || data.completed) conflict();
+      const failed = body.failed_checks;
+      if (!Array.isArray(failed) || !failed.length || failed.length > executionChecks.length ||
+          failed.some(key => !executionChecks.includes(key))) invalid();
+      data.preflight = {matched:false, failed_checks:[...new Set(failed)]};
+      return;
+    }
+    fields(body, ["kind", "observed", "executor_ready", "grader_ready"]);
+    if (!strict || data.completed || body.executor_ready !== true || body.grader_ready !== true ||
+        !isDeepStrictEqual(body.observed, strict)) {
+      conflict("执行端预检未通过。请核对模型、算法、题库、执行环境与评分器。");
+    }
+    // A matching declaration is not independent proof. Retain only the match against the immutable plan.
+    data.preflight = { matched: true };
+    return;
+  }
+  if (strict && !data.preflight?.matched) conflict("请先完成复现条件预检。");
   if (body.kind === "complete") {
     fields(body, ["kind"]);
-    if (!data.final_side || !summarize(row,data,"test_baseline") || !summarize(row,data,"test_candidate")) conflict();
+    if (!data.final_side || !summarize(row,data,"test_baseline") || !summarize(row,data,"test_candidate") ||
+        data.intermediate_test_ids?.some(id => !summarize(row,data,`test_candidate:${id}`))) {
+      conflict("请先冻结选版并补齐所有约定版本的独立测试成绩。");
+    }
     data.completed = true;
     return;
   }
   if (data.completed) conflict();
   if (body.kind === "candidate") {
-    fields(body, ["kind", "text", "candidate_id"]);
+    fields(body, ["kind", "text", "candidate_id", ...(strict ? ["parent_id","reason"] : [])]);
     if (typeof body.text !== "string" || !body.text.trim() || Buffer.byteLength(body.text) > 256 * 1024) invalid();
     if (data.final_side) conflict();
-    const id = body.candidate_id === undefined ? "V1" : candidateId(body.candidate_id);
+    const id = !strict && body.candidate_id === undefined ? "V1" : candidateId(body.candidate_id);
+    const candidate: Candidate = {candidate_id:id, text:body.text};
+    if (strict) {
+      if (id === "V0") invalid();
+      candidate.parent_id = candidateId(body.parent_id);
+      if (body.reason !== undefined) {
+        if (typeof body.reason !== "string" || !body.reason.trim() || body.reason.length > 256 ||
+            /[\x00-\x1f\x7f\u2028\u2029]/.test(body.reason)) invalid();
+        if (diagnosticText(body.reason) !== body.reason.trim()) invalid();
+        candidate.reason = body.reason.trim();
+      }
+    }
     const existing = data.candidates?.find(c => c.candidate_id === id);
-    if (existing && existing.text !== body.text) conflict();
-    if (!existing) (data.candidates ??= []).push({ candidate_id: id, text: body.text });
+    if (existing) {
+      if (!isDeepStrictEqual(existing,candidate)) conflict();
+      return;
+    }
+    if (strict) {
+      if ((data.candidates?.length ?? 0) >= strict.max_updates) conflict("已达到计划的候选更新次数上限。");
+      const {accepted} = selection(row,data,true);
+      if (candidate.parent_id !== (accepted.at(-1) ?? "V0")) conflict("候选必须基于当前已接纳的父版本。");
+    }
+    (data.candidates ??= []).push(candidate);
     return;
   }
   if (body.kind === "freeze") {
     fields(body, ["kind","side","candidate_id"]);
     if (body.side !== "candidate" && body.side !== "baseline") invalid();
     if (body.side === "baseline" && body.candidate_id !== undefined) invalid();
+    if (strict && body.side === "candidate" && body.candidate_id === undefined) invalid();
     const selected = body.side === "candidate" ? candidateFor(data, body.candidate_id) : undefined;
     if (data.final_side && (data.final_side !== body.side || data.final_candidate_id !== selected?.candidate_id)) conflict();
+    if (strict) {
+      const {accepted} = selection(row,data,true);
+      if (selected?.candidate_id !== accepted.at(-1)) {
+        conflict("冻结版本不符合严格提分规则。仅训练总分严格提高时接纳新版本，否则应保留父版本。");
+      }
+      if (strict.test_versions === "accepted") data.intermediate_test_ids = accepted.slice(0,-1);
+    }
     data.final_side = body.side;
     data.final_candidate_id = selected?.candidate_id;
     return;
@@ -137,15 +248,25 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
       (side !== "baseline" && side !== "candidate") || !Array.isArray(trials) || !trials.length || trials.length > 1000) invalid();
   if ((split === "test") !== !!data.final_side) conflict();
   if (side === "baseline" && body.candidate_id !== undefined) invalid();
-  if (split === "test" && body.candidate_id !== undefined && body.candidate_id !== data.final_candidate_id) conflict();
-  const group: Group = split === "test" ? `test_${side}` : side === "baseline"
-    ? "train_baseline" : `train_candidate:${candidateFor(data, body.candidate_id).candidate_id}`;
+  if (strict && side === "candidate" && body.candidate_id === undefined &&
+      (split === "train" || data.final_side === "candidate")) invalid();
+  let group: Group;
+  if (split === "train") {
+    group = side === "baseline" ? "train_baseline" : `train_candidate:${candidateFor(data, body.candidate_id).candidate_id}`;
+  } else if (body.candidate_id !== undefined && body.candidate_id !== data.final_candidate_id) {
+    const id = candidateId(body.candidate_id);
+    if (!data.intermediate_test_ids?.includes(id)) conflict("此版本未列入冻结后的测试计划。");
+    group = `test_candidate:${id}`;
+  } else group = `test_${side}`;
   const {ids,count} = cases(row,split);
   const allowed = new Set(ids);
   const entries = {...data.trials[group]};
   const recovered = [];
   for (const value of trials) {
     const next = trial(value,allowed,count);
+    if (strict && (!next.trial_id || !next.trace_filepath)) {
+      throw new ConsoleError(400,"invalid_request","严格复现实验的每条成绩都需要 trial_id 和 trace_filepath。");
+    }
     const id = key(next.case_id,next.repeat);
     const previous = entries[id];
     if (previous) {
@@ -194,17 +315,30 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
       if (group.startsWith("train_") && (!data.final_side || t.score !== null)) training++;
     }
   }
-  // Only the test matrix is fixed. The external algorithm owns its training schedule.
-  const planned = (data.final_side ? training : Math.max(training, train.ids.length * train.count))
-    + 2 * test.ids.length * test.count;
-  const candidates = (data.candidates ?? []).map(({candidate_id, text}) => ({
+  // Count only registered updates and admitted test arms, not unused update budget.
+  const strict = strictPlan(data);
+  const decisions = strict && selection(row,data);
+  const plannedTraining = strict ? (1+(data.candidates?.length ?? 0)) * train.ids.length * train.count
+    : data.final_side ? training : Math.max(training, train.ids.length * train.count);
+  const extraTests = strict?.test_versions === "accepted" ? Math.max(0,(decisions?.accepted.length ?? 0)-1) : 0;
+  const planned = plannedTraining + (2+extraTests) * test.ids.length * test.count;
+  const baseline = data.completed && summarize(row,data,"test_baseline");
+  const candidate = data.completed && summarize(row,data,"test_candidate");
+  const tested = testCandidateIds(data);
+  const candidates = (data.candidates ?? []).map(({candidate_id, parent_id, reason, text},i) => ({
     candidate_id, train: summarize(row, data, `train_candidate:${candidate_id}`),
-    ...(review ? {text} : {}),
+    ...(strict ? {parent_id} : {}),
+    ...(decisions && i < decisions.measured ? {
+      accepted: decisions.accepted.includes(candidate_id),
+      decision_reason: decisions.accepted.includes(candidate_id) ? "train_improved" : "no_strict_improvement",
+    } : {}),
+    ...(strict && data.completed && tested.includes(candidate_id) ? {
+      test: candidate_id === data.final_candidate_id ? candidate : summarize(row,data,`test_candidate:${candidate_id}`),
+    } : {}),
+    ...(review ? {text, ...(reason ? {reason} : {})} : {}),
   }));
   const visible = data.final_side === "baseline" ? undefined : data.final_candidate_id
     ? candidates.find(c => c.candidate_id === data.final_candidate_id) : candidates.at(-1);
-  const baseline = data.completed && summarize(row,data,"test_baseline");
-  const candidate = data.completed && summarize(row,data,"test_candidate");
   const changes = baseline && candidate ? test.ids.map(id => {
     let delta = 0;
     for (let r=1;r<=test.count;r++) {
@@ -217,6 +351,8 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
     stage: data.completed ? "completed" : data.final_side ? "test" : visible ? "candidate" : "train",
     trial_progress: {scored,planned,invalid}, verified:false, final_side:data.final_side,
     final_candidate_id: data.final_candidate_id, candidates,
+    ...(data.final_side ? {test_candidate_ids: tested} : {}),
+    preflight: readiness(data.inputs.student, true, data.preflight),
     train: {baseline:summarize(row,data,"train_baseline"),candidate:visible?.train},
     test: baseline && candidate ? {baseline,candidate} : {},
     ...(baseline && candidate ? {

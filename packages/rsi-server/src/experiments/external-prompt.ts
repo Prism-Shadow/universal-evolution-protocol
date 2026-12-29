@@ -1,3 +1,4 @@
+import { configured, type Reproduction } from "./reproduction.js";
 import { ALGORITHM_CATALOG } from "./algorithms.js";
 
 const harnessNames = new Map([
@@ -8,6 +9,7 @@ const harnessNames = new Map([
 export function externalPrompt(plan: {
   handoff_id: string;
   harness: string; scope: string; target_id: string; skill_name?: string;
+  reproduction?: Reproduction;
   student: string; thinking: string; benchmark_id: string; algorithm: unknown;
   concurrency?: number; seed_evidence?: readonly unknown[];
   training: number; test: number; train_runs_per_case: number; runs_per_case: number;
@@ -26,17 +28,24 @@ export function externalPrompt(plan: {
     "",
     "实验参数",
     `- 实验编号　${plan.handoff_id}`,
-    `- 被测 Agent　${harness} + ${model}（${plan.thinking}）`,
+    `- 被测 Agent　${harness} + ${model}（${configured(plan.thinking) ? plan.thinking : "思考强度待确认"}）`,
     `- 优化目标　${target}${scope}`,
     `- Benchmark　${benchmark}（${plan.training} 道训练，${plan.test} 道测试）`,
     `- RSI 算法　${algorithm}`,
     `- 重复次数　训练 ${plan.train_runs_per_case} 次，测试 ${plan.runs_per_case} 次`,
     `- 并发上限　${plan.concurrency ?? "按授权配置核实"}`,
+    ...(plan.reproduction ? [
+      `- 优化 Agent　${plan.reproduction.teacher_model}（${plan.reproduction.teacher_thinking}）`,
+      `- 复现要求　最多 ${plan.reproduction.max_updates} 次更新，训练总分严格提高才接纳`,
+    ] : []),
     ...(plan.seed_evidence?.length ? [`- 历史训练证据　${plan.seed_evidence.length} 条摘要，仅供优化时参考`] : []),
     "",
     "实验要求",
+    ...(plan.reproduction ? ["- 按实验编号获取复现配置，逐项实测并上报预检，匹配后再开始。"] : []),
     "- 读取并遵循所选 RSI 算法，仅用训练数据优化目标 Skill。",
-    "- 冻结最终版本后，在相同条件下分别用原版和冻结版评测完整测试集。",
+    plan.reproduction?.test_versions === "accepted"
+      ? "- 冻结选版后，在相同条件下评测原版及所有约定版本的完整测试集。"
+      : "- 冻结最终版本后，在相同条件下分别用原版和冻结版评测完整测试集。",
     "- 通过 UEP Skill 同步进度、评测结果和 Skill 改动。保留原版，未经用户确认不得写回。",
   ].join("\n");
 }

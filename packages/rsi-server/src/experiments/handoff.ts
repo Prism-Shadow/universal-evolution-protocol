@@ -1,14 +1,15 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { ConsoleError } from "../http/console-auth.js";
 import type { RsiExperimentRow } from "../store/types.js";
 import { externalReport, type ExternalRecord } from "./external.js";
+import { configured, splitDigest } from "./reproduction.js";
 import { externalPrompt } from "./external-prompt.js";
 import type { prepareVerification } from "./verification.js";
 
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "6bc43329796fd407301097abae45553d4e650f50d01c7096c15cdd8f8623c85b",
+  digest: "91d9c8fa5a84e2d9fbd849e29b21c70f3b853f716518e125a056c2f3733d0d01",
 } as const;
 
 export interface Handoff {
@@ -79,15 +80,20 @@ export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<t
   }
   const id = randomBytes(16).toString("hex");
   const split = row.state.split as { diagnostic: string[]; holdout: string[] };
-  const splitDigest = createHash("sha256").update(JSON.stringify({ diagnostic: split.diagnostic, holdout: split.holdout })).digest("hex");
+  if (!configured(row.runtime.model_id)) {
+    throw new ConsoleError(409, "student_unresolved", "请先确认被测 Agent 的实际模型，再生成交接。");
+  }
   const { version, scope, target_id } = preview.target;
   const inputs = {
     handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound, plan_id: preview.plan_id,
     harness, provider: row.runtime.provider, skill_name: row.skillName, source_id: row.sourceId, scope, target_id, binding_id: version.binding_id, generation: version.generation,
     digest: version.digest, benchmark_id: row.benchmarkId, benchmark_digest: row.benchmarkContentSha256,
-    split_digest: splitDigest, training: preview.diagnostic, test: preview.holdout, algorithm: preview.algorithm,
+    ...(preview.benchmark_release ? {benchmark_release: preview.benchmark_release} : {}),
+    split_digest: splitDigest(split), training: preview.diagnostic, test: preview.holdout, algorithm: preview.algorithm,
     algorithm_version: preview.algorithm_version, student: row.runtime.model_id, thinking: row.runtime.thinking,
-    grader: "benchmark", runtime: row.evalEnvironment, gate_policy: row.gatePolicy,
+    harness_version: preview.harness_version ?? preview.reproduction?.harness_version,
+    ...(preview.reproduction ? { reproduction:preview.reproduction } : {}),
+    grader: preview.reproduction?.grader ?? "benchmark", runtime: row.evalEnvironment, gate_policy: row.gatePolicy,
     concurrency: preview.concurrency, estimated_trials: preview.estimated_trials, dynamic_trials: true,
     ...(evidence.length ? { seed_evidence: evidence } : {}),
     handoff_skill: handoffSkill, execution: "external" as const,

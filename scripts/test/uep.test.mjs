@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,7 +62,7 @@ test("command options cannot silently carry over to another operation", () => {
 });
 
 test("status never writes or prints credentials and deploy requires an approved candidate", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "uep-helper-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "uep-helper-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const binding = { project_id: "p", agent_id: null, source_id: "s" };
   const token = "fake-private-token";
@@ -80,6 +79,7 @@ test("status never writes or prints credentials and deploy requires an approved 
     hash.update(file).update("\0").update(String(bytes.length)).update("\0").update(bytes).update("\0");
   }
   const ref = {exp_id:"exp_1",round:1,plan_id,handoff_id};
+  const extraInputs = {};
   const task = {...ref,status:"pending",prompt:token,
     execution:"external",handoff_skill:{source:"skills/uep",version:"1",files,digest:hash.digest("hex")}};
   const root = "/experiments/exp_1/rounds/1/handoff";
@@ -97,7 +97,7 @@ test("status never writes or prints credentials and deploy requires an approved 
       [root+"/skill/status"]:task,
       [root+"/skill/inputs"]:{...task,inputs:{before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
         provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,seed_evidence:[{session_id:"chosen",record_count:2}],
-        train_runs_per_case:1,runs_per_case:3,test_case_ids:[token]}},
+        train_runs_per_case:1,runs_per_case:3,test_case_ids:[token],...extraInputs}},
       [root+"/skill/report"]:task,
       [root+"/skill/recheck"]:task,
       "/sources": { sources: [{ ...binding, harness_type: "codex" }] },
@@ -231,5 +231,88 @@ test("status never writes or prints credentials and deploy requires an approved 
     task.status = "completed";
     assert.equal((await call("recheck")).external_report.test.baseline.score_mean,71);
     await assert.rejects(submit,/not authorized/);
+  });
+
+  await t.test("resolves a Penguin service by experiment ID and never falls back from an invalid binding", async t => {
+    let staleHits = 0;
+    const stale = createServer((_req,res) => { staleHits++; res.writeHead(404).end(); });
+    await new Promise(resolve => stale.listen(0,"127.0.0.1",resolve));
+    t.after(() => stale.close());
+    const oldUrl = "http://127.0.0.1:"+stale.address().port;
+    const old = join(dir,"old.json");
+    const config_file = join(dir,"l3-config.json");
+    const l3_url = "http://127.0.0.1:"+server.address().port;
+    const folder = join(dir,"handoff-bindings");
+    const pointer = join(folder,handoff_id+".json");
+    const save = (file,value) => writeFileSync(file,JSON.stringify(value),{mode:0o600});
+    mkdirSync(folder,{mode:0o700});
+    save(old,{...binding,version:1,driver:"codex",l3_url:oldUrl,console_token:token});
+    save(config_file,{l3_url,console_token:token+"-saved"});
+    const sessions = [];
+    server.on("request",req => {
+      if (req.url === "/console/v1/session") sessions.push(req.headers.authorization);
+    });
+    const target = {version:1,config_file,l3_url,expires_at:new Date(Date.now()+3600000).toISOString()};
+    save(pointer,target);
+    const algorithm = join(dir,"toolkit");
+    mkdirSync(algorithm);
+    writeFileSync(join(algorithm,"SKILL.md"),"Mock algorithm");
+    const invoke = async (action,...args) => {
+      const {stdout,stderr} = await promisify(execFile)(process.execPath,
+        [script,"handoff",handoff_id,"--action",action,...args],
+        {timeout:10000,env:{...process.env,RSI_SERVER_HOME:dir,PENGUIN_RSI_HANDOFF_FILE:old,UEP_ALGORITHM_DIR:algorithm}});
+      assert.ok(!(stdout+stderr).includes(token));
+      return JSON.parse(stdout);
+    };
+    task.status = "claimed";
+    delete task.external_report;
+    const reproduction = {
+      schema_version:1,harness_version:"0.180.0",teacher_model:"teacher",teacher_thinking:"xhigh",
+      teacher_context:"isolated_per_update",implementation:"skillopt",implementation_version:"0.2.19-rc.2",
+      implementation_sha256:"c".repeat(64),adaptation:"office",parameters:{edit_budget:4},
+      executor:"harbor",grader:"native",environment_sha256:"d".repeat(64),
+      max_updates:2,selection:"strict_train_improvement",test_versions:"accepted",
+    };
+    const preflight = {ready:false,checks:{service_binding:"ready",student_model:"configured",
+      teacher:"unknown",algorithm:"unknown",benchmark:"ready",executor:"unknown",grader:"unknown"}};
+    Object.assign(extraInputs,{reproduction,preflight,harness_version:"0.180.0",test_candidate_ids:[token]});
+    assert.equal((await invoke("status")).status,"claimed");
+    assert.equal(sessions.at(-1),"Bearer "+token+"-saved");
+    const {inputs, local_algorithm} = await invoke("inputs");
+    assert.equal(local_algorithm.status,"mismatch");
+    assert.match(local_algorithm.implementation_sha256,/^[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(local_algorithm).includes("Mock algorithm"));
+    reproduction.implementation_sha256 = local_algorithm.implementation_sha256;
+    assert.equal((await invoke("inputs")).local_algorithm.status,"matched");
+    assert.equal(inputs.reproduction.implementation_sha256,"c".repeat(64));
+    assert.deepEqual(inputs.preflight,preflight);
+    assert.equal(inputs.harness_version,"0.180.0");
+    assert.equal(inputs.test_candidate_ids,undefined);
+    const report = {kind:"preflight",observed:reproduction,executor_ready:true,grader_ready:true};
+    const file = join(dir,"preflight.json");
+    save(file,report);
+    await invoke("report","--report-file",file);
+    assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id,report});
+    Object.assign(extraInputs,{final_side:"candidate",final_candidate_id:"V2",test_case_ids:["q1"],test_candidate_ids:["V1","V2"]});
+    assert.deepEqual((await invoke("inputs")).inputs.test_candidate_ids,["V1","V2"]);
+
+    const reject = () => assert.rejects(() => invoke("status"), e =>
+      e.code === 1 && !(e.stdout+e.stderr).includes(token));
+    save(pointer,{...target,expires_at:new Date(0).toISOString()});
+    await reject();
+    assert.equal((await invoke("status","--handoff-file",handoff)).status,"claimed");
+    assert.equal(sessions.at(-1),"Bearer "+token);
+    save(pointer,{...target,l3_url:oldUrl});
+    await reject();
+    save(pointer,target);
+    if (process.platform !== "win32") {
+      for (const path of [folder,pointer,config_file]) {
+        const mode = path === folder ? 0o700 : 0o600;
+        chmodSync(path,mode | 0o044);
+        await reject();
+        chmodSync(path,mode);
+      }
+    }
+    assert.equal(staleHits,0);
   });
 });

@@ -262,6 +262,7 @@ describe("real-process adapter → server delivery", () => {
     const codexHome = path.join(root, "codex-home");
     mkdirSync(path.join(codexHome, "skills", "demo_skill"), { recursive: true });
     mkdirSync(path.join(codexHome, "prompts"), { recursive: true });
+    writeFileSync(path.join(codexHome, "config.toml"), 'model = "e2e-student"\nmodel_reasoning_effort = "high"\n');
 
     const initialPrompt =
       "# System Prompt\n\n## Rules\nFollow instructions for {{task_name}}.\n";
@@ -649,10 +650,14 @@ describe("real-process adapter → server delivery", () => {
         expect(created.status, JSON.stringify(created.body)).toBe(201);
         const round = `/experiments/${created.body.experiment.exp_id}/rounds/1`;
         const plan = await wbCall("POST", round + "/plan", {});
-        expect(plan.body).toMatchObject({ before: originalSkill, execution: "external" });
+        expect(plan.body).toMatchObject({ before: originalSkill, execution: "external",
+          runtime: {model_id:"e2e-student", thinking:"high"}, preflight:{checks:{student_model:"configured"}},
+        });
         const handoff = round + "/handoff";
         const { plan_id } = plan.body;
         const task = await wbCall("POST", handoff, { canvas_id, plan_id });
+        expect(task.status, JSON.stringify(task.body)).toBe(200);
+        expect(task.body.prompt).toContain("Codex CLI + e2e-student（high）");
         const binding = { handoff_id: task.body.handoff_id, plan_id };
         expect((await wbCall("POST", handoff + "/authorize", binding)).status).toBe(200);
         const { capability } = await (await api(consoleToken, handoff + "/access", binding)).json() as { capability: string };

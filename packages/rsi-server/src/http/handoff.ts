@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Hono, MiddlewareHandler } from "hono";
-import { externalReport } from "../experiments/external.js";
+import { readiness } from "../experiments/reproduction.js";
+import { externalReport, testCandidateIds } from "../experiments/external.js";
 import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type Handoff } from "../experiments/handoff.js";
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
@@ -92,8 +93,9 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
       c.header("Cache-Control", "no-store");
       if (action === "inputs") {
         const split = repo.getExperiment(id)!.state.split as { diagnostic:string[]; holdout:string[] };
-        return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before, training_case_ids:split.diagnostic,
-          ...(h.external.final_side ? {test_case_ids:split.holdout, final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
+        return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before,
+          preflight: readiness(h.external.inputs.student, true, h.external.preflight), training_case_ids:split.diagnostic,
+          ...(h.external.final_side ? {test_case_ids:split.holdout,test_candidate_ids:testCandidateIds(h.external), final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
       }
       const report = await experiments.recordExternalReport(auth,id,round,h,input.report);
       return c.json({...binding, status:report.status === "completed" ? "completed" : h.status, external_report:report});

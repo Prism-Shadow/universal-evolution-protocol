@@ -70,6 +70,7 @@ import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
+import { configured, parseReproduction, studentDefaults, type Reproduction } from "./reproduction.js";
 import { externalReport, externalSettings, recordExternal } from "./external.js";
 import { handoffFor, handoffReport, isExpired, makeHandoff, requireActive, type Handoff } from "./handoff.js";
 import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
@@ -213,6 +214,8 @@ export interface ExperimentRoundState {
 export interface ExperimentState {
   execution?: "external";
   train_runs_per_case?: number;
+  reproduction?: Reproduction;
+  harness_version?: string;
   canvas_id?: string;
   target_version?: string;
   initial_scoped_binding?: BindingVersion;
@@ -743,7 +746,7 @@ export class ExperimentService {
     const seeds = await this.loadSeedSessions(source, exp);
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
-      this.deps.benchmarks, base, seeds, input);
+      this.deps.benchmarks, base, seeds, input, source.harnessType);
     // Only the reviewed training evidence is eligible. Keep message and tool text out of the handoff.
     const evidence = seeds.flatMap(seed => {
       const ref = state.seed_previews?.find(p => p.session_id === seed.session_id);
@@ -906,6 +909,7 @@ export class ExperimentService {
       verification_mode?: VerificationMode;
       execution?: "external";
       train_runs_per_case?: number;
+      reproduction?: unknown;
     },
     project?: ProjectPlan,
   ): Promise<Record<string, unknown>> {
@@ -916,6 +920,8 @@ export class ExperimentService {
     );
     const external = body.verification_mode === "evolve";
     if (body.execution !== undefined && (!external || body.execution !== "external")) conflict();
+    const reproduction = body.reproduction === undefined ? undefined : parseReproduction(body.reproduction);
+    if (reproduction && !external) conflict();
     const trainRuns = body.train_runs_per_case ?? 1;
     if (external && (!body.canvas_id || body.verification_mode !== "evolve" || project ||
         !Number.isInteger(trainRuns) || trainRuns < 1 || trainRuns > 50)) conflict();
@@ -955,11 +961,22 @@ export class ExperimentService {
     const optimizer = comparison || requested === DEFAULT_EXPERIMENT_ALGORITHM ? undefined : this.resolveOptimizer(requested);
     if (project?.algorithm && (project.algorithm !== optimizer?.name || project.algorithmVersion !== optimizer.version)) conflict();
     const algorithm = optimizer?.name ?? DEFAULT_EXPERIMENT_ALGORITHM;
+    const defaults = studentDefaults(external && source.connectionModes.includes("pull") && source.endpointUrl
+      ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined);
+    const model = body.runtime?.model_id ?? defaults.model_id ?? profile.model_id;
+    const inherited = model && model === defaults.model_id ? defaults : undefined;
     const runtime: ProofRuntime = {
-      provider: body.runtime?.provider ?? profile?.provider ?? "custom",
-      model_id: body.runtime?.model_id ?? profile?.model_id ?? "external",
-      thinking: body.runtime?.thinking ?? "medium",
+      provider: body.runtime?.provider ?? inherited?.provider ?? profile.provider,
+      model_id: model ?? (external ? "unresolved" : "external"),
+      thinking: body.runtime?.thinking ?? inherited?.thinking ?? (external ? "unresolved" : "medium"),
     };
+    const harnessVersion = defaults.harness_version;
+    if (reproduction && (!configured(model) || !configured(runtime.thinking) || concurrency === undefined)) {
+      throw new ConsoleError(400,"invalid_reproduction","复现需确认被测模型、思考强度与并发上限。");
+    }
+    if (reproduction && harnessVersion && reproduction.harness_version !== harnessVersion) {
+      throw new ConsoleError(409,"reproduction_mismatch","被测 Harness 版本与复现配置不一致。");
+    }
 
     if (body.verification_mode) {
       if (project || !verificationTarget(identity, identity.skillName) ||
@@ -1033,6 +1050,7 @@ export class ExperimentService {
       benchmark.benchmark_id, benchmark.content_sha256, seedPreviews, body.verification_mode, gatePolicy,
       evalEnv, runtime, algorithm, optimizer?.version, runsPerCase, concurrency, seededSkillBundle?.content_sha256,
       ...(external ? ["external", trainRuns] : []),
+      ...(reproduction ? [reproduction] : []), ...(harnessVersion ? [harnessVersion] : []),
     ])).digest("base64url").slice(0, 24) : undefined;
     const expId = project ? "exp_p_" + project.id : binding ? "exp_w_" + binding : `exp_${randomBytes(10).toString("base64url")}`;
     if (project && (project.benchmarkDigest !== benchmark.content_sha256 ||
@@ -1050,6 +1068,7 @@ export class ExperimentService {
       algorithm,
       ...(binding ? { canvas_id: body.canvas_id, target_version: body.target_version } : {}),
       ...(external ? { execution: "external" as const, train_runs_per_case: trainRuns } : {}),
+      ...(reproduction ? {reproduction} : {}), ...(harnessVersion ? {harness_version: harnessVersion} : {}),
       ...(optimizer ? { algorithm_version: optimizer.version, requested_algorithm: project?.requestedAlgorithm ?? requested } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
@@ -1513,6 +1532,7 @@ export class ExperimentService {
         row.splitLocked = true;
         // Preserve the checked bundle privately. The Teacher only supplies replacement text.
         state.rounds[round]!.manual_base = manual;
+        if (preview.reproduction) state.reproduction = preview.reproduction;
         (state.handoffs ??= {})[round] = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
           this.experimentSource(auth, row).harnessType, evidence);
       } else {

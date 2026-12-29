@@ -156,11 +156,8 @@ function sanitizeFeatures(raw: unknown): Record<string, unknown> {
     const list = raw[key];
     if (Array.isArray(list)) features[key] = list.filter(isPlainObject).map(stripSensitiveKeys);
   }
-  if (isPlainObject(raw.experiment_runtime)) {
-    features.experiment_runtime = stripSensitiveKeys(raw.experiment_runtime);
-  }
-  if (isPlainObject(raw.verification)) {
-    features.verification = stripSensitiveKeys(raw.verification);
+  for (const key of ["experiment_runtime", "verification", "reproduction"]) {
+    if (isPlainObject(raw[key])) features[key] = stripSensitiveKeys(raw[key]);
   }
   return features;
 }

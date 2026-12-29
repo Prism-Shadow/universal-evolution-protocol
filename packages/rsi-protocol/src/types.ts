@@ -164,6 +164,8 @@ export interface HarnessInfo {
   default_visibility: VisibilityMap;
   extensions?: {
     adapter?: AdapterExtensionInfo;
+    /** Explicit defaults of this Harness. The executor must still check the actual run. */
+    student_runtime?: { model_id: string; provider?: string; thinking?: string };
     /** Startup verifies the executable, not the provider response. */
     codex_cell?: { version: string; model: string; demo_config_sha256?: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */

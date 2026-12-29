@@ -6,8 +6,10 @@
 
 ## 创建交接
 
+如需固定模型、算法实现、执行环境和选版规则，参见[第六步复现联调](./reproduction.zh.md)。普通模式可省略 `reproduction`。
+
 - 从 `GET /console/v1/session` 的 `features.external_algorithms` 选择算法，也可提供目录外的合法名称。目录只含元数据。`skillopt` 等名称用于选择 Teacher 执行的算法，第三步的目标 Skill 保持不变。Teacher 须核实实际安装的工具包和版本。
-- 在已有的 `POST /console/v1/verifications` 画布请求中保留来源、目标、题库、`canvas_id`，采用以下字段。训练允许每题 1–50 次，测试允许每题 2–50 次，默认 3 次。通过 `features.experiment_runtime.student_model` 获取配置的答题模型，创建时可传入 `student_model`。Teacher 由用户的 Harness 提供，服务拒绝 `teacher_model`。可省略 `execution`，默认且只接受 `external`。
+- 在已有的 `POST /console/v1/verifications` 画布请求中保留来源、目标、题库、`canvas_id`，采用以下字段。训练允许每题 1–50 次，测试允许每题 2–50 次，默认 3 次。答题模型优先从已连接的 Harness 获取，缺失时使用服务端的默认模型。可通过 `runtime` 显式指定。Teacher 由外部 Agent 提供，服务拒绝顶层 `teacher_model`。可省略 `execution`，默认且只接受 `external`。
 
 ```json
 {

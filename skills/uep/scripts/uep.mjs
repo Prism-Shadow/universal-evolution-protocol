@@ -41,6 +41,18 @@ function packSkillDir(dir, skillName) {
   };
 }
 
+// Only inspect an operator-selected directory. Never use a remote path or execute plugin code.
+function localAlgorithm(expected) {
+  const dir = process.env.UEP_ALGORITHM_DIR?.trim();
+  if (!dir) return;
+  try {
+    if (!isAbsolute(dir) || !lstatSync(join(dir, "SKILL.md")).isFile()) return {status:"unavailable"};
+    const {content_sha256} = packSkillDir(dir, "algorithm");
+    return { implementation_sha256: content_sha256,
+      status: !expected ? "found" : expected === content_sha256 ? "matched" : "mismatch" };
+  } catch { return {status:"unavailable"}; }
+}
+
 function packBenchmarkInput(benchmarkId, targetPath) {
   const abs = resolve(targetPath);
   requireValue(existsSync(abs), "Benchmark path does not exist.");
@@ -86,12 +98,38 @@ function readHandoff(file) {
   throw new Error("Missing or unsafe local handoff. Check the stack and its owner-only handoff file.");
 }
 
+// Resolve only this handoff's local binding. A stale pointer must never silently
+// send an authorized request to a different stack.
+function workbenchBinding(file, id) {
+  const dir = resolve(dirname(file), "handoff-bindings");
+  const pointer = join(dir, id + ".json");
+  const unsafe = "Invalid or expired Workbench binding. Confirm the current instance and handoff.";
+  if (!lstatSync(pointer, { throwIfNoEntry: false })) {
+    const l3_url = process.env.PENGUIN_RSI_L3_URL?.trim();
+    const console_token = process.env.PENGUIN_RSI_CONSOLE_TOKEN?.trim();
+    if (!l3_url && !console_token) return;
+    requireValue(l3_url && console_token, unsafe);
+    return { l3_url, console_token };
+  }
+  const stat = lstatSync(dir);
+  requireValue(stat.isDirectory() && realpathSync(dir) === dir && (process.platform === "win32" ||
+    (stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700)), unsafe);
+  const entry = readHandoff(pointer);
+  requireValue(entry?.version === 1 && typeof entry.expires_at === "string" && Date.parse(entry.expires_at) > Date.now() &&
+    typeof entry.config_file === "string" && isAbsolute(entry.config_file) &&
+    entry.config_file === join(dirname(entry.config_file), "l3-config.json") &&
+    realpathSync(entry.config_file) === entry.config_file, unsafe);
+  const cfg = readHandoff(entry.config_file);
+  requireValue(!cfg?.disconnected && cfg?.l3_url === entry.l3_url, unsafe);
+  return cfg;
+}
+
 function readExternalReport(file) {
   try {
     const stat = lstatSync(file);
     if (stat.isFile() && stat.size <= 1024 * 1024) {
       const value = JSON.parse(readFileSync(file, "utf8"));
-      if (["candidate", "trials", "freeze", "complete"].includes(value?.kind)) return value;
+      if (["preflight", "candidate", "trials", "freeze", "complete"].includes(value?.kind)) return value;
     }
   } catch { /* A parse error can include private file contents. */ }
   throw new Error("Expected a regular JSON report file of at most 1 MiB with a supported kind.");
@@ -108,7 +146,11 @@ function externalReceipt(result) {
   const { improved, regressed, unchanged, mean_delta } = report;
   return { ...fields, external_report: {
     status: report.status, stage, final_side, final_candidate_id, verified, train: scores(report.train),
-    candidates: report.candidates?.map(({ candidate_id, train }) => ({ candidate_id, train: summary(train) })),
+    preflight: report.preflight,
+    candidates: report.candidates?.map(({ candidate_id, parent_id, accepted, decision_reason, train, test }) => ({
+      candidate_id, parent_id, accepted, decision_reason, train: summary(train),
+      ...(report.status === "completed" && {test: summary(test)}),
+    })),
     trial_progress: { scored: trial_progress?.scored, planned: trial_progress?.planned, invalid: trial_progress?.invalid },
     ...(report.status === "completed" && { test: scores(report.test), improved, regressed, unchanged, mean_delta }),
   } };
@@ -218,7 +260,7 @@ async function main() {
   if (deploying || verification || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
   if (deploying || verification) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
 
-  const home = process.env.RSI_SERVER_HOME || join(homedir(), ".penguin", "rsi-server");
+  const home = process.env.RSI_SERVER_HOME?.trim() || join(homedir(), ".penguin", "rsi-server");
   if (binding) {
     requireValue(/^[A-Za-z0-9_-]{1,64}$/.test(id), "Invalid source ID.");
     requireValue(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(arg), "Endpoint URL must be a local http://127.0.0.1:PORT URL.");
@@ -293,12 +335,14 @@ async function main() {
     return { ok: true, source_id: id, endpoint_url: arg, driver, handoff_file: handoffOut, credentials_file: credsOut };
   }
 
-  const h = readHandoff(values["handoff-file"] ?? process.env.PENGUIN_RSI_HANDOFF_FILE ??
-    join(home, "workbench-handoff.json"));
-  requireValue(h?.version === 1 && typeof h.l3_url === "string" &&
-    /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(h.l3_url) &&
-    [h.console_token, h.project_id, h.source_id, h.driver].every((s) => typeof s === "string" && s.trim()) &&
-    (h.agent_id === null || typeof h.agent_id === "string"),
+  const defaultFile = process.env.PENGUIN_RSI_HANDOFF_FILE?.trim() || join(home, "workbench-handoff.json");
+  const local = action === "handoff" && /^[a-f0-9]{32}$/.test(id) && !values["handoff-file"]
+    ? workbenchBinding(defaultFile, id) : undefined;
+  const h = local ?? readHandoff(values["handoff-file"] ?? defaultFile);
+  requireValue(typeof h?.l3_url === "string" && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(h.l3_url) &&
+    typeof h.console_token === "string" && h.console_token.trim() && (local || (h.version === 1 &&
+    [h.project_id, h.source_id, h.driver].every((s) => typeof s === "string" && s.trim()) &&
+    (h.agent_id === null || typeof h.agent_id === "string"))),
     "Expected a local v1 stack handoff.");
 
   async function request(path, body, credential = h.console_token) {
@@ -327,7 +371,7 @@ async function main() {
     "Unexpected service on the local UEP port.");
   const session = await request("/session");
   const matches = (e) => e.project_id === h.project_id && e.agent_id === h.agent_id;
-  requireValue(matches(session) && session.scopes.includes("experiment:read"), "Console binding mismatch.");
+  requireValue((local || matches(session)) && session.scopes.includes("experiment:read"), "Console binding mismatch.");
   const bound = (e) => matches(e) && e.source_id === h.source_id;
   const canRun = session.scopes.includes("experiment:run");
   if (action === "preview-bench") {
@@ -381,9 +425,10 @@ async function main() {
         "Missing external RSI training inputs.");
       const keys = ["before","training_case_ids","seed_evidence","source_id","target_id","scope","benchmark_id","benchmark_digest",
         "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","estimated_trials","dynamic_trials",
-        "provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
-      if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids");
-      return { exp_id, round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])) };
+        "reproduction","harness_version","preflight","benchmark_release","provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
+      if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids","test_candidate_ids");
+      return { exp_id, round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])),
+        local_algorithm:localAlgorithm(result.inputs.reproduction?.implementation_sha256) };
     }
     return externalReceipt(result);
   }

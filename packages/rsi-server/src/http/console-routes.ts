@@ -183,6 +183,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       publisher_keys: deps.proofKeys.listPublisherPublicKeys(),
       features: {
         execution: "external",
+        reproduction: { version: 1, selection: ["strict_train_improvement"] },
         experiment_algorithms: deps.experiments.listAlgorithms(),
         external_algorithms: deps.experiments.listAlgorithms(),
         // A shared model_id would also select a Teacher in clients that infer both roles.
@@ -1619,6 +1620,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       }
       const created = await deps.experiments.createExperiment(auth, {
         ...(external ? { execution: "external", train_runs_per_case: Number(trainRuns) } : {}),
+        ...(body.reproduction !== undefined ? {reproduction:body.reproduction} : {}),
         ...(canvas ? { canvas_id: canvas } : {}),
         ...(canvas && body.target_version !== undefined ? { target_version: requireString(body, "target_version", fail, 192) } : {}),
         ...(canvas && body.benchmark_digest !== undefined ? { benchmark_digest: requireString(body, "benchmark_digest", fail, 64) } : {}),

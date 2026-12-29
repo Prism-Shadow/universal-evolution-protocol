@@ -7,7 +7,7 @@ import { admin, NOW, openStack } from "./helpers.js";
 
 it.each([
   "section", "section_mismatch", "section_unavailable", "section_standard", "section_range",
-  "external", "external-gepa", "external-expired",
+  "external", "external-gepa", "external-expired", "external-reproduction", "external-unresolved",
 ])("binds an external Teacher to the selected Skill and algorithm (%s)", async (mode) => {
   const section = mode.startsWith("section");
   const algorithm = mode === "external-gepa" || section ? "gepa" : "skillopt";
@@ -27,7 +27,10 @@ it.each([
   const client: Partial<AdapterClient> = {
     pushSkills: push, pushTarget: push,
     async getInfo() {
-      return { source_id, extensions: { targets: {
+      return { source_id, extensions: {
+        ...(!["external-reproduction","external","external-unresolved"].includes(mode)
+          ? {student_runtime: {model_id:"inherited-student", thinking:"high",provider:"custom"}} : {}),
+        targets: {
         version: "1", strict_writes: mode !== "section_standard", kinds: ["skill"], scopes: [scope],
         proof_formats: ["target-proof/1", "manual-skill/1"], eval_bindings: { baseline: true, candidate: true },
       } } } as HarnessInfo;
@@ -53,7 +56,7 @@ it.each([
   let now = NOW;
   const stack = await openStack(() => now, {
     adapterClient: client as AdapterClient,
-    ...(mode === "external" ? { codexModel: "default-model" } : {}),
+    ...(mode === "external" ? { codexModel: "student-a" } : {}),
   });
   try {
     await admin(stack.app, "/admin/v1/sources", {
@@ -89,12 +92,23 @@ it.each([
         expect(result.ok, await result.clone().text()).toBe(true);
       }
     }
+    const runtime = { provider: "custom", model_id: "deepseek-flash", thinking: "medium" };
+    const reproduction = mode === "external-reproduction" ? {
+      schema_version: 1, harness_version: "0.180.0", teacher_model: "gpt-6.3-astra",
+      teacher_thinking: "xhigh", teacher_context: "isolated_per_update",
+      implementation: "penguin-skillopt", implementation_version: "0.2.19-rc.2", implementation_sha256: "a".repeat(64),
+      adaptation: "office-fast", parameters: { batch_size: 8, max_edits: 4 },
+      executor: "harbor", grader: "harbor-verifier", environment_sha256: "b".repeat(64),
+      max_updates: 2, selection: "strict_train_improvement", test_versions: "accepted",
+    } : undefined;
     const allocation = {
       ...(mode === "external-expired" ? { seed_session_ids: ["reviewed-history"] } : {}),
       canvas_id: "canvas1", target_version: digest + ":7", verification_mode: "evolve", algorithm,
       ...(mode === "external" ? {
-        student_model: "default-model", execution: "external", train_runs_per_case: 1, runs_per_case: 3,
+        student_model: "student-a", execution: "external", train_runs_per_case: 1, runs_per_case: 3,
       } : {}),
+      ...(reproduction ? { reproduction, runtime, concurrency: 24, execution: "external",
+        train_runs_per_case: 1, runs_per_case: 3 } : {}),
       ...(section ? { target_id, operation: mode === "section_mismatch" ? "bind_artifact" : "replace_text" } : {}),
       source_id, benchmark_id, skill_name: binding_id,
       eval_environment: "target_harness",
@@ -102,12 +116,23 @@ it.each([
     if (mode === "external") {
       const session = await (await request("session")).json() as { features: Record<string, unknown> };
       expect(session.features).toMatchObject({ execution: "external",
-        experiment_runtime: { runner: "external", student_model: "default-model" } });
+        experiment_runtime: { runner: "external", student_model: "student-a" } });
       expect(session.features.experiment_runtime).not.toHaveProperty("model_id");
       expect(session.features.experiment_runtime).not.toHaveProperty("optimizer_model_id");
       expect((await request("verifications", { ...allocation, algorithm: undefined })).status).toBe(400);
       expect((await request("verifications", { ...allocation, student_model: "wrong-model" })).status).toBe(409);
       expect((await request("verifications", { ...allocation, teacher_model: "default-model" })).status).toBe(400);
+    }
+    if (reproduction) {
+      for (const invalid of [
+        { runtime: { ...runtime, model_id: "external" } }, { runtime: undefined },
+        { reproduction: { ...reproduction, teacher_model: undefined } },
+        { reproduction: { ...reproduction, implementation_sha256: "invalid" } },
+        { reproduction: { ...reproduction, environment_sha256: undefined } },
+      ]) {
+        const response = await request("verifications", { ...allocation, ...invalid });
+        expect(response.status, await response.clone().text()).toBe(400);
+      }
     }
     const create = () => request("verifications", allocation);
     const [created, concurrent] = await Promise.all([create(), mode === "external" ? create() : undefined]);
@@ -137,12 +162,46 @@ it.each([
     expect(await plan.clone().json()).toMatchObject({
       execution: "external", algorithm, estimated_trials: 8, dynamic_trials: true,
     });
-    const { plan_id } = await plan.json() as { plan_id: string };
+    const { plan_id, reproduction: pinned } = await plan.json() as {
+      plan_id: string; reproduction?: Record<string, unknown> & { bindings: Record<string, unknown> };
+    };
+    if (reproduction) {
+      const { benchmark } = await imported.json() as { benchmark: { content_sha256: string; split_digest: string } };
+      expect(pinned).toMatchObject({ ...reproduction, bindings: {
+        harness: "codex", runtime, algorithm, algorithm_version: "1", target_id, skill_digest: digest,
+        benchmark_id, benchmark_digest: benchmark.content_sha256, split_digest: benchmark.split_digest,
+        train_runs_per_case: 1, runs_per_case: 3, concurrency: 24,
+      } });
+      // Re-importing a plan must check the pinned bindings against the new canvas.
+      const replay = async (overrides: object) => {
+        const response = await request("verifications", { ...allocation, canvas_id: "replay",
+          reproduction: { ...pinned, bindings: { ...pinned!.bindings, ...overrides } } });
+        if (response.status !== 201) return response;
+        const { experiment } = await response.json() as { experiment: { exp_id: string } };
+        return request("experiments/" + experiment.exp_id + "/rounds/1/plan", {});
+      };
+      const restored = await replay({});
+      expect(restored.status, await restored.clone().text()).toBe(200);
+      expect(await restored.json()).toMatchObject({ reproduction: pinned });
+      for (const drift of [{ runtime: { ...runtime, model_id: "other-model" } }, { benchmark_digest: "f".repeat(64) },
+        { split_digest: "e".repeat(64) }, { skill_digest: "d".repeat(64) }]) {
+        const response = await replay(drift);
+        expect(response.status, await response.clone().text()).toBe(409);
+      }
+    } else {
+      expect(pinned).toBeUndefined();
+    }
     expect((await request(path + "/rounds/next", {})).status).toBe(404);
     for (const action of ["stages/auto/run", "verify", "repair"]) {
       expect([404, 410]).toContain((await request(roundPath + action, { plan_id })).status);
     }
     const root = roundPath + "handoff";
+    if (mode === "external-unresolved") {
+      const unavailable = await request(root, { plan_id, canvas_id: "canvas1" });
+      expect(unavailable.status).toBe(409);
+      expect(await unavailable.json()).toMatchObject({error:{code:"student_unresolved"}});
+      return;
+    }
     const generated = await request(root, { plan_id, canvas_id: "canvas1" });
     expect(generated.status, await generated.clone().text()).toBe(200);
     const h = await generated.json() as { handoff_id: string; prompt: string; status: string };
@@ -183,6 +242,7 @@ it.each([
     });
     expect(h.prompt).toContain(`- RSI 算法　${algorithm === "gepa" ? "GEPA" : "SkillOpt"}`);
     if (section) expect(h.prompt).toContain(target_id);
+    if (mode === "external-gepa") expect(h.prompt).toContain("Codex CLI + inherited-student（high）");
     const cutoff = new Date(NOW.getTime() - 24 * 60 * 60_000).toISOString();
     expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
     expect((await call("inputs")).status).toBe(409);
@@ -218,6 +278,48 @@ it.each([
       })),
     });
     const baseline = trials("train", "baseline", 40);
+    if (reproduction) {
+      const observed = (inputs as { inputs: { reproduction: Record<string, unknown> } }).inputs.reproduction;
+      expect(observed).toEqual(pinned);
+      expect(await (await request(roundPath+"report")).json()).toMatchObject({reproduction:pinned});
+      const preflight = { kind: "preflight", observed, executor_ready: true, grader_ready: true };
+      Object.assign(baseline.trials[0]!, { trial_id: "v0-1", trace_filepath: "train/v0-1.json" });
+      await upload({ kind: "candidate", candidate_id: "V1", parent_id: "V0", text: content + "\nChange.\n" }, 409);
+      await upload(baseline, 409);
+      await upload({ ...preflight, observed: { ...observed, harness_version: "0.181.0" } }, 409);
+      await upload(baseline, 409);
+      const negative = {kind:"preflight",failed_checks:["algorithm","executor"]};
+      await upload({...negative,failed_checks:["unexpected"]},400);
+      expect(await upload(negative)).toMatchObject({external_report:{preflight:{
+        ready:false, checks:{algorithm:"failed",executor:"failed"},
+      }}});
+      await upload(baseline,409);
+      expect(await upload(preflight)).toMatchObject({external_report:{preflight:{
+        ready:true, checks:{algorithm:"reported",executor:"reported"},
+      }}});
+      await upload(negative,409);
+      expect(await upload(baseline)).toMatchObject({ external_report: { verified: false, trial_progress: { scored: 1 } } });
+      const batch = (phase:"train"|"test", id:string, ...scores:number[]) => {
+        const data = trials(phase, id === "V0" ? "baseline" : "candidate", ...scores);
+        return { ...data, ...(id !== "V0" ? {candidate_id:id} : {}), trials:data.trials.map(t => ({
+          ...t, trial_id:phase+id+t.repeat, trace_filepath:phase+"/"+id+t.repeat+".json",
+        })) };
+      };
+      for (const [parent_id, candidate_id, score] of [["V0","V1",75],["V1","V2",65]] as const) {
+        await upload({kind:"candidate",parent_id,candidate_id,text:content+"\n"+candidate_id});
+        await upload(batch("train",candidate_id,score));
+      }
+      await upload({kind:"freeze",side:"candidate",candidate_id:"V2"},409);
+      await upload({kind:"freeze",side:"candidate",candidate_id:"V1"});
+      expect(await (await call("inputs")).json()).toMatchObject({inputs:{test_candidate_ids:["V1"]}});
+      await upload(batch("test","V0",40,50,60));
+      await upload(batch("test","V1",60,70,80));
+      expect(await upload({kind:"complete"})).toMatchObject({external_report:{
+        status:"completed",trial_progress:{scored:9,planned:9},mean_delta:20,verified:false,
+      }});
+      expect(push).not.toHaveBeenCalled();
+      return;
+    }
     expect((await call("report", { ...binding, plan_id: "stale", report: baseline })).status).toBe(409);
     await upload(trials("test", "baseline", 50), 409);
     await upload(trials("train", "baseline", 50, 60), 400);
