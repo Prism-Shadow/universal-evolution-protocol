@@ -23,6 +23,28 @@ const test = (side: string, ...scores: number[]) => ({
   trials: scores.map((score, i) => ({case_id: "b", repeat: i + 1, score})),
 });
 
+it("displays the original single-candidate ledger without migrating it or exposing private text", () => {
+  const row = {
+    state: { split: { diagnostic: ["a"], holdout: ["b"] }, train_runs_per_case: 1 },
+    runsPerCase: 3, status: "running",
+  };
+  const legacy = {
+    inputs: {}, before: "before", candidate: "old", final_side: "candidate" as const,
+    trials: { train_candidate: { [JSON.stringify(["a", 1])]: { case_id: "a", repeat: 1, score: 90 } } },
+  };
+  const stored = structuredClone(legacy);
+  expect(externalReport(row, legacy, true)).toMatchObject({
+    verified: false, before: "before", candidate: "old", final_candidate_id: "V1",
+    train: { candidate: { score_mean: 90 } }, trial_progress: { scored: 1, planned: 7 },
+    candidates: [{ candidate_id: "V1", text: "old", train: { score_mean: 90 } }],
+  });
+  const summary = externalReport(row, legacy);
+  expect(summary).not.toHaveProperty("before");
+  expect(summary).not.toHaveProperty("candidate");
+  expect(summary.candidates[0]).not.toHaveProperty("text");
+  expect(legacy).toEqual(stored);
+});
+
 it("preserves multiple revisions and uses the Teacher's choice even when it is older and scored lower", () => {
   const { send, view } = fixture();
   const v1 = {kind: "candidate", candidate_id: "V1", text: "first"};

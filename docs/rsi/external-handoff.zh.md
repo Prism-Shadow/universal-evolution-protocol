@@ -17,7 +17,7 @@
 }
 ```
 
-下文路径相对 `/console/v1/experiments/{exp_id}/rounds/{round}`。用 `POST /plan` 预览计划，再用 `POST /handoff` 传相同的 `canvas_id`、`plan_id`、`execution` 和选定的并发数。用户授权后，由绑定的 UEP Skill 在本机执行 `status → claim → inputs`。30 分钟内领取，领取后最多可回传 24 小时，撤销或授权失效时停止。`estimated_trials` 按原版和一个候选各评一次训练集估算。训练轮数、复评策略和选版规则由外部算法决定。
+下文路径相对 `/console/v1/experiments/{exp_id}/rounds/{round}`。用 `POST /plan` 预览计划，再用 `POST /handoff` 传相同的 `canvas_id`、`plan_id`、`execution` 和选定的并发数。用户授权后，由绑定的 UEP Skill 在本机执行 `status → claim → inputs`。30 分钟内领取，领取后最多可回传 24 小时，撤销或授权失效时停止。未完成的交接到期后，列表、详情和报告显示 `expired`，保留已上报的分数。已完成的结果仍可审阅。`estimated_trials` 按原版和一个候选各评一次训练集估算。训练轮数、复评策略和选版规则由外部算法决定。
 
 ## 取数和回传
 
@@ -25,7 +25,7 @@
 
 | 请求 | 用途 |
 | --- | --- |
-| `POST /handoff/skill/inputs` | 取基线文本、配置与训练题 ID。冻结后再取测试题 ID。 |
+| `POST /handoff/skill/inputs` | 取基线文本、配置与训练题 ID。已选作训练证据的会话通过 `seed_evidence` 提供固定引用、记录数及最近 20 次工具调用的统计，不发送对话原文或工具输出。冻结后再取测试题 ID。 |
 | `POST /handoff/skill/report` | 每次在 `report` 字段提交一个下表中的对象。CLI 使用 `--action report --report-file PATH`，文件只写该对象。 |
 
 | 顺序 | 对象示例 |

@@ -7,7 +7,7 @@ import { admin, NOW, openStack } from "./helpers.js";
 
 it.each([
   "section", "section_mismatch", "section_unavailable", "section_standard", "section_range",
-  "external", "external-gepa",
+  "external", "external-gepa", "external-expired",
 ])("binds an external Teacher to the selected Skill and algorithm (%s)", async (mode) => {
   const section = mode.startsWith("section");
   const algorithm = mode === "external-gepa" || section ? "gepa" : "skillopt";
@@ -50,7 +50,8 @@ it.each([
       };
     },
   };
-  const stack = await openStack(() => NOW, {
+  let now = NOW;
+  const stack = await openStack(() => now, {
     adapterClient: client as AdapterClient,
     ...(mode === "external" ? { codexModel: "default-model" } : {}),
   });
@@ -81,7 +82,15 @@ it.each([
       ],
     });
     expect(imported.status).toBe(201);
+    if (mode === "external-expired") {
+      for (const session_id of ["reviewed-history", "unselected-history"]) {
+        const result = await request("sessions/import", { source_id, session_id,
+          messages: [{ role: "user", text: "private evidence text" }] });
+        expect(result.ok, await result.clone().text()).toBe(true);
+      }
+    }
     const allocation = {
+      ...(mode === "external-expired" ? { seed_session_ids: ["reviewed-history"] } : {}),
       canvas_id: "canvas1", target_version: digest + ":7", verification_mode: "evolve", algorithm,
       ...(mode === "external" ? {
         student_model: "default-model", execution: "external", train_runs_per_case: 1, runs_per_case: 3,
@@ -166,7 +175,15 @@ it.each([
     const inputs = await (await call("inputs")).json();
     expect(inputs).toMatchObject({ inputs: { algorithm, before: content, training_case_ids: ["CASE-001-a"],
       train_runs_per_case: 1, runs_per_case: 3 } });
-    expect(JSON.stringify(inputs)).not.toMatch(/CASE-002-b|Task B/);
+    expect(JSON.stringify(inputs)).not.toMatch(/CASE-002-b|Task B|private evidence text|unselected-history/);
+    if (mode === "external-expired") {
+      expect(inputs).toMatchObject({ inputs: { seed_evidence: [{ session_id: "reviewed-history",
+        stored_revision: 1, digest: expect.any(String), record_count: 1, recent_tool_calls: 0, recent_tool_errors: 0 }] } });
+      expect(h.prompt).toContain("历史训练证据");
+      expect(JSON.stringify(h)).not.toMatch(/reviewed-history|private evidence text|unselected-history/);
+    } else {
+      expect(inputs).not.toHaveProperty("inputs.seed_evidence");
+    }
     const upload = async (report: unknown, status = 200) => {
       const response = await call("report", { ...binding, report });
       expect(response.status, await response.clone().text()).toBe(status);
@@ -188,6 +205,16 @@ it.each([
     await upload(baseline);
     expect(await upload(baseline)).toMatchObject({ external_report: { trial_progress: { scored: 1, planned: 7 } } });
     await upload(trials("train", "baseline", 90), 409);
+    if (mode === "external-expired") {
+      now = new Date(NOW.getTime() + 24 * 60 * 60_000);
+      const expired = { status: "expired", external_report: { status: "expired", trial_progress: { scored: 1 } } };
+      expect(await (await request(root)).json()).toMatchObject(expired);
+      expect(await (await request(roundPath + "report")).json()).toMatchObject(expired);
+      expect(await (await request("experiments")).json()).toMatchObject({ experiments: [{ status: "expired" }] });
+      expect(await (await request(path)).json()).toMatchObject({ experiment: { status: "expired" } });
+      expect((await call("inputs")).status).toBe(409);
+      return;
+    }
     if (mode === "external-gepa") {
       expect(await upload({ kind: "freeze", side: "baseline" })).toMatchObject({
         external_report: { final_side: "baseline", trial_progress: { scored: 1, planned: 7 } },
@@ -229,7 +256,8 @@ it.each([
       mean_delta: 12 };
     expect(await upload({ kind: "complete" })).toMatchObject({ external_report: finished });
     expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
-    expect(await (await request(root)).json()).toMatchObject({ external_report: finished });
+    now = new Date(NOW.getTime() + 25 * 60 * 60_000);
+    expect(await (await request(root)).json()).toMatchObject({ status: "completed", external_report: finished });
     const report = await (await request(roundPath + "report")).json();
     expect(report).toMatchObject({
       external_report: finished, plan_id, can_apply: false, proof_valid: false,

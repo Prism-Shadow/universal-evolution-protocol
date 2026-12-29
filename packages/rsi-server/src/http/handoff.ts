@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Hono, MiddlewareHandler } from "hono";
 import { externalReport } from "../experiments/external.js";
-import { activeUntil, handoffFor, requireActive, type Handoff } from "../experiments/handoff.js";
+import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type Handoff } from "../experiments/handoff.js";
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
 import { bearerToken } from "./gate.js";
@@ -28,12 +28,12 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
       return { exp_id: item.exp_id, round: item.round, plan_id: item.plan_id, handoff_id: item.handoff_id,
         canvas_id: item.canvas_id, expires_at: item.expires_at, read_only: true, status: run?.status ?? "expired", run_id: run?.run_id };
     }
-    const report = external && item.executor
-      ? externalReport(repo.getExperiment(item.exp_id)!, external, true) : undefined;
+    const time = now();
+    const report = handoffReport(repo.getExperiment(item.exp_id)!, item, time, true);
     const expires_at = activeUntil(item);
     return { ...fields, expires_at, ...(report ? {external_report:report} : {}),
-      status: report?.status === "completed" ? "completed" : run?.status ?? (item.status !== "revoked" && Date.parse(expires_at) <= now().getTime()
-      ? "expired" : item.status), run_id: run?.run_id };
+      status: report?.status === "completed" ? "completed" : run?.status ?? (isExpired(item, time) ? "expired" : item.status),
+      run_id: run?.run_id };
   };
   app.get(path, owner, async c => {
     const h = lookup(c.req.param("expId")!, Number(c.req.param("round")));

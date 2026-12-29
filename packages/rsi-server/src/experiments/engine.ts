@@ -71,7 +71,7 @@ import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
 import { externalReport, externalSettings, recordExternal } from "./external.js";
-import { activeUntil, handoffFor, makeHandoff, requireActive, type Handoff } from "./handoff.js";
+import { handoffFor, handoffReport, isExpired, makeHandoff, requireActive, type Handoff } from "./handoff.js";
 import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
 import { trialProgress } from "./trial-progress.js";
 
@@ -744,7 +744,16 @@ export class ExperimentService {
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input);
-    return { preview, manual: base.manual };
+    // Only the reviewed training evidence is eligible. Keep message and tool text out of the handoff.
+    const evidence = seeds.flatMap(seed => {
+      const ref = state.seed_previews?.find(p => p.session_id === seed.session_id);
+      return ref ? [{
+        session_id: ref.session_id, digest: ref.digest, stored_revision: ref.stored_revision,
+        record_count: seed.record_count, recent_tool_calls: seed.tool_calls.length,
+        recent_tool_errors: seed.tool_calls.filter(call => call.is_error).length,
+      }] : [];
+    });
+    return { preview, manual: base.manual, evidence };
   }
 
   async previewVerification(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
@@ -829,11 +838,12 @@ export class ExperimentService {
     const events = run?.events as RunEventRecord[] | undefined;
     const stage = events?.findLast(e => e.event === "stage.started")?.data;
     const archived = run && plan ? state.superseded?.[run.runId] : undefined;
-    const status = run?.status ?? "pending";
     const task = handoffFor(row, round);
+    const now = this.deps.now();
+    const status = run?.status ?? (isExpired(task, now) ? "expired" : "pending");
     const owner = !task || task.owner === auth.token.tokenId;
     const review = owner && auth.scopes.includes("experiment:run") && (!state.project || auth.scopes.includes("project:preview"));
-    const external = task?.external && task.executor ? externalReport(row, task.external, review) : undefined;
+    const external = task && handoffReport(row, task, now, review);
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     const rolledBack = this.wasRolledBack(row, round);
     const manual = external && review && !current.deployed && !rolledBack
@@ -1166,7 +1176,7 @@ export class ExperimentService {
       current_round: row.currentRound,
       ...externalSettings(row),
       active_run_id: row.activeRunId,
-      status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
+      status: this.displayStatus(row, row.currentRound, row.status),
       algorithm: this.algorithmOf(row),
       algorithm_version: row.state.algorithm_version,
       updated_at: row.updatedAt,
@@ -1491,11 +1501,11 @@ export class ExperimentService {
         if (state.execution !== "external" || (input.execution !== undefined && input.execution !== state.execution) || typeof input.canvas_id !== "string" ||
             Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency", "execution"].includes(k))) conflict();
         if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
-        const { preview, manual } = await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
+        const { preview, manual, evidence } = await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
         const { digest, generation } = preview.target.version;
         if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
-        if (prior && prior.status !== "revoked" && Date.parse(activeUntil(prior)) > now.getTime()) {
+        if (prior && prior.status !== "revoked" && !isExpired(prior, now)) {
           if (prior.plan_id !== preview.plan_id || prior.canvas_id !== input.canvas_id) conflict();
           return prior;
         }
@@ -1504,7 +1514,7 @@ export class ExperimentService {
         // Preserve the checked bundle privately. The Teacher only supplies replacement text.
         state.rounds[round]!.manual_base = manual;
         (state.handoffs ??= {})[round] = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
-          this.experimentSource(auth, row).harnessType);
+          this.experimentSource(auth, row).harnessType, evidence);
       } else {
         if (!prior || prior.handoff_id !== input.handoff_id || prior.plan_id !== input.plan_id) conflict();
         if (action === "revoke") {
@@ -2498,6 +2508,11 @@ export class ExperimentService {
     return benchmark;
   }
 
+  private displayStatus(row: RsiExperimentRow, round: number, fallback: string) {
+    if (this.wasRolledBack(row, round)) return "rolled_back";
+    return isExpired(handoffFor(row, round), this.deps.now()) ? "expired" : fallback;
+  }
+
   // Keep the original deployment and its receipt intact as historical evidence.
   private wasRolledBack(row: RsiExperimentRow, round: number): boolean {
     const state = row.state as Partial<ExperimentState>;
@@ -2572,8 +2587,8 @@ export class ExperimentService {
       .sort((a, b) => a.round - b.round)
       .map((r) => ({
         round: r.round,
-        status: this.wasRolledBack(row, r.round) ? "rolled_back"
-          : state.verification_mode && row.currentRound === r.round && row.status === "paused" ? "paused" : r.status,
+        status: this.displayStatus(row, r.round,
+          state.verification_mode && row.currentRound === r.round && row.status === "paused" ? "paused" : r.status),
         stages: r.stages,
         ...(state.project?.recovery ? {
           diagnostic_attempts: state.project.recovery.attempts,
@@ -2717,7 +2732,7 @@ export class ExperimentService {
       split_locked: row.splitLocked,
       split,
       current_round: row.currentRound,
-      status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
+      status: this.displayStatus(row, row.currentRound, row.status),
       ...(state.project ? { verification_mode: state.project.comparison ? "comparison" :
         state.project.recovery?.policy === "observe" ? "observe" : "evolve" }
         : state.verification_mode ? { verification_mode: state.verification_mode } : {}),

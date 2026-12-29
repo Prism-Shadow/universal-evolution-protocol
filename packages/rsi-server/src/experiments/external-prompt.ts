@@ -5,6 +5,7 @@ export function externalPrompt(plan: {
   student: string; thinking: string; provider?: string; skill_name?: string;
   benchmark_id: string; benchmark_digest: string; split_digest: string;
   algorithm: unknown; algorithm_version?: unknown; gate_policy: string; concurrency?: number;
+  seed_evidence?: readonly unknown[];
   training: number; test: number; train_runs_per_case: number; runs_per_case: number;
 }) {
   const { exp_id, round, plan_id, handoff_id, canvas_id, source_id, digest, benchmark_digest,
@@ -21,6 +22,7 @@ export function externalPrompt(plan: {
     `- 优化目标　${skill}，作用域 ${plan.scope}`,
     `- Benchmark　${plan.benchmark_id}，训练 ${plan.training} 题，测试 ${plan.test} 题`,
     `- RSI 算法　${algorithm}${version}`,
+    ...(plan.seed_evidence?.length ? [`- 历史训练证据　${plan.seed_evidence.length} 条，请从 inputs 读取已选会话的引用和统计摘要，仅供 Teacher 参考。`] : []),
     `- 每题每版　训练 ${plan.train_runs_per_case} 次，测试 ${plan.runs_per_case} 次。并发上限 ${plan.concurrency ?? "按授权配置核实"}`,
     "",
     "执行步骤",

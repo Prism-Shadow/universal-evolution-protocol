@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { computeSkillBundleSha256 } from "@prismshadow/rsi-protocol";
 import { expect, it } from "vitest";
 import { externalReport, recordExternal, type ExternalRecord } from "../src/experiments/external.js";
-import { makeHandoff, requireActive } from "../src/experiments/handoff.js";
+import { isExpired, makeHandoff, requireActive } from "../src/experiments/handoff.js";
 
 it("pins the shipped handoff Skill and formats a public, actionable plan", () => {
   const row: Parameters<typeof makeHandoff>[0] = { projectId: "project", agentId: "agent", skillName: "review",
@@ -40,6 +40,7 @@ it("pins the shipped handoff Skill and formats a public, actionable plan", () =>
   expect(() => requireActive({ ...h, ...claimed }, new Date(86_400_000))).toThrow(/交接已失效/);
   const changed = JSON.parse(JSON.stringify(h));
   changed.handoff_skill.digest = "0".repeat(64);
+  expect(isExpired(changed, now)).toBe(true);
   expect(() => requireActive(changed, now)).toThrow(/交接已失效/);
   delete changed.handoff_skill;
   expect(() => requireActive(changed, now)).toThrow(/交接已失效/);

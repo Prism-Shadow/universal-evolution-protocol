@@ -91,7 +91,7 @@ test("status never writes or prints credentials and deploy requires an approved 
       [root+"/skill/claim"]:{...task,status:"claimed"},
       [root+"/skill/status"]:task,
       [root+"/skill/inputs"]:{...task,inputs:{before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
-        provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,
+        provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,seed_evidence:[{session_id:"chosen",record_count:2}],
         train_runs_per_case:1,runs_per_case:3,test_case_ids:[token]}},
       [root+"/skill/report"]:task,
       [root+"/skill/recheck"]:task,
@@ -182,7 +182,7 @@ test("status never writes or prints credentials and deploy requires an approved 
     assert.equal((await call("claim")).status,"claimed");
     task.status = "claimed";
     assert.deepEqual((await call("inputs")).inputs, {before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
-      provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,
+      provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,seed_evidence:[{session_id:"chosen",record_count:2}],
       train_runs_per_case:1,runs_per_case:3});
     assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id});
     const previous = writes.length;

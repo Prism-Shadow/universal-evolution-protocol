@@ -1,14 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ConsoleError } from "../http/console-auth.js";
 import type { RsiExperimentRow } from "../store/types.js";
-import type { ExternalRecord } from "./external.js";
+import { externalReport, type ExternalRecord } from "./external.js";
 import { externalPrompt } from "./external-prompt.js";
 import type { prepareVerification } from "./verification.js";
 
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "1b89a5733704825e66cc17d23bfaff03e17eebb15bceb641e88df48178501aee",
+  digest: "44ca30d35fe5881f13e45e84dbf87761bbede12de62c98b069d5281b721d9adb",
 } as const;
 
 export interface Handoff {
@@ -44,17 +44,35 @@ export function activeUntil(item: Handoff) {
     : item.expires_at;
 }
 
-export function requireActive(item: Handoff, now: Date) {
+function active(item: Handoff, now: Date) {
   const skill = item.handoff_skill;
-  if (!item.external || skill?.source !== handoffSkill.source || skill.version !== handoffSkill.version || skill.digest !== handoffSkill.digest ||
-      JSON.stringify(skill.files) !== JSON.stringify(handoffSkill.files) ||
-      item.status === "revoked" || !(Date.parse(activeUntil(item)) > now.getTime())) {
+  return !!item.external && skill?.source === handoffSkill.source && skill.version === handoffSkill.version &&
+    skill.digest === handoffSkill.digest && JSON.stringify(skill.files) === JSON.stringify(handoffSkill.files) &&
+    item.status !== "revoked" && Date.parse(activeUntil(item)) > now.getTime();
+}
+
+// Read the same deadline for console views and the executor. An expired claim
+// stops further reporting but cannot invalidate an already completed result.
+export function isExpired(item: Handoff | undefined, now: Date) {
+  return !!item?.external && !item.external.completed && item.status !== "revoked" && !active(item, now);
+}
+
+export function handoffReport(row: RsiExperimentRow, item: Handoff, now: Date, review: boolean) {
+  if (!item.external || !item.executor) return;
+  const result = externalReport(row, item.external, review);
+  return isExpired(item, now) ? { ...result, status: "expired" } : result;
+}
+
+export function requireActive(item: Handoff, now: Date) {
+  if (!active(item, now)) {
     throw new ConsoleError(409, "handoff_inactive", "交接已失效，请重新核对计划。");
   }
 }
 
 export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<typeof prepareVerification>>["preview"],
-  canvas: string, owner: string, now: Date, harness: string) {
+  canvas: string, owner: string, now: Date, harness: string,
+  evidence: { session_id: string; digest: string; stored_revision?: number; record_count: number;
+    recent_tool_calls: number; recent_tool_errors: number }[] = []) {
   if (preview.execution !== "external" || preview.mode !== "evolve" || !preview.train_runs_per_case ||
       row.evalEnvironment !== "target_harness" || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(canvas)) {
     throw new ConsoleError(409, "unsupported_capability", "请选择外部 Agent、优化目标和独立测试集。");
@@ -71,6 +89,7 @@ export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<t
     algorithm_version: preview.algorithm_version, student: row.runtime.model_id, thinking: row.runtime.thinking,
     grader: "benchmark", runtime: row.evalEnvironment, gate_policy: row.gatePolicy,
     concurrency: preview.concurrency, estimated_trials: preview.estimated_trials, dynamic_trials: true,
+    ...(evidence.length ? { seed_evidence: evidence } : {}),
     handoff_skill: handoffSkill, execution: "external" as const,
     train_runs_per_case: preview.train_runs_per_case, runs_per_case: row.runsPerCase,
   };

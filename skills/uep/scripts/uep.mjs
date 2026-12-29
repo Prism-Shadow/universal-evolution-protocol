@@ -377,7 +377,7 @@ async function main() {
     if (op === "inputs") {
       requireValue(typeof result.inputs?.before === "string" && Array.isArray(result.inputs.training_case_ids),
         "Missing external RSI training inputs.");
-      const keys = ["before","training_case_ids","source_id","target_id","scope","benchmark_id","benchmark_digest",
+      const keys = ["before","training_case_ids","seed_evidence","source_id","target_id","scope","benchmark_id","benchmark_digest",
         "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","estimated_trials","dynamic_trials",
         "provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
       if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids");

@@ -169,7 +169,21 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   data.trials[group] = entries;
 }
 
-export function externalReport(row: ReportRow, data: ExternalRecord, review = false) {
+// Older external handoffs stored one unnamed candidate. Adapt the view only, never the approval ledger.
+interface ReportData extends ExternalRecord {
+  candidate?: string;
+  trials: Partial<Record<Group | "train_candidate", Record<string, Trial>>>;
+}
+
+export function externalReport(row: ReportRow, data: ReportData, review = false) {
+  if (!data.candidates && !data.final_candidate_id && typeof data.candidate === "string" && data.candidate) {
+    const { train_candidate, ...trials } = data.trials;
+    data = {
+      ...data, candidates: [{ candidate_id: "V1", text: data.candidate }],
+      final_candidate_id: data.final_side === "candidate" ? "V1" : undefined,
+      trials: { ...trials, "train_candidate:V1": train_candidate },
+    };
+  }
   const train = cases(row,"train"), test = cases(row,"test");
   let scored = 0, invalid = 0, training = 0;
   for (const [group, entries] of Object.entries(data.trials)) {
