@@ -264,7 +264,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(info.extensions?.targets).toMatchObject({
       version: "1",
       kinds: ["skill", "prompt", "loop", "context_memory"],
-      proof_formats: ["target-proof/1"],
+      proof_formats: ["target-proof/1", "manual-skill/1"],
       eval_bindings: { baseline: true, candidate: true },
       scopes: ["default", "global", "repo:demo", "repo:linked"],
       scoped_subjects: true,

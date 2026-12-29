@@ -198,6 +198,7 @@ it.each(["observed", "override", "unobserved"] as const)("scoped archived Skill 
       const row = stack.repo.getExperiment(experiment.exp_id)!;
       const rounds = row.state.rounds as Record<string, Record<string, unknown>>;
       const ref = pushed.verification;
+      if (ref.format !== "target-proof/1") throw new Error("The archived round requires a signed TargetProof.");
       const key = keys.activeKey();
       expect(rounds["1"]!.verification_proof).toBeDefined();
       for (const change of [

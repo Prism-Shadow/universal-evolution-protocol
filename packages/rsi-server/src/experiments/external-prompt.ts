@@ -1,28 +1,38 @@
-// This JSON identifies the authorized inputs. It contains no capability, task content or traces.
+// Display only approved labels and identifiers. Skill text, task content and credentials stay local.
 export function externalPrompt(plan: {
-  handoff_id: string; exp_id: string; round: number; plan_id: string; algorithm: unknown;
+  handoff_id: string; canvas_id: string; exp_id: string; round: number; plan_id: string;
+  harness: string; source_id: string; scope: string; target_id: string; digest: string;
+  student: string; thinking: string; provider?: string; skill_name?: string;
+  benchmark_id: string; benchmark_digest: string; split_digest: string;
+  algorithm: unknown; algorithm_version?: unknown; gate_policy: string; concurrency?: number;
   training: number; test: number; train_runs_per_case: number; runs_per_case: number;
 }) {
+  const { exp_id, round, plan_id, handoff_id, canvas_id, source_id, digest, benchmark_digest,
+    split_digest, student, algorithm, gate_policy } = plan;
+  const skill = plan.skill_name ? `${plan.skill_name}（${plan.target_id}）` : plan.target_id;
+  const model = plan.provider ? `${plan.provider} / ${student}` : student;
+  const version = plan.algorithm_version && plan.algorithm_version !== "unversioned" ? `（目录版本 ${plan.algorithm_version}）` : "";
   return [
-    "你是本次 RSI 的外部 Teacher。请在自己的 Harness 中执行所选算法，使用独立 Student 答题。以下 JSON 仅标识计划，授权由用户单独确认。",
-    JSON.stringify(plan),
-    "1. 核对被测 Harness 和 Student、目标 Skill 及其摘要、Benchmark 和题目划分摘要、所选算法和版本。",
-    `本轮算法为 ${plan.algorithm}。读取用户确认的算法文件，核对适用范围，记录实际的算法、Teacher、Student 和工具版本。缺少算法、题库、执行器或独立评分器时先报告缺口，禁止擅自替换。`,
-    "2. 在已绑定工作台的受信任本机运行 UEP Skill 的命令。将 ACTION 替换为相应动作。",
-    `node scripts/uep.mjs handoff ${plan.exp_id} ${plan.round} --plan-id ${plan.plan_id} --handoff-id ${plan.handoff_id} --action ACTION`,
-    "先 status，获授权后在交接生成 30 分钟内 claim 一次，再用 inputs 读取原版 Skill 和训练题 ID。领取后最多可上报 24 小时。撤销或授权过期即停止。已有进度时先 recheck 核对已接收的记录。",
-    `3. 在 ${plan.training} 道训练题范围内按所选算法优化 Skill 副本。训练评测每题每版 ${plan.train_runs_per_case} 次。你负责调度 Student、分析训练轨迹、生成候选和选版。训练轮次、候选数、是否复评和停止条件均由所选算法决定。estimated_trials 仅供估算。先核对实际开销，遵守授权预算及并发限制。`,
-    "答题时确认实际加载指定 Skill。将 Student 与评分脚本、参考答案、历史成绩及其他任务隔离。若另获 Adapter eval:run 授权，可用 POST /v1/evaluations 评测并用 GET /v1/evaluations/{job_id} 查询。Harbor 题使用对应隔离执行器。",
-    `4. 仅用训练数据选版。用 freeze 锁定最终版本后再用 inputs 取得测试题 ID。在相同的 ${plan.test} 道测试题上对原版和最终版各完整评测 ${plan.runs_per_case} 遍，固定 Student、参数和评分条件，每题每遍独立会话和环境。允许复用由独立评测器隔离预跑的原版成绩。测试反馈不得进入优化。`,
-    "5. 过程中分批执行 --action report --report-file PATH，每个文件只写一个 JSON 对象。以下是格式示例，替换示例值并按实际工作上报。",
-    '{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"训练题ID","repeat":1,"score":85,"passed":true}]}',
-    '{"kind":"candidate","candidate_id":"V1","text":"完整的候选 Skill 文本"}',
-    '{"kind":"trials","split":"train","side":"candidate","candidate_id":"V1","trials":[{"case_id":"训练题ID","repeat":1,"score":89}]}',
-    '{"kind":"freeze","side":"candidate","candidate_id":"V1"}',
-    '{"kind":"trials","split":"test","side":"candidate","trials":[{"case_id":"测试题ID","repeat":1,"score":84}]}',
-    '{"kind":"complete"}',
-    "每版候选用不同的 candidate_id（如 V1、V2），先登记文本再关联该版训练成绩或选版。保留原版时 freeze 的 side 填 baseline 并省略 candidate_id。冻结后仅上报测试，分别用 baseline 表示原版、candidate 表示冻结版。两版测试齐全后再 complete。",
-    "repeat 从 1 开始，score 取 0–100，缺分填 null 和 error_reason。按题库明确定义填写 passed。每次独立执行使用唯一 trial_id，逐题记录 duration_ms、n_input_tokens（含缓存）、n_cache_tokens、n_output_tokens、cost（美元）和 trace_filepath。",
-    "6. 在独立目录留存配置、轨迹、版本、Diff、选版依据、优化开销和原始成绩。禁止上报密钥和私有答案，禁止自行写回。用 recheck 核对回执，回传失败标为未同步。按 RFC-0002 报告整套测试各遍均分的均值及样本标准差、提升和退化。若保留原版，差异仅反映重复测量波动。",
+    "请读取已安装的 UEP Skill，在当前会话担任 Teacher，按以下计划执行 RSI。由你调度独立的 Student，向工作台回传进度和结果。",
+    "",
+    "实验参数",
+    `- 被测 Harness　${plan.harness}（来源 ${source_id}）`,
+    `- Student　${model}（${plan.thinking}）`,
+    `- 优化目标　${skill}，作用域 ${plan.scope}`,
+    `- Benchmark　${plan.benchmark_id}，训练 ${plan.training} 题，测试 ${plan.test} 题`,
+    `- RSI 算法　${algorithm}${version}`,
+    `- 每题每版　训练 ${plan.train_runs_per_case} 次，测试 ${plan.runs_per_case} 次。并发上限 ${plan.concurrency ?? "按授权配置核实"}`,
+    "",
+    "执行步骤",
+    "1. 按 UEP Skill 的交接说明在工作台所在主机查 status。获授权后 claim 一次，用 inputs 核对计划、V0 和训练题 ID。读取所选算法的 Skill 或实现，记录实际版本。缺少算法、题包、隔离执行器或独立评分器时停下说明。",
+    "2. 先用 V0 跑完训练集，收集逐题成绩及成功、失败的 Trace。每次独立答题，确认加载指定版本，隔离参考答案、评分脚本和历史成绩。",
+    "3. 仅用训练数据优化副本。按所选算法迭代，决定候选数量、复评、停止和选版。逐一上报候选 ID 和完整目标文本，记录选版依据。允许保留 V0。",
+    `4. 上报 freeze 锁定选版，再用 inputs 获取测试题 ID。V0 与冻结版在相同的 ${plan.test} 道题上各完整评测 ${plan.runs_per_case} 遍，固定 Student、工具、环境和评分条件。禁止根据测试反馈改版。`,
+    "5. 全程每完成一批就用 report 上报。freeze 和 complete 是报告类型。两版测试齐全后上报 complete，用 recheck 核对回执。未同步须说明，授权失效即停。",
+    "6. 按 RFC-0002 先算每遍整套测试的均分，再报告跨遍均值、样本标准差、通过率、提升与退化题数。留存版本、Diff、Trace、Token 和耗时。结果由用户审阅，禁止自行写回。",
+    "",
+    "交接标识与校验摘要",
+    JSON.stringify({ exp_id, round, plan_id, handoff_id, canvas_id, source_id, digest, benchmark_digest,
+      split_digest, student, algorithm, gate_policy }),
   ].join("\n");
 }

@@ -14,9 +14,11 @@ import {
   applyTargetChange,
   computeLoopAssetSha256,
   computePromptAssetSha256,
+  computeSkillBundleSha256,
   extractMarkdownSections,
   type EvalRunResult,
   type TargetsPullResponse,
+  type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -254,7 +256,7 @@ describe("real-process adapter → server delivery", () => {
     expect(detailBody.session.visibility.messages).toBe("available");
   }, 60_000);
 
-  it("supports direct adapter evaluation and Workbench discovery without executing RSI in L3", async () => {
+  it("supports adapter evaluation, discovery and confirmed Skill writeback without executing RSI in L3", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "rsi-e2e-targets-"));
     dirs.push(root);
     const codexHome = path.join(root, "codex-home");
@@ -264,11 +266,9 @@ describe("real-process adapter → server delivery", () => {
     const initialPrompt =
       "# System Prompt\n\n## Rules\nFollow instructions for {{task_name}}.\n";
     const initialLoop = { max_steps: 12, retry_budget: 2, tool_timeout_ms: 30_000 };
-    writeFileSync(
-      path.join(codexHome, "skills", "demo_skill", "SKILL.md"),
-      "# Demo Skill\n\n## Rules\nFollow instructions.\n",
-      "utf8",
-    );
+    const skillPath = path.join(codexHome, "skills", "demo_skill", "SKILL.md");
+    const originalSkill = "---\nname: demo_skill\ndescription: Example\n---\n# Demo Skill\n\n## Rules\nFollow instructions.\n";
+    writeFileSync(skillPath, originalSkill);
     writeFileSync(path.join(codexHome, "prompts", "system.md"), initialPrompt, "utf8");
     writeFileSync(
       path.join(codexHome, "loop.json"),
@@ -332,10 +332,12 @@ describe("real-process adapter → server delivery", () => {
       role: "ingest",
       name: "targets-ingest",
     });
+    const scopes = ["experiment:read", "experiment:run", "skills:deploy_approved", "skills:override", "skills:rollback"];
     const consoleToken = (
       await adminJson("/admin/v1/console-tokens", "POST", {
         project_id: "p1",
         name: "targets-wb",
+        scopes,
       })
     ).secret as string;
 
@@ -365,11 +367,12 @@ describe("real-process adapter → server delivery", () => {
       controlTokens: [
         {
           token: controlToken,
-          scopes: ["control:read", "skills:write", "hooks:read", "hooks:manage", "eval:run"],
+          scopes: ["control:read", "skills:write", "targets:write", "hooks:read", "hooks:manage", "eval:run"],
         },
       ],
       trustedProofKeys: verifierKeys,
       trustedPublisherKeys: publisherKeys,
+      strictWrites: true,
       requireProofSignature: true,
       requirePublishGrant: true,
       evalBackend: {
@@ -629,6 +632,94 @@ describe("real-process adapter → server delivery", () => {
         (loopExpRes.body as { experiment: Record<string, any> }).experiment.exp_id,
       );
       await assertNoDispatch(loopExpId);
+
+      // 6. A completed external report is unverified. Only the owner can confirm a
+      // separate write to the pinned Skill, even with another equally privileged token.
+      const candidate = originalSkill + "\nCheck the result.\n";
+      const candidate_hash = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(candidate) }]);
+      const api = (token: string, route: string, body?: unknown) => fetch(`${l3Url}/console/v1${route}`, {
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      });
+      const prepare = async (canvas_id: string) => {
+        const created = await wbCall("POST", "/verifications", {
+          canvas_id, source_id: "src-targets-e2e", benchmark_id: "bench-e2e-targets", skill_name: "demo_skill",
+          verification_mode: "evolve", algorithm: "skillopt", runs_per_case: 2,
+        });
+        expect(created.status, JSON.stringify(created.body)).toBe(201);
+        const round = `/experiments/${created.body.experiment.exp_id}/rounds/1`;
+        const plan = await wbCall("POST", round + "/plan", {});
+        expect(plan.body).toMatchObject({ before: originalSkill, execution: "external" });
+        const handoff = round + "/handoff";
+        const { plan_id } = plan.body;
+        const task = await wbCall("POST", handoff, { canvas_id, plan_id });
+        const binding = { handoff_id: task.body.handoff_id, plan_id };
+        expect((await wbCall("POST", handoff + "/authorize", binding)).status).toBe(200);
+        const { capability } = await (await api(consoleToken, handoff + "/access", binding)).json() as { capability: string };
+        expect((await api(capability, handoff + "/skill/claim", binding)).status).toBe(200);
+        const submit = async (report: unknown) => {
+          const result = await api(capability, handoff + "/skill/report", { ...binding, report });
+          expect(result.status, await result.clone().text()).toBe(200);
+          expect(await result.json()).not.toHaveProperty("manual_apply");
+        };
+        await submit({ kind: "candidate", candidate_id: "V1", text: candidate });
+        await submit({ kind: "candidate", candidate_id: "V2", text: originalSkill + "\nNot selected.\n" });
+        await submit({ kind: "freeze", side: "candidate", candidate_id: "V1" });
+        for (const side of ["baseline", "candidate"]) {
+          await submit({ kind: "trials", split: "test", side, trials: [1, 2].map(repeat => ({
+            case_id: "CASE-002-b", repeat, score: side === "baseline" ? 50 : 80,
+          })) });
+        }
+        const read = () => wbCall("GET", round + "/report");
+        expect((await read()).body).not.toHaveProperty("manual_apply");
+        await submit({ kind: "complete" });
+        const { body } = await read();
+        expect(body).toMatchObject({
+          external_report: { verified: false, final_candidate_id: "V1" }, can_apply: false, proof_valid: false,
+          manual_apply: { candidate_hash, manual_confirmation: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        });
+        const deploy = (override = {}) => wbCall("POST", round + "/deploy", { ...body.manual_apply, ...override });
+        return { round, apply: body.manual_apply, deploy, capability, read, revoke: () => wbCall("POST", handoff + "/revoke", binding) };
+      };
+      const first = await prepare("manual");
+      const stale = await prepare("concurrent");
+      expect(stale.apply.manual_confirmation).not.toBe(first.apply.manual_confirmation);
+      const other = await adminJson("/admin/v1/console-tokens", "POST", { project_id: "p1", name: "other", scopes });
+      const otherReport = await api(other.secret, first.round + "/report");
+      expect(await otherReport.json()).not.toHaveProperty("manual_apply");
+      expect((await api(other.secret, first.round + "/deploy", first.apply)).status).toBe(403);
+      expect((await api(first.capability, first.round + "/deploy", first.apply)).status).toBe(401);
+      expect((await first.deploy({ manual_confirmation: undefined })).status).toBe(409);
+      expect([403, 409]).toContain((await first.deploy(stale.apply)).status);
+      expect([403, 409]).toContain((await first.deploy({ candidate_hash: "0".repeat(64) })).status);
+      expect(readFileSync(skillPath, "utf8")).toBe(originalSkill);
+      const written = await first.deploy();
+      expect(written.status, JSON.stringify(written.body)).toBe(200);
+      expect(written.body).toMatchObject({
+        gate_decision: "manual", verified: false, push: expect.any(Object),
+        write_receipt: { applied_version: { digest: candidate_hash }, restore_ref: expect.any(String) },
+      });
+      const receipt = written.body.write_receipt as WriteReceipt;
+      const applied = (await first.read()).body;
+      expect(applied).toMatchObject({ applied: true, write_receipt: receipt, proof_issued: false, external_report: { verified: false } });
+      expect(applied).not.toHaveProperty("manual_apply");
+      expect(readFileSync(skillPath, "utf8")).toBe(candidate);
+      expect((await first.deploy()).body.write_receipt).toEqual(receipt);
+      expect((await wbCall("POST", first.round + "/proof-bundle", {})).status).toBe(409);
+      const restored = await wbCall("POST", "/sources/src-targets-e2e/targets/rollback", {
+        binding_id: receipt.binding_id, restore_ref: receipt.restore_ref, expected_current: receipt.applied_version,
+        reason: "Restore demo Skill",
+      });
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+      expect((await first.read()).body).toMatchObject({ applied: false, rolled_back: true });
+      expect((await first.deploy()).status).toBe(409);
+      // Rollback restored the bytes but advanced the generation. The old approval must fail.
+      expect((await stale.deploy()).status).toBe(409);
+      const revoked = await prepare("revoked");
+      expect((await revoked.revoke()).status).toBe(200);
+      expect((await revoked.read()).body).not.toHaveProperty("manual_apply");
+      expect((await revoked.deploy()).status).toBe(409);
+      expect(readFileSync(skillPath, "utf8")).toBe(originalSkill);
       expect(evalCommandInvocations).toBe(1);
       const unchanged = JSON.parse(readFileSync(path.join(codexHome, "loop.json"), "utf8"));
       expect(computeLoopAssetSha256(unchanged)).toBe(computeLoopAssetSha256(initialLoop));

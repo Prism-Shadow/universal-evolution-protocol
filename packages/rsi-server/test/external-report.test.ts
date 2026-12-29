@@ -86,13 +86,19 @@ it("permits retaining the baseline and keeps its two independent test arms separ
 });
 
 it("delegates the chosen algorithm, iteration count and candidate choice to the Agent", () => {
-  const prompt = externalPrompt({
-    handoff_id:"h", exp_id:"e", round:1, plan_id:"p", algorithm:"custom-algorithm",
-    training:30, test:50, train_runs_per_case:1, runs_per_case:3,
-  });
-  expect(prompt).toContain("custom-algorithm");
-  expect(prompt).toContain("训练轮次、候选数、是否复评和停止条件均由所选算法决定");
-  expect(prompt).toContain("候选 Skill");
-  expect(prompt).toContain("各完整评测 3 遍");
-  expect(prompt).not.toContain("--action start");
+  const plan = {
+    handoff_id: "h", exp_id: "e", canvas_id: "c", round: 1, plan_id: "p",
+    harness: "codex", source_id: "local", target_id: "skill:office", scope: "default", digest: "d",
+    provider: "custom", student: "model", thinking: "medium", algorithm: "custom-algorithm", algorithm_version: "17",
+    benchmark_id: "office80", benchmark_digest: "b", split_digest: "s", gate_policy: "score_strict",
+    training: 30, test: 50, train_runs_per_case: 1, runs_per_case: 3,
+    private_field: "private-data",
+  };
+  const prompt = externalPrompt(plan);
+  expect(prompt).toContain("custom-algorithm（目录版本 17）");
+  expect(prompt).toContain("custom / model（medium）");
+  expect(prompt).toContain("office80，训练 30 题，测试 50 题");
+  expect(prompt).toMatch(/先用 V0.*Trace[\s\S]*按所选算法迭代[\s\S]*freeze.*inputs.*各完整评测 3 遍/);
+  expect(prompt).toContain("禁止自行写回");
+  expect(prompt).not.toMatch(/--action start|private-data|undefined/);
 });

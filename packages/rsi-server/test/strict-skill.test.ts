@@ -29,7 +29,7 @@ it.each([
     async getInfo() {
       return { source_id, extensions: { targets: {
         version: "1", strict_writes: mode !== "section_standard", kinds: ["skill"], scopes: [scope],
-        proof_formats: ["target-proof/1"], eval_bindings: { baseline: true, candidate: true },
+        proof_formats: ["target-proof/1", "manual-skill/1"], eval_bindings: { baseline: true, candidate: true },
       } } } as HarnessInfo;
     },
     async pullTarget(_source, input) {
@@ -230,13 +230,17 @@ it.each([
     expect(await upload({ kind: "complete" })).toMatchObject({ external_report: finished });
     expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
     expect(await (await request(root)).json()).toMatchObject({ external_report: finished });
-    expect(await (await request(roundPath + "report")).json()).toMatchObject({
+    const report = await (await request(roundPath + "report")).json();
+    expect(report).toMatchObject({
       external_report: finished, plan_id, can_apply: false, proof_valid: false,
     });
+    // The default console owner may deploy verified rounds but lacks skills:override.
+    expect(report).not.toHaveProperty("manual_apply");
     const candidate_hash = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(v1.text) }]);
     // An external score report does not grant a proof or write access.
     expect((await request(roundPath + "proof-bundle", {})).status).toBe(409);
     expect((await request(roundPath + "deploy", { candidate_hash })).status).toBe(409);
+    expect((await request(roundPath + "deploy", { candidate_hash, manual_confirmation: "a".repeat(64) })).status).toBe(403);
     expect(stack.repo.listRoundRuns(experiment.exp_id, 1)).toHaveLength(0);
     expect(push).not.toHaveBeenCalled();
   } finally {

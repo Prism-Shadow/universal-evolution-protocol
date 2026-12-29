@@ -325,10 +325,9 @@ export class RsiRepo {
       key.sourceId, key.agentId, key.scope, key.requestId, key.bindingId,
     );
     if (!row) return undefined;
-    return {
-      proof: JSON.parse(row.proof_json as string) as VerificationProof,
-      verification: (JSON.parse(row.request_json as string) as TargetsPushRequest).verification,
-    };
+    const { verification } = JSON.parse(row.request_json as string) as TargetsPushRequest;
+    if (verification.format !== "target-proof/1") return undefined;
+    return { proof: JSON.parse(row.proof_json as string) as VerificationProof, verification };
   }
 
   /** Reserve the binding and freeze the signed body before any network I/O. */

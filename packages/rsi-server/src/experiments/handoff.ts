@@ -8,7 +8,7 @@ import type { prepareVerification } from "./verification.js";
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "9bbe42449a3060ce4e11c41ec95f28128a9bd35562d27dea1dac05b98e3fd31c",
+  digest: "1b89a5733704825e66cc17d23bfaff03e17eebb15bceb641e88df48178501aee",
 } as const;
 
 export interface Handoff {
@@ -65,7 +65,7 @@ export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<t
   const { version, scope, target_id } = preview.target;
   const inputs = {
     handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound, plan_id: preview.plan_id,
-    harness, source_id: row.sourceId, scope, target_id, binding_id: version.binding_id, generation: version.generation,
+    harness, provider: row.runtime.provider, skill_name: row.skillName, source_id: row.sourceId, scope, target_id, binding_id: version.binding_id, generation: version.generation,
     digest: version.digest, benchmark_id: row.benchmarkId, benchmark_digest: row.benchmarkContentSha256,
     split_digest: splitDigest, training: preview.diagnostic, test: preview.holdout, algorithm: preview.algorithm,
     algorithm_version: preview.algorithm_version, student: row.runtime.model_id, thinking: row.runtime.thinking,

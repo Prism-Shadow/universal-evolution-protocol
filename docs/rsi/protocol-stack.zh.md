@@ -52,7 +52,7 @@ node skills/uep/scripts/uep.mjs handoff EXP_ID 1 --plan-id PLAN_ID --handoff-id 
 1. 用 `GET /session` 查看可用权限和算法目录。向 `POST /verifications` 提交选定来源、Skill、题库、画布、具名算法和 `verification_mode: "evolve"`。执行方式固定为 `external`。
 2. 在 `/experiments/{exp_id}/rounds/{round}` 下先 `POST /plan` 预览，再 `POST /handoff` 生成 Prompt。所有者单独调用 `POST /handoff/authorize`，也可调用 `POST /handoff/revoke` 撤销。
 3. 客户端通过 `POST /handoff/access` 取得受限凭据后，向 `POST /handoff/skill/{action}` 发起操作。仅支持 `status`、`claim`、`inputs`、`report` 和 `recheck`。一次交接可登记多个候选，由外部 Agent 依据训练数据选版。
-4. 提交 `freeze` 记录锁定最终版本后，`inputs` 才返回测试题 ID。原版和最终版按相同条件分别测完整测试集，默认各三遍。两版齐全后提交 `complete`，通过 `GET /report` 读取结果。外部回执的 `verified` 为 `false`，不能据此签发证明或写回。
+4. 提交 `freeze` 记录锁定最终版本后，`inputs` 才返回测试题 ID。原版和最终版按相同条件分别测完整测试集，默认各三遍。两版齐全后提交 `complete`，通过 `GET /report` 读取结果。外部回执的 `verified` 为 `false`，可由用户[审阅后单独确认写回](external-handoff.zh.md)，无需再跑一遍测试。
 
 第三方只读 Adapter 需要单独启动和注册。当前 CLI 不支持 `--driver custom`。
 
@@ -69,7 +69,7 @@ node skills/uep/scripts/uep.mjs handoff EXP_ID 1 --plan-id PLAN_ID --handoff-id 
 1. **发现**。为一个稳定来源分配 `source_id`。内置 Driver 沿用原有类型，外部实现使用 `harness_type: "custom"`。[只读示例](../../examples/trace-adapter/README.md)在 `GET /v1/info` 的可选 `extensions.adapter` 中声明 `version: "1"`、实现标识 `id` 与版本 `implementation_version`。同一实现可以服务多个不同来源。实现标识不用于授权。
 2. **回填**。经授权的导入方按页调用 L2 的 `GET /v1/traces` 和 `GET /v1/traces/{session_id}`，再通过 L3 的 `POST /admin/v1/sessions/import` 导入快照。注册来源只建立连接，不自动导入。仅出站来源使用 `POST /v1/traces/push` 和独立的 ingest token。两条路径复用 L3 的 `ingestPush`，相同来源、会话、revision 和摘要的重试不会重复入库。
 3. **评测**。外部 Agent 需自行准备执行器和独立评分器。若 L2 声明 `eval.run` 并授权 `eval:run`，接收方可以直接使用 `POST /v1/evaluations` 和 `GET /v1/evaluations/{job_id}`。Harbor 由外部执行器管理。只读会话接入不授予评测权限。
-4. **写回**。历史实验已有的受信证明仍须通过来源端校验，并经用户单独授权。回滚使用备份和期望的当前版本。新交接只记录外部结果。
+4. **写回**。历史实验已有的受信证明仍须通过来源端校验，并经用户单独授权。回滚使用备份和期望的当前版本。外部结果的人工写回要求 Adapter 声明 `manual-skill/1`，校验人工批准和独立发布授权。
 
 ## 客户端与权限
 
@@ -81,6 +81,7 @@ node skills/uep/scripts/uep.mjs handoff EXP_ID 1 --plan-id PLAN_ID --handoff-id 
 | 浏览 | `experiment:read` | `control:read` 或特定目标读取权限 |
 | 创建计划及交接 | 加 `experiment:run` | 远端评测另需 `eval:run` |
 | 部署 | 加 `skills:deploy_approved` | `skills:write` 或目标写权限 |
+| 外部结果人工写回 | 在交接所有者的运行和部署权限上加 `skills:override` | 可发布并可回滚的 Skill 目标 |
 | 回滚 | 加 `skills:rollback` | 对应写权限 |
 
 这些是现有权限的组合示例。每层分别校验凭证，界面隐藏按钮不能代替授权。管理来源与人工覆盖门禁是独立权限。只读指不修改来源资产，查询仍可能同步 L3 副本。管理员签发 Console token 时应显式指定 scopes。现有本地 Stack 默认凭证权限较宽，勿将其提供给第三方。只读 SDK 单独绑定回环地址，只接收 `control:read`，不会继承 Stack 的写权限。运行外部代码仍需可信进程环境，HTTP scope 不限制本地代码的文件系统权限。

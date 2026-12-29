@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  applyTargetChange, computePromptAssetSha256, computeSkillBundleSha256, generateProofKeyPair, signPublishGrant, signTargetProof,
+  applyTargetChange, computePromptAssetSha256, computeSkillBundleSha256, generateProofKeyPair, signManualApproval, signPublishGrant, signTargetProof,
   type BindingVersion, type TargetChange, type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import {
@@ -120,6 +120,59 @@ function restore(receipt: WriteReceipt, id: string, current = receipt.applied_ve
 }
 
 describe("strict target writes", () => {
+  function manual(input: Awaited<ReturnType<typeof request>>) {
+    const { target_id, binding_id, base, candidate_digest } = input.candidate;
+    const verification = signManualApproval({
+      issuer: "rsi-server", source_id: sourceId, agent_id: agentId, scope,
+      target_id, binding_id, base, candidate_digest, request_id: input.request_id,
+      confirmation_sha256: "a".repeat(64), expires_at: expires,
+    }, { key_id: "verifier", privateKey: verifier.privateKeyPem });
+    return { ...input, verification };
+  }
+
+  it.each([wholeSkill, skill])("backs up, applies and rolls back a manually approved %s edit", async target => {
+    const f = setup();
+    expect(f.targets.extensionInfo().proof_formats).toContain("manual-skill/1");
+    const body = manual(await request(f, "approved", target));
+    const receipt = await f.targets.push(body);
+    expect(readFileSync(f.skillFile, "utf8")).toContain("Check the output.");
+    expect(receipt.applied_version.digest).toBe(body.candidate.candidate_digest);
+    expect(await f.targets.push(body)).toEqual(receipt);
+    expect(existsSync(path.join(f.stateDir, "target-backups", receipt.restore_ref + ".json"))).toBe(true);
+    await f.targets.rollback(restore(receipt, "undo"));
+    expect(readFileSync(f.skillFile, "utf8")).toBe(initial);
+  });
+
+  it("requires two distinct trusted signatures for manual writes even on non-strict adapters", async () => {
+    const f = setup();
+    const weak = { ...f.options, strictWrites: false, requirePublishGrant: false, requireProofSignature: false };
+    const targets = createTargetEngine(weak);
+    const input = await request(f, "confirm", skill);
+    const body = manual(input);
+    const shared = { publisher: verifier.publicKeyBase64Url };
+    const sameKey = createTargetEngine({ ...weak, trustedPublisherKeys: shared });
+    expect(sameKey.extensionInfo().proof_formats).not.toContain("manual-skill/1");
+    await expect(sameKey.push(body)).rejects.toMatchObject({ code: "target_write_denied" });
+    const aliased = createTargetEngine({
+      ...weak, trustedPublisherKeys: { ...shared, other: publisher.publicKeyPem },
+    });
+    const sameSigner = signPublishGrant(body.grant_ref, { key_id: "publisher", privateKey: verifier.privateKeyPem });
+    await expect(aliased.push({ ...body, grant_ref: sameSigner })).rejects.toMatchObject({ code: "verification_gate_failed" });
+    const noKeys = createTargetEngine({ ...weak, trustedVerifierKeys: {} });
+    expect(noKeys.extensionInfo().proof_formats).not.toContain("manual-skill/1");
+    await expect(noKeys.push(body)).rejects.toMatchObject({ code: "target_write_denied" });
+    for (const item of [
+      { ...body, grant_ref: undefined }, { ...body, request_id: "other" },
+      { ...body, grant_ref: { ...body.grant_ref, grant_id: "changed" } },
+      { ...body, verification: { ...body.verification, digest: "0".repeat(64) } },
+    ]) await expect(targets.push(item)).rejects.toMatchObject({ code: "verification_gate_failed" });
+    await expect(targets.push(manual(await request(f, "prompt", prompt)))).rejects.toMatchObject({ code: "verification_gate_failed" });
+    expect(readFileSync(f.skillFile, "utf8")).toBe(initial);
+    await targets.push(body);
+    await expect(targets.push(manual({ ...input, request_id: "reused" })))
+      .rejects.toMatchObject({ details: { detail_reason: "grant_already_consumed" } });
+  });
+
   it("preserves discovery and reads, gates each write path and rejects legacy-only authority", async () => {
     const f = setup();
     expect(f.targets.extensionInfo().strict_writes).toBe(true);

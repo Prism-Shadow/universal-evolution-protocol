@@ -72,6 +72,7 @@ import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
 import { externalReport, externalSettings, recordExternal } from "./external.js";
 import { activeUntil, handoffFor, makeHandoff, requireActive, type Handoff } from "./handoff.js";
+import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
 import { trialProgress } from "./trial-progress.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
@@ -163,6 +164,7 @@ export interface ExperimentRoundState {
   base_hash?: string;
   base_binding?: BindingVersion;
   base_asset?: TargetAsset;
+  manual_base?: ManualBase;
   base_value?: unknown;
   base_bundle?: SkillBundle | null;
   candidate_version_num?: number;
@@ -576,6 +578,7 @@ function runIdsOf(side: SideEvalOutput): string[] {
 }
 
 interface DeployRoundBody {
+  manual_confirmation?: string;
   candidate_hash: string;
   rollout_stage?: "canary" | "full";
   request_id?: string;
@@ -643,7 +646,7 @@ export class ExperimentService {
       throw new ConsoleError(409, "unsupported_capability", "The requested Skill operation is unavailable.");
     }
     if (section) checkSkillSection(asset, targetId);
-    return { ...pulled, target_value: extractTargetValue(asset, targetId) };
+    return { ...pulled, manual: ext.proof_formats.includes("manual-skill/1"), target_value: extractTargetValue(asset, targetId) };
   }
 
   private async pullStandardSkillTarget(
@@ -691,7 +694,8 @@ export class ExperimentService {
         !liveTarget.operations.some(op => op.type === target.operation)) {
       throw new ConsoleError(409, "unsupported_capability", "The requested Skill operation is unavailable.");
     }
-    return { version: base, bundle: asset.body as SkillBundle };
+    return { version: base, bundle: asset.body as SkillBundle,
+      manual: ext.proof_formats?.includes("manual-skill/1") ? { target: liveTarget, asset } : undefined };
   }
 
   private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion) {
@@ -707,12 +711,13 @@ export class ExperimentService {
       if (!live.asset.body || (seed && seed.content_sha256 !== live.asset.digest)) conflict();
       return { version: live.binding_version, bundle: live.asset.body as SkillBundle,
         strict: target.scope !== "default" || exp.state.strict_skill === true,
+        manual: live.manual ? { target: live.target, asset: live.asset } : undefined,
         ...(isSkillSection(target) ? {section: live.asset} : {}) };
     }
     const standardTarget = await this.pullStandardSkillTarget(exp, source, target, expected);
     if (standardTarget) {
       if (seed && seed.content_sha256 !== standardTarget.version.digest) conflict();
-      return { version: standardTarget.version, bundle: standardTarget.bundle, strict: false };
+      return { ...standardTarget, strict: false };
     }
     // A legacy Skills adapter has a digest but no binding generation. Never manufacture
     // a strict binding, infer a different target, or fall back to a stale replica.
@@ -726,7 +731,7 @@ export class ExperimentService {
         (expected && (expected.binding_id !== exp.skillName ||
           expected.digest !== decoded.content_sha256 || expected.generation !== 0)) ||
         (seed && seed.content_sha256 !== decoded.content_sha256)) conflict();
-    return { version: { binding_id: exp.skillName, digest: decoded.content_sha256, generation: 0 }, bundle, strict: false };
+    return { version: { binding_id: exp.skillName, digest: decoded.content_sha256, generation: 0 }, bundle, strict: false, manual: undefined };
   }
 
   private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>) {
@@ -737,11 +742,16 @@ export class ExperimentService {
     const base = await this.verificationBase(exp, source, expected);
     const seeds = await this.loadSeedSessions(source, exp);
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
-    return prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
+    const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input);
+    return { preview, manual: base.manual };
   }
 
   async previewVerification(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
+    return (await this.checkedPlan(auth, expId, round, input)).preview;
+  }
+
+  private async checkedPlan(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
     const exp = this.assertExperimentOwned(auth, expId);
     const source = this.experimentSource(auth, exp);
     if (exp.currentRound !== round || !exp.state.verification_mode) conflict();
@@ -752,7 +762,7 @@ export class ExperimentService {
       if (exp.state.strict_skill !== undefined && exp.state.strict_skill !== strict) conflict();
       exp.state.strict_skill = strict;
     }
-    return (await this.consolePlan(exp, source, input)).preview;
+    return this.consolePlan(exp, source, input);
   }
 
   private matchesHandoff(row: RsiExperimentRow, plan: EvaluationPlan, run: RsiExperimentRunRow) {
@@ -826,6 +836,8 @@ export class ExperimentService {
     const external = task?.external && task.executor ? externalReport(row, task.external, review) : undefined;
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     const rolledBack = this.wasRolledBack(row, round);
+    const manual = external && review && !current.deployed && !rolledBack
+      ? manualReview(auth, row, round, current.manual_base)?.offer : undefined;
     const meanGate = row.gatePolicy === "holdout_mean_gt_3pp_v1";
     const valid = meanGate && !!run && status === "completed" && !!plan && this.matchesHandoff(row, plan, run) &&
       this.validMeanProof(row, current, plan, split);
@@ -851,7 +863,9 @@ export class ExperimentService {
       ...externalSettings(row),
       ...(external ? {external_report:external, plan_id:task?.plan_id, status:external.status, result:external.status, stage:external.stage,
         completed:external.trial_progress.scored, trial_progress:external.trial_progress,
-        max_trials:external.trial_progress.planned, can_apply:false, proof_valid:false} : {}),
+        max_trials:external.trial_progress.planned, can_apply:false, proof_valid:false,
+        ...(manual ? { manual_apply: manual } : {}),
+        ...(current.write_receipt ? { write_receipt: current.write_receipt, result: rolledBack ? "rolled_back" : "deployed" } : {})} : {}),
     };
   }
 
@@ -1477,7 +1491,7 @@ export class ExperimentService {
         if (state.execution !== "external" || (input.execution !== undefined && input.execution !== state.execution) || typeof input.canvas_id !== "string" ||
             Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency", "execution"].includes(k))) conflict();
         if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
-        const preview = await this.previewVerification(auth, expId, round, { concurrency: input.concurrency });
+        const { preview, manual } = await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
         const { digest, generation } = preview.target.version;
         if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
@@ -1487,6 +1501,8 @@ export class ExperimentService {
         }
         if (prior?.executor) conflict();
         row.splitLocked = true;
+        // Preserve the checked bundle privately. The Teacher only supplies replacement text.
+        state.rounds[round]!.manual_base = manual;
         (state.handoffs ??= {})[round] = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
           this.experimentSource(auth, row).harnessType);
       } else {
@@ -1503,7 +1519,7 @@ export class ExperimentService {
             prior.status = "claimed";
             prior.executor = input.executor;
             prior.claimed_at ??= now.toISOString();
-            if (prior.external) row.status = "running";
+            if (prior.external && !prior.external.completed) row.status = "running";
           }
         }
       }
@@ -1522,8 +1538,10 @@ export class ExperimentService {
           h.status !== "claimed" || h.executor !== auth.actor) conflict();
       const now = this.deps.now();
       requireActive(h, now);
+      const complete = h.external.completed;
       recordExternal(row, h.external, payload);
       const report = externalReport(row, h.external);
+      if (complete) return report;
       row.status = report.status;
       await this.saveExperiment(row, now.toISOString());
       return report;
@@ -1590,7 +1608,8 @@ export class ExperimentService {
   ): Promise<{
     push: SkillsPushResponse;
     write_receipt?: WriteReceipt;
-    proof_sha256: string;
+    proof_sha256?: string;
+    verified?: false;
     gate_decision: string;
   }> {
     return this.withExperimentLock(expId, async () => {
@@ -1614,11 +1633,18 @@ export class ExperimentService {
   ): Promise<{
     push: SkillsPushResponse;
     write_receipt?: WriteReceipt;
-    proof_sha256: string;
+    proof_sha256?: string;
+    verified?: false;
     gate_decision: string;
   }> {
-    if (row.state.execution === "external") conflict();
     const source = this.experimentSource(auth, row);
+    if (row.state.execution === "external") {
+      if (!body.manual_confirmation || body.override || body.rollout_stage === "canary" || this.wasRolledBack(row, round)) conflict();
+      const current = this.stateOf(row).rounds[round];
+      if (!current) conflict();
+      return applyManualSkill(this.deps, auth, row, current, source, body, now => this.saveExperiment(row, now));
+    }
+    if (body.manual_confirmation !== undefined) conflict();
     const benchmark = await this.loadCurrentBenchmark(row, round);
     const state = this.stateOf(row);
     const split = state.split ?? benchmark.split;

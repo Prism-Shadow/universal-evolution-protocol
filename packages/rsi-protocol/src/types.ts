@@ -739,7 +739,7 @@ export interface TargetsExtensionInfo {
   strict_writes?: boolean;
   version: "1";
   kinds: TargetKind[];
-  proof_formats: ("target-proof/1")[];
+  proof_formats: ("target-proof/1" | "manual-skill/1")[];
   eval_bindings: {
     baseline: boolean;
     candidate: boolean;
@@ -847,6 +847,28 @@ export interface ProofRef {
   signature: ProofSignature;
 }
 
+/** Explicit consent to one Skill edit. This carries no evaluation verdict. */
+export interface ManualApprovalPayload {
+  issuer: string;
+  source_id: string;
+  agent_id: string;
+  scope: string;
+  target_id: string;
+  binding_id: string;
+  base: BindingVersion;
+  candidate_digest: string;
+  confirmation_sha256: string;
+  request_id: string;
+  expires_at: string;
+}
+
+export interface ManualApprovalRef {
+  format: "manual-skill/1";
+  digest: string;
+  approval: ManualApprovalPayload;
+  signature: ProofSignature;
+}
+
 export interface PublishGrant {
   grant_id: string;
   action: "push" | "rollback";
@@ -902,7 +924,7 @@ export interface TargetsPushRequest {
   agent_id?: string;
   scope?: string;
   candidate: CandidateBinding;
-  verification: ProofRef;
+  verification: ProofRef | ManualApprovalRef;
   grant_ref?: PublishGrant;
   dry_run?: boolean;
 }

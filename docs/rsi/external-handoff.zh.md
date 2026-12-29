@@ -1,4 +1,4 @@
-# 第六步 · 外部 Agent 执行 RSI
+# 第六步与第七步 · 交接、审阅和写回
 
 外部 Teacher 读取所选算法，用独立 Student 做题，根据训练轨迹修改 Skill 副本并选版。UEP 绑定计划、接收进度并统计结果。题库、算法文件和独立评分器须在执行环境中可用。
 
@@ -6,7 +6,7 @@
 
 ## 创建交接
 
-- 从 `GET /console/v1/session` 的 `features.external_algorithms` 选择算法，也可提供目录外的合法名称。目录只含元数据，Teacher 还需记录实际运行的版本。
+- 从 `GET /console/v1/session` 的 `features.external_algorithms` 选择算法，也可提供目录外的合法名称。目录只含元数据。`skillopt` 等名称用于选择 Teacher 执行的算法，第三步的目标 Skill 保持不变。Teacher 须核实实际安装的工具包和版本。
 - 在已有的 `POST /console/v1/verifications` 画布请求中保留来源、目标、题库、`canvas_id`，采用以下字段。训练允许每题 1–50 次，测试允许每题 2–50 次，默认 3 次。通过 `features.experiment_runtime.student_model` 获取配置的答题模型，创建时可传入 `student_model`。Teacher 由用户的 Harness 提供，服务拒绝 `teacher_model`。可省略 `execution`，默认且只接受 `external`。
 
 ```json
@@ -38,4 +38,21 @@
 
 每次独立执行使用不同的 `trial_id`。每批最多 1000 条，`repeat` 从 1 开始，`score` 取 0–100。缺分时传 `null` 和 `error_reason`，两组测试均需补齐才能完成。每个候选的 ID 和文本绑定，冻结后禁止改变版本或追加训练。相同阶段可原样重传，已计分记录不能覆盖。训练和选版不得使用测试反馈。
 
-用 `recheck` 或工作台的 `GET /report` 读取 `external_report`。两版测试齐全并完成后，按 [RFC-0002](https://club.penguin.ooo/zh/rfcs/rfc-0002-evaluation/) 先取每遍整套题的均分，再计算跨遍均值和样本标准差。单遍标准差为 `null`。完整提供 `passed` 才统计通过率及 `pass@k`。外部上报只供审阅，`verified=false`，不签发写回凭证。
+用 `recheck` 或工作台的 `GET /report` 读取 `external_report`。两版测试齐全并完成后，按 [RFC-0002](https://club.penguin.ooo/zh/rfcs/rfc-0002-evaluation/) 先取每遍整套题的均分，再计算跨遍均值和样本标准差。单遍标准差为 `null`。完整提供 `passed` 才统计通过率及 `pass@k`。外部上报始终标记为 `verified=false`，不签发评测通过证明。
+
+## 第七步 · 用户审阅后应用
+
+工作台读取同一轮的 `GET /report`。用 `external_report.before` 和 `candidate` 展示最终版本的 Diff，显示 `final_candidate_id` 及两版测试成绩，并提示用户成绩由外部 Agent 提交。保留 V0 时无须写回。历史验证字段 `can_apply`、`proof_valid` 仍为 `false`。
+
+只有报告顶层返回 `manual_apply` 时才提供「确认写回」操作。需由交接所有者持有 `experiment:read`、`experiment:run`、`skills:deploy_approved`、`skills:override`，且计划未撤销、测试完整、已冻结有效变更、尚未应用。Adapter 必须支持发布、回滚及 `manual-skill/1`，创建交接时保存原始绑定和 Skill 包。旧交接和只读来源仍可查看。交接授权本身只允许领取、取数和上报。
+
+用户明确同意后，原样将**审阅时**的 `manual_apply` 作为 `POST /deploy` 的请求体。不要自动用刷新后的值代替。
+
+```json
+{"candidate_hash":"<整包摘要>","manual_confirmation":"<本次审阅摘要>"}
+```
+
+- 手动确认与所有者、计划、绑定版本、冻结候选和逐次结果绑定。控制台权限与确认缺一不可。确认摘要只用于核对内容，不能代替用户认证。不要把所有者凭据交给 Teacher。
+- 服务端只替换选定的 `SKILL.md` 或章节，其余文件保持不变。Adapter 校验人工批准签名和独立签发的一次性发布授权，在写锁内核对版本并备份。不会重跑评测或生成 `target-proof/1`。
+- 成功返回 `gate_decision: "manual"`、`verified: false` 和 `write_receipt`。同一请求可原样重试。版本冲突时停止，重新审阅。已应用的报告包含 `applied` 和回执。撤销交接不会自动回滚。
+- 用户另行确认后，具有 `skills:rollback` 的调用方可使用现有 `POST /console/v1/sources/{source_id}/targets/rollback`，传入原作用域、回执的 `binding_id`、`restore_ref`，以及以 `applied_version` 为值的 `expected_current`。

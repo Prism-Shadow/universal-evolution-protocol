@@ -1814,6 +1814,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         candidateHash: string;
         rolloutStage?: "canary" | "full";
         requestId?: string;
+        manualConfirmation?: string;
         override?: ReturnType<typeof parseDeployOverride>;
       };
       try {
@@ -1826,6 +1827,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           ...(body.request_id === undefined
             ? {}
             : { requestId: requireString(body, "request_id", fail, 256) }),
+          ...(body.manual_confirmation === undefined ? {} : { manualConfirmation: requireString(body, "manual_confirmation", fail, 64) }),
           ...(body.override === undefined ? {} : { override: parseDeployOverride(body.override) }),
         };
       } catch (err) {
@@ -1845,6 +1847,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
       const res = await deps.experiments.deployRound(auth, expId, round, {
         candidate_hash: parsed.candidateHash,
+        ...(parsed.manualConfirmation !== undefined ? { manual_confirmation: parsed.manualConfirmation } : {}),
         ...(parsed.rolloutStage !== undefined ? { rollout_stage: parsed.rolloutStage } : {}),
         ...(parsed.requestId !== undefined ? { request_id: parsed.requestId } : {}),
         ...(parsed.override !== undefined ? { override: parsed.override } : {}),

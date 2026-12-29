@@ -5,8 +5,10 @@
  * for the same input.
  */
 import { DOMAIN_STATES, HARNESS_TYPES } from "./constants.js";
+import { canonicalize } from "./jcs.js";
 import {
   computeEvaluationId,
+  computeManualApprovalSha256,
   computeProofSha256,
   computePublishGrantSha256,
   computeTargetProofSha256,
@@ -22,6 +24,8 @@ import {
 import { DOMAIN_NAMES } from "./visibility.js";
 import type {
   BindingVersion,
+  ManualApprovalPayload,
+  ManualApprovalRef,
   ProofDataCoverage,
   ProofEvaluation,
   ProofMetrics,
@@ -527,6 +531,55 @@ export function signTargetProof(
     proof: payload,
     signature,
   };
+}
+
+export function signManualApproval(approval: ManualApprovalPayload, options: SignProofOptions): ManualApprovalRef {
+  const digest = computeManualApprovalSha256(approval);
+  return { format: "manual-skill/1", approval, digest, signature: signProofDigest(digest, options) };
+}
+
+/** Manual edits always require a trusted signature, including on non-strict adapters. */
+export function verifyManualApproval(
+  raw: unknown,
+  context: TargetProofVerificationContext & { request_id: string },
+): { ok: true; approval: ManualApprovalRef } | Extract<TargetProofVerdict, { ok: false }> {
+  const invalid = (detail_reason: string) => ({
+    ok: false, code: "verification_gate_failed", reason: "proof_invalid", detail_reason, details: {},
+  } as const);
+  try {
+    const ref = rec(raw, "verification");
+    if (ref.format !== "manual-skill/1" || Object.keys(ref).length !== 4) return invalid("approval_malformed");
+    const p = rec(ref.approval, "approval");
+    const approval: ManualApprovalPayload = {
+      issuer: "rsi-server", source_id: context.source_id, agent_id: context.agent_id, scope: context.scope,
+      target_id: context.target_id, binding_id: context.binding_id, base: context.base,
+      candidate_digest: context.candidate_digest, request_id: context.request_id,
+      confirmation_sha256: text(p.confirmation_sha256, "confirmation_sha256"),
+      expires_at: text(p.expires_at, "expires_at"),
+    };
+    const skill = "skill:" + approval.binding_id;
+    if ((approval.target_id !== skill && !(approval.target_id.startsWith(skill + "#") && approval.target_id.length > skill.length + 1)) ||
+        !approval.binding_id || approval.base.binding_id !== approval.binding_id || !approval.request_id ||
+        ![approval.confirmation_sha256, approval.candidate_digest, approval.base.digest]
+          .every(value => /^[a-f0-9]{64}$/.test(value))) return invalid("approval_malformed");
+    // Match the signed body exactly, including the source, scope, version and request id.
+    const digest = computeManualApprovalSha256(approval);
+    if (ref.digest !== digest || canonicalize(p) !== canonicalize(approval)) {
+      return invalid("approval_mismatch");
+    }
+    const signature = readSignature(ref.signature);
+    const keys = context.trusted_keys;
+    if (!keys || !Object.hasOwn(keys, signature.key_id) ||
+        !verifyProofSignature(digest, signature, keys[signature.key_id]!)) return invalid("approval_signature_invalid");
+    const expires = Date.parse(approval.expires_at);
+    if (!Number.isFinite(expires)) return invalid("approval_malformed");
+    if (expires <= (context.now ?? new Date()).getTime()) {
+      return { ok: false, code: "ref_expired", reason: "proof_expired", detail_reason: "approval_expired", details: {} };
+    }
+    return { ok: true, approval: { format: "manual-skill/1", approval, digest, signature } };
+  } catch {
+    return invalid("approval_malformed");
+  }
 }
 
 /** Sign a `PublishGrant` using the publisher Ed25519 private key. */
