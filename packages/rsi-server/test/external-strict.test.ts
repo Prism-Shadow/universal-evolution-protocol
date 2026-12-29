@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { externalReport, recordExternal, testCandidateIds, type ExternalRecord } from "../src/experiments/external.js";
+import { externalPrompt } from "../src/experiments/external-prompt.js";
+import { parseReproduction } from "../src/experiments/reproduction.js";
 
 const ids = (prefix:string,n:number) => Array.from({length:n},(_,i) => prefix+i);
 const split = {diagnostic:ids("train",30),holdout:ids("test",50)};
@@ -172,6 +175,52 @@ it("preserves unconstrained external selection when no reproduction policy was r
 });
 
 const sha256 = (text:string) => createHash("sha256").update(text).digest("hex");
+
+it("keeps the opt-in Office recipe, prompt templates and missing-grade recovery consistent", () => {
+  const read = (path:string) => readFileSync(new URL("../../../"+path,import.meta.url),"utf8");
+  const recipe = parseReproduction(JSON.parse(read("examples/office80-skillopt/reproduction.json")));
+  const manifest = read("examples/office80-skillopt/environment.json");
+  expect(sha256(manifest)).toBe(recipe.environment_sha256);
+  const env = JSON.parse(manifest);
+  const skill = read("skills/uep/SKILL.md");
+  const template = skill.match(/^Before starting the task, read \{skill_ref\}.*$/m)![0];
+  expect(sha256(template)).toBe(env.instruction_sha256);
+  expect(skill).toContain(recipe.adaptation);
+  const plan = {...env,scope:"default",algorithm:"skillopt",student:env.runtime.model_id,
+    thinking:env.runtime.thinking,handoff_id:"0".repeat(32),seed_evidence:[{}]};
+  const prompt = externalPrompt({...plan,reproduction:recipe});
+  expect(prompt).toContain("SkillOpt（office-fast-v1）");
+  expect(prompt).toContain("不传入独立优化会话");
+  expect(prompt).not.toMatch(/sha256|Before starting|edits\.json/);
+  expect(externalPrompt(plan)).not.toContain(recipe.adaptation);
+
+  const {send,data,view} = fixture();
+  data.inputs = {...plan,reproduction:recipe};
+  const scored = (id:string,score:number,phase:"train"|"test") => {
+    const group = batch(id,score,phase);
+    const evidence = {skill_access:"read",instruction_sha256:sha256(template),
+      skill_text_sha256:sha256(id === "V0" ? data.before : "skill-"+id),
+      model_id:plan.student,thinking:plan.thinking,harness_version:recipe.harness_version};
+    return {...group,trials:group.trials.map(t=>({...t,evidence}))};
+  };
+  send(scored("V0",50,"train"));
+  send(propose("V1","V0"));
+  send(scored("V1",60,"train"));
+  send(propose("V2","V1"));
+  send(scored("V2",55,"train"));
+  send(freeze("V1"));
+  send(scored("V0",50,"test"));
+  const v1 = scored("V1",60,"test");
+  const missing = v1.trials[1]!;
+  send({...v1,trials:v1.trials.map(t=>t === missing ? {...t,trial_id:"missing",score:null,error_reason:"no reward"} : t)});
+  expect(() => send({kind:"complete"})).toThrow();
+  expect(view()).toMatchObject({trial_progress:{scored:389,invalid:1},skill_access:{read:389}});
+  expect(view()).not.toHaveProperty("mean_delta");
+  send({...v1,trials:[missing]});
+  send({kind:"complete"});
+  expect(view()).toMatchObject({trial_progress:{scored:390,planned:390,invalid:0},skill_access:{read:390},verified:false});
+});
+
 function evidenceFixture(required_skill_access?:"mounted"|"read") {
   const test = fixture();
   const {inputs} = test.data;

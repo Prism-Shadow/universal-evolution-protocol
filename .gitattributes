@@ -2,6 +2,7 @@
 benchmarks/** text eol=lf
 **/SKILL.md text eol=lf
 skills/uep/scripts/*.mjs text eol=lf
+examples/office80-skillopt/environment.json text eol=lf
 **/*.sh text eol=lf
 # The workbench asset manifest hashes both trees byte-for-byte.
 plugins/rsi-experiment-workbench/icon.svg text eol=lf

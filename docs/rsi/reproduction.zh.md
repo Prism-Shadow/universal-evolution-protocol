@@ -43,6 +43,15 @@
 2. 导入时沿用新画布的资源选择，把完整预设作为 `reproduction` 传入，按 `bindings` 核对并恢复 `runtime`、`algorithm`、两种重复次数和 `concurrency`。重新创建并预览计划。`400 invalid_reproduction` 表示配置无效，`409 reproduction_mismatch` 表示绑定不一致。不要删除绑定绕过核对。
 3. 用计划的 `plan_id`、原 `canvas_id` 和相同并发调用 `POST R/handoff`，再用 `plan_id`、`handoff_id` 调 `POST R/handoff/authorize`。Penguin 代理回执可带顶层 `service_binding`，`failed` 时先检查本机连接，`unknown` 或缺失时用 Skill 的 `status` 核对。
 
+### Office 80 可选预设
+
+1. 在前五步选择 Codex CLI、备份 `office-v0` 并确认历史会话和 `office80-1229`（30 训、50 测）。不要用同题量的旧版题库替代。历史摘要留在协调端。
+2. 第六步选 **SkillOpt**，在高级设置导入 [reproduction.json](../../examples/office80-skillopt/reproduction.json)。首次导入不含 `bindings`，核对 DeepSeek Flash（medium）、训练 1 次、测试 3 次，并发按机器余量设置，参考上限 24。预览后从工作台导出含当前资源绑定的配置供后续重用。
+3. 将 [environment.json](../../examples/office80-skillopt/environment.json) 原样提供给执行端。它记录本例要求，包含题包文件清单、初始 Skill 和答题模板的摘要。它不包含镜像、题库、算法或凭据，也不能代替环境实测。题包清单的计算方法和两层提示词见 [UEP Skill](../../skills/uep/SKILL.md#optional-skillopt-adaptation-office-fast-v1)。执行端需按清单核对原始文件、工具版本、挂载和评分能力，记录本次实际镜像摘要。没有这些材料时报告缺项。
+4. 将画布生成的 Prompt 交给可以调用指定优化模型的 Agent。打开新对话只预填文本。执行端需另备 Penguin `skillopt-rsi-toolkit` 0.2.19-rc.2，`UEP_ALGORITHM_DIR` 指向包含方法 `SKILL.md` 和四份参考文档的目录。复现配置不能安装算法或切换聊天模型。
+
+`office-fast-v1` 代表最多两次独立快速更新，复用父版训练记录，关闭跨轮慢更新。每次针对全部训练题选版，冻结后才测 V0 和所有已接纳版本。若 V1 提分、V2 退步，共计 390 次计分。若两版都提分，共计 540 次。这个预设复用实验方法，不能保证相同增益。
+
 ## 3. 执行端预检与上报
 
 计划读 `preflight`，领取后分别读 `inputs.preflight` 和 `external_report.preflight`。计划阶段的示例为
