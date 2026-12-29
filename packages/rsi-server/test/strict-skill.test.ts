@@ -152,9 +152,9 @@ it.each([
     expect(h.status).toBe("pending");
     expect(h.prompt).not.toContain(content);
     expect(h.prompt).not.toContain(secret);
-    const ref = JSON.parse(h.prompt.split("\n").at(-1)!);
-    expect(ref).toEqual({ handoff_id: h.handoff_id });
-    const lookup = "handoffs/" + ref.handoff_id;
+    const handoffId = h.prompt.match(/^- 实验编号　([a-f0-9]{32})$/m)?.[1];
+    expect(handoffId).toBe(h.handoff_id);
+    const lookup = "handoffs/" + handoffId;
     const response = await request(lookup);
     expect(response.headers.get("cache-control")).toBe("no-store");
     const refs = await response.json() as { plan_id: string; handoff_id: string };

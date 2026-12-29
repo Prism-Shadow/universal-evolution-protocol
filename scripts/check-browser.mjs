@@ -622,10 +622,11 @@ async function checkCanvasLibrary(cdp, origin, token, sessions, handoffFile) {
     assert.equal(handoff.run_id, undefined, 'Authorization must not create a run');
     assert.equal(handoff.execution, 'external');
     assert.equal(handoff.prompt, prompt);
-    const ids = JSON.parse(prompt.split("\n").at(-1));
-    assert.deepEqual(ids, { handoff_id: handoff.handoff_id });
+    const handoffId = prompt.match(/^- 实验编号　([a-f0-9]{32})$/m)?.[1];
+    assert.equal(handoffId, handoff.handoff_id);
+    assert.doesNotMatch(prompt, /handoff_id|[{}]/);
     const receipt = JSON.parse(execFileSync(process.execPath, [join(repoRoot, "skills/uep/scripts/uep.mjs"),
-      "handoff", ids.handoff_id, "--action", "status", "--handoff-file", handoffFile], {encoding:"utf8"}));
+      "handoff", handoffId, "--action", "status", "--handoff-file", handoffFile], {encoding:"utf8"}));
     assert.deepEqual(receipt, {exp_id:ref.expId, round:ref.round, status, execution:"external"});
   };
   await checkHandoff('pending');

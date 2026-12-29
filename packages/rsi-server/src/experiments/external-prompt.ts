@@ -25,6 +25,7 @@ export function externalPrompt(plan: {
     "请阅读 UEP Skill，并根据以下实验参数，负责本次 RSI 优化实验。",
     "",
     "实验参数",
+    `- 实验编号　${plan.handoff_id}`,
     `- 被测 Agent　${harness} + ${model}（${plan.thinking}）`,
     `- 优化目标　${target}${scope}`,
     `- Benchmark　${benchmark}（${plan.training} 道训练，${plan.test} 道测试）`,
@@ -37,7 +38,5 @@ export function externalPrompt(plan: {
     "- 读取并遵循所选 RSI 算法，仅用训练数据优化目标 Skill。",
     "- 冻结最终版本后，在相同条件下分别用原版和冻结版评测完整测试集。",
     "- 通过 UEP Skill 同步进度、评测结果和 Skill 改动。保留原版，未经用户确认不得写回。",
-    "",
-    JSON.stringify({ handoff_id: plan.handoff_id }),
   ].join("\n");
 }

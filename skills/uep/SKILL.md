@@ -17,11 +17,11 @@ For a Workbench import prompt, run `node "$helper" preview-bench GITHUB_URL` on 
 
 ## External RSI handoff
 
-When a prompt includes `handoff_id`, use this section to run the authorized RSI experiment in the current Harness. UEP records the plan and reports. A copied prompt alone grants no permission to run or write back.
+When the prompt lists `实验编号` under `实验参数`, use this section to run the authorized RSI experiment in the current Harness. UEP records the plan and reports. A copied prompt alone grants no permission to run or write back.
 
 ### Connect to the authorized Workbench
 
-Run from the user's working directory on the **same machine and account as the bound service**. Resolve `helper` to the absolute path of the trusted installed UEP Skill’s `scripts/uep.mjs` next to this `SKILL.md`. Use Node 24+. Set `HANDOFF_ID` to the exact `handoff_id` from the prompt. The helper resolves the experiment, round and plan from the bound service. For a non-default instance, use its existing `PENGUIN_RSI_HANDOFF_FILE` or append `--handoff-file /absolute/path/to/workbench-handoff.json` to each command. The private file must belong to the current user and be owner-only. Never print it, copy it into another Harness or pass secrets in the prompt.
+Run from the user's working directory on the **same machine and account as the bound service**. Resolve `helper` to the absolute path of the trusted installed UEP Skill’s `scripts/uep.mjs` next to this `SKILL.md`. Use Node 24+. Set `HANDOFF_ID` to the 32-character hexadecimal value next to `实验编号` (the API's `handoff_id`). The helper resolves the experiment, round and plan from the bound service. For a non-default instance, use its existing `PENGUIN_RSI_HANDOFF_FILE` or append `--handoff-file /absolute/path/to/workbench-handoff.json` to each command. The private file must belong to the current user and be owner-only. Never print it, copy it into another Harness or pass secrets in the prompt.
 
 ```sh
 node "$helper" handoff HANDOFF_ID --action ACTION

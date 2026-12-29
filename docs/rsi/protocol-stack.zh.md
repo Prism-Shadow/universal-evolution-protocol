@@ -33,7 +33,7 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 将整个 [`skills/uep` 目录](../../skills/uep/) 放入支持 Skill 的 Harness 的技能目录，保留 `SKILL.md` 和 `scripts/` 的相对位置。也可以直接在仓库根目录用 Node.js 24 调用脚本。以下操作需要本机已有 CLI 创建的连接文件。
 
-先在工作台或 Console 核对并授权计划，再将生成的 Prompt 交给可信主机上的外部 Agent。以下命令只查看状态，把 `HANDOFF_ID` 替换为 Prompt 中的 `handoff_id` 即可。
+先在工作台或 Console 核对并授权计划，再将生成的 Prompt 交给可信主机上的外部 Agent。以下命令只查看状态，把 `HANDOFF_ID` 替换为 Prompt 实验参数中的「实验编号」即可。
 
 ```bash
 node skills/uep/scripts/uep.mjs handoff HANDOFF_ID --action status

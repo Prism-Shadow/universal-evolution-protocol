@@ -21,7 +21,7 @@
 
 ## 取数和回传
 
-Prompt 只携带一个交接标识 `handoff_id`。UEP Skill 使用本机连接调用 `GET /console/v1/handoffs/{handoff_id}`，仅交接所有者持有 `experiment:run` 权限时可获取 `exp_id`、`round`、`plan_id` 和对应的 `handoff_id`。查询不会授权或启动实验。后续请求仍校验计划与交接的绑定，取数和回传均需携带 `plan_id` 和 `handoff_id`。
+Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `handoff_id`。UEP Skill 使用本机连接调用 `GET /console/v1/handoffs/{handoff_id}`，仅交接所有者持有 `experiment:run` 权限时可获取 `exp_id`、`round`、`plan_id` 和对应的 `handoff_id`。查询不会授权或启动实验。后续请求仍校验计划与交接的绑定，取数和回传均需携带 `plan_id` 和 `handoff_id`。
 
 | 请求 | 用途 |
 | --- | --- |

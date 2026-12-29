@@ -20,10 +20,10 @@ it("pins the shipped handoff Skill and formats a public, actionable plan", () =>
   const digest = computeSkillBundleSha256(files.map(rel_path => ({ rel_path,
     bytes: readFileSync(new URL(`../../../skills/uep/${rel_path}`, import.meta.url)) })));
   expect(h.handoff_skill).toEqual({ source: "skills/uep", version: "1", files, digest });
-  const refs = JSON.parse(h.prompt.split("\n").at(-1)!);
-  expect(refs).toEqual({ handoff_id: h.handoff_id });
+  expect(h.prompt).toContain(`实验参数\n- 实验编号　${h.handoff_id}\n`);
+  expect(h.prompt.split(h.handoff_id)).toHaveLength(2);
   expect(h.external.inputs).toMatchObject({
-    ...refs, exp_id: row.expId, round: 1, plan_id: preview.plan_id,
+    handoff_id: h.handoff_id, exp_id: row.expId, round: 1, plan_id: preview.plan_id,
     canvas_id: "canvas", harness: "codex", provider: "custom", algorithm_version: "1",
     source_id: row.sourceId, digest: preview.target.version.digest, benchmark_digest: row.benchmarkContentSha256,
     split_digest: expect.stringMatching(/^[a-f0-9]{64}$/), student: "alias", algorithm: "skillopt", gate_policy: row.gatePolicy,
@@ -48,6 +48,7 @@ it("pins the shipped handoff Skill and formats a public, actionable plan", () =>
 
 it("accepts every documented handoff example through the actual external report contract", () => {
   const skill = readFileSync(new URL("../../../skills/uep/SKILL.md", import.meta.url), "utf8");
+  expect(skill).toContain("实验编号");
   for (const action of ["status", "claim", "inputs", "report", "recheck"]) expect(skill).toContain(action);
   expect(skill).toContain('node "$helper" handoff HANDOFF_ID --action report --report-file PATH');
   const samples = skill.match(/```jsonl\n([\s\S]+?)\n```/)![1]!.split("\n");

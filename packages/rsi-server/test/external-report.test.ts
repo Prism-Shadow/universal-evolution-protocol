@@ -118,6 +118,7 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
   };
   const prompt = externalPrompt(plan);
   expect(prompt.split("\n\n")[1]!.split("\n").slice(1)).toEqual([
+    "- 实验编号　h",
     "- 被测 Agent　Codex CLI + DeepSeek Flash（medium）",
     "- 优化目标　office-v0",
     "- Benchmark　Office 80（30 道训练，50 道测试）",
@@ -128,7 +129,7 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
   expect(prompt).toContain("仅用训练数据");
   expect(prompt).toMatch(/冻结最终版本后.*相同条件.*原版和冻结版.*完整测试集/);
   expect(prompt).toContain("未经用户确认不得写回");
-  expect(prompt).not.toMatch(/Teacher|执行步骤|^\d+\. |exp_id|plan_id|round|--action start|private-data|undefined/m);
+  expect(prompt).not.toMatch(/Teacher|执行步骤|^\d+\. |handoff_id|exp_id|plan_id|round|--action start|private-data|undefined/m);
 
   const custom = externalPrompt({ ...plan, harness: "opencode", student: "my-model", thinking: "high",
     target_id: "skill:office-v0#rules", scope: "project", algorithm: "custom-algorithm",
