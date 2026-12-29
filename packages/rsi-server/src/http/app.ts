@@ -7,7 +7,7 @@ import { projectServiceProof } from "@prismshadow/rsi-protocol";
 import { BenchmarkStore } from "../benchmarks/store.js";
 import { AdapterClient } from "../client/adapter-client.js";
 import type { SsrfPolicy } from "../client/ssrf.js";
-import { ExperimentEngine, type ExperimentDrivers } from "../experiments/engine.js";
+import { ExperimentService } from "../experiments/engine.js";
 import { RunEventBus } from "../experiments/events.js";
 import { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
@@ -37,11 +37,8 @@ export interface RsiAppDeps {
   proofKeys?: ProofKeyStore;
   benchmarks?: BenchmarkStore;
   eventBus?: RunEventBus;
-  experiments?: ExperimentEngine;
-  experimentDrivers?: Partial<ExperimentDrivers>;
-  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
+  experiments?: ExperimentService;
   codexModel?: string;
-  harborProfileRevision?: string;
   now?: () => Date;
 }
 
@@ -57,7 +54,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
   const eventBus = deps.eventBus ?? new RunEventBus();
   const experiments =
     deps.experiments ??
-    new ExperimentEngine({
+    new ExperimentService({
       repo: deps.repo,
       ingest: deps.ingest,
       benchmarks,
@@ -65,8 +62,6 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       adapterClient,
       eventBus,
       now,
-      drivers: deps.experimentDrivers,
-      algorithms: deps.experimentAlgorithms,
       codexModel: deps.codexModel,
     });
 
@@ -95,7 +90,6 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       ? projectServiceProof(deps.adminToken, "rsi-server", c.req.header("x-uep-nonce")) : undefined,
     project_instance: deps.project && projectServiceProof(deps.project.binding.instance, "rsi-server", c.req.header("x-uep-nonce")),
     ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
-    harbor_profile_revision: deps.harborProfileRevision,
     diagnostic_policy: experiments.diagnosticPolicy() === "auto" ? undefined : experiments.diagnosticPolicy(),
   }, 200, { "X-UEP-Service-Version": pkg.version }));
   app.route("/v1", receiverRoutes({ repo: deps.repo, ingest: deps.ingest, now }));

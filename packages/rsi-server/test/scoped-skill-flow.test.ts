@@ -1,17 +1,11 @@
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { CODEX_HOME_LAYOUT, runEvaluation } from "@prismshadow/rsi-eval-cell";
 import {
   computeSkillBundleSha256, signTargetProof, TARGETS_EXTENSION_LIMITS, verifyPublishGrant, verifyTargetProof,
   type BindingVersion, type SkillBundle, type TargetsPushRequest, type TargetsRollbackRequest,
 } from "@prismshadow/rsi-protocol";
 import { expect, it } from "vitest";
-import { BenchmarkStore } from "../src/benchmarks/store.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
-import { createReferenceExperimentDrivers } from "../src/experiments/drivers/reference.js";
 import { ProofKeyStore } from "../src/proof/key-store.js";
-import { admin, NOW, openStack, source } from "./helpers.js";
+import { admin, archivedRound, NOW, openStack, source } from "./helpers.js";
 
 const scope = "repo:demo";
 const binding_id = "review";
@@ -27,16 +21,12 @@ const bundle: SkillBundle = {
   files: [{ rel_path: "SKILL.md", encoding: "utf8", content }],
 };
 
-// Run the production reference evaluator and gate. Only the adapter, grader and proposal model
-// are deterministic doubles. The child consumes the actual Skill mounted by the evaluation cell.
-it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole Skill lifecycle: %s", async (mode) => {
+it.each(["observed", "override", "unobserved"] as const)("scoped archived Skill publication: %s", async (mode) => {
   const keys = ProofKeyStore.createEphemeral(() => NOW);
   const pushes: TargetsPushRequest[] = [];
   const restores: TargetsRollbackRequest[] = [];
-  const evaluations: Array<{ side: string; caseId: string; binding: BindingVersion }> = [];
   let live = base;
   let installed = bundle;
-  let stack: Awaited<ReturnType<typeof openStack>>;
   const capabilities = {
     ...source().capabilities, eval: { run: true },
     skills: { ...source().capabilities.skills, pull: true, push: true, rollback: true, writable: true },
@@ -70,48 +60,6 @@ it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole 
         },
       };
     },
-    async runEval(src, request) {
-      expect(src.sourceId).toBe(source_id);
-      const subject = request.subject!;
-      expect(subject.scope).toBe(scope);
-      expect(request.candidate_skills).toEqual([]);
-      expect(subject.type === "baseline" ? subject : subject.candidate).toMatchObject({ target_id, base });
-      const id = randomUUID();
-      let selectedDigest = "";
-      const result = await runEvaluation({
-        stateDir: stack.dir,
-        request: { ...request, timeout_s: 10 },
-        subjectContext: { baseAsset: { kind: "skill", format: "skill-bundle/1", digest: live.digest, body: installed } },
-        backend: {
-          kind: "bubblewrap",
-          command({ home }) {
-            const file = path.join(CODEX_HOME_LAYOUT.skillDir(home, binding_id), "SKILL.md");
-            selectedDigest = digestOf(readFileSync(file));
-            return {
-              command: process.execPath,
-              args: ["-e", `
-                const text = require("node:fs").readFileSync(process.argv[1], "utf8");
-                if (!text.includes("Check the patch.")) process.exit(1);
-                console.log(JSON.stringify({ type: "thread.started", thread_id: process.argv[2] }));
-                console.log(JSON.stringify({ type: "item.completed", item: {
-                  type: "agent_message", text: text.includes("Refinement") ? "reviewed" : "partial"
-                }}));`, file, id],
-            };
-          },
-          observeTarget({ runId, sessionId }) {
-            if (mode === "unobserved" || sessionId !== id) return undefined;
-            return {
-              kind: "skill", selected: true, callId: id, runId, targetId: target_id, recordIndex: 0,
-              binding: { ...live, digest: selectedDigest },
-            };
-          },
-        },
-      });
-      expect(result.status).toBe("completed");
-      expect(result.actual_binding).toEqual({ ...base, digest: selectedDigest });
-      evaluations.push({ side: subject.type, caseId: request.case_id, binding: result.actual_binding! });
-      return result;
-    },
     async pushTarget(_src, req) {
       pushes.push(req);
       const previous_version = live;
@@ -129,23 +77,7 @@ it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole 
   };
 
   const adapterClient = adapter as AdapterClient;
-  stack = await openStack(() => NOW, {
-    proofKeys: keys, adapterClient,
-    experimentDrivers: {
-      async evaluateSide(ctx) {
-        const drivers = createReferenceExperimentDrivers({
-          adapterClient, benchmarks: new BenchmarkStore(stack.dir),
-          model: {
-            async completeJson<T>({ user }: { user: string }) {
-              const output = JSON.parse(user).final_output;
-              return { score: output === "reviewed" ? 95 : 60, reason: output } as T;
-            },
-          },
-        });
-        return drivers.evaluateSide!(ctx);
-      },
-    },
-  });
+  const stack = await openStack(() => NOW, { proofKeys: keys, adapterClient });
   try {
     const registered = await admin(stack.app, "/admin/v1/sources", {
       method: "POST", body: JSON.stringify({
@@ -181,24 +113,21 @@ it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole 
     const { experiment } = await created.json() as { experiment: { exp_id: string } };
     expect(experiment).toMatchObject({ scope, target_id, binding_id, operation: "bind_artifact" });
     const route = "/experiments/" + experiment.exp_id;
-    if (mode === "drift") live = { ...base, generation: 9 };
-    const run = await call(route + "/rounds/1/stages/auto/run", {});
-    expect(run.status).toBe(202);
-    const { run_id } = await run.json() as { run_id: string };
-    const events = await call("/runs/" + run_id + "/events");
-    expect(events.status).toBe(200);
-    const history = await events.text();
+    const updatedText = content + "\nRefinement\n";
+    const candidate: SkillBundle = {
+      kind: "skill", name: binding_id, content_sha256: digestOf(Buffer.from(updatedText)),
+      files: [{ rel_path: "SKILL.md", encoding: "utf8", content: updatedText }],
+    };
+    archivedRound(stack.repo, keys, experiment.exp_id, {
+      base, baseAsset: { kind: "skill", format: "skill-bundle/1", digest: base.digest, body: bundle },
+      candidate: { kind: "skill", format: "skill-bundle/1", digest: candidate.content_sha256, body: candidate },
+      unobserved: mode === "unobserved",
+    });
     const overview = await call(route);
     const { experiment: { rounds: [round] } } = await overview.json() as {
       experiment: { rounds: [{ candidate_hash: string; target_proof_ref?: unknown }] };
     };
     expect(pushes).toHaveLength(0);
-    if (mode === "drift") {
-      expect(round).toMatchObject({ status: "failed" });
-      expect(history).toContain("binding_conflict");
-      expect(evaluations).toHaveLength(0);
-      return;
-    }
     const candidate_hash = round.candidate_hash;
     expect(candidate_hash).toMatch(/^[a-f0-9]{64}$/);
     expect(candidate_hash).not.toBe(base.digest);
@@ -207,15 +136,6 @@ it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole 
       diagnostic_baseline_score: 60, diagnostic_candidate_score: 95,
       holdout_baseline_score: 60, holdout_candidate_score: 95,
     });
-    expect(evaluations).toHaveLength(8);
-    for (const side of ["baseline", "candidate"]) {
-      const runs = evaluations.filter((entry) => entry.side === side);
-      expect(runs).toHaveLength(4);
-      expect(new Set(runs.map((entry) => entry.caseId)).size).toBe(2);
-      for (const entry of runs) {
-        expect(entry.binding).toEqual({ ...base, digest: side === "baseline" ? base.digest : candidate_hash });
-      }
-    }
 
     const deploy = () => call(route + "/rounds/1/deploy", {
       candidate_hash, ...(mode === "override" ? { override: { reason: "Reviewed scoped release" } } : {}),
@@ -229,7 +149,6 @@ it.each(["observed", "override", "unobserved", "drift"] as const)("scoped whole 
     }
     expect(round).toMatchObject({ gate_status: "approved" });
     expect(round).not.toHaveProperty("verification_proof");
-    expect(history).not.toContain('"verification_proof"');
     const exported = await call(route + "/rounds/1/proof-bundle", {});
     expect(exported.status).toBe(200);
     const proofBundle = await exported.json();

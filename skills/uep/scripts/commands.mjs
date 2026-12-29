@@ -10,7 +10,7 @@ export const commands = {
   panel: { args: [], options: { "codex-home": "DIR" }, readOnly: false },
   "preview-bench": command(["GITHUB_URL"], {}, true),
   handoff: command(["EXP_ID", "ROUND"], { "plan-id":"ID", "handoff-id":"ID",
-    action:["status","claim","start","recheck","inputs","report"], "report-file":"PATH" }),
+    action:["status","claim","inputs","report","recheck"], "report-file":"PATH" }),
   "bind-source": command(["SOURCE_ID", "ENDPOINT_URL"], {
     driver: ["custom", "codex", "penguin", "claude_code", "opencode"], "credentials-file": "PATH",
   }),
@@ -18,16 +18,11 @@ export const commands = {
   "import-bench": command(["BENCHMARK_ID", "PATH"]),
   create: command(["SOURCE_ID", "SKILL_NAME", "BENCHMARK_ID"], {
     algorithm: "NAME", runs: { min: 2, max: 50 }, concurrency: { min: 1, max: 32 }, "skill-dir": "DIR", "seed-session": "ID[,ID...]",
-    verification: ["evolve", "observe", "comparison"],
-    gate: ["score_strict", "pareto"], provider: "NAME", model: "ID", thinking: "LEVEL",
+    "canvas-id": "ID", "train-runs": { min: 1, max: 50 },
+    provider: "NAME", model: "ID", thinking: "LEVEL",
   }),
-  plan: command(["EXP_ID", "ROUND"], { candidate: "SKILL.md", concurrency: { min: 1, max: 32 } }, true),
-  verify: command(["EXP_ID", "ROUND"], { "plan-id": "ID", "max-trials": "N", candidate: "SKILL.md", concurrency: { min: 1, max: 32 } }),
+  plan: command(["EXP_ID", "ROUND"], { concurrency: { min: 1, max: 32 } }, true),
   report: command(["EXP_ID", "ROUND"], {}, true),
-  pause: command(["EXP_ID", "ROUND"]),
-  resume: command(["EXP_ID", "ROUND"]),
-  cancel: command(["EXP_ID", "ROUND"]),
-  start: command(["EXP_ID", "ROUND"]),
   deploy: command(["EXP_ID", "ROUND"]),
 };
 
@@ -52,6 +47,10 @@ export function parseCommand(args) {
       }
       parsed.values[key] = n;
     }
+  }
+  if (action === "create") {
+    if (!/^[\w.:-]{1,160}$/.test(parsed.values["canvas-id"] ?? "")) throw new Error("Specify --canvas-id ID.");
+    if (!/^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(parsed.values.algorithm ?? "")) throw new Error("Specify --algorithm NAME.");
   }
   if (action === "handoff") {
     if (parsed.values.action === "report") {

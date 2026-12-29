@@ -239,7 +239,7 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
       }
     }, io);
   program.command("project <action>")
-    .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
+    .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, status, show, review, apply, rollback, stop)")
     .option("--cwd <directory>", "Invoking workspace", process.cwd())
     .option("--legacy", "Use the dedicated Codex project service")
     .option("--driver <driver>", "Local project source: codex, claude_code or opencode")

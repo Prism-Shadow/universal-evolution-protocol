@@ -267,6 +267,12 @@ describe("experiment run recovery on start", () => {
 });
 
 describe("cli", () => {
+  it("refuses the removed in-process driver option before listening", async () => {
+    const { io, err } = capture();
+    expect(await runCli(["serve", "--experiment-drivers", "fixture.mjs"], io)).toBe(1);
+    expect(err.join("\n")).toContain("--experiment-drivers is no longer supported");
+  });
+
   it("prints a stable admin token and reports status from the lock", async () => {
     const dataDir = await tempDir();
     const previous = process.env.RSI_ADMIN_TOKEN;

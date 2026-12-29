@@ -520,7 +520,7 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     method: "POST",
     headers: { authorization: "Bearer " + token, "content-type": "application/json" },
     body: JSON.stringify({ source_id: first.source, benchmark_id: first.bank, target_id: first.target.id,
-      verification_mode: "evolve", runs_per_case: 2 }),
+      verification_mode: "evolve", canvas_id: "independent-client", algorithm: "skillopt", runs_per_case: 2 }),
   });
   assert.equal(created.status, 201);
   const { experiment } = await created.json();
@@ -619,6 +619,8 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     assert.equal(handoff.plan_id, ref.planId);
     assert.equal(handoff.status, status);
     assert.equal(handoff.run_id, undefined, 'Authorization must not create a run');
+    assert.equal(handoff.execution, 'external');
+    assert.ok(handoff.prompt.includes('"student":"browser-student"'));
   };
   await checkHandoff('pending');
   await click('.rsi-engine-card button', '授权本次启动');
@@ -660,7 +662,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     RSI_STACK_IDLE_MS: "60000",
     RSI_ALLOW_HOST_CODEX_EVAL: "false", RSI_ADAPTER_STRICT_WRITES:"true",
     RSI_ADAPTER_BACKGROUND_CAPTURE:"false", RSI_ADAPTER_CONNECTION_MODES:"pull",
-    RSI_EXPERIMENT_DRIVERS_MODULE: path.join(repoRoot, "scripts/fixtures/project-drivers.mjs"),
+    RSI_EXPERIMENT_MODEL: "browser-student",
   };
 
   const runCli = (action, ...args) =>

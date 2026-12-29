@@ -5,9 +5,8 @@
  *   `/console/v1/sessions`.
  */
 import { execSync, spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -79,7 +78,8 @@ describe("real-process adapter → server delivery", () => {
 
   beforeAll(() => {
     build("@prismshadow/rsi-server");
-    build("@prismshadow/rsi-adapter");
+    // The managed desktop suite imports this build in parallel. Do not clean its dist mid-test.
+    if (!existsSync(ADAPTER_BIN)) build("@prismshadow/rsi-adapter");
   }, 180_000);
 
   afterEach(async () => {
@@ -254,7 +254,7 @@ describe("real-process adapter → server delivery", () => {
     expect(detailBody.session.visibility.messages).toBe("available");
   }, 60_000);
 
-  it("runs real codex-cli evaluation and full L3 <-> L2 <-> Workbench targets/1 lifecycle", async () => {
+  it("supports direct adapter evaluation and Workbench discovery without executing RSI in L3", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "rsi-e2e-targets-"));
     dirs.push(root);
     const codexHome = path.join(root, "codex-home");
@@ -276,100 +276,13 @@ describe("real-process adapter → server delivery", () => {
       "utf8",
     );
 
-    const realUserCodex = path.join(os.homedir(), ".codex");
-    if (existsSync(path.join(realUserCodex, "auth.json"))) {
-      copyFileSync(path.join(realUserCodex, "auth.json"), path.join(codexHome, "auth.json"));
-    }
-    let cleanProviderToml = "";
-    if (existsSync(path.join(realUserCodex, "config.toml"))) {
-      const rawCfg = readFileSync(path.join(realUserCodex, "config.toml"), "utf8");
-      const modelLine = rawCfg.match(/^\s*model\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
-      const providerLine = rawCfg.match(/^\s*model_provider\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
-      const providerBlock =
-        rawCfg.match(/\[model_providers\.[^\]]+\][\s\S]*?(?=\n\[|$)/)?.[0]?.trim() ?? "";
-      cleanProviderToml = [
-        modelLine,
-        providerLine,
-        "[features]",
-        "hooks = false",
-        providerBlock,
-        "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-      writeFileSync(path.join(codexHome, "config.toml"), cleanProviderToml, "utf8");
-    }
-
-    // 1. Start local OpenAI-compatible model server for L3 ReferenceExperimentDrivers
-    const modelServer: Server = createServer((req, res) => {
-      let raw = "";
-      req.on("data", (chunk: Buffer) => {
-        raw += chunk.toString("utf8");
-      });
-      req.on("end", () => {
-        const parsed = JSON.parse(raw || "{}") as {
-          messages?: Array<{ role: string; content: string }>;
-        };
-        const sys = parsed.messages?.[0]?.content ?? "";
-        const usr = parsed.messages?.[1]?.content ?? "";
-        let replyObj: unknown;
-        if (sys.includes("strict benchmark grader")) {
-          const usrData = JSON.parse(usr || "{}") as { final_output?: string };
-          const isCandidate = (usrData.final_output ?? "").includes("CANDIDATE_ACTIVE");
-          replyObj = {
-            score: isCandidate ? 95 : 70,
-            reason: isCandidate ? "candidate asset verified in cell" : "baseline run",
-          };
-        } else if (sys.includes("diagnose benchmark failures")) {
-          replyObj = {
-            summary: "Target needs improved rules or parameter budget.",
-            clusters: [
-              {
-                label: "baseline-gap",
-                severity: "medium",
-                case_ids: ["CASE-001-a", "CASE-002-b"],
-                evidence_summary: "Baseline scored 70.",
-              },
-            ],
-          };
-        } else if (sys.includes("improve a Target text section")) {
-          replyObj = {
-            rationale: "Append PONG verification clause while preserving {{task_name}}",
-            replacement_text:
-              "## Rules\nFollow instructions for {{task_name}} and verify with PONG.\n",
-          };
-        } else if (sys.includes("tune a Loop parameter")) {
-          replyObj = {
-            rationale: "Raise max_steps from 12 to 14",
-            parameter_value: 14,
-          };
-        } else {
-          replyObj = { score: 80, reason: "fallback" };
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(replyObj) } }],
-          }),
-        );
-      });
-    });
-    await new Promise<void>((resolve) => modelServer.listen(0, "127.0.0.1", () => resolve()));
-    const modelPort = (modelServer.address() as { port: number }).port;
-    const modelUrl = `http://127.0.0.1:${modelPort}/v1`;
-
-    // 2. Spawn real L3 rsi-server process
+    // 1. Spawn the protocol server.
     const serverData = path.join(root, "server-data");
     const server = spawn(
       process.execPath,
       [SERVER_BIN, "serve", "--host", "127.0.0.1", "--port", "0", "--data-dir", serverData],
       {
-        env: {
-          ...process.env,
-          RSI_ADMIN_TOKEN: "",
-          RSI_EXPERIMENT_MODEL_URL: modelUrl,
-          RSI_EXPERIMENT_MODEL: "e2e-reference-model",
-        },
+        env: { ...process.env, RSI_ADMIN_TOKEN: "" },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       },
@@ -426,17 +339,8 @@ describe("real-process adapter → server delivery", () => {
       })
     ).secret as string;
 
-    // 2. Start real L2 rsi-adapter wired to real local codex-cli for live cell evaluation
-    const codexJsCandidates = [
-      "C:/nvm4w/nodejs/node_modules/@openai/codex/bin/codex.js",
-      path.join(process.env.APPDATA ?? "", "npm/node_modules/@openai/codex/bin/codex.js"),
-    ];
-    const codexJs = codexJsCandidates.find((p) => existsSync(p));
-    const canRunLiveCodex =
-      !process.env.CI && codexJs !== undefined && existsSync(path.join(codexHome, "auth.json"));
+    // 2. Start the adapter with a deterministic local evaluation process.
     let evalCommandInvocations = 0;
-    let realCodexInvocations = 0;
-
     const stateDir = path.join(root, "adapter-state");
     const controlToken = "ctrl_targets_e2e_secret";
     const { startRsiAdapter } = (await import(
@@ -470,30 +374,8 @@ describe("real-process adapter → server delivery", () => {
       requirePublishGrant: true,
       evalBackend: {
         kind: "docker",
-        command({ work, home }: { work: string; home: string }) {
+        command({ home }: { home: string }) {
           evalCommandInvocations += 1;
-          if (cleanProviderToml !== "") {
-            writeFileSync(path.join(home, "config.toml"), cleanProviderToml, "utf8");
-          }
-          if (canRunLiveCodex && codexJs !== undefined && realCodexInvocations === 0) {
-            realCodexInvocations += 1;
-            return {
-              command: process.execPath,
-              args: [
-                codexJs,
-                "exec",
-                "--json",
-                "--skip-git-repo-check",
-                "-s",
-                "read-only",
-                "-C",
-                work,
-                "-",
-              ],
-              env: { ...process.env, CODEX_HOME: home },
-            };
-          }
-          // Fast deterministic cell runner for the remaining benchmark matrix cells
           const scriptPath = path.join(home, "fast-codex-cell.mjs");
           writeFileSync(
             scriptPath,
@@ -504,7 +386,7 @@ describe("real-process adapter → server delivery", () => {
               'const home = process.env.CODEX_HOME || ".";',
               'let marker = "BASELINE";',
               'const sysPromptPath = path.join(home, "prompts", "system.md");',
-              'if (fs.existsSync(sysPromptPath) && fs.readFileSync(sysPromptPath, "utf8").includes("verify with PONG")) marker = "CANDIDATE_ACTIVE";',
+              'if (fs.existsSync(sysPromptPath) && fs.readFileSync(sysPromptPath, "utf8").includes("end with PONG")) marker = "CANDIDATE_ACTIVE";',
               'const loopPath = path.join(home, "loop.json");',
               'if (fs.existsSync(loopPath) && fs.readFileSync(loopPath, "utf8").includes("14")) marker = "CANDIDATE_ACTIVE";',
               'const tid = "thread_" + Math.random().toString(36).slice(2, 10);',
@@ -551,7 +433,7 @@ describe("real-process adapter → server delivery", () => {
         },
       });
 
-      // 3. Direct L2 /v1/evaluations invoking the real local codex-cli 0.174.0 binary
+      // 3. Direct L2 /v1/evaluations with a candidate visible in the isolated home
       const basePromptDigest = computePromptAssetSha256(initialPrompt);
       const basePromptAsset = {
         kind: "prompt" as const,
@@ -568,8 +450,8 @@ describe("real-process adapter → server delivery", () => {
       });
 
       const evalReqBody = {
-        run_id: "real-codex-eval-1",
-        case_id: "case-live-codex",
+        run_id: "adapter-eval-1",
+        case_id: "case-adapter",
         prompt: "Reply with the single word PONG.",
         timeout_s: 45,
         async: false,
@@ -603,15 +485,15 @@ describe("real-process adapter → server delivery", () => {
       });
       expect(evalRes1.status).toBe(200);
       const evalOut1 = (await evalRes1.json()) as EvalRunResult;
-      expect(evalOut1.run_id).toBe("real-codex-eval-1");
+      expect(evalOut1.run_id).toBe("adapter-eval-1");
       expect(evalOut1.status).toBe("completed");
       expect(evalOut1.session_id).toBeTruthy();
-      expect(evalOut1.final_output).toBeTruthy();
+      expect(evalOut1.final_output).toContain("CANDIDATE_ACTIVE");
       expect(evalOut1.target_evidence?.map((e) => e.coverage)).toEqual([
         "configured",
       ]);
 
-      // Idempotent replay with same run_id + identical request returns cached result without re-running Codex
+      // Idempotent replay with same run_id + identical request returns cached result without re-running the adapter cell
       const evalRes2 = await fetch(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
@@ -624,9 +506,6 @@ describe("real-process adapter → server delivery", () => {
       const evalOut2 = (await evalRes2.json()) as EvalRunResult;
       expect(evalOut2.session_id).toBe(evalOut1.session_id);
       expect(evalCommandInvocations).toBe(1);
-      if (canRunLiveCodex) {
-        expect(realCodexInvocations).toBe(1);
-      }
 
       // Conflicting payload with same run_id returns 409 request_id_conflict
       const evalResConflict = await fetch(`${adapter.url}/v1/evaluations`, {
@@ -702,7 +581,7 @@ describe("real-process adapter → server delivery", () => {
       expect(wbPulled.binding_version.generation).toBe(1);
       expect(wbPulled.target_value).toContain("Follow instructions for {{task_name}}.");
 
-      // 5. Import benchmark via Workbench and run full 4-stage prompt replace_text experiment
+      // 5. Import benchmark and record targets while keeping execution outside L3
       const wbBenchRes = await wbCall("POST", "/benchmarks/import", {
         format: "official",
         benchmark_id: "bench-e2e-targets",
@@ -727,39 +606,19 @@ describe("real-process adapter → server delivery", () => {
       const createdExp = (wbExpRes.body as { experiment: Record<string, any> }).experiment;
       const expId = String(createdExp.exp_id);
 
-      const runRes = await wbCall("POST", `/experiments/${expId}/rounds/1/stages/auto/run`);
-      expect(runRes.status).toBe(202);
-      const { run_id: stageRunId } = runRes.body as { run_id: string };
-      const sseRes = await fetch(`${l3Url}/console/v1/runs/${stageRunId}/events`, {
-        headers: { authorization: `Bearer ${consoleToken}` },
-      });
-      expect(sseRes.status).toBe(200);
-      await sseRes.text();
-
-      const expDetailRes = await wbCall("GET", `/experiments/${expId}`);
-      expect(expDetailRes.status).toBe(200);
-      const expDetail = (expDetailRes.body as { experiment: Record<string, any> }).experiment;
-      const round1 = expDetail.rounds[0];
-      expect(round1.stages.diagnose_eval.error).toBeUndefined();
-      expect(round1.stages).toMatchObject({
-        diagnose_eval: { status: "completed" },
-        diagnose: { status: "completed" },
-        propose: { status: "completed" },
-        holdout_eval: { status: "completed" },
-      });
-      expect(round1.gate_status).toBe("inconclusive");
-      expect(round1.target_proof_ref).toBeFalsy();
-
-      // The uninstrumented harness cannot attest actual template use.
-      const deployRes = await wbCall("POST", `/experiments/${expId}/rounds/1/deploy`, {
-        candidate_hash: round1.candidate_hash,
-      });
-      expect(deployRes.status).toBe(422);
-      expect(readFileSync(path.join(codexHome, "prompts", "system.md"), "utf8")).toBe(
-        initialPrompt,
-      );
-
-      // 6. Run and deploy loop set_parameter experiment via Workbench
+      const assertNoDispatch = async (id: string) => {
+        const runRes = await wbCall("POST", `/experiments/${id}/rounds/1/stages/auto/run`);
+        expect([404, 410]).toContain(runRes.status);
+        const detail = await wbCall("GET", `/experiments/${id}`);
+        expect(detail.status).toBe(200);
+        expect(detail.body).toMatchObject({ experiment: { active_run: null } });
+        const publish = await wbCall("POST", `/experiments/${id}/rounds/1/deploy`, {
+          candidate_hash: "0".repeat(64),
+        });
+        expect(publish.status).toBe(409);
+      };
+      await assertNoDispatch(expId);
+      expect(readFileSync(path.join(codexHome, "prompts", "system.md"), "utf8")).toBe(initialPrompt);
       const loopExpRes = await wbCall("POST", "/experiments", {
         source_id: "src-targets-e2e",
         benchmark_id: "bench-e2e-targets",
@@ -769,36 +628,12 @@ describe("real-process adapter → server delivery", () => {
       const loopExpId = String(
         (loopExpRes.body as { experiment: Record<string, any> }).experiment.exp_id,
       );
-      const loopRunRes = await wbCall(
-        "POST",
-        `/experiments/${loopExpId}/rounds/1/stages/auto/run`,
-      );
-      expect(loopRunRes.status).toBe(202);
-      const { run_id: loopStageRunId } = loopRunRes.body as { run_id: string };
-      const loopSse = await fetch(`${l3Url}/console/v1/runs/${loopStageRunId}/events`, {
-        headers: { authorization: `Bearer ${consoleToken}` },
-      });
-      await loopSse.text();
-
-      const loopDetail = (
-        (await wbCall("GET", `/experiments/${loopExpId}`)).body as {
-          experiment: Record<string, any>;
-        }
-      ).experiment;
-      const loopRound1 = loopDetail.rounds[0];
-      expect(loopRound1.gate_status).toBe("inconclusive");
-      expect(loopRound1.base_value).toBe(12);
-      expect(loopRound1.candidate_value).toBe(14);
-
-      const loopDeployRes = await wbCall("POST", `/experiments/${loopExpId}/rounds/1/deploy`, {
-        candidate_hash: loopRound1.candidate_hash,
-      });
-      expect(loopDeployRes.status).toBe(422);
+      await assertNoDispatch(loopExpId);
+      expect(evalCommandInvocations).toBe(1);
       const unchanged = JSON.parse(readFileSync(path.join(codexHome, "loop.json"), "utf8"));
       expect(computeLoopAssetSha256(unchanged)).toBe(computeLoopAssetSha256(initialLoop));
     } finally {
       await adapter.close();
-      await new Promise<void>((resolve) => modelServer.close(() => resolve()));
     }
   }, 180_000);
 });

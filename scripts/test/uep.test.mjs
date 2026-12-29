@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { commands, parseCommand } from "../../skills/uep/scripts/commands.mjs";
 
 const script = fileURLToPath(new URL("../../skills/uep/scripts/uep.mjs", import.meta.url));
-const create = ["create", "source", "skill", "bench"];
+const create = ["create", "s", "one", "suite", "--canvas-id", "canvas-1", "--algorithm", "skillopt"];
 const bind = ["bind-source", "source", "http://127.0.0.1:7337"];
 
 test("help needs no stack and lists only read-only commands as such", () => {
@@ -25,7 +25,13 @@ test("help needs no stack and lists only read-only commands as such", () => {
   assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "report"]), /--report-file/);
   assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "status", "--report-file", "unused"]), /--report-file/);
   assert.throws(() => parseCommand(["panel","--handoff-file","untrusted"]), /Unexpected/);
-  for (const name of ["import-session", "import-bench", "bind-source", "create", "start", "deploy", "verify", "pause", "resume", "cancel"]) {
+  assert.deepEqual(help.handoff.options.action, ["status", "claim", "inputs", "report", "recheck"]);
+  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "start"]), /--action/);
+  for (const name of ["start", "verify", "pause", "resume", "cancel", "repair"]) {
+    assert.throws(() => parseCommand([name, "exp_1", "1"]), /--help/);
+    assert.throws(() => execFileSync(process.execPath, [script, "project", name], { stdio: "pipe" }), /Unknown UEP project action/);
+  }
+  for (const name of ["import-session", "import-bench", "bind-source", "create", "deploy"]) {
     assert.equal(help[name].readOnly, false, name);
   }
 });
@@ -34,13 +40,18 @@ test("command options cannot silently carry over to another operation", () => {
   for (const key of ["driver", "credentials-file"]) {
     assert.throws(() => parseCommand([...create, "--" + key, "custom"]), /Unexpected/);
   }
-  for (const key of ["gate", "runs", "skill-dir", "seed-session", "model", "provider", "algorithm", "thinking"]) {
+  for (const key of ["canvas-id", "train-runs", "runs", "skill-dir", "seed-session", "model", "provider", "algorithm", "thinking"]) {
     assert.throws(() => parseCommand(["--" + key, "2", ...bind]), /Unexpected/);
   }
   assert.throws(() => parseCommand(["list", "--driver=custom"]), /Unexpected/);
   assert.throws(() => parseCommand([...create, "--gate", "pass"]), /--gate/);
   assert.throws(() => parseCommand([...create, "--verification", "skip"]), /--verification/);
-  assert.throws(() => parseCommand(["show", "exp_1", "--candidate", "private"]), /Unexpected/);
+  assert.throws(() => parseCommand(["plan", "exp_1", "1", "--candidate", "private"]), /--candidate/);
+  assert.throws(() => parseCommand(create.slice(0,4)), /--canvas-id/);
+  assert.throws(() => parseCommand(create.slice(0,6)), /--algorithm/);
+  assert.throws(() => parseCommand([...create.slice(0,-1), "bad:name"]), /--algorithm/);
+  assert.equal(parseCommand([...create, "--train-runs", "1"]).values["train-runs"], 1);
+  assert.throws(() => parseCommand([...create, "--train-runs", "0"]), /1 to 50/);
   assert.throws(() => parseCommand(["constructor"]), /--help/);
   assert.throws(() => parseCommand(["deploy", "exp_1"]), /ROUND/);
   for (const n of ["1", "51", "2.5", "NaN"]) assert.throws(() => parseCommand([...create, "--runs", n]), /2 to 50/);
@@ -60,14 +71,15 @@ test("status never writes or prints credentials and deploy requires an approved 
   const plan_id = "f".repeat(64);
   const handoff_id = "1".repeat(32);
   const hash = createHash("sha256").update("rsi-skill-v1\0");
-  for (const file of ["SKILL.md","scripts/handoff.mjs"]) {
+  const files = ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"];
+  for (const file of files) {
     const bytes = readFileSync(new URL("../../skills/uep/" + file, import.meta.url));
     hash.update(file).update("\0").update(String(bytes.length)).update("\0").update(bytes).update("\0");
   }
   const task = {exp_id:"exp_1",round:1,plan_id,handoff_id,status:"pending",prompt:token,
-    handoff_skill:{source:"skills/uep",version:"1",digest:hash.digest("hex")}};
+    execution:"external",handoff_skill:{source:"skills/uep",version:"1",files,digest:hash.digest("hex")}};
   const root = "/experiments/exp_1/rounds/1/handoff";
-  const plan = { plan_id, max_trials: 20, before: token, target: { target_id: "skill:one", version: { digest: "base" } } };
+  const plan = { plan_id, estimated_trials: 20, dynamic_trials: true, train_runs_per_case: 1, before: token, target: { target_id: "skill:one", version: { digest: "base" } } };
   const server = createServer(async (req, res) => {
     const route = req.url.replace(/^\/console\/v1/, "");
     const data = {
@@ -77,20 +89,15 @@ test("status never writes or prints credentials and deploy requires an approved 
       [root]: task,
       [root+"/access"]:{...task,capability:"a".repeat(64)},
       [root+"/skill/claim"]:{...task,status:"claimed"},
-      [root+"/skill/start"]:{...task,status:"running",run_id:"run_1"},
+      [root+"/skill/status"]:task,
       [root+"/skill/inputs"]:{...task,inputs:{before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
-        train_runs_per_case:1,runs_per_case:3,private_test_ids:[token]}},
+        train_runs_per_case:1,runs_per_case:3,test_case_ids:[token]}},
       [root+"/skill/report"]:task,
       [root+"/skill/recheck"]:task,
       "/sources": { sources: [{ ...binding, harness_type: "codex" }] },
       "/verifications": { experiment: exp },
       "/experiments/exp_1/rounds/1/plan": plan,
-      "/experiments/exp_1/rounds/1/verify": { run_id: "run_1", status: "queued" },
-      "/experiments/exp_1/rounds/1/pause": { run_id: "run_1", status: "pausing" },
-      "/experiments/exp_1/rounds/1/report": {
-        exp_id: "exp_1", round: 1, status: "paused", candidate: token, trials: [{ session_id: token }],
-        statistics: { diagnostic: { comparisons: [{ attempt: 1, paired_cases: 2, unchanged: 2, sensitive: token }] } },
-      },
+      "/experiments/exp_1/rounds/1/report": { ...task, candidate: token, trials: [{ session_id: token }] },
       "/experiments": { experiments: [exp] },
       "/benchmarks": { benchmarks: [] },
       "/experiments/exp_1": { experiment: exp },
@@ -132,50 +139,45 @@ test("status never writes or prints credentials and deploy requires an approved 
     JSON.stringify({ candidate_hash: "hash", rollout_stage: "canary" })]]);
 
   session.scopes.push("experiment:run");
-  await assert.rejects(() => run("create", "s", "one", "suite", "--verification", "evolve"), /Update UEP/);
+  await assert.rejects(() => run(...create), /Update UEP/);
   assert.equal(writes.length, 1);
-  session.features = { verification: { version: 1 } };
+  session.features = { external_algorithms: [{ name: "skillopt" }] };
   exp.verification_mode = "evolve";
-  assert.equal((await run("create", "s", "one", "suite", "--verification", "evolve")).verification_mode, "evolve");
+  exp.execution = "external";
+  assert.deepEqual((await run("list")).algorithms, ["skillopt"]);
+  assert.equal((await run(...create)).execution, "external");
   assert.equal(writes.at(-1)[1], "/verifications");
+  assert.deepEqual(JSON.parse(writes.at(-1)[2]), {
+    verification_mode: "evolve", execution: "external", canvas_id: "canvas-1",
+    source_id: "s", skill_name: "one", benchmark_id: "suite", algorithm: "skillopt",
+    train_runs_per_case: 1, runs_per_case: 3, runtime: {},
+  });
   const args = ["exp_1", "1"];
-  await assert.rejects(() => run("start", ...args), /plan and verify/);
-  await assert.rejects(() => run("verify", ...args), /--max-trials/);
+  await assert.rejects(deploy, /cannot authorize deployment/);
   assert.equal(writes.length, 2);
-  assert.equal((await run("plan", ...args)).plan_id, plan_id);
-  assert.equal((await run("verify", ...args, "--plan-id", plan_id, "--max-trials", "20")).run_id, "run_1");
-  assert.deepEqual(JSON.parse(writes.at(-1)[2]), { plan_id, max_trials: 20 });
-  assert.equal((await run("pause", ...args)).run_status, "pausing");
-  assert.equal((await run("report", ...args)).diagnostic[0].paired_cases, 2);
-  exp.latest_run = { run_id: "run_1" };
-  await assert.rejects(() => run("verify", ...args, "--plan-id", plan_id, "--max-trials", "20"), /already has a run/);
-  assert.equal(writes.length, 5);
+  const preview = await run("plan", ...args);
+  assert.equal(preview.plan_id, plan_id);
+  assert.equal(preview.estimated_trials, 20);
+  assert.equal(preview.dynamic_trials, true);
+  assert.equal((await run("report", ...args)).execution, "external");
+  assert.equal(writes.length, 3);
   const link = "https://github.com/owner/repo/tree/main/office";
   await assert.rejects(() => run("preview-bench",link+"?token=secret"), /public GitHub URL/);
   assert.deepEqual(await run("preview-bench",link), {format:"harbor",diagnostic:30,holdout:50,saved:false});
   assert.deepEqual(JSON.parse(writes.at(-1)[2]),{format:"workbench_source",github_url:link,preview:true});
   const call = (op, ...opts) => run("handoff", ...args, "--plan-id",plan_id,"--handoff-id",handoff_id,"--action",op,...opts);
-  await assert.rejects(() => call("start"),/not authorized/);
-  assert.equal(writes.length,6);
-  task.status = "authorized";
-  assert.equal((await call("claim")).status,"claimed");
-  task.status = "claimed";
-  assert.equal((await call("start")).run_id,"run_1");
-  Object.assign(task,{run_id:"run_1",status:"running",trial_progress:{scored:7,planned:16}});
-  assert.deepEqual(await call("recheck"), {exp_id:"exp_1",round:1,run_id:"run_1",status:"running",scored:7,planned:16});
-  assert.equal((await call("start")).run_id,"run_1");
-  assert.deepEqual(writes.slice(6).map(w=>w[1]),[root+"/access",root+"/skill/claim",root+"/access",root+"/skill/start"]);
-
-  await t.test("external Teacher can read approved training inputs and report, but cannot start auto", async () => {
+  assert.equal((await call("status")).status, "pending");
+  await assert.rejects(() => call("claim"), /not authorized/);
+  assert.equal(writes.length, 4);
+  await t.test("external Teacher can read approved training inputs and report multiple candidates", async () => {
     const file = join(dir,"report.json");
     const submit = () => call("report","--report-file",file);
-    delete task.run_id;
-    task.status = "claimed";
+    task.status = "authorized";
     await assert.rejects(() => call("inputs"), /claimed external/);
     await assert.rejects(submit, /claimed external/);
-    Object.assign(task,{execution:"external",status:"authorized"});
-    await assert.rejects(() => call("start"), /internal engine/);
-    await assert.rejects(() => call("inputs"), /claimed external/);
+    task.handoff_skill.files = ["SKILL.md"];
+    await assert.rejects(() => call("claim"), /Unexpected handoff Skill files/);
+    task.handoff_skill.files = files;
     assert.equal((await call("claim")).status,"claimed");
     task.status = "claimed";
     assert.deepEqual((await call("inputs")).inputs, {before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
@@ -199,8 +201,20 @@ test("status never writes or prints credentials and deploy requires an approved 
     assert.equal(receipt.external_report.train.baseline.score_mean,83);
     assert.equal(receipt.external_report.test,undefined);
     assert.deepEqual(await call("recheck"),receipt);
-    task.status = task.external_report.status = "completed";
+    Object.assign(task.external_report, {
+      status: "completed", final_side: "candidate", final_candidate_id: "V1",
+      candidates: [
+        { candidate_id: "V1", train: {score_mean: 86, raw: token}, text: token },
+        { candidate_id: "V2", text: token },
+      ],
+    });
+    const completed = (await run("report", ...args)).external_report;
+    assert.equal(completed.final_candidate_id, "V1");
+    assert.deepEqual(completed.candidates, [
+      { candidate_id: "V1", train: {score_mean: 86} }, { candidate_id: "V2" },
+    ]);
+    task.status = "completed";
     assert.equal((await call("recheck")).external_report.test.baseline.score_mean,71);
-    await assert.rejects(submit,/claimed external/);
+    await assert.rejects(submit,/not authorized/);
   });
 });

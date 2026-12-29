@@ -10,7 +10,7 @@ const layers = new Map([
   ["rsi-workbench", []],
   ["rsi-eval-cell", ["rsi-protocol"]],
   ["rsi-adapter", ["rsi-protocol", "rsi-eval-cell"]],
-  ["rsi-server", ["rsi-protocol", "rsi-eval-cell"]],
+  ["rsi-server", ["rsi-protocol"]],
   ["rsi-stack", ["rsi-adapter", "rsi-server"]],
 ]);
 

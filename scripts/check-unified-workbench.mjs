@@ -24,8 +24,7 @@ const origin = `http://127.0.0.1:${l3}`;
 await Promise.all(ports.map(s => new Promise(resolve => s.close(resolve))));
 const env = { HOME:home, USERPROFILE:home, TMPDIR:home, XDG_DATA_HOME:join(home,'.local','share'),
   XDG_CONFIG_HOME:join(home,'.config'), CODEX_HOME:join(home,'.codex'), CLAUDE_CONFIG_DIR:join(home,'.claude'),
-  PATH:home+delimiter+process.env.PATH, RSI_SERVER_PORT:l3, RSI_ADAPTER_PORT:l2, RSI_STACK_IDLE_MS:'60000',
-  RSI_EXPERIMENT_DRIVERS_MODULE:fileURLToPath(new URL('fixtures/project-drivers.mjs',import.meta.url)) };
+  PATH:home+delimiter+process.env.PATH, RSI_SERVER_PORT:l3, RSI_ADAPTER_PORT:l2, RSI_STACK_IDLE_MS:'60000' };
 const run = (action,...args) => execFileSync(process.execPath,[cli,action,'--json','--driver','auto',
   '--l3-port',l3,'--l2-port',l2,...args],{cwd,env,timeout:45000,encoding:'utf8',stdio:'pipe'});
 mkdirSync(join(cwd,'.git'),{recursive:true});
@@ -86,7 +85,8 @@ try {
   assert.equal((await redeem()).status,403);
   const cookie = auth.headers.get('set-cookie').split(';')[0];
   const root = `${origin}/workbench/${(await auth.json()).page}/`;
-  const headers = {cookie,origin,'x-uep-client':'check-desktop'};
+  // Synchronous CLI calls can outlast the server's keep-alive timeout between requests.
+  const headers = {cookie,origin,connection:'close','x-uep-client':'check-desktop'};
   const html = await (await fetch(root,{headers})).text();
   assert.match(html,/<link[^>]*data-workbench-base[^>]*href="\.\/desktop\.css"/);
   assert.match(html,/<script[^>]*src="\.\/desktop\.js"/);
@@ -188,8 +188,9 @@ try {
   const round = async (action,body) => {
     const response = await fetch(`${api}experiments/${saved.exp_id}/rounds/1/${action}`,{
       method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)});
+    if (action === 'verify') return response.status;
     const data = await response.json();
-    assert.equal(response.status,action === 'verify' ? 202 : 200,JSON.stringify(data.error));
+    assert.equal(response.status,200,JSON.stringify(data.error));
     return data;
   };
   const plan = await round('plan',{});
@@ -198,10 +199,10 @@ try {
   assert.equal(plan.concurrency,2);
   assert.equal(plan.max_trials,saved.max_trials);
   assert(!JSON.stringify(plan).includes('Keep totals'));
-  const runInfo = await round('verify',{plan_id:plan.plan_id,max_trials:plan.max_trials});
-  assert.ok(runInfo.run_id);
-  assert.equal(project('show',{exp_id:saved.exp_id}).run_id,runInfo.run_id);
-  console.log('Verified three empty-history catalogs and Skill → browser → Skill run identity.');
+  const retired = await round('verify',{plan_id:plan.plan_id,max_trials:plan.max_trials});
+  assert.equal(retired,404);
+  assert.equal(project('show',{exp_id:saved.exp_id}).run_id,null);
+  console.log('Verified three catalogs, plan identity and removal of internal execution.');
 } finally {
   env.CODEX_HOME = primaryHome;
   try { run('down'); } catch { /* A failed launch may not own both processes. */ }

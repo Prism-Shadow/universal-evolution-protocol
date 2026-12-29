@@ -101,13 +101,14 @@ function externalReceipt(result) {
   const { exp_id, round, status, execution = "external", external_report: report } = result;
   const fields = { exp_id, round, status, execution };
   if (!report) return fields;
-  const { stage, trial_progress, final_side, verified } = report;
+  const { stage, trial_progress, final_side, final_candidate_id, verified } = report;
   const summary = stats => stats && Object.fromEntries(["score_by_attempt", "score_mean", "score_std", "n_attempt", "pass_rate", "pass@k"]
     .map(key => [key, stats[key]]));
   const scores = pair => pair && ({ baseline: summary(pair.baseline), candidate: summary(pair.candidate) });
   const { improved, regressed, unchanged, mean_delta } = report;
   return { ...fields, external_report: {
-    status: report.status, stage, final_side, verified, train: scores(report.train),
+    status: report.status, stage, final_side, final_candidate_id, verified, train: scores(report.train),
+    candidates: report.candidates?.map(({ candidate_id, train }) => ({ candidate_id, train: summary(train) })),
     trial_progress: { scored: trial_progress?.scored, planned: trial_progress?.planned, invalid: trial_progress?.invalid },
     ...(report.status === "completed" && { test: scores(report.test), improved, regressed, unchanged, mean_delta }),
   } };
@@ -115,20 +116,24 @@ function externalReceipt(result) {
 
 function summary(exp) {
   const { exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id } = exp;
-  const { optimizer_model_id, optimizer_wire_api } = exp;
+  const { execution, train_runs_per_case } = exp;
   return {
     exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id,
-    ...(optimizer_model_id && { model_id: exp.runtime?.model_id, optimizer_model_id, optimizer_wire_api }),
+    execution, train_runs_per_case, model_id: exp.runtime?.model_id,
   };
 }
 
 function runtimeSummary(profile) {
   if (!profile) return undefined;
-  const { runner, provider, model_id, codex_version, thinking, optimizer_model_id, optimizer_wire_api } = profile;
-  return { runner, provider, model_id, codex_version, thinking, optimizer_model_id, optimizer_wire_api };
+  const { runner, provider, student_model: model_id, codex_version, thinking } = profile;
+  return { runner, provider, model_id, codex_version, thinking };
 }
 
 function report(exp, run = exp.active_run ?? exp.latest_run) {
+  if (exp.execution === "external") return {
+    ...summary(exp), round: exp.current_round, runs_per_case: exp.runs_per_case,
+    verification_mode: exp.verification_mode, concurrency: exp.concurrency,
+  };
   const round = exp.rounds.find((r) => r.round === (run?.round ?? exp.current_round));
   requireValue(round, "The requested round is unavailable.");
   const stage = Object.entries(round.stages).find(([, s]) => s.status === "running" || s.status === "failed");
@@ -207,12 +212,11 @@ async function main() {
     return;
   }
   const creating = action === "create";
-  const starting = action === "start";
   const deploying = action === "deploy";
-  const verification = ["plan", "verify", "report", "pause", "resume", "cancel"].includes(action);
+  const verification = ["plan", "report"].includes(action);
   const binding = action === "bind-source";
-  if (starting || deploying || verification || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
-  if (starting || deploying || verification) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
+  if (deploying || verification || action === "show") requireValue(/^exp_[a-zA-Z0-9_-]+$/.test(id), "Invalid experiment ID.");
+  if (deploying || verification) requireValue(/^[1-9]\d*$/.test(arg), "Specify a positive round number.");
 
   const home = process.env.RSI_SERVER_HOME || join(homedir(), ".penguin", "rsi-server");
   if (binding) {
@@ -345,19 +349,18 @@ async function main() {
     const item = await request(root);
     check(item);
     const binding = { handoff_id, plan_id };
-    const external = item.execution === "external";
-    if (external) requireValue(op !== "start", "External RSI is executed by the Teacher. Do not start the internal engine.");
-    if (op === "inputs" || op === "report") {
-      requireValue(external && !item.read_only && item.status === "claimed", "A claimed external handoff is required.");
+    requireValue(item.execution === "external", "An external handoff is required.");
+    if (!["authorized", "claimed"].includes(item.status) || item.read_only) {
+      requireValue(op === "status" || op === "recheck", "This plan is not authorized.");
+      return externalReceipt(item);
     }
-    if (!["authorized","claimed"].includes(item.status) || item.read_only) {
-      requireValue(op === "status" || op === "recheck" || item.run_id, "This plan is not authorized.");
-      if (external) return externalReceipt(item);
-      return { exp_id:id,round:item.round,run_id:item.run_id,status:item.status,stage:item.stage,gate:item.gate,
-        scored:item.trial_progress?.scored,planned:item.trial_progress?.planned };
+    if (op === "inputs" || op === "report") {
+      requireValue(item.status === "claimed", "A claimed external handoff is required.");
     }
     const hash = createHash("sha256").update("rsi-skill-v1\0");
-    for (const file of ["SKILL.md","scripts/handoff.mjs"]) {
+    const files = ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"];
+    requireValue(JSON.stringify(item.handoff_skill?.files) === JSON.stringify(files), "Unexpected handoff Skill files.");
+    for (const file of files) {
       const path = new URL("../" + file, import.meta.url);
       requireValue(lstatSync(path).isFile(), "Unexpected handoff Skill file.");
       const data = readFileSync(path);
@@ -375,15 +378,14 @@ async function main() {
       requireValue(typeof result.inputs?.before === "string" && Array.isArray(result.inputs.training_case_ids),
         "Missing external RSI training inputs.");
       const keys = ["before","training_case_ids","source_id","target_id","scope","benchmark_id","benchmark_digest",
-        "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","max_trials",
-        "student","thinking","digest","training","test","harness","test_case_ids","final_side"];
+        "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","estimated_trials","dynamic_trials",
+        "student","thinking","digest","training","test","harness","final_side","final_candidate_id"];
+      if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids");
       return { exp_id:id, round:item.round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])) };
     }
-    if (external) return externalReceipt(result);
-    const {exp_id,round,run_id,status,stage,gate,issue} = result;
-    return {exp_id,round,run_id,status,stage,gate,issue,scored:result.trial_progress?.scored,planned:result.trial_progress?.planned};
+    return externalReceipt(result);
   }
-  const algorithms = (session.features?.experiment_algorithms ?? []).filter((a) => a.stages.auto).map((a) => a.name);
+  const algorithms = (session.features?.external_algorithms ?? []).map((a) => a.name);
   if (action === "list") {
     const { experiments } = await request("/experiments");
     const { benchmarks } = await request("/benchmarks");
@@ -433,17 +435,18 @@ async function main() {
     const seedSessionIds = values["seed-session"]
       ? values["seed-session"].split(",").map((s) => s.trim()).filter(Boolean)
       : undefined;
-    if (values.verification) requireValue(session.features?.verification?.version === 1, "Update UEP for verification plans.");
-    const { experiment } = await request(values.verification ? "/verifications" : "/experiments", {
-      verification_mode: values.verification,
+    requireValue(Array.isArray(session.features?.external_algorithms), "Update UEP for external handoffs.");
+    const { experiment } = await request("/verifications", {
+      verification_mode: "evolve", execution: "external", canvas_id: values["canvas-id"],
+      train_runs_per_case: values["train-runs"] ?? 1,
       source_id: id, skill_name: arg, benchmark_id: benchmark, algorithm: values.algorithm,
-      runs_per_case: values.runs,
+      runs_per_case: values.runs ?? 3,
       ...(values.concurrency !== undefined ? { concurrency: values.concurrency } : {}),
-      gate_policy: values.gate,
       ...(skillBundle ? { skill_bundle: skillBundle } : {}),
       ...(seedSessionIds?.length ? { seed_session_ids: seedSessionIds } : {}),
       runtime: { provider: values.provider, model_id: values.model, thinking: values.thinking },
     });
+    requireValue(experiment.execution === "external", "Unexpected execution mode.");
     return report(experiment);
   }
 
@@ -451,61 +454,26 @@ async function main() {
   const { experiment: exp } = await request(path);
   requireValue(bound(exp) && exp.exp_id === id, "Experiment does not match this source.");
   if (verification) {
-    requireValue(session.features?.verification?.version === 1, "Update UEP for verification plans.");
+    requireValue(exp.execution === "external", "An external plan is required.");
     const route = path + "/rounds/" + arg + "/" + action;
     const round = Number(arg);
-    const current = exp.rounds.find(r => r.round === round);
-    requireValue(current, "The requested round is unavailable.");
     if (action === "report") {
       const data = await request(route);
       requireValue(data.exp_id === id && data.round === round, "Unexpected report.");
-      const paired = split => split?.comparisons.map(p => ({
-        attempt: p.attempt, paired_cases: p.paired_cases, improved: p.improved,
-        unchanged: p.unchanged, regressed: p.regressed, mean_delta: p.mean_delta,
-        full_rate_delta_pp: p.full_rate_delta_pp, baseline_stddev: p.baseline?.pooled_stddev,
-        candidate_stddev: p.candidate?.pooled_stddev,
-      }));
-      return {
-        exp_id: id, round, algorithm: data.algorithm, algorithm_version: data.algorithm_version, status: data.status, result: data.result, completed: data.completed,
-        ...(data.concurrency !== undefined ? { concurrency: data.concurrency } : {}),
-        max_trials: data.max_trials, attempts: data.attempts?.length, selected_attempt: data.selected_attempt,
-        retries: data.retries?.length, gate: data.gate, proof_issued: data.proof_issued,
-        diagnostic: paired(data.statistics?.diagnostic), holdout: paired(data.statistics?.holdout) ?? null,
-      };
+      return externalReceipt(data);
     }
-    requireValue(canRun && exp.verification_mode && exp.current_round === round, "Choose a current verification round with run permission.");
-    const body = {};
-    if (action === "plan" || action === "verify") {
-      requireValue(!exp.active_run && !exp.latest_run, "This round already has a run. Inspect it with show.");
-      requireValue((exp.verification_mode === "comparison") === !!values.candidate,
-        "Only a fixed comparison requires --candidate SKILL.md.");
-      if (values.candidate) {
-        const file = lstatSync(values.candidate);
-        requireValue(file.isFile() && file.size <= 512 * 1024, "Expected a regular candidate file up to 512 KiB.");
-        body.candidate = readFileSync(values.candidate, "utf8");
-      }
-      if (values.concurrency !== undefined) body.concurrency = values.concurrency;
-      if (action === "plan") {
-        const plan = await request(route, body);
-        return {
-          exp_id: id, round, algorithm: plan.algorithm, algorithm_version: plan.algorithm_version, mode: plan.mode, diagnostic_policy: plan.diagnostic_policy,
-          plan_id: plan.plan_id, target_id: plan.target.target_id, version: plan.target.version.digest,
-          benchmark_id: plan.benchmark_id, diagnostic: plan.diagnostic, holdout: plan.holdout,
-          runs_per_case: plan.runs_per_case,
-          ...(plan.concurrency !== undefined ? { concurrency: plan.concurrency } : {}),
-          max_trials: plan.max_trials, retry_trials: plan.retry_trials,
-          max_model_retries: plan.max_model_retries,
-        };
-      }
-      requireValue(/^[a-f0-9]{64}$/.test(values["plan-id"]) && /^[1-9]\d*$/.test(values["max-trials"]) &&
-        Number.isSafeInteger(Number(values["max-trials"])), "Pass --plan-id and --max-trials from the approved plan.");
-      body.plan_id = values["plan-id"];
-      body.max_trials = Number(values["max-trials"]);
-    }
-    const result = await request(route, body);
-    return { exp_id: id, round, run_id: result.run_id, run_status: result.status };
+    requireValue(canRun && exp.current_round === round, "Choose a current round with run permission.");
+    const plan = await request(route, { concurrency: values.concurrency });
+    return {
+      exp_id: id, round, algorithm: plan.algorithm, algorithm_version: plan.algorithm_version, execution: exp.execution,
+      plan_id: plan.plan_id, target_id: plan.target.target_id, version: plan.target.version.digest,
+      benchmark_id: plan.benchmark_id, diagnostic: plan.diagnostic, holdout: plan.holdout,
+      runs_per_case: plan.runs_per_case, train_runs_per_case: plan.train_runs_per_case,
+      concurrency: plan.concurrency, estimated_trials: plan.estimated_trials, dynamic_trials: plan.dynamic_trials,
+    };
   }
   if (deploying) {
+    requireValue(exp.execution !== "external", "External results cannot authorize deployment.");
     const round = exp.rounds.find((r) => r.round === Number(arg));
     requireValue(round && round.gate_status === "approved" && round.candidate_hash, "Round is not approved for deployment.");
     const deployed = await request(`${path}/rounds/${arg}/deploy`, {
@@ -518,25 +486,15 @@ async function main() {
       backup_id: deployed.push?.backup_id ?? null,
     };
   }
-  if (!starting) return report(exp);
-  requireValue(!exp.verification_mode, "Use plan and verify for this round.");
-  requireValue(exp.current_round === Number(arg), "Requested round is not current.");
-  requireValue("latest_run" in exp, "Update the local server for first-start support.");
-  requireValue(!exp.active_run || exp.active_run.round === exp.current_round, "Another round is still running.");
-  if (exp.active_run || exp.latest_run) return report(exp);
-  requireValue(canRun && algorithms.includes(exp.algorithm), "Check experiment:run and algorithm availability.");
-  if (!exp.seeded_skill) {
-    const health = await request("/sources/" + encodeURIComponent(h.source_id) + "/health");
-    requireValue(health.ok && health.info?.source_id === h.source_id && health.info.harness_type === h.driver &&
-      health.info.capabilities?.skills?.pull !== false, "Check the local adapter and its capabilities.");
-  }
-  const run = await request(path + "/rounds/" + arg + "/start", {});
-  return { exp_id: id, round: exp.current_round, run_id: run.run_id, run_status: run.status };
+  return report(exp);
 }
 
 try {
-  if (process.argv[2] === "project") projectCommand(process.argv.slice(2));
-  else {
+  if (process.argv[2] === "project") {
+    requireValue(["status", "open", "catalog", "preview", "import", "plan", "draft", "save-plan", "show",
+      "review", "apply", "rollback", "stop"].includes(process.argv[3]), "Unknown UEP project action.");
+    projectCommand(process.argv.slice(2));
+  } else {
     const output = await main();
     if (output !== undefined) console.log(JSON.stringify(output));
   }

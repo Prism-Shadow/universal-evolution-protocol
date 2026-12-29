@@ -23,7 +23,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
   const view = (item: Handoff) => {
     const { owner: _, external, ...fields } = item;
     const run = repo.getRunSummary(item.exp_id, item.round);
-    if (!item.handoff_skill) {
+    if (!external || !item.handoff_skill) {
       // 旧交接仅提供定位和查单信息，不下发旧指令或补发启动权。
       return { exp_id: item.exp_id, round: item.round, plan_id: item.plan_id, handoff_id: item.handoff_id,
         canvas_id: item.canvas_id, expires_at: item.expires_at, read_only: true, status: run?.status ?? "expired", run_id: run?.run_id };
@@ -86,39 +86,20 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
       if (action === "inputs") {
         const split = repo.getExperiment(id)!.state.split as { diagnostic:string[]; holdout:string[] };
         return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before, training_case_ids:split.diagnostic,
-          ...(h.external.final_side ? {test_case_ids:split.holdout, final_side:h.external.final_side} : {})}});
+          ...(h.external.final_side ? {test_case_ids:split.holdout, final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
       }
       const report = await experiments.recordExternalReport(auth,id,round,h,input.report);
       return c.json({...binding, status:report.status === "completed" ? "completed" : h.status, external_report:report});
     }
-    if ((h.external && action === "start") ||
-        (action !== "claim" && action !== "start" && action !== "status" && action !== "recheck")) {
-      fail(403, "permission_denied", "不支持此操作。");
+    if (action !== "claim" && action !== "status" && action !== "recheck") {
+      fail(403, "permission_denied", "Execution belongs to the external Agent.");
     }
     if (action === "claim" && h.status !== "claimed") {
       h = await experiments.updateHandoff(auth, id, round, "claim", { ...input, executor });
     }
-    if (h.external) {
-      return c.json({exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id,
-        status:h.external.completed ? "completed" : h.status,
-        ...(h.executor ? {external_report:externalReport(repo.getExperiment(id)!,h.external)} : {})});
-    }
-    if (action === "start") {
-      if (h.executor !== executor || h.status !== "claimed") fail(409, "claim_required", "请先领取交接。");
-      if (!repo.getRunSummary(id, round)) {
-        try {
-          await experiments.startStageRun(auth, id, round, "auto", "first_start",
-            { plan_id: h.plan_id, max_trials: h.max_trials, concurrency: h.concurrency }, executor);
-        } catch {
-          if (!repo.getRunSummary(id, round)) fail(409, "start_unconfirmed", "未确认启动，请核对原计划和依赖，禁止重发。");
-        }
-      }
-    }
-    const { status, run_id } = view(h);
-    const report = run_id ? await experiments.roundReport(auth, id, round) : undefined;
-    return c.json({ exp_id: id, round, plan_id: h.plan_id, handoff_id: h.handoff_id, status, run_id,
-      seq: report?.seq, stage: report?.stage, trial_progress: report?.trial_progress, gate: report?.gate,
-      ...(status === "failed" || status === "paused" ? { issue: report?.pause_reason === "evaluation_unconfirmed"
-        ? "evaluation_unconfirmed" : "inspect_in_workbench", actions: ["status", "recheck"] } : {}) });
+    if (!h.external) fail(409, "handoff_inactive", "No external handoff.");
+    return c.json({ exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id, execution:"external",
+      status:h.external.completed ? "completed" : h.status,
+      ...(h.executor ? {external_report:externalReport(repo.getExperiment(id)!,h.external)} : {}) });
   });
 }

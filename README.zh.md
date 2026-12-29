@@ -20,7 +20,7 @@
 
 1. **L1 外部 Harness**：照常运行，观察型 Hook 保持空 `stdout`、`exit 0`，主流程零阻塞。
 2. **L2 薄 Adapter 边界**：在来源机上暴露 `/v1` 契约，将原生日志或 RPC 流归一化为版本化 `SessionSnapshot`，维护断网本地持久队列、单调分配 `revision`，并在写回 Skill 前执行 8 步确定性 `VerificationProof` 校验。
-3. **L3 RSI 内部平台**：在物理隔离的 SQLite 表空间沉淀快照、冻结并 pin Benchmark、在隔离环境中基于基线 `v0` 离线迭代候选包 `v1`，并签发密码学摘要保护的 `VerificationProof`。
+3. **L3 协议服务**保存快照、绑定实验输入，提供[外部交接和结果接口](docs/rsi/external-handoff.zh.md)。由外部 Agent 执行所选算法，调度 Student、分析轨迹、产生并选定版本、组织测试。外部成绩用于审阅，不自动签发写回凭证。
 
 ### 五条架构不变量
 
@@ -136,7 +136,7 @@ sh docker/rsi-codex-cell/build.sh
 
 L2 的 `eval.run` 取决于驱动探测到的评测后端。Codex 默认使用上述镜像，可用 `RSI_EVAL_IMAGE` 覆盖。Penguin 使用独立的 `hiyouga/penguinharness:latest` 镜像，可用 `RSI_PENGUIN_EVAL_IMAGE` 覆盖。Penguin 缺少隔离环境时不会回退到宿主机执行。
 
-Harbor 任务由 L3 调度 Docker。子集导入见 [CLI 指南](docs/rsi/cli.md#harbor-subsets)。
+外部 Agent 通过独立执行器调度 Harbor 任务。子集导入见 [CLI 指南](docs/rsi/cli.md#harbor-subsets)。
 
 使用本机登录和同版本 Codex CLI 进行隔离评测、评分和提案，请参阅[原生 Codex 驱动](docker/rsi-codex-cell/README.md)。
 

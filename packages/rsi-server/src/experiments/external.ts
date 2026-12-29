@@ -3,6 +3,7 @@ import { ConsoleError } from "../http/console-auth.js";
 import { evaluationStatistics } from "../project/statistics.js";
 import type { RsiExperimentRow } from "../store/types.js";
 
+type ReportRow = Pick<RsiExperimentRow, "state" | "runsPerCase" | "status">;
 type Split = "train" | "test";
 type Side = "baseline" | "candidate";
 const usage = ["duration_ms", "n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost"] as const;
@@ -10,7 +11,8 @@ type Trial = {
   case_id: string; repeat: number; score: number | null; passed?: boolean;
   error_reason?: string; trace_filepath?: string; trial_id?: string;
 } & Partial<Record<typeof usage[number], number>>;
-type Group = `${Split}_${Side}`;
+type Group = "train_baseline" | `train_candidate:${string}` | `test_${Side}`;
+type Candidate = { candidate_id: string; text: string };
 
 // This ledger is untrusted reporting data. Never convert it to ExperimentRoundState or proof evidence.
 export interface ExternalRecord {
@@ -18,12 +20,13 @@ export interface ExternalRecord {
   inputs: Record<string, unknown>;
   trials: Partial<Record<Group, Record<string, Trial>>>;
   failures?: Array<{group: Group; trial: Trial}>;
-  candidate?: string;
+  candidates?: Candidate[];
+  final_candidate_id?: string;
   final_side?: Side;
   completed?: boolean;
 }
 
-export function externalSettings(row: RsiExperimentRow) {
+export function externalSettings(row: ReportRow) {
   return row.state.execution === "external"
     ? { execution: "external" as const, train_runs_per_case: Number(row.state.train_runs_per_case) } : {};
 }
@@ -42,7 +45,7 @@ function fields(value: Record<string, unknown>, names: readonly string[]) {
   if (Object.keys(value).some(k => !names.includes(k))) invalid();
 }
 
-function cases(row: RsiExperimentRow, split: Split) {
+function cases(row: ReportRow, split: Split) {
   const ids = row.state.split as {diagnostic:string[]; holdout:string[]};
   return split === "train" ? { ids: ids.diagnostic, count: Number(row.state.train_runs_per_case) }
     : { ids: ids.holdout, count: row.runsPerCase };
@@ -70,10 +73,10 @@ function trial(value: unknown, ids: Set<string>, count: number): Trial {
 }
 
 const key = (id:string, repeat:number) => JSON.stringify([id,repeat]);
-function summarize(row: RsiExperimentRow, data: ExternalRecord, split: Split, side: Side) {
-  const entries = data.trials[`${split}_${side}`];
+function summarize(row: ReportRow, data: ExternalRecord, group: Group) {
+  const entries = data.trials[group];
   if (!entries) return;
-  const {ids,count} = cases(row, split);
+  const {ids,count} = cases(row, group.startsWith("train_") ? "train" : "test");
   const items = Object.values(entries);
   if (items.length !== count * ids.length || items.some(t => t.score === null)) return;
   const matrix = Array.from({length:count}, (_, i) => ids.map(id => entries[key(id,i+1)]!));
@@ -85,38 +88,58 @@ function summarize(row: RsiExperimentRow, data: ExternalRecord, split: Split, si
   return {...stats, usage_by_attempt};
 }
 
+function candidateId(id: unknown) {
+  if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id)) invalid();
+  return id;
+}
+
+// Never infer the winner from arrival order or scores. A single candidate may omit its ID.
+function candidateFor(data: ExternalRecord, id: unknown) {
+  if (id === undefined && data.candidates?.length === 1) return data.candidates[0]!;
+  if (id === undefined) conflict();
+  const name = candidateId(id);
+  return data.candidates?.find(c => c.candidate_id === name) ?? conflict();
+}
+
 /** Validate a whole batch before the caller persists the experiment. Identical retries are harmless. */
-export function recordExternal(row: RsiExperimentRow, data: ExternalRecord, value: unknown) {
+export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown) {
   const body = object(value);
   if (body.kind === "complete") {
     fields(body, ["kind"]);
-    if (!data.final_side || !summarize(row,data,"test","baseline") || !summarize(row,data,"test","candidate")) conflict();
+    if (!data.final_side || !summarize(row,data,"test_baseline") || !summarize(row,data,"test_candidate")) conflict();
     data.completed = true;
     return;
   }
   if (data.completed) conflict();
   if (body.kind === "candidate") {
-    fields(body, ["kind", "text"]);
+    fields(body, ["kind", "text", "candidate_id"]);
     if (typeof body.text !== "string" || !body.text.trim() || Buffer.byteLength(body.text) > 256 * 1024) invalid();
-    if (data.final_side || (data.candidate && data.candidate !== body.text) || !summarize(row,data,"train","baseline")) conflict();
-    data.candidate = body.text;
+    if (data.final_side) conflict();
+    const id = body.candidate_id === undefined ? "V1" : candidateId(body.candidate_id);
+    const existing = data.candidates?.find(c => c.candidate_id === id);
+    if (existing && existing.text !== body.text) conflict();
+    if (!existing) (data.candidates ??= []).push({ candidate_id: id, text: body.text });
     return;
   }
   if (body.kind === "freeze") {
-    fields(body, ["kind","side"]);
-    const base = summarize(row,data,"train","baseline");
-    const next = summarize(row,data,"train","candidate");
-    if ((body.side !== "candidate" && body.side !== "baseline") || (data.final_side && data.final_side !== body.side) ||
-        !base || (data.candidate && !next) || (body.side === "candidate" && (!next || data.before === data.candidate))) conflict();
+    fields(body, ["kind","side","candidate_id"]);
+    if (body.side !== "candidate" && body.side !== "baseline") invalid();
+    if (body.side === "baseline" && body.candidate_id !== undefined) invalid();
+    const selected = body.side === "candidate" ? candidateFor(data, body.candidate_id) : undefined;
+    if (data.final_side && (data.final_side !== body.side || data.final_candidate_id !== selected?.candidate_id)) conflict();
     data.final_side = body.side;
+    data.final_candidate_id = selected?.candidate_id;
     return;
   }
-  fields(body, ["kind","split","side","trials"]);
+  fields(body, ["kind","split","side","candidate_id","trials"]);
   const {split,side,trials} = body;
   if (body.kind !== "trials" || (split !== "train" && split !== "test") ||
       (side !== "baseline" && side !== "candidate") || !Array.isArray(trials) || !trials.length || trials.length > 1000) invalid();
-  if ((split === "test") !== !!data.final_side || (split === "train" && side === "candidate" && !data.candidate)) conflict();
-  const group: Group = `${split}_${side}`;
+  if ((split === "test") !== !!data.final_side) conflict();
+  if (side === "baseline" && body.candidate_id !== undefined) invalid();
+  if (split === "test" && body.candidate_id !== undefined && body.candidate_id !== data.final_candidate_id) conflict();
+  const group: Group = split === "test" ? `test_${side}` : side === "baseline"
+    ? "train_baseline" : `train_candidate:${candidateFor(data, body.candidate_id).candidate_id}`;
   const {ids,count} = cases(row,split);
   const allowed = new Set(ids);
   const entries = {...data.trials[group]};
@@ -132,25 +155,42 @@ export function recordExternal(row: RsiExperimentRow, data: ExternalRecord, valu
     }
     entries[id] = next;
   }
-  // A retry may replace an unscored slot, but one trial cannot fill multiple repeats.
+  // An identified attempt may not fill multiple repetitions or version slots.
   const seen = new Set<string>();
-  for (const t of Object.values(entries)) {
-    if (!t.trial_id) continue;
-    const identity = JSON.stringify([t.case_id, t.trial_id.trim()]);
-    if (seen.has(identity)) conflict();
-    seen.add(identity);
+  for (const batch of Object.values({ ...data.trials, [group]: entries })) {
+    for (const t of Object.values(batch)) {
+      if (!t.trial_id) continue;
+      const identity = t.trial_id.trim();
+      if (seen.has(identity)) conflict();
+      seen.add(identity);
+    }
   }
   if (recovered.length) (data.failures ??= []).push(...recovered);
   data.trials[group] = entries;
 }
 
-export function externalReport(row: RsiExperimentRow, data: ExternalRecord, review = false) {
+export function externalReport(row: ReportRow, data: ExternalRecord, review = false) {
   const train = cases(row,"train"), test = cases(row,"test");
-  const items = Object.values(data.trials).flatMap(group => Object.values(group));
-  const scored = items.filter(t => t.score !== null).length;
-  const planned = (data.final_side && !data.candidate ? 1 : 2)*train.ids.length*train.count + 2*test.ids.length*test.count;
-  const baseline = data.completed && summarize(row,data,"test","baseline");
-  const candidate = data.completed && summarize(row,data,"test","candidate");
+  let scored = 0, invalid = 0, training = 0;
+  for (const [group, entries] of Object.entries(data.trials)) {
+    if (!entries) continue;
+    for (const t of Object.values(entries)) {
+      if (t.score === null) invalid++;
+      else scored++;
+      if (group.startsWith("train_") && (!data.final_side || t.score !== null)) training++;
+    }
+  }
+  // Only the test matrix is fixed. The external algorithm owns its training schedule.
+  const planned = (data.final_side ? training : Math.max(training, train.ids.length * train.count))
+    + 2 * test.ids.length * test.count;
+  const candidates = (data.candidates ?? []).map(({candidate_id, text}) => ({
+    candidate_id, train: summarize(row, data, `train_candidate:${candidate_id}`),
+    ...(review ? {text} : {}),
+  }));
+  const visible = data.final_side === "baseline" ? undefined : data.final_candidate_id
+    ? candidates.find(c => c.candidate_id === data.final_candidate_id) : candidates.at(-1);
+  const baseline = data.completed && summarize(row,data,"test_baseline");
+  const candidate = data.completed && summarize(row,data,"test_candidate");
   const changes = baseline && candidate ? test.ids.map(id => {
     let delta = 0;
     for (let r=1;r<=test.count;r++) {
@@ -160,14 +200,15 @@ export function externalReport(row: RsiExperimentRow, data: ExternalRecord, revi
   }) : [];
   return {
     status: data.completed ? "completed" : row.status === "cancelled" ? "cancelled" : "running",
-    stage: data.completed ? "completed" : data.final_side ? "test" : data.candidate ? "candidate" : "train",
-    trial_progress: {scored,planned,invalid:items.length-scored}, verified:false, final_side:data.final_side,
-    train: {baseline:summarize(row,data,"train","baseline"),candidate:summarize(row,data,"train","candidate")},
+    stage: data.completed ? "completed" : data.final_side ? "test" : visible ? "candidate" : "train",
+    trial_progress: {scored,planned,invalid}, verified:false, final_side:data.final_side,
+    final_candidate_id: data.final_candidate_id, candidates,
+    train: {baseline:summarize(row,data,"train_baseline"),candidate:visible?.train},
     test: baseline && candidate ? {baseline,candidate} : {},
     ...(baseline && candidate ? {
       mean_delta:candidate.score_mean-baseline.score_mean, improved:changes.filter(d=>d>0).length,
       regressed:changes.filter(d=>d<0).length, unchanged:changes.filter(d=>!d).length,
     } : {}),
-    ...(review && data.candidate ? {before:data.before,candidate:data.candidate} : {}),
+    ...(review && visible ? {before:data.before,candidate:visible.text} : {}),
   };
 }

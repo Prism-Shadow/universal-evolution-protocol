@@ -92,6 +92,7 @@ it('confirms a plan for a whole global Skill on the default non-strict managed a
       {rel_path:'CASE-002-b/statement/README.md',content:'Task B\n'},
     ]});
     const {experiment} = await call('verifications',{verification_mode:'evolve',source_id:sourceId,benchmark_id:'bench',
+      canvas_id:'desktop',execution:'external',algorithm:'skillopt',train_runs_per_case:1,
       target_id:found.target_id,scope:found.scope,skill_name:'audit',eval_environment:'target_harness'});
     const plan = await call(`experiments/${experiment.exp_id}/rounds/1/plan`);
     // The UI compares this pair with the scanned version and refuses to start when they differ.

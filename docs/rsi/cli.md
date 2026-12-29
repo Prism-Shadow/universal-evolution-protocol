@@ -33,7 +33,7 @@ uep-rsi open --cwd /path/to/project
 
 `open` starts or reuses the loopback stack and opens the default browser. Use `--choose` to ask the desktop for a directory. The standalone page omits the Penguin assistant. The launch link expires after 90 seconds and is single-use. Do not log or share it.
 
-Set `--concurrency` to an integer from 1 to 32. The default is 2. The limit applies across both sides of the same blind comparison. Each side still runs every repeat. A runner can impose a lower resource limit. Server operators can set `RSI_EXPERIMENT_CONCURRENCY` before launch.
+Set `--concurrency` to an integer from 1 to 32. The default is 2. The external Agent must honor the requested concurrency and any lower limit imposed by the executor. The repeat count is independent. Server operators can set `RSI_EXPERIMENT_CONCURRENCY` before launch.
 
 `uep-rsi legacy` inventories stopped project databases in the default home without starting services. `uep-rsi legacy --archive` stores non-executable historical snapshots in the existing offline default server database. The archive excludes the token table and source credentials. It does not grant access, resume runs, or activate old write receipts. Keep the original projects.
 
@@ -49,7 +49,7 @@ uep-rsi project import --dir ./suite
 uep-rsi project status
 ```
 
-The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, execution and reviewed publication. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Use `--driver claude_code` or `--driver opencode` for an authorized non-Codex workspace. Existing dedicated Codex projects and `--legacy` retain the original project service. A project adapter has no background capture, legacy Skill push or automatic hook installation.
+The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, plan storage and reviewed publication of eligible historical results. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Use `--driver claude_code` or `--driver opencode` for an authorized non-Codex workspace. Existing dedicated Codex projects and `--legacy` retain the original project service. A project adapter has no background capture, legacy Skill push or automatic hook installation.
 
 For Penguin, choose **选择本机项目** in UEP Workbench settings and load the source under **其他已授权来源**. The legacy `project open --penguin` command issues a single-use `connection_code` for clients that support dedicated Codex project pairing on the same computer and OS account. It expires in 90 seconds. The desktop canvas has no code entry field. Use `project open` for a browser link.
 
@@ -59,66 +59,55 @@ Pass a JSON object via `--stdin` for structured input. The CLI supplies the actu
 | --- | --- |
 | `open`, `catalog`, `status` | Start or reuse services for open and catalog. Status probes existing services only. Catalog defaults to exact directory, supports `range=tree` and one-based `page`. |
 | `preview` | Supply `session_id` and the same range. Inspect locally before selecting any text. |
-| `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version` to reject changes since selection, up to 12 `excerpts` references, and optional `benchmark_id`, `runs_per_case` (2–50), `candidate` text. A draft cannot start. Candidate text requests comparison only. For a generated, read-only benchmark run, request `"diagnostic_policy": "observe"` in both plan and start. |
-| `save-plan` | Save a runnable selection for review without dispatching trials or storing excerpt text. `concurrency` is independent of `runs_per_case`. |
-| `start` | Submit the saved `exp_id` or the identical selection plus the approved `plan_id` and `max_trials`. The latter caps scored trials, excluding model calls for diagnosis and generation. Repeating the same confirmed plan returns its existing run. |
-| `show`, `pause`, `resume`, `cancel`, `review` | Supply `exp_id`. Cancel permanently ends only a paused run, preserving all finished scores. Resume checks the frozen inputs and completed trial count before continuing. Unknown outcomes after a crash are never replayed automatically. |
-| `apply`, `rollback` | Submit `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only the selected project's `SKILL.md` can change. |
-| `stop` | Request shutdown when idle or paused. Closing a tab leaves active work running. Idle services normally retire after ten minutes. |
+| `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version`, up to 12 `excerpts` references and optional `benchmark_id`, `algorithm`, `runs_per_case` (2–50) or `candidate` text. A fixed candidate requests a comparison preview. |
+| `save-plan` | Store reviewed references without copying excerpt text. A saved project plan has `can_start: false`. Use a Console handoff for external execution. |
+| `show`, `review` | Supply `exp_id` to inspect the saved plan or historical results. |
+| `apply`, `rollback` | Supply `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only an eligible, verified project result may change the selected project's `SKILL.md`. |
+| `stop` | Request shutdown of idle local services. The external Agent manages its own process. |
 
-### Diagnostic feedback in project review
+The project service exposes selection, preview and review. Project `start`, `pause`, `resume` and `cancel` no longer dispatch work. An authorized call returns HTTP 410 (`external_execution_required`). Use the [external handoff](external-handoff.zh.md) for a new experiment.
 
-For a single Skill, choose an `algorithm` from `catalog.experiment_algorithms`. The bundled service recommends `skillopt`. Use `uepopt` for the previous strict repair algorithm. Use `gepa` or `reflexion` only when listed. Keep the same selection through preview and confirmation. A fixed comparison needs no optimizer.
-
-The default project flow combines training scores with verifier checks and bounded execution excerpts. Only training cases are used for initial and corrective inference. A trial reference identifies a version, case and ordinal within that case. Matching ordinals across versions do not imply matching random seeds.
-
-- `review` adds `findings`, optional `other_findings` for an archived attempt, `baseline_evidence` and per-attempt `evidence`. Evidence includes the scores, sample variance and standard deviation, check results and feedback quality. With fewer than two scores the variance and standard deviation are null. These fields are omitted from `show`.
-- A classified finding cites training trial references and separates the observed mismatch, hypothesized cause and behaviors to preserve. UEPOpt requests edits only for `skill_gap`. SkillOpt can also test a concrete `experiment` supported by a non-conflicting execution trace. Earlier unclassified clusters keep their existing behavior.
-- `diagnosis_only` means the diagnosis found no supported Skill change. No new proposal or proof is produced. An observation plan may still compare the fully evaluated first candidate when the corrective diagnosis yields no repair. Scores, evaluation limits and eligibility checks are unchanged.
-
-### Project attempts and limits
-
-A new evolution plan reserves one corrective attempt. With D training cases, H test cases and R repeats, the first pass through the test set costs `2 × (D + H) × R` scored trials. The confirmed `max_trials` includes another `retry_trials = D × R`. An early success leaves this allowance unused. Old plans and fixed comparisons retain their original limits.
-
-- Related defects may share a fix. Each repair must cite a known cluster and describe the change and expected behavior. SkillOpt accepts a higher training mean and reports individual losses. Strict selection also rejects per-case losses and requires improvement on at least one identified imperfect case when present.
-- On a performance miss the engine reuses the frozen baseline, gives the model the earlier proposal and diagnostic feedback, regroups the failures and evaluates one different proposal. A second miss retains the baseline and skips the test set by default. Only one candidate ever reaches the test set.
-- Invalid JSON, invalid groups, invalid repairs and invalid Skill output allow up to two corrections each. An unchanged or repeated Skill gets one correction. Transient model outages allow three retries with backoff. These share `max_model_retries = 4` additional requests across the plan. Diagnosis and proposal calls are separate from scored trials. No scored task is automatically resubmitted.
-- `observe` runs are read-only even if the scores improve. When correction fails, the highest training mean among valid evaluated candidates wins, with the earlier candidate winning ties. No valid candidate means no test evaluation. Missing or inconsistent results cannot qualify for observation. Set `RSI_DIAGNOSTIC_POLICY=observe` before launching the project server to use this mode by default. The server setting `require_improvement` disallows an observation request. Fixed comparisons skip generation and correction.
-- `show` and `review` report `attempt`, `attempts`, `selected_attempt`, `retries` and any `retry_exhausted` reason. Only review includes proposed text. If a submitted evaluation times out with an unknown outcome, `pause_reason` is `evaluation_unconfirmed`. Inspect the runner records and end the paused run with `cancel` after reconciliation. Resume cannot safely resend that task.
-
-### Paired project statistics
+### Reading historical project results
 
 Both `show` and `review` return a read-only `statistics` object. This projection never enters prompts, candidate selection, score checks or proof issuance.
 
 - `diagnostic.versions` reports coverage by attempt (0 for the baseline). Its whole-version `summary` is null until every planned case is complete. `diagnostic.comparisons` compares each candidate with the baseline on the same completed cases. Check `paired_cases` against `planned_cases`. The paired sets may differ across attempts.
-- `holdout` is null before evaluation. It compares only the frozen candidate with the baseline, even if observation selected the earlier attempt. A partial comparison is descriptive and cannot authorize a write.
+- `holdout` is null before evaluation. It compares the frozen candidate with the baseline. A partial comparison is descriptive and cannot authorize a write.
 - Rates are fractions. `full_rate` averages per-case full-credit fractions with equal case weights. `full_rate_delta_pp` is the candidate minus baseline in percentage points. `all_perfect_rate` and `all_zero_rate` count cases with every repeat at full credit or zero. `pooled_stddev` combines within-case sample variances weighted by their degrees of freedom. A zero deviation is compatible with repeated failure.
-- The built-in runners record `unrounded_score` on a 0–100 scale before display rounding. When a stored 100 cannot be confirmed as exact, dependent rates are null and `unknown_full_cases` reports the gap. The original score fields retain their precision and gate semantics.
+- Earlier runs may contain `unrounded_score` on a 0–100 scale before display rounding. When a stored 100 cannot be confirmed as exact, dependent rates are null and `unknown_full_cases` reports the gap. The original score fields retain their precision and gate semantics.
 - Only `review` includes `statistics.*.cases`. Per-version scores, failures, sample variance, standard deviation, delta and pre-proposal findings are grouped by case. An incomplete case can have scores and null statistics. Undispatched test case IDs are omitted.
 - `resources` separates answering and grading on each split from diagnosis and proposal calls by attempt. Totals include measured retries and failed calls. Cached input is part of input. Durations are cumulative milliseconds across calls, including concurrent work.
 
 ### Trial accounting and execution evidence
 
 - `show` and `review` include `trial_counts` (recorded, scored, invalid, interrupted and unconfirmed). A valid zero is a score. Failed trials have a null score. Only a complete, validated case for one version increments `completed` by the repeat count. Partial observations never stand in for complete scoring or proof data.
-- `evaluation_failure` reports the cause independently of `stop_requested` and any runner `exit_code`. A confirmed setup timeout, execution error or grading failure terminates the evaluation. An uncertain submission stays paused pending reconciliation.
+- `evaluation_failure` records the cause separately from `stop_requested` and the runner's `exit_code`.
 - `token_usage.trials` covers the evaluated agent, `grader` covers separate grading calls and `model` covers diagnosis and proposal, including invalid and exhausted requests. Input includes cached tokens. Cache splits cover only requests with a valid breakdown. Check `missing_usage` and `missing_cache_split` before comparing totals. Missing amounts are null. Older records are never reconstructed from averages.
 - With preview permission, `review` adds `trials`, `evaluation_failure_scope` and `model_calls` when available. The initial request has `retry: 0`. The request ledger records outcome, duration and usage without copying prompts or raw replies. Scoring and model limits remain independent.
 
-Project writes require trusted execution evidence for both versions on the training and test sets. The isolated Harbor runner can corroborate a successful direct Skill read by matching the Codex session, ATIF command and output, normalized tool record and the bytes of every bundled file. Confirmed observations are rechecked at job completion. Scores, ordinary tool use and deployment of the files alone cannot authorize publication. Missing evidence can yield `target_execution_unconfirmed` even when scores improved.
+Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Preserve the original evidence for approved historical results. A new external score report cannot authorize publication.
 
-Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex projects. The legacy stack below retains its own state and synchronization behavior.
+## External evaluation through the portable Skill
 
-## Verification through the portable Skill
+The local [UEP Skill](../../skills/uep/SKILL.md) connects an external Agent to the Console. The first five steps still select the Harness, confirm adapter installation, select the Skill and authorized sessions, and import the benchmark. The Agent receiving the step-six prompt runs the selected algorithm, schedules the Student, chooses the final version and reports the results. The server stores and validates records. It never runs an optimizer or calls a Teacher model.
 
-The local Console helper `node skills/uep/scripts/uep.mjs` and Penguin use the same experiments and rounds. For a whole Skill, `create SOURCE_ID SKILL_NAME BENCHMARK_ID --verification evolve` selects planned execution. Use `observe` for read-only results or `comparison` for a fixed candidate. Omitting the option retains the existing stage-based API.
+1. Inspect `GET /console/v1/session` for `features.execution` and `features.external_algorithms`. Choose a named algorithm available to the external Agent. The catalog describes algorithms. It does not install them.
+2. Use the selected canvas, or create and preview an external plan from the repository root. Substitute your own identifiers.
 
-- `plan EXP_ID ROUND` previews the exact target and scored-trial budget. Fixed comparison requires `--candidate PATH` to a complete SKILL.md in both calls.
-- Only after approval, `verify EXP_ID ROUND --plan-id ID --max-trials N` dispatches the reviewed plan once. After an uncertain response, use `show EXP_ID` to inspect the existing run.
-- `pause`, `resume` and `cancel` take the experiment ID and round. Cancel only ends a paused run. `report EXP_ID ROUND` returns aggregate paired results without raw trial records. Open the same round in Penguin for detailed review.
+```bash
+node skills/uep/scripts/uep.mjs create SOURCE_ID SKILL_NAME BENCHMARK_ID --canvas-id CANVAS_ID --algorithm skillopt --train-runs 1 --runs 3
+node skills/uep/scripts/uep.mjs plan EXP_ID 1
+```
 
-The Console advertises `features.verification.version = 1` at `GET /console/v1/session`. Create planned experiments with `POST /console/v1/verifications`. Use `POST` for `plan`, `verify`, `pause`, `resume` and `cancel` below `/console/v1/experiments/:expId/rounds/:round/`. `GET report` also supports saved manual rounds. `experiment:read` gives aggregate access. `experiment:run` enables plan operations and detailed reports. The independent project service continues to use its own directory-scoped permissions.
+3. Review the plan and generate the handoff in Workbench or via the [Console API](external-handoff.zh.md). Creating a plan or copying a prompt does not grant access. Only the owner can authorize the handoff.
+4. On the trusted host, the receiving Agent uses the IDs from the prompt. Start with `status`. After authorization use `claim` once, then `inputs`. The CLI obtains the scoped capability locally. Never put credentials in a prompt.
 
-To open the next round, send the reviewed round and source to `POST /console/v1/experiments/:expId/rounds/next`, for example `{"expected_current_round":2,"expected_source_id":"src-1"}`. A stale round or source returns HTTP 409 without creating a round. On conflict or a lost response, read the experiment again before deciding whether to proceed. Never retry automatically. Legacy clients may still send an empty request or `{}`. Upgrade the server before using multiple windows because older servers may ignore the preconditions.
+```bash
+node skills/uep/scripts/uep.mjs handoff EXP_ID 1 --plan-id PLAN_ID --handoff-id HANDOFF_ID --action status
+```
+
+5. Use `--action report --report-file PATH` to send one JSON record at a time. Record the training trials and the candidates chosen by the algorithm. Freeze the final version before requesting test IDs through `inputs`. Report both complete test series and finish with `complete`. Use `recheck` after a lost response. The default is one attempt per training case and three per test case for each version. The actual training count depends on the algorithm.
+6. Inspect the receipt with `node skills/uep/scripts/uep.mjs report EXP_ID 1`. An external result is unverified and grants no write access. The handoff creates no internal run ID.
 
 ## Commands
 

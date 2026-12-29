@@ -144,6 +144,7 @@ function stripSensitiveKeys(value: unknown): unknown {
 function sanitizeFeatures(raw: unknown): Record<string, unknown> {
   if (!isPlainObject(raw)) return {};
   const features: Record<string, unknown> = {};
+  if (raw.execution === "external") features.execution = "external";
   if (isPlainObject(raw.experiment_stages)) {
     const stages: Record<string, boolean> = {};
     for (const [k, v] of Object.entries(raw.experiment_stages)) {

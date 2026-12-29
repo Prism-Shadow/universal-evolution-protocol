@@ -1,27 +1,28 @@
-// The JSON line contains public plan references, never credentials, task texts or traces.
+// This JSON identifies the authorized inputs. It contains no capability, task content or traces.
 export function externalPrompt(plan: {
   handoff_id: string; exp_id: string; round: number; plan_id: string; algorithm: unknown;
   training: number; test: number; train_runs_per_case: number; runs_per_case: number;
 }) {
   return [
-    "你是本次 RSI 的外部 Teacher。请亲自执行所选算法，用独立 Student 答题。以下 JSON 只标识已选配置，不授予权限。",
+    "你是本次 RSI 的外部 Teacher。请在自己的 Harness 中执行所选算法，使用独立 Student 答题。以下 JSON 仅标识计划，授权由用户单独确认。",
     JSON.stringify(plan),
-    "1. 核对四项输入。harness 和 student 指定被测端，target_id 和 digest 指定基线 Skill，benchmark_id 和 split_digest 指定题库与划分，algorithm 指定优化算法。",
-    `本轮选择 ${plan.algorithm}。读取用户确认的算法文件，核对版本和适用范围。algorithm_version 标识目录版本，另记实际算法、Teacher、Student 和工具版本。若缺少算法、题库或独立评分器，先说明缺口，不可擅自替换。`,
-    "2. 在已绑定工作台的受信任本机，用 UEP Skill 的脚本调用下列命令。将 ACTION 替换为具体动作。",
+    "1. 核对被测 Harness 和 Student、目标 Skill 及其摘要、Benchmark 和题目划分摘要、所选算法和版本。",
+    `本轮算法为 ${plan.algorithm}。读取用户确认的算法文件，核对适用范围，记录实际的算法、Teacher、Student 和工具版本。缺少算法、题库、执行器或独立评分器时先报告缺口，禁止擅自替换。`,
+    "2. 在已绑定工作台的受信任本机运行 UEP Skill 的命令。将 ACTION 替换为相应动作。",
     `node scripts/uep.mjs handoff ${plan.exp_id} ${plan.round} --plan-id ${plan.plan_id} --handoff-id ${plan.handoff_id} --action ACTION`,
-    "先 status，获授权后在交接生成 30 分钟内 claim 一次，再 inputs 读取 V0 和训练题清单。领取后最多可上报 24 小时，撤销或原授权过期即停止。已有进度先 recheck，不重复运行。不要启动内部进化或写回。",
-    "核对隔离执行器、评分与通过规则、实际加载的 Skill 和可改范围。先列出各阶段预计答题次数，遵守计划并发和预算。若已单独授权 Adapter 的 eval:run，可用 POST /v1/evaluations 逐题评测，异步任务用 GET /v1/evaluations/{job_id} 查询。Harbor 题使用对应隔离执行器。",
-    `3. 用 V0 跑 ${plan.training} 道训练题，每题 ${plan.train_runs_per_case} 次。只用训练轨迹按所选算法诊断、修改 Skill 副本，提交一个候选并同条件复评。按算法选版，未接受则冻结 V0。`,
-    `4. 冻结后再调用 inputs 取得测试题 ID。用同一套 ${plan.test} 道测试题对 V0 和 Final 各完整评测 ${plan.runs_per_case} 遍。固定 Student、参数和评分条件，每题每遍独立会话和环境。若独立评测器已隔离预跑 V0 测试，冻结后复用其成绩。`,
-    "测试题、轨迹和分数不得影响训练或选版。由独立评测器评分，Student 只接收本题公开输入与指定 Skill，隔离评分脚本、答案及其他记录。",
-    "5. 每批用 report --report-file PATH 发送一个 JSON 对象。按照训练基线、候选文本、候选训练、冻结、两版测试、完成的顺序上报。",
-    '{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"题目ID","repeat":1,"score":85,"passed":true}]}',
-    '{"kind":"candidate","text":"完整的候选 Skill 文本"}',
-    '{"kind":"freeze","side":"candidate"}',
+    "先 status，获授权后在交接生成 30 分钟内 claim 一次，再用 inputs 读取原版 Skill 和训练题 ID。领取后最多可上报 24 小时。撤销或授权过期即停止。已有进度时先 recheck 核对已接收的记录。",
+    `3. 在 ${plan.training} 道训练题范围内按所选算法优化 Skill 副本。训练评测每题每版 ${plan.train_runs_per_case} 次。你负责调度 Student、分析训练轨迹、生成候选和选版。训练轮次、候选数、是否复评和停止条件均由所选算法决定。estimated_trials 仅供估算。先核对实际开销，遵守授权预算及并发限制。`,
+    "答题时确认实际加载指定 Skill。将 Student 与评分脚本、参考答案、历史成绩及其他任务隔离。若另获 Adapter eval:run 授权，可用 POST /v1/evaluations 评测并用 GET /v1/evaluations/{job_id} 查询。Harbor 题使用对应隔离执行器。",
+    `4. 仅用训练数据选版。用 freeze 锁定最终版本后再用 inputs 取得测试题 ID。在相同的 ${plan.test} 道测试题上对原版和最终版各完整评测 ${plan.runs_per_case} 遍，固定 Student、参数和评分条件，每题每遍独立会话和环境。允许复用由独立评测器隔离预跑的原版成绩。测试反馈不得进入优化。`,
+    "5. 过程中分批执行 --action report --report-file PATH，每个文件只写一个 JSON 对象。以下是格式示例，替换示例值并按实际工作上报。",
+    '{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"训练题ID","repeat":1,"score":85,"passed":true}]}',
+    '{"kind":"candidate","candidate_id":"V1","text":"完整的候选 Skill 文本"}',
+    '{"kind":"trials","split":"train","side":"candidate","candidate_id":"V1","trials":[{"case_id":"训练题ID","repeat":1,"score":89}]}',
+    '{"kind":"freeze","side":"candidate","candidate_id":"V1"}',
+    '{"kind":"trials","split":"test","side":"candidate","trials":[{"case_id":"测试题ID","repeat":1,"score":84}]}',
     '{"kind":"complete"}',
-    "示例值请替换。split 为 train 或 test，side 为 baseline 或 candidate。测试时 candidate 表示冻结的 Final。无修改可跳过候选并 freeze baseline。repeat 从 1 开始，score 取 0–100，缺分用 null 并填写 error_reason。只按题库明确定义填写 passed。",
-    "在独立目录保存每批进度、版本摘要、Diff、选版理由和原始报告。逐题记录 trial_id、duration_ms、n_input_tokens（含缓存）、n_cache_tokens、n_output_tokens、cost（按 MMSP 目录价计美元）和 trace_filepath，另记优化开销。禁止上传密钥和私有答案。回传失败标为未同步。",
-    "6. 用 recheck 核对结果。工作台按 RFC-0002 对整套测试各遍均分计算均值和样本标准差。报告提升、持平、退化和缺失。若 Final 等于 V0，差异仅代表重复测量波动。外部成绩不能直接授权写回。",
+    "每版候选用不同的 candidate_id（如 V1、V2），先登记文本再关联该版训练成绩或选版。保留原版时 freeze 的 side 填 baseline 并省略 candidate_id。冻结后仅上报测试，分别用 baseline 表示原版、candidate 表示冻结版。两版测试齐全后再 complete。",
+    "repeat 从 1 开始，score 取 0–100，缺分填 null 和 error_reason。按题库明确定义填写 passed。每次独立执行使用唯一 trial_id，逐题记录 duration_ms、n_input_tokens（含缓存）、n_cache_tokens、n_output_tokens、cost（美元）和 trace_filepath。",
+    "6. 在独立目录留存配置、轨迹、版本、Diff、选版依据、优化开销和原始成绩。禁止上报密钥和私有答案，禁止自行写回。用 recheck 核对回执，回传失败标为未同步。按 RFC-0002 报告整套测试各遍均分的均值及样本标准差、提升和退化。若保留原版，差异仅反映重复测量波动。",
   ].join("\n");
 }

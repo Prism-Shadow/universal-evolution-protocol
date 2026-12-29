@@ -16,7 +16,7 @@ const root = join(home, "example");
 const cwd = join(root, "client");
 const codex = join(home, "codex");
 const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, USERPROFILE: home, HOME: home,
-  TEMP: home, TMP: home, CODEX_HOME: codex, RSI_EXPERIMENT_DRIVERS_MODULE: path("fixtures/project-drivers.mjs"),
+  TEMP: home, TMP: home, CODEX_HOME: codex,
   RSI_PROJECT_LEGACY: "1", RSI_PROJECT_IDLE_MS: "30000" };
 const options = { cwd, env, encoding: "utf8", timeout: 45000, stdio: "pipe" };
 const call = (action, body = {}, ...args) => JSON.parse(execFileSync(process.execPath,
@@ -102,8 +102,6 @@ try {
   assert.notEqual(listener(otherState).adapter, listener(state).adapter);
   const adapterLock = join(state, "l2", "adapter.lock");
   const serverLock = join(l3, "server.lock");
-  const log = join(l3, "dispatch.log");
-  const wait = join(l3, "wait");
   const pid = JSON.parse(text(serverLock)).pid;
   assert.equal(Number(text(adapterLock).split("\n")[1]), pid);
   assert.deepEqual(catalog.sessions.map(s => s.session_id), ["local"]);
@@ -151,7 +149,7 @@ try {
   const readonly = await pair("--read-only");
   assert.deepEqual((await readonly("catalog")).body.permissions, []);
   assert.equal((await readonly("preview", { session_id: "local" })).status, 403);
-  assert.equal((await readonly("start")).status, 403);
+  assert.equal((await readonly("plan")).status, 403);
   assert.equal((await readonly("disconnect")).status, 200);
   assert.equal((await readonly("status")).status, 401);
   const penguin = await pair();
@@ -162,7 +160,7 @@ try {
   const readLink = new URL(call("open", {}, "--read-only").workbench);
   const observer = await (await post("connect", { ticket: readLink.hash.slice(1) })).json();
   assert(observer.access);
-  for (const op of ["preview", "plan", "draft", "start", "pause", "resume", "cancel", "review", "apply", "rollback", "open", "stop"]) {
+  for (const op of ["preview", "plan", "draft", "save-plan", "review", "apply", "rollback", "open", "stop"]) {
     assert.equal((await post(op, {}, observer.access)).status, 403, op);
   }
   const ticket = { ticket: link.hash.slice(1) };
@@ -180,47 +178,42 @@ try {
   assert(!draft.can_start && !JSON.stringify(draft).includes("Private unselected text"));
   assert.throws(() => call("start", { ...selected, plan_id: draft.plan_id, max_trials: 0 }));
   assert.throws(() => call("plan", { ...selected, excerpts: [{ session_id, turn, digest: "stale" }] }));
-  assert(!existsSync(log));
   call("import", {}, "--dir", path("../benchmarks/public/demo-codex-skill"));
-  const input = { ...selected, benchmark_id: "demo-codex-skill" };
+  const input = { ...selected, benchmark_id: "demo-codex-skill", algorithm: "skillopt" };
   const plan = call("plan", input);
   assert.equal((await penguin("plan", input)).body.plan_id, plan.plan_id);
-  assert.equal(plan.max_trials, 20);
-  assert.equal(plan.retry_trials, 4);
-  assert.equal(plan.can_start, true);
-  const request = { ...input, plan_id: plan.plan_id, max_trials: plan.max_trials };
+  assert.equal(plan.can_start, false);
+  assert.equal(plan.algorithm, "skillopt");
+  assert.equal(plan.runtime.runner, "external");
+  assert.equal(plan.diagnostic, 2);
+  assert.equal(plan.holdout, 2);
+  const request = { ...input, plan_id: plan.plan_id };
   const saved = call("save-plan", request);
   assert.equal(saved.exp_id, "exp_p_" + plan.plan_id);
   assert.equal(call("show", { exp_id: saved.exp_id }).run_id, null);
-  assert(!existsSync(log), "Saving must not dispatch a trial");
+  assert.equal(saved.can_start, false);
   const snapshot = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(join(l3, "rsi.db"), { readOnly: true });
   try {
     const pending = snapshot.prepare("SELECT state_json FROM rsi_experiments WHERE exp_id=?").get(saved.exp_id);
     assert(!pending.state_json.includes("Keep totals"));
     assert.equal(JSON.parse(pending.state_json).project.excerptRefs[0].digest, digest);
   } finally { snapshot.close(); }
-  assert.throws(() => call("start", { ...request, max_trials: 17 }));
-  writeFileSync(wait, "");
-  const [first, second] = await Promise.all([post("start", request, access), post("start", request, access)]);
-  const { exp_id, run_id } = await first.json();
-  assert(exp_id && run_id, "start failed");
-  assert.equal((await second.json()).run_id, run_id);
-  await until(() => existsSync(log));
-  assert.throws(() => call("stop"));
-  const ref = { exp_id };
-  assert.throws(() => call("cancel", ref), "only paused work can be ended");
+  const ref = { exp_id: saved.exp_id };
+  for (const action of ["start", "pause", "resume", "cancel"]) {
+    const body = action === "start" ? { ...request, max_trials: plan.max_trials } : ref;
+    assert.throws(() => call(action, body));
+    assert.equal((await post(action, body, access)).status, 410, action);
+  }
   const visible = await (await post("show", ref, observer.access)).json();
-  assert.equal(visible.run_id, run_id);
-  assert.equal((await penguin("show", ref)).body.run_id, run_id);
+  assert.equal(visible.run_id, null);
+  assert.equal(visible.can_start, false);
+  assert.equal((await penguin("show", ref)).body.plan_id, plan.plan_id);
   const inventory = (await bridge("/projects", "GET", null, page)).body;
-  assert.equal(inventory.projects[0].experiments[0].exp_id, exp_id);
+  assert.equal(inventory.projects[0].experiments[0].exp_id, ref.exp_id);
   assert(!JSON.stringify(inventory).includes("Private unselected text"));
   assert(!("before" in visible) && !("candidate" in visible) && !("confirm" in visible));
-  assert.equal(visible.statistics.diagnostic.planned_cases, 2);
-  assert(!("cases" in visible.statistics.diagnostic));
-  assert.equal(visible.statistics.holdout, null);
   assert.deepEqual((await (await post("catalog", {}, observer.access)).json()).permissions, []);
-  // Simulate losing only this fixture's L2. Progress remains on L3 and a new client can reconnect.
+  // A saved plan remains readable when only the fixture adapter stops.
   async function disconnectAdapter() {
     const adapterPid = Number(text(adapterLock).split("\n")[0]);
     assert.equal(Number(text(adapterLock).split("\n")[1]), JSON.parse(text(serverLock)).pid);
@@ -233,16 +226,9 @@ try {
     return adapterPid;
   }
   const adapterPid = await disconnectAdapter();
-  env.RSI_EXPERIMENT_ENV_FILE = join(home, "missing.env");
   assert.equal(call("status").online, true);
-  assert.equal(call("show", ref).run_id, run_id);
-  assert.equal((await penguin("pause", ref)).body.status, "pausing");
-  assert.equal(call("pause", ref).status, "pausing");
-  delete env.RSI_EXPERIMENT_ENV_FILE;
-  rmSync(wait);
-  await until(() => call("show", ref).status === "paused");
-  assert.equal(call("show", ref).completed, 2);
-  assert.equal(call("catalog").experiments[0].exp_id, exp_id);
+  assert.equal(call("show", ref).plan_id, plan.plan_id);
+  assert.equal(call("catalog").experiments[0].exp_id, ref.exp_id);
   assert.equal(JSON.parse(text(serverLock)).pid, pid);
   assert.notEqual(Number(text(adapterLock).split("\n")[0]), adapterPid);
   await until(() => !existsSync(join(otherState, "l3/server.lock")) && !existsSync(join(otherState, "l2/adapter.lock")));
@@ -252,131 +238,35 @@ try {
   const db = new DatabaseSync(join(l3, "rsi.db"), { readOnly: true });
   try {
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM rsi_sessions").get().n, 0);
-    const row = db.prepare("SELECT state_json FROM rsi_experiments WHERE exp_id=?").get(exp_id);
-    assert(!row.state_json.includes("Private unselected text"));
-    assert.deepEqual(JSON.parse(row.state_json).project.excerpts.map(e => e.text), ["Keep totals"]);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM rsi_experiment_runs").get().n, 0);
+    const row = db.prepare("SELECT state_json FROM rsi_experiments WHERE exp_id=?").get(ref.exp_id);
+    assert(!row.state_json.includes("Private unselected text") && !row.state_json.includes("Keep totals"));
   } finally { db.close(); }
-  assert.equal(call("resume", ref).run_id, run_id);
-  const finished = id => until(() => {
-    const result = call("review", { exp_id: id });
-    if (result.status === "failed") assert.fail("Project check failed with " + result.error + " at " + result.stage);
-    return result.status === "completed" && result;
-  });
-  const result = await finished(exp_id);
-  assert.equal(result.completed, 16);
-  assert.equal(result.attempts.length, 1);
-  assert.equal(result.retries.length, 0);
-  for (const split of [result.statistics.diagnostic, result.statistics.holdout]) {
-    assert.equal(split.cases.length, 2);
-    assert.equal(split.comparisons[0].paired_cases, 2);
-    assert.equal(split.comparisons[0].improved, 2);
-    assert.equal(split.comparisons[0].full_rate_delta_pp, null, "the fixture has no pre-rounding metadata");
-  }
-  assert.equal(call("show", ref).statistics.holdout.cases, undefined);
+
+  // A saved plan can be reopened after restart. It cannot run or authorize a write.
+  assert.equal(call("catalog").experiments[0].exp_id, ref.exp_id);
+  assert.equal(call("plan", ref).plan_id, plan.plan_id);
+  const review = call("review", ref);
+  assert.equal(review.status, "created");
+  assert.equal(review.run_id, null);
+  assert.equal(review.can_apply, false);
+  assert.equal(review.proof_issued, false);
   assert((await penguin("status")).status >= 400, "restarted services must not honor old grants");
   const reopened = await pair();
-  assert.deepEqual((await reopened("review", ref)).body.statistics, result.statistics);
-  assert.equal((await post("show", ref, access)).status, 401, "old project sessions expire on restart");
-  assert(result.can_apply && result.proof_issued && result.confirm);
-  assert.equal(call("start", request).run_id, run_id);
+  assert.equal((await reopened("review", ref)).body.plan_id, plan.plan_id);
+  assert.equal((await post("show", ref, access)).status, 401);
   assert.equal(call("status", {}, "--cwd", root).experiments.length, 0);
   const skill = join(root, targetPath);
-  assert.equal(text(skill), result.before);
   assert.throws(() => call("apply", { ...ref, confirm: "not-confirmed" }));
-  // A paused task can be retired even if its old model profile no longer exists.
-  const alternate = { ...input, runs_per_case: 3 };
-  const extra = call("plan", alternate);
-  writeFileSync(wait, "");
-  const paused = { exp_id: call("start", { ...alternate, plan_id: extra.plan_id, max_trials: extra.max_trials }).exp_id };
-  await until(() => text(log).includes(paused.exp_id));
-  assert.equal(call("pause", paused).status, "pausing");
-  rmSync(wait);
-  await until(() => call("show", paused).status === "paused");
-  assert.deepEqual(call("show", ref).blockers, [paused.exp_id]);
-  env.RSI_EXPERIMENT_ENV_FILE = join(home, "missing.env");
-  assert.equal(call("cancel", paused).status, "cancelled");
-  delete env.RSI_EXPERIMENT_ENV_FILE;
-  assert.throws(() => call("resume", paused));
-  assert.equal(call("show", paused).completed, 3);
-  assert.equal(call("show", ref).can_apply, true);
-  const compare = { ...input, candidate: result.candidate };
-  const frozen = call("plan", compare);
-  const check = call("start", { ...compare, plan_id: frozen.plan_id, max_trials: frozen.max_trials });
-  const loss = await finished(check.exp_id);
-  assert.equal(loss.mode, "comparison");
-  assert(!loss.can_apply && !loss.proof_issued && loss.regressions.length === 2);
-  assert.equal(loss.statistics.holdout.comparisons[0].regressed, 2);
-  assert.equal(loss.statistics.holdout.comparisons[0].mean_delta, -25);
-  assert.deepEqual(call("show", ref).blockers, [check.exp_id]);
-  assert.throws(() => call("apply", { ...ref, confirm: result.confirm }));
-  assert.equal(text(skill), result.before);
-  assert.equal(call("show", ref).can_apply, false);
-
-  // Kill only the disposable server while the last pair is in flight. The first pair's loss must survive.
-  const crash = { ...compare, runs_per_case: 3 };
-  const retry = call("plan", crash);
-  const stopAtLast = join(l3, "wait-last");
-  writeFileSync(stopAtLast, "");
-  const partial = { exp_id: call("start", { ...crash, plan_id: retry.plan_id, max_trials: retry.max_trials }).exp_id };
-  await until(() => text(log).split("\n").filter(line => line.startsWith(partial.exp_id)).length === 8);
-  assert.equal(call("show", partial).completed, 18);
-  const fixturePid = JSON.parse(text(serverLock)).pid;
-  assert(fixturePid > 1 && fixturePid === Number(text(adapterLock).split("\n")[1]));
-  process.kill(fixturePid, "SIGKILL");
-  await until(() => !call("status").online);
-  rmSync(stopAtLast);
-  call("catalog");
-  const interrupted = call("show", partial);
-  assert.equal(interrupted.status, "failed");
-  assert.equal(interrupted.completed, 18);
-  assert.equal(interrupted.regressions.length, 1);
-  assert.equal(interrupted.statistics.holdout.comparisons[0].paired_cases, 1);
-  assert.equal(interrupted.statistics.holdout.comparisons[0].regressed, 1);
-  assert.throws(() => call("resume", partial));
-  assert(call("show", ref).blockers.includes(partial.exp_id));
-
-  // A genuinely different local baseline permits a new evaluation and a reviewed write.
-  writeFileSync(skill, result.before + "\nLocal revision\n");
-  assert.throws(() => call("draft", { ...selected, version: catalog.targets[0].version }));
-  const next = call("plan", input);
-  writeFileSync(wait, "");
-  const nextId = call("start", { ...input, plan_id: next.plan_id, max_trials: next.max_trials }).exp_id;
-  await until(() => text(log).includes(nextId));
-  await disconnectAdapter();
-  rmSync(wait);
-  const retained = await until(() => {
-    const status = call("show", { exp_id: nextId });
-    assert.notEqual(status.status, "failed");
-    return status.status === "paused" && status;
-  });
-  assert.equal(retained.pause_reason, "adapter_offline");
-  assert.equal(retained.completed, 4);
-  assert.equal(call("resume", { exp_id: nextId }).run_id, retained.run_id);
-  const ready = await finished(nextId);
-  assert(ready.can_apply);
-  assert(call("apply", { exp_id: nextId, confirm: ready.confirm }).applied);
-  assert.equal(text(skill), ready.candidate);
+  assert.equal(text(skill), plan.before);
   assert.equal(text(join(cwd, ".agents/skills/report/helper.txt")), "preserved");
-  const undo = call("review", { exp_id: nextId });
-  assert(undo.can_rollback && !undo.can_apply);
-  assert(call("rollback", { exp_id: nextId, confirm: undo.confirm }).rolled_back);
-  assert.equal(text(skill), ready.before);
   assert(text(join(root, ".agents/skills/report/SKILL.md")).endsWith("root\n"));
-  const dispatches = text(log).trim().split("\n");
-  assert.equal(dispatches.length, 33);
-  assert.equal(new Set(dispatches).size, dispatches.length);
-  // Better scores without a trusted action record cannot authorize a project write.
-  writeFileSync(join(l3, "missing-action"), "");
-  const incomplete = call("plan", input);
-  const unverified = call("start", { ...input, plan_id: incomplete.plan_id, max_trials: incomplete.max_trials });
-  const blocked = await finished(unverified.exp_id);
-  assert.equal(blocked.gate, "inconclusive");
-  assert.deepEqual(blocked.reasons, ["target_execution_unconfirmed"]);
-  assert(!blocked.can_apply && !blocked.proof_issued && !blocked.confirm);
-  assert.throws(() => call("apply", { exp_id: blocked.exp_id, confirm: ready.confirm }));
-  assert.equal(text(skill), ready.before);
+  writeFileSync(skill, plan.before + "\nLocal revision\n");
+  assert.throws(() => call("draft", { ...selected, version: catalog.targets[0].version }));
+  assert.throws(() => call("plan", ref));
+  assert.notEqual(call("plan", input).plan_id, plan.plan_id);
   assert.equal(call("stop").stopped, true);
-  console.log("UEP project check passed. Two processes, scoped discovery, review, resume, regression guard, apply and rollback.");
+  console.log("UEP project check passed. Scoped discovery, saved plans, history, external-only execution and write protection.");
 } finally {
   if (state && existsSync(join(state, "l3/server.lock"))) {
     try { call("stop"); } catch { /* keep state for diagnosis if still in use */ }

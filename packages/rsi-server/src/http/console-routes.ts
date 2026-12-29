@@ -33,7 +33,7 @@ import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-clien
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { parseEvalConcurrency } from "../experiments/verification.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
-import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
+import type { ExperimentService, ExperimentState } from "../experiments/engine.js";
 import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
 import { mountHandoff } from "./handoff.js";
 import { rollbackTarget } from "./rollback.js";
@@ -82,7 +82,7 @@ export interface ConsoleDeps {
   ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs" | "ingestPush">;
   adapterClient: AdapterClient;
   benchmarks: BenchmarkStore;
-  experiments: ExperimentEngine;
+  experiments: ExperimentService;
   proofKeys: ProofKeyStore;
   eventBus: RunEventBus;
   masterKey: Buffer;
@@ -172,6 +172,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
   app.get("/session", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), (c) => {
     const auth = c.get("consoleAuth");
+    const { model_id: student_model, ...runtime } = deps.experiments.runtimeProfile();
     return c.json({
       token_id: auth.token.tokenId,
       project_id: auth.projectId,
@@ -180,10 +181,11 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       proof_keys: deps.proofKeys.listPublicKeys(),
       publisher_keys: deps.proofKeys.listPublisherPublicKeys(),
       features: {
-        experiment_stages: deps.experiments.stageAvailability(),
+        execution: "external",
         experiment_algorithms: deps.experiments.listAlgorithms(),
-        external_algorithms: deps.experiments.listExternalAlgorithms(),
-        experiment_runtime: deps.experiments.runtimeProfile(),
+        external_algorithms: deps.experiments.listAlgorithms(),
+        // A shared model_id would also select a Teacher in clients that infer both roles.
+        experiment_runtime: { ...runtime, student_model },
         verification: { version: 1, diagnostic_policy: deps.experiments.diagnosticPolicy() },
       },
     });
@@ -1543,7 +1545,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           : typeof body.runs_per_case === "number"
             ? body.runs_per_case
             : fail(400, "invalid_request", "runs_per_case must be an integer.");
-      const runtime = parseRuntime(body.runtime);
+      let runtime = parseRuntime(body.runtime);
       const algorithm =
         body.algorithm === undefined ? undefined : requireString(body, "algorithm", fail, 64);
       if (algorithm !== undefined && !isAlgorithmName(algorithm)) {
@@ -1597,22 +1599,22 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (canvas && (verification_mode !== "evolve" || !/^[\w.:-]+$/.test(canvas))) {
         fail(400, "invalid_request", "A canvas binding requires an evolution plan.");
       }
-      const external = body.execution === "external";
-      if (external ? (!canvas || verification_mode !== "evolve" || body.teacher_model !== undefined ||
-          typeof body.train_runs_per_case !== "number" || !Number.isInteger(body.train_runs_per_case) ||
-          body.train_runs_per_case < 1 || body.train_runs_per_case > 50) :
-          (body.execution !== undefined || body.train_runs_per_case !== undefined)) {
-        fail(400, "invalid_request", "External RSI requires a canvas and 1–50 repetitions per training case.");
+      // A canvas hands the selected plan to the user's Agent. L3 has no model or run endpoint.
+      const external = verification_mode === "evolve";
+      const trainRuns = body.train_runs_per_case === undefined ? 1 : body.train_runs_per_case;
+      if (body.teacher_model !== undefined || (body.execution !== undefined && body.execution !== "external") ||
+          (external ? !canvas || typeof trainRuns !== "number" || !Number.isInteger(trainRuns) || trainRuns < 1 || trainRuns > 50
+            : body.execution !== undefined || body.train_runs_per_case !== undefined)) {
+        fail(400, "invalid_request", "Use external evolution with a canvas and 1–50 training repetitions. The Agent supplies its own Teacher.");
       }
-      if (body.student_model !== undefined || body.teacher_model !== undefined) {
-        const runtime = deps.experiments.runtimeProfile();
-        if (!runtime || body.student_model !== runtime.model_id ||
-            (!external && body.teacher_model !== ("optimizer_model_id" in runtime ? runtime.optimizer_model_id : runtime.model_id))) {
-          fail(409, "runtime_mismatch", "教师或学生模型与当前运行配置不一致，请重新核对。");
-        }
+      if (body.student_model !== undefined) {
+        const student = requireString(body, "student_model", fail, 128);
+        const expected = runtime?.model_id ?? deps.experiments.runtimeProfile().model_id;
+        if (expected && expected !== student) fail(409, "runtime_mismatch", "Student 与已选计划不一致。");
+        runtime = { ...runtime, model_id: student };
       }
       const created = await deps.experiments.createExperiment(auth, {
-        ...(external ? {execution: "external", train_runs_per_case: Number(body.train_runs_per_case)} : {}),
+        ...(external ? { execution: "external", train_runs_per_case: Number(trainRuns) } : {}),
         ...(canvas ? { canvas_id: canvas } : {}),
         ...(canvas && body.target_version !== undefined ? { target_version: requireString(body, "target_version", fail, 192) } : {}),
         ...(canvas && body.benchmark_digest !== undefined ? { benchmark_digest: requireString(body, "benchmark_digest", fail, 64) } : {}),
@@ -1671,25 +1673,6 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.post(
-    "/experiments/:expId/rounds/next",
-    limitJsonBody,
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    async (c) => {
-      const auth = c.get("consoleAuth");
-      // Older clients send an empty POST or {}.
-      const body = (await c.req.text()) ? await readJsonObject(c, fail) : {};
-      const round = body.expected_current_round;
-      if (round !== undefined && (typeof round !== "number" || !Number.isSafeInteger(round) || round < 1)) {
-        fail(400, "invalid_request", "expected_current_round must be a positive integer.");
-      }
-      const source = body.expected_source_id === undefined ? undefined :
-        sourceIdValue(requireString(body, "expected_source_id", fail), fail);
-      const experiment = await deps.experiments.startNextRound(auth, c.req.param("expId") ?? "", round, source);
-      return c.json({ experiment });
-    },
-  );
-
   app.get(
     "/experiments/:expId/rounds/:round/timeline",
     requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
@@ -1723,83 +1706,17 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       return c.json(await deps.experiments.roundReport(c.get("consoleAuth"), c.req.param("expId"), round));
     });
 
-  // 独立的所有者操作，不转发给浏览器插件或交接 capability。
-  if (!deps.project) app.post("/experiments/:expId/rounds/:round/repair", limitJsonBody,
+  app.post("/experiments/:expId/rounds/:round/plan", limitJsonBody,
     requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
+      const auth = c.get("consoleAuth");
+      const id = c.req.param("expId");
       const round = parseNonNegativeInt(c.req.param("round") ?? "");
       if (!round) fail(400, "invalid_request", "Expected a positive round.");
-      return c.json(await deps.experiments.controlProject(c.get("consoleAuth"), c.req.param("expId"), "repair",
-        round, await readJsonObject(c, fail)), 202);
+      const input = await readJsonObject(c, fail);
+      return c.json(repo.getExperiment(id)?.state.project
+        ? await projectRound(deps, auth, id, round, input)
+        : await deps.experiments.previewVerification(auth, id, round, input));
     });
-
-  for (const action of ["plan", "verify", "resume", "cancel"] as const) {
-    app.post("/experiments/:expId/rounds/:round/" + action, limitJsonBody,
-      requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
-        const auth = c.get("consoleAuth");
-        const id = c.req.param("expId") ?? "";
-        const round = parseNonNegativeInt(c.req.param("round") ?? "");
-        if (!round) fail(400, "invalid_request", "Expected a positive round.");
-        if (repo.getExperiment(id)?.state.project) {
-          const input = action === "plan" || action === "verify" ? await readJsonObject(c, fail) : {};
-          return c.json(await projectRound(deps, auth, id, round, action, input), action === "verify" ? 202 : 200);
-        }
-        if (action === "resume" || action === "cancel") {
-          return c.json(await deps.experiments.controlProject(auth, id, action, round));
-        }
-        const input = await readJsonObject(c, fail);
-        if (action === "plan") return c.json(await deps.experiments.previewVerification(auth, id, round, input));
-        return c.json(await deps.experiments.startStageRun(auth, id, round, "auto", "first_start", input), 202);
-      });
-  }
-
-  // A distinct path fails closed on older servers that would ignore a new flag.
-  app.on(
-    "POST",
-    ["/experiments/:expId/rounds/:round/start", "/experiments/:expId/rounds/:round/stages/:stage/run"],
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    async (c) => {
-      const auth = c.get("consoleAuth");
-      const round = parseNonNegativeInt(c.req.param("round") ?? "");
-      if (round === null || round < 1) {
-        fail(400, "invalid_request", "round must be a positive integer.");
-      }
-      const stage = c.req.param("stage");
-      if (repo.getExperiment(c.req.param("expId") ?? "")?.state.project) {
-        fail(409, "plan_required", "Confirm the saved project plan before starting.");
-      }
-      const queued = await deps.experiments.startStageRun(
-        auth,
-        c.req.param("expId") ?? "",
-        round,
-        stage ?? "auto",
-        stage === undefined ? "first_start" : "allow_rerun",
-      );
-      return c.json(queued, 202);
-    },
-  );
-
-  app.post(
-    "/experiments/:expId/rounds/:round/pause",
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    async (c) => {
-      const auth = c.get("consoleAuth");
-      const round = parseNonNegativeInt(c.req.param("round") ?? "");
-      if (round === null || round < 1) {
-        fail(400, "invalid_request", "round must be a positive integer.");
-      }
-      const id = c.req.param("expId") ?? "";
-      if (repo.getExperiment(id)?.state.project) return c.json(await projectRound(deps, auth, id, round, "pause"));
-      if (repo.getExperiment(id)?.state.verification_mode) {
-        return c.json(await deps.experiments.controlProject(auth, id, "pause", round));
-      }
-      const res = deps.experiments.pauseStageRun(
-        auth,
-        c.req.param("expId") ?? "",
-        round,
-      );
-      return c.json(res, 200);
-    },
-  );
 
   const subscribe = (format: (ev: RunEventRecord) => string) => (c: Context<ConsoleEnv>) => {
     const auth = c.get("consoleAuth");

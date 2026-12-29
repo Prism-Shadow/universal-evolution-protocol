@@ -1493,6 +1493,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
             ok: true,
             service: "rsi-server",
             protocol_version: "v1",
+            codex_model: "gpt-5",
             diagnostic_policy: "auto",
             workbench_instance: projectServiceProof("adm_tok", "rsi-server", new Headers(init?.headers).get("x-uep-nonce") ?? undefined),
           });
@@ -1940,8 +1941,9 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
             features: {
               experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
               experiment_algorithms: [{ name: "skillopt", display_name: "SkillOpt", version: "1.0.0", recommended: true }],
+              execution: "external",
               external_algorithms: [{ name: "gepa", version: "1", control_token: "private_external" }],
-              experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+              experiment_runtime: { runner: "external", provider: "custom", student_model: "browser-student" },
               verification: { version: 1, diagnostic_policy: "auto" },
             },
           });
@@ -2130,7 +2132,8 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       degraded: false,
       features: {
         experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
-        experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+        experiment_runtime: { runner: "external", provider: "custom", student_model: "browser-student" },
+        execution: "external",
         external_algorithms: [{ name: "gepa", version: "1" }],
         verification: { version: 1, diagnostic_policy: "auto" },
       },
@@ -2424,7 +2427,7 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
     const {
       AdapterClient,
       BenchmarkStore,
-      ExperimentEngine,
+      ExperimentService,
       ProofKeyStore,
       RsiBlobStore,
       RsiIngestService,
@@ -2448,36 +2451,13 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
     const eventBus = new RunEventBus();
     const ssrfPolicy = { allowLoopback: true, allowPrivateRanges: false, allowedCidrs: parseCidrList([]) };
     const adapterClient = new AdapterClient({ masterKey: Buffer.alloc(32, 7), ssrfPolicy });
-    const experiments = new ExperimentEngine({
+    const experiments = new ExperimentService({
       repo,
       benchmarks,
       ingest,
       adapterClient,
       proofKeys,
       eventBus,
-      drivers: {
-        evaluateSide: async () => ({
-          agent_state_version: "v0",
-          case_scores: [],
-          metrics: { score: 80, tokens: { input: 10, output: 10 } },
-          data_coverage: {
-            sessions: 1,
-            excluded_sessions: 0,
-            domains: {
-              messages: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              tool_calls: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              skill_usage: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              subagents: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              raw_log: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-            },
-          },
-        }),
-        diagnoseDefects: async () => ({ clusters: [], summary: "ok" }),
-        proposeCandidate: async () => ({
-          target_change: { operation: "replace_text", value: "next" },
-          rationale: "ok",
-        }),
-      },
       now,
     });
     const l3App = createRsiApp({

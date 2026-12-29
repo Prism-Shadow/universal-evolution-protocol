@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { projectServiceProof } from "@prismshadow/rsi-adapter";
-import { assertOwnerOnly, harborProfileRevision } from "@prismshadow/rsi-server";
+import { assertOwnerOnly } from "@prismshadow/rsi-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import { registerRsiStackCommands } from "../src/cli.js";
@@ -303,88 +303,35 @@ describe("rsiUp", () => {
     expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
 
-  it("rejects an existing L3 without the requested isolated Harbor profile before any mutations", async () => {
-    const file = path.join(root, "provider");
-    fs.writeFileSync(file, "local fixture");
+  it("checks explicit Student and policy metadata without consulting executor profiles", async () => {
     const inner = baseEffects(root, {});
     const fetch = vi.fn(inner.fetch);
-    const env = { RSI_EXPERIMENT_ENV_FILE: file, RSI_EXPERIMENT_MODEL: "demo" };
     const opts = { driver: "codex" as const, l3DataDir: path.join(root, "l3"), l2StateDir: path.join(root, "l2") };
-    const fx = { ...inner, env, fetch };
-    expect((await rsiUp(opts, fx)).ok).toBe(false);
-    expect((await rsiStatus(opts, fx)).l3.healthy).toBe(false);
-    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
-    const revision = harborProfileRevision(file, "demo");
-    fx.fetch.mockImplementation(async (url, init) => {
-      const response = await inner.fetch(url, init);
-      if (!String(url).endsWith("/healthz")) return response;
-      return Response.json({ ...healthzBodyForUrl(String(url)), harbor_profile_revision: revision });
-    });
+    const fx = { ...inner, env: { RSI_OPTIMIZER_ENV_FILE: "missing-teacher.env" }, fetch };
     expect((await rsiStatus(opts, fx)).l3.healthy).toBe(true);
-    const optimizer = path.join(root, "teacher.env");
-    fs.writeFileSync(optimizer, "fixture");
     expect((await rsiStatus(opts, {
-      ...fx, env: { ...env, RSI_OPTIMIZER_ENV_FILE: optimizer },
+      ...fx, env: { ...fx.env, RSI_EXPERIMENT_ENV_FILE: "missing-student.env" },
+    })).l3.healthy).toBe(true);
+    expect((await rsiStatus(opts, {
+      ...fx, env: { RSI_EXPERIMENT_MODEL_DRIVER: "codex-cli", RSI_EXPERIMENT_MODEL: "other" },
     })).l3.healthy).toBe(false);
     expect((await rsiUp(opts, {
-      ...fx, env: { ...env, RSI_DIAGNOSTIC_POLICY: "require_improvement" },
+      ...fx, env: { RSI_DIAGNOSTIC_POLICY: "require_improvement" },
     })).ok).toBe(false);
-    expect((await rsiUp(opts, {
-      ...fx, env: { RSI_EXPERIMENT_MODEL: "demo", RSI_EXPERIMENT_MODEL_URL: "https://legacy.invalid" },
-    })).ok).toBe(false);
-    env.RSI_EXPERIMENT_MODEL = "other";
-    expect((await rsiStatus(opts, fx)).l3.healthy).toBe(false);
+    expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
 
-  it("reuses an existing isolated Harbor L3 when caller env has no RSI model overrides even if Penguin project config has a default model", async () => {
-    const file = path.join(root, "provider");
-    fs.writeFileSync(file, "local fixture");
-    const penguinHome = path.join(root, "penguin-home");
-    const projectDir = path.join(penguinHome, "projects", "default_project");
-    fs.mkdirSync(projectDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(projectDir, ".project_config.toml"),
-      [
-        'default_model = { provider = "demo", model_id = "demo-model" }',
-        "[providers.demo]",
-        'base_url = "https://example.invalid/v1"',
-        'api_key = "demo-key"',
-        'client_type = "openai-chat"',
-      ].join("\n"),
-    );
-    const revision = harborProfileRevision(file, "demo");
+  it("does not discover Penguin project model credentials when starting a stack", async () => {
     const inner = baseEffects(root, {});
-    const spawnDetached = vi.fn(inner.spawnDetached);
-    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      const response = await inner.fetch(url, init);
-      if (!String(url).endsWith("/healthz")) return response;
-      const body = healthzBodyForUrl(String(url));
-      return Response.json(
-        body?.service === "rsi-server" ? { ...body, harbor_profile_revision: revision } : body,
-      );
-    });
-    const opts = {
-      driver: "codex" as const,
+    const readTextFile = vi.fn(inner.readTextFile);
+    const result = await rsiUp({
+      driver: "codex",
       l3DataDir: path.join(root, "l3"),
       l2StateDir: path.join(root, "l2"),
       handoffFile: path.join(root, "l3", "workbench-handoff.json"),
-    };
-    const reused = await rsiUp(opts, { ...inner, env: { PENGUIN_HOME: penguinHome }, fetch, spawnDetached });
-    expect(reused.ok).toBe(true);
-    expect(reused.l3.status).toBe("already_running");
-    expect(spawnDetached).not.toHaveBeenCalled();
-
-    const explicitConflict = await rsiUp(opts, {
-      ...inner,
-      env: {
-        PENGUIN_HOME: penguinHome,
-        RSI_EXPERIMENT_MODEL: "demo",
-        RSI_EXPERIMENT_MODEL_URL: "https://legacy.invalid",
-      },
-      fetch,
-      spawnDetached,
-    });
-    expect(explicitConflict.ok).toBe(false);
+    }, { ...inner, env: { PENGUIN_HOME: path.join(root, "penguin-home") }, readTextFile });
+    expect(result.ok).toBe(true);
+    expect(readTextFile.mock.calls.some(([file]) => file.endsWith(".project_config.toml"))).toBe(false);
   });
 
   it("converges when L3 and L2 are already healthy", async () => {
@@ -542,8 +489,15 @@ describe("rsiUp", () => {
     let l3Healthy = false;
     let l2Healthy = false;
     const inner = baseEffects(root, {});
+    const executorEnv = {
+      RSI_EXPERIMENT_ENV_FILE: "missing-student.env",
+      RSI_OPTIMIZER_ENV_FILE: "missing-teacher.env",
+      RSI_EXPERIMENT_MODEL_API_KEY: "unused",
+      RSI_EXPERIMENT_DRIVERS_MODULE: "missing-driver.mjs",
+    };
     const fx: RsiStackEffects = {
       ...inner,
+      env: executorEnv,
       fetch: async (input, init) => {
         const url = String(input);
         if (url.endsWith("/healthz") && (init?.method ?? "GET") === "GET") {
@@ -596,6 +550,7 @@ describe("rsiUp", () => {
     expect(spawns[0]?.args).toEqual(
       expect.arrayContaining(["serve", "--port", "18373", "--data-dir", l3Dir]),
     );
+    for (const key of Object.keys(executorEnv)) expect(spawns[0]?.env).not.toHaveProperty(key);
     const l2Spawn = spawns[1]!;
     expect(l2Spawn.args).toEqual(
       expect.arrayContaining([
