@@ -42,7 +42,7 @@ function selection(files: Source["files"]) {
   return selected;
 }
 
-function harbor(files: Source["files"], fallback: string, requested: string | undefined, now: string) {
+export function harborSource(files: Source["files"], fallback: string, requested: string | undefined, root: string) {
   const dataset = files.has("dataset.toml") ? text(files.get("dataset.toml")) : undefined;
   const benchmarkId = requested ?? sanitizeBenchmarkId(parseHarborDatasetToml(dataset ?? "").name ?? fallback);
   const selected = selection(files);
@@ -54,7 +54,6 @@ function harbor(files: Source["files"], fallback: string, requested: string | un
     dirs.add(posix.dirname(name));
   }
   if (dirs.size < 2 || dirs.size > 200) invalid("请选择包含 2–200 个 Harbor 任务的目录，每题需 task.toml 和 instruction.md。");
-  const root = resolve("/harbor-snapshot"); // Virtual converter root only. Never persist or dispatch task_dir.
   const tasks = [...dirs].sort().map(dir => {
     const task_toml = text(files.get(`${dir}/task.toml`));
     const instruction = text(files.get(`${dir}/instruction.md`));
@@ -81,8 +80,14 @@ function harbor(files: Source["files"], fallback: string, requested: string | un
     return { task_id, task_dir: resolve(root,dir), task_toml, instruction, split: [...hints][0] };
   });
   if (selected.size) invalid("Harbor selection 引用了未知任务。");
-  const converted = convertHarborRefToOfficial({ format:"harbor_ref", source_dir:root,
-    benchmark_id:benchmarkId, dataset_toml:dataset, tasks },now,true);
+  return { payload:{ format:"harbor_ref" as const, source_dir:root, benchmark_id:benchmarkId, dataset_toml:dataset, tasks }, rubrics };
+}
+
+function harbor(files: Source["files"], fallback: string, requested: string | undefined, now: string) {
+  // Text imports use a virtual converter root. Never persist or dispatch these task directories.
+  const {payload,rubrics} = harborSource(files,fallback,requested,resolve("/harbor-snapshot"));
+  const {benchmark_id:benchmarkId,tasks} = payload;
+  const converted = convertHarborRefToOfficial(payload,now,true);
   const aliases = new Map(Object.entries(converted.harborConfig.tasks).map(([id,entry]) => [entry.task_id,id]));
   for (const file of converted.files) {
     if (file.rel_path.endsWith("/rubric/README.md")) {
@@ -144,6 +149,24 @@ function official(files: Source["files"], fallback: string, requested?: string) 
   return { benchmarkId, decoded, aliases:new Map<string,string>(), hints:undefined, complete:true };
 }
 
+export function checkedCaseIds(decoded: DecodedBenchmarkFile[]) {
+  const cases = decoded.filter(file => /^CASE-[^/]+\/statement\/README\.md$/.test(file.rel_path));
+  if (cases.length < 2 || cases.length > 200) invalid("题库需包含 2–200 道题。");
+  const questions = new Set<string>();
+  return cases.map(file => {
+    const question = text(file.bytes).normalize("NFKC").replace(/\s+/g," ").trim().toLowerCase();
+    if (!question || questions.has(question)) invalid("题面为空或重复。");
+    questions.add(question);
+    return file.rel_path.split("/")[0]!;
+  }).sort();
+}
+
+export function checkSourcePath(name: string) {
+  if (/(^|\/)(?:\.env(?:\..*)?|auth\.json|credentials\.json|\.npmrc|id_rsa|[^/]+\.(?:pem|key))$/i.test(name)) {
+    invalid("目录含私密配置文件，请选择不含凭据的题库目录。");
+  }
+}
+
 function inspect(input: Source, body: Record<string,unknown>, now: string) {
   const requested = body.benchmark_id;
   if (requested !== undefined && (typeof requested !== "string" || !isValidBenchmarkId(requested))) invalid("题库 ID 无效。");
@@ -157,9 +180,7 @@ function inspect(input: Source, body: Record<string,unknown>, now: string) {
   const files = new Map(names.map(name => [name.slice(prefix.length),input.files.get(name)!]));
   const source = createHash("sha256").update(JSON.stringify([input.repository,input.folder,input.snapshot_sha]));
   for (const [name,bytes] of files) {
-    if (/(^|\/)(?:\.env(?:\..*)?|auth\.json|credentials\.json|\.npmrc|id_rsa|[^/]+\.(?:pem|key))$/i.test(name)) {
-      invalid("目录含私密配置文件，请选择不含凭据的题库目录。");
-    }
+    checkSourcePath(name);
     source.update(name).update("\0").update(String(bytes.length)).update("\0").update(bytes).update("\0");
   }
   const sha = source.digest("hex");
@@ -186,15 +207,7 @@ function inspect(input: Source, body: Record<string,unknown>, now: string) {
   } else if (input.snapshot_sha) {
     config.bytes = Buffer.concat([config.bytes,Buffer.from(`\n# GitHub snapshot ${input.snapshot_sha} ${sha}\n`)]);
   }
-  const cases = decoded.filter(file => /^CASE-[^/]+\/statement\/README\.md$/.test(file.rel_path));
-  if (cases.length < 2 || cases.length > 200) invalid("题库需包含 2–200 道题。");
-  const questions = new Set<string>();
-  const case_ids = cases.map(file => {
-    const question = text(file.bytes).normalize("NFKC").replace(/\s+/g," ").trim().toLowerCase();
-    if (!question || questions.has(question)) invalid("题面为空或重复。");
-    questions.add(question);
-    return file.rel_path.split("/")[0]!;
-  }).sort();
+  const case_ids = checkedCaseIds(decoded);
   if (manifest.targetTriggerCases?.some(id => !case_ids.includes(id))) invalid("题库声明了不存在的触发任务。");
   if (files.has("split.json") && files.has(".rsi/split.json")) invalid("目录中只能包含一份 split.json。");
   const partitions = [body.split,hints].filter(value => value !== undefined);

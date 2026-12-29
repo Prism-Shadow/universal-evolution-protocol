@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { ReleaseImports } from "./release-import.js";
 import { convertExplicitGroups, inspectWorkbenchSource } from "./workbench-source.js";
 import {
   convertPr48BenchmarkToOfficial,
@@ -91,6 +92,16 @@ export type BenchmarkImportPayload =
   | OfficialBenchmarkImportPayload
   | Pr48BenchmarkImportPayload
   | HarborRefBenchmarkImportPayload;
+
+interface PreparedBenchmark {
+  benchmarkId: string;
+  format: BenchmarkImportPayload["format"];
+  files: DecodedBenchmarkFile[];
+  explicitGroups: boolean;
+  split?: Pick<BenchmarkSplit, "diagnostic" | "holdout">;
+  harborConfig?: HarborBenchmarkConfig;
+  releaseFolder?: string;
+}
 
 const SPLIT_FILE = "split.json";
 const EXPERIMENTS_SIDECAR_DIR = "experiments";
@@ -187,6 +198,7 @@ function validateSplit(
 
 export class BenchmarkStore {
   private readonly rootDir: string;
+  private readonly releases = new ReleaseImports();
   private readonly scoreboardWrites = new Map<string, Promise<void>>();
 
   constructor(
@@ -261,6 +273,21 @@ export class BenchmarkStore {
     const payload: OfficialBenchmarkImportPayload = { format:"official", benchmark_id:benchmarkId, split,
       files:decoded.map(({rel_path,bytes}) => ({rel_path,encoding:"base64",content:bytes.toString("base64")})) };
     return {preview,payload};
+  }
+
+  async importRelease(projectId: string, tokenId: string, body: Record<string,unknown>, nowIso: string,
+    isReferenced: (projectId: string, benchmarkId: string) => boolean) {
+    const result = await this.releases.request(this.projectDir(projectId),JSON.stringify([projectId,tokenId]),body);
+    if (result.status !== 201) return result;
+    const { converted, folder } = result.ready;
+    try {
+      const benchmark = await this.saveBenchmark(projectId, nowIso, isReferenced, {
+        ...converted, format: "harbor_ref", explicitGroups: true, releaseFolder: folder,
+      });
+      return {status:201,benchmark} as const;
+    } finally {
+      await result.cleanup();
+    }
   }
 
   async importBenchmark(
@@ -353,6 +380,16 @@ export class BenchmarkStore {
       );
     }
 
+    return this.saveBenchmark(projectId, nowIso, isReferenced, {
+      benchmarkId, format: obj.format, files: decodedFiles, explicitGroups, split: explicitSplit, harborConfig,
+    });
+  }
+
+  private async saveBenchmark(
+    projectId: string, nowIso: string, isReferenced: (projectId: string, benchmarkId: string) => boolean,
+    prepared: PreparedBenchmark,
+  ): Promise<BenchmarkSummary> {
+    const { benchmarkId, format, files: decodedFiles, explicitGroups, split: explicitSplit, harborConfig, releaseFolder } = prepared;
     const seenDecoded = new Set<string>();
     for (const file of decodedFiles) {
       if (seenDecoded.has(file.rel_path)) {
@@ -395,12 +432,12 @@ export class BenchmarkStore {
       await mkdir(sidecarDir, { recursive: true });
       await writeFile(
         path.join(sidecarDir, "import.json"),
-        JSON.stringify({ imported_at: nowIso, format: obj.format }),
+        JSON.stringify({ imported_at: nowIso, format }),
         "utf8",
       );
       const initialSplit =
         explicitSplit !== undefined
-          ? { ...validateSplit(explicitSplit, caseIds, explicitGroups || (obj.format === "harbor_ref" && this.acceptUnevenHarborImport)), updated_at: nowIso }
+          ? { ...validateSplit(explicitSplit, caseIds, explicitGroups || (format === "harbor_ref" && this.acceptUnevenHarborImport)), updated_at: nowIso }
           : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),
@@ -419,7 +456,9 @@ export class BenchmarkStore {
       if (fs.existsSync(targetDir)) {
         if (explicitGroups) {
           const prior = await this.getBenchmarkSummary(projectId, benchmarkId);
-          if (prior.content_sha256 === await hashBenchmarkDirectory(stageDir) &&
+          if ((!releaseFolder || (fs.existsSync(path.join(targetDir, RSI_SIDECAR_DIR, "release")) &&
+              fs.existsSync(path.join(targetDir, RSI_SIDECAR_DIR, HARBOR_SIDECAR_FILE)))) &&
+              prior.content_sha256 === await hashBenchmarkDirectory(stageDir) &&
               prior.split.diagnostic.join() === initialSplit.diagnostic.join() && prior.split.holdout.join() === initialSplit.holdout.join()) {
             await rm(stageDir, { recursive: true });
             return prior;
@@ -434,6 +473,7 @@ export class BenchmarkStore {
         }
         await rm(targetDir, { recursive: true, force: true });
       }
+      if (releaseFolder) await rename(releaseFolder, path.join(sidecarDir,"release"));
       await rename(stageDir, targetDir);
     } catch (err) {
       await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);

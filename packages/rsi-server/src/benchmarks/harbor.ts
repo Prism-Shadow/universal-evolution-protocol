@@ -6,6 +6,7 @@ import {
   isValidBenchmarkId,
   serializeBenchmarkManifestToml,
   type BenchmarkManifest,
+  type BenchmarkOrigin,
 } from "./format.js";
 import type { DecodedBenchmarkFile } from "./converter.js";
 
@@ -274,6 +275,7 @@ export function convertHarborRefToOfficial(
   payload: HarborRefBenchmarkPayload,
   _nowIso: string,
   allowComparisonSplits = false,
+  origin?: BenchmarkOrigin,
 ): ConvertedHarborBenchmark {
   const benchmarkId = typeof payload.benchmark_id === "string" ? payload.benchmark_id.trim() : "";
   if (!isValidBenchmarkId(benchmarkId)) {
@@ -326,7 +328,7 @@ export function convertHarborRefToOfficial(
     version,
     status: "published",
     runs,
-    origin: {
+    origin: origin ?? {
       kind: "manual",
       path: sourceDir,
     },

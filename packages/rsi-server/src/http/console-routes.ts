@@ -19,6 +19,7 @@ import {
   type TargetOperationType,
 } from "@prismshadow/rsi-protocol";
 import type { AmspRecord } from "@prismshadow/amsp/records";
+import { isReleaseImport } from "../benchmarks/release-import.js";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import {
@@ -1382,14 +1383,17 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         return c.json(await deps.benchmarks.importGroups(auth.projectId, body, deps.now().toISOString()));
       }
       const at = deps.now().toISOString();
-      const source = body.format === "workbench_source" ? await deps.benchmarks.prepareWorkbenchSource(body,at) : undefined;
-      if (source && body.preview === true) return c.json(source.preview);
-      const summary = await deps.benchmarks.importBenchmark(
-        auth.projectId,
-        source?.payload ?? body,
-        at,
-        repo.hasExperimentsForBenchmark.bind(repo),
-      );
+      const referenced = repo.hasExperimentsForBenchmark.bind(repo);
+      let summary;
+      if (isReleaseImport(body)) {
+        const result = await deps.benchmarks.importRelease(auth.projectId,auth.token.tokenId,body,at,referenced);
+        if (result.status !== 201) return c.json(result.body,result.status);
+        summary = result.benchmark;
+      } else {
+        const source = body.format === "workbench_source" ? await deps.benchmarks.prepareWorkbenchSource(body,at) : undefined;
+        if (source && body.preview === true) return c.json(source.preview);
+        summary = await deps.benchmarks.importBenchmark(auth.projectId,source?.payload ?? body,at,referenced);
+      }
       recordAudit(repo, deps.now, {
         projectId: auth.projectId,
         sourceId: null,

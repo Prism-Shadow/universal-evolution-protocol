@@ -18,6 +18,8 @@ uep-rsi open --choose --concurrency 2
 
 启动链接有效期 90 秒，只能兑换一次。浏览器会话最长有效一小时。过期后重新打开，不要将链接粘贴到日志或工单。直接访问端口不会获得授权。切换到远程服务不会转发本机目录授权。
 
+第五步的公开题包导入和服务端暂存规则见 [GitHub Release 题库导入](benchmark-release.zh.md)。
+
 ## 从仓库打开项目
 
 准备 Node.js 24 和支持 `project` 命令的 UEP Runtime。开发版可从本仓库构建。将 [UEP Skill](../../skills/uep/) 整个目录安装到发起方的技能目录。若单独复制了 Skill，可通过 `UEP_RSI_BIN` 指向受信任的绝对 `dist/bin.js` 路径。单独的 Markdown 不包含运行时。
