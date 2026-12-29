@@ -46,6 +46,7 @@ export interface Reproduction {
   max_updates:number;
   selection:"strict_train_improvement";
   test_versions:"final"|"accepted";
+  required_skill_access?:"mounted"|"read";
   bindings?:Bindings;
 }
 
@@ -69,7 +70,11 @@ const hash = (s:unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 export function parseReproduction(raw:unknown):Reproduction {
   const r = map(raw,"reproduction");
   exactKeys(r,["schema_version",...labels,"implementation_sha256","environment_sha256","parameters",
-    "max_updates","selection","teacher_context","test_versions",...("bindings" in r ? ["bindings"] : [])],"reproduction");
+    "max_updates","selection","teacher_context","test_versions",
+    ...["bindings","required_skill_access"].filter(k => Object.hasOwn(r,k))],"reproduction");
+  if ("required_skill_access" in r && r.required_skill_access !== "mounted" && r.required_skill_access !== "read") {
+    bad("required_skill_access");
+  }
   for (const k of labels) if (!configured(r[k])) bad(k);
   if (r.schema_version !== 1 || r.selection !== "strict_train_improvement" ||
       r.teacher_context !== "isolated_per_update" || typeof r.test_versions !== "string" ||

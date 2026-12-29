@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { externalReport, recordExternal, testCandidateIds, type ExternalRecord } from "../src/experiments/external.js";
 
@@ -168,4 +169,73 @@ it("preserves unconstrained external selection when no reproduction policy was r
   send({kind:"candidate",text:"first"});
   send({kind:"freeze",side:"candidate"});
   expect(testCandidateIds(data)).toEqual(["V1"]);
+});
+
+const sha256 = (text:string) => createHash("sha256").update(text).digest("hex");
+function evidenceFixture(required_skill_access?:"mounted"|"read") {
+  const test = fixture();
+  const {inputs} = test.data;
+  const runtime = {model_id:"mock-student",thinking:"medium",harness_version:"1.0"};
+  Object.assign(inputs,{student:runtime.model_id,thinking:runtime.thinking,harness_version:runtime.harness_version});
+  if (required_skill_access) Object.assign(inputs.reproduction as object,{required_skill_access});
+  else delete inputs.reproduction;
+  const evidence = {...runtime,skill_access:"read",skill_text_sha256:sha256("original"),instruction_sha256:sha256("template")};
+  return {...test,evidence};
+}
+
+it("rejects an entire batch on missing, insufficient, inconsistent or excessive Student evidence", () => {
+  const {send,data,view,evidence} = evidenceFixture("read");
+  const base = batch("V0",0);
+  const pair = (second:unknown) => ({...base,trials:[
+    {...base.trials[0],evidence},{...base.trials[1],evidence:second},
+  ]});
+  expect(() => send(pair(undefined))).toThrow();
+  for (const key of Object.keys(evidence)) {
+    const partial = Object.fromEntries(Object.entries(evidence).filter(([k]) => k !== key));
+    expect(() => send(pair(partial))).toThrow();
+  }
+  for (const change of [{skill_access:"mounted"},{skill_access:"unconfirmed"},{model_id:"other"},
+    {thinking:"high"},{harness_version:"2.0"},{instruction_sha256:sha256("different")},
+    {skill_text_sha256:sha256("wrong")},{raw_trace:"private"}]) {
+    expect(() => send(pair({...evidence,...change}))).toThrow();
+  }
+  expect(data.trials).toEqual({});
+  send({...base,trials:[{...base.trials[0],score:null,error_reason:"no score"}]});
+  expect(view()).toMatchObject({skill_access:{read:0,mounted:0,unconfirmed:0}});
+  send(pair(evidence));
+  send(pair(evidence));
+  expect(view()).toMatchObject({skill_access:{read:2,mounted:0,unconfirmed:0},verified:false});
+  for (const report of [view(),view(true)]) {
+    expect(JSON.stringify(report)).not.toMatch(/sha256|mock-student|traces\/|trial_id|raw_trace/);
+  }
+});
+
+it("binds evidence to the registered text, including a retained V0 on the candidate test arm", () => {
+  const {send,evidence} = evidenceFixture("mounted");
+  const base = batch("V0",60), next = batch("V1",55);
+  const v1 = {...propose("V1","V0"),text:"候选\n"};
+  const mounted = {...evidence,skill_access:"mounted",skill_text_sha256:sha256(v1.text)};
+  send({...base,trials:base.trials.map(t => ({...t,evidence}))});
+  send(v1);
+  expect(() => send({...next,trials:[{...next.trials[0],evidence}]})).toThrow();
+  const drift = {...mounted,instruction_sha256:sha256("other")};
+  expect(() => send({...next,trials:[{...next.trials[0],evidence:drift}]})).toThrow();
+  send({...next,trials:next.trials.map(t => ({...t,evidence:mounted}))});
+  send(freeze("V0"));
+  const repeat = {...batch("repeat",61,"test"),candidate_id:undefined};
+  expect(() => send({...repeat,trials:[{...repeat.trials[0],evidence:mounted}]})).toThrow();
+  send({...repeat,trials:[{...repeat.trials[0],evidence}]});
+});
+
+it("counts unconfirmed and omitted evidence without imposing a read requirement on ordinary runs", () => {
+  const {send,view,evidence} = evidenceFixture();
+  const base = batch("V0",60);
+  send({...base,trials:[base.trials[0],...["unconfirmed","mounted","read"].map((skill_access,i) =>
+    ({...base.trials[i+1],evidence:{...evidence,skill_access}}))]});
+  expect(() => send({...base,trials:[{...base.trials[4],trace_filepath:undefined,evidence}]})).toThrow();
+  for (const change of [{raw_trace:"private"},{skill_access:"other"},{skill_text_sha256:sha256("other")},
+    {instruction_sha256:sha256("other")}]) {
+    expect(() => send({...base,trials:[{...base.trials[4],evidence:{...evidence,...change}}]})).toThrow();
+  }
+  expect(view()).toMatchObject({skill_access:{read:1,mounted:1,unconfirmed:2}});
 });

@@ -147,6 +147,9 @@ function externalReceipt(result) {
   return { ...fields, external_report: {
     status: report.status, stage, final_side, final_candidate_id, verified, train: scores(report.train),
     preflight: report.preflight,
+    ...(report.skill_access && {skill_access: {
+      read: report.skill_access.read, mounted: report.skill_access.mounted, unconfirmed: report.skill_access.unconfirmed,
+    }}),
     candidates: report.candidates?.map(({ candidate_id, parent_id, accepted, decision_reason, train, test }) => ({
       candidate_id, parent_id, accepted, decision_reason, train: summary(train),
       ...(report.status === "completed" && {test: summary(test)}),

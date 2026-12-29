@@ -1,17 +1,23 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ConsoleError } from "../http/console-auth.js";
 import { evaluationStatistics } from "../project/statistics.js";
 import { diagnosticText } from "./diagnostic-feedback.js";
 import type { RsiExperimentRow } from "../store/types.js";
-import { executionChecks, readiness, type Preflight, type Reproduction } from "./reproduction.js";
+import { configured, executionChecks, readiness, type Preflight, type Reproduction } from "./reproduction.js";
 
 type ReportRow = Pick<RsiExperimentRow, "state" | "runsPerCase" | "status">;
 type Split = "train" | "test";
 type Side = "baseline" | "candidate";
 const usage = ["duration_ms", "n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost"] as const;
+const runtimeFields = ["model_id","thinking","harness_version"] as const;
+const digests = ["skill_text_sha256","instruction_sha256"] as const;
+type Evidence = { skill_access:"read"|"mounted"|"unconfirmed" }
+  & Partial<Record<typeof runtimeFields[number] | typeof digests[number],string>>;
 type Trial = {
   case_id: string; repeat: number; score: number | null; passed?: boolean;
   error_reason?: string; trace_filepath?: string; trial_id?: string;
+  evidence?: Evidence;
 } & Partial<Record<typeof usage[number], number>>;
 type Group = "train_baseline" | `train_candidate:${string}` | `test_${Side}` | `test_candidate:${string}`;
 type Candidate = { candidate_id: string; text: string; parent_id?: string; reason?: string };
@@ -61,9 +67,32 @@ function cases(row: ReportRow, split: Split) {
     : { ids: ids.holdout, count: row.runsPerCase };
 }
 
+// Check the executor's observations against this arm. A matching declaration is not proof of compliance.
+function checkEvidence(t:Trial, inputs:ExternalRecord["inputs"], expectedText:string | undefined, required?:Reproduction["required_skill_access"]) {
+  const enforce = t.score !== null && required !== undefined;
+  if (enforce && !t.evidence) conflict("缺少本次答题的执行证据。");
+  if (t.evidence === undefined) return;
+  const e = object(t.evidence);
+  fields(e,["skill_access",...runtimeFields,...digests]);
+  const access = e.skill_access;
+  if (access !== "read" && access !== "mounted" && access !== "unconfirmed") invalid();
+  for (const k of digests) {
+    if (k in e && (typeof e[k] !== "string" || !/^[a-f0-9]{64}$/.test(e[k]))) invalid();
+  }
+  for (const k of runtimeFields) {
+    const planned = k === "model_id" ? inputs.student : inputs[k];
+    if (k in e && !configured(e[k])) invalid();
+    if (e[k] !== undefined && planned !== undefined && e[k] !== planned) conflict("实际答题环境与计划不一致。");
+  }
+  if (e.skill_text_sha256 !== undefined && e.skill_text_sha256 !== expectedText) conflict("实际 Skill 文本与指定版本不一致。");
+  if ((access !== "unconfirmed" && !e.skill_text_sha256) || (access === "read" && !t.trace_filepath)) invalid();
+  if (enforce && (access === "unconfirmed" || (required === "read" && access !== "read") ||
+      !e.instruction_sha256 || runtimeFields.some(k => !e[k]))) conflict("执行证据未达到约定的复现要求。");
+}
+
 function trial(value: unknown, ids: Set<string>, count: number): Trial {
   const t = object(value);
-  fields(t, ["case_id", "repeat", "score", "passed", "trial_id", "trace_filepath", "error_reason", ...usage]);
+  fields(t, ["case_id", "repeat", "score", "passed", "trial_id", "trace_filepath", "error_reason", "evidence", ...usage]);
   if (typeof t.case_id !== "string" || !ids.has(t.case_id) ||
       typeof t.repeat !== "number" || !Number.isSafeInteger(t.repeat) || t.repeat < 1 || t.repeat > count ||
       (t.score !== null && (typeof t.score !== "number" || !Number.isFinite(t.score) || t.score < 0 || t.score > 100)) ||
@@ -262,8 +291,15 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   const allowed = new Set(ids);
   const entries = {...data.trials[group]};
   const recovered = [];
+  let textDigest: string | undefined;
   for (const value of trials) {
     const next = trial(value,allowed,count);
+    if (next.evidence && !textDigest) {
+      const text = side === "baseline" || (split === "test" && data.final_side === "baseline")
+        ? data.before : candidateFor(data,body.candidate_id ?? data.final_candidate_id).text;
+      textDigest = createHash("sha256").update(text).digest("hex");
+    }
+    checkEvidence(next,data.inputs,textDigest,strict?.required_skill_access);
     if (strict && (!next.trial_id || !next.trace_filepath)) {
       throw new ConsoleError(400,"invalid_request","严格复现实验的每条成绩都需要 trial_id 和 trace_filepath。");
     }
@@ -278,8 +314,13 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   }
   // An identified attempt may not fill multiple repetitions or version slots.
   const seen = new Set<string>();
+  let instruction: string | undefined;
   for (const batch of Object.values({ ...data.trials, [group]: entries })) {
     for (const t of Object.values(batch)) {
+      if (t.score !== null && t.evidence?.instruction_sha256) {
+        instruction ??= t.evidence.instruction_sha256;
+        if (instruction !== t.evidence.instruction_sha256) conflict("各版本须使用相同的答题指令模板。");
+      }
       if (!t.trial_id) continue;
       const identity = t.trial_id.trim();
       if (seen.has(identity)) conflict();
@@ -307,11 +348,15 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
   }
   const train = cases(row,"train"), test = cases(row,"test");
   let scored = 0, invalid = 0, training = 0;
+  const skill_access = {read:0,mounted:0,unconfirmed:0};
   for (const [group, entries] of Object.entries(data.trials)) {
     if (!entries) continue;
     for (const t of Object.values(entries)) {
       if (t.score === null) invalid++;
-      else scored++;
+      else {
+        scored++;
+        skill_access[t.evidence?.skill_access ?? "unconfirmed"]++;
+      }
       if (group.startsWith("train_") && (!data.final_side || t.score !== null)) training++;
     }
   }
@@ -349,7 +394,7 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
   return {
     status: data.completed ? "completed" : row.status === "cancelled" ? "cancelled" : "running",
     stage: data.completed ? "completed" : data.final_side ? "test" : visible ? "candidate" : "train",
-    trial_progress: {scored,planned,invalid}, verified:false, final_side:data.final_side,
+    trial_progress: {scored,planned,invalid}, skill_access, verified:false, final_side:data.final_side,
     final_candidate_id: data.final_candidate_id, candidates,
     ...(data.final_side ? {test_candidate_ids: tested} : {}),
     preflight: readiness(data.inputs.student, true, data.preflight),

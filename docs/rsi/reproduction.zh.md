@@ -64,7 +64,54 @@
 - Agent 显式 `freeze` 最后接纳的候选或保留 V0。冻结前无测试题 ID，冻结后重取 `inputs.test_case_ids` 和 `test_candidate_ids`。`final` 测 V0 和最终版，`accepted` 还测中间接纳版。候选成绩带 `candidate_id`。保留 V0 时也独立测两组，第二组用 `side="candidate"` 且省略 ID。
 - 全部约定成绩齐全后提交 `complete`。`GET R/report` 读取 `external_report`。进度用 `trial_progress.scored/planned`，按实际候选数更新。`candidates[]` 含父版、训练成绩、`accepted` 和 `decision_reason`，未判定时不显示淘汰。最终 Diff 以冻结版本为准，完成后才显示测试成绩。
 
-## 4. 模拟验收
+## 4. 答题证据
+
+第六步继续使用短 Prompt 和实验编号。[UEP Skill](../../skills/uep/SKILL.md#external-rsi-handoff) 提供协调流程及 Teacher、Student 模板。外部执行器负责隔离、挂载、注入、读取观测与独立评分。工作台无需增加 Prompt 配置。
+
+可在严格复现预设中声明 `reproduction.required_skill_access`。值为 `mounted` 时接受已挂载或有读取证据，值为 `read` 时只接受后者。两种设置都要求每条非空成绩（含 0 分）提供完整的六项证据。预检时把这个执行要求也纳入核对。没有声明时仍可省略证据，缺失按未确认统计。
+
+下面是 `--report-file` 的模拟输入。摘要对应第 5 节示例中的 V0 文本和 Student 模板。实际执行时重新计算。
+
+```json
+{
+  "kind":"trials", "split":"train", "side":"baseline",
+  "trials":[{
+    "case_id":"CASE-001-a", "repeat":1, "trial_id":"trial-1", "trace_filepath":"trial-1.json",
+    "score":0, "passed":false, "duration_ms":25, "n_input_tokens":10, "n_cache_tokens":0, "n_output_tokens":1,
+    "evidence":{
+      "skill_access":"read", "model_id":"mock-student", "thinking":"medium", "harness_version":"1.0",
+      "skill_text_sha256":"0113d535c5c4005e84b93d83e301aaca2ce56962b0339492d9e2d28decf9ff1b",
+      "instruction_sha256":"a9223797b3261c4281d1c8eaa99e09be39a3870607f0aae55288419d88c4f47f"
+    }
+  }]
+}
+```
+
+- `skill_text_sha256` 取本次挂载的目标文本原始 UTF-8 字节。V0 对应 `inputs.before`，候选对应登记的 `text`。完整 Skill 包的摘要另在预检中核对。挂载和读取均需文本摘要，读取还需本次成功读取的脱敏轨迹引用。
+- `instruction_sha256` 取替换变量前的固定 Student 模板，示例使用 LF 换行且末尾无换行。所有版本及重复使用同一模板。仅在确认后上报运行时字段，无法观测时不要用计划值代填。
+- 字段或摘要格式错误返回 `400 invalid_request`。版本、模型、指令模板冲突或未达到约定要求返回 `409 plan_mismatch`。拒收整批，先核对本地台账。未获评分可按 `score:null` 和 `error_reason` 报告，不计入证据统计。重传原批次不会重复计数。
+- `external_report.skill_access` 仅汇总已计分项，三项互斥，合计等于 `trial_progress.scored`。旧服务可能省略汇总。仅在有数据时展示「有读取证据」「仅确认挂载」「未确认」。UEP 核对声明的一致性，不读取外部轨迹。读取过也不能证明已遵循，`verified` 仍为 `false`。写回仍需另行审阅与人工确认。
+
+## 5. 模拟验收
+
+在已安装依赖、构建过的仓库根目录运行以下命令。
+
+```sh
+pnpm --filter @prismshadow/rsi-server exec vitest run test/external-skill-flow.test.ts
+```
+
+[可运行示例](../../packages/rsi-server/test/external-skill-flow.test.ts) 使用临时回环服务、真实 CLI 和模拟的外部执行端。覆盖授权、算法缺失与恢复、训练、丢失回执后对账重传、错版拒收、登记候选、冻结、独立测试、完成和复查。每次答题使用新进程和临时目录。示例只用于协议联调，不运行真实 SkillOpt 或模型。生产环境仍须另行提供隔离执行器与评分器。
+
+1 训 1 测，V0 和 V1 各训练一次、各测试两次。`recheck` 和工作台轮次报告有以下共同字段。
+
+```json
+{"external_report":{"status":"completed","verified":false,"final_candidate_id":"V1",
+  "trial_progress":{"scored":6,"planned":6,"invalid":0},
+  "skill_access":{"read":6,"mounted":0,"unconfirmed":0},
+  "test":{"baseline":{"score_by_attempt":[0,0]},"candidate":{"score_by_attempt":[100,100]}}}}
+```
+
+### 其他回归场景
 
 - 同一预设重新导入应得到一致的 `bindings`。更换题库摘要或 Student 后应拒绝复现。执行端版本不符或未预检，上报训练应被拒绝。
 - 30 训、50 测，训练一次、测试三次。V0、V1、V2 训练均分分别为 60、75、65 时，严格模式拒绝冻结 V2，允许冻结 V1。两种测试策略均计 390 次。若 V2 为 80，`final` 计 390 次，`accepted` 计 540 次。
