@@ -1018,6 +1018,18 @@ export class RsiRepo {
     return r ? experimentOf(r) : null;
   }
 
+  // Resolve only the owner's plan reference, without loading experiment histories into memory.
+  findHandoffBinding(handoffId: string, token: RsiTokenRow) {
+    const r = this.get(
+      `SELECT e.exp_id, CAST(h.key AS INTEGER) AS round, json_extract(h.value, '$.plan_id') AS plan_id
+       FROM rsi_experiments e, json_each(e.state_json, '$.handoffs') h
+       WHERE e.project_id = ? AND (? IS NULL OR e.agent_id = ?)
+         AND json_extract(h.value, '$.owner') = ? AND json_extract(h.value, '$.handoff_id') = ?`,
+      token.projectId, token.agentId ?? null, token.agentId ?? null, token.tokenId, handoffId,
+    );
+    return r ? { exp_id: r.exp_id as string, round: r.round as number, plan_id: r.plan_id as string, handoff_id: handoffId } : null;
+  }
+
   hasExperimentsForBenchmark(projectId: string, benchmarkId: string): boolean {
     return (
       this.get(

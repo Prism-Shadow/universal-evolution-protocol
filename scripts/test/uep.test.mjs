@@ -21,12 +21,15 @@ test("help needs no stack and lists only read-only commands as such", () => {
   assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show", "preview-bench", "plan", "report"]);
   assert.equal(help.panel.readOnly, false);
   assert.equal(help.handoff.readOnly, false);
-  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "deploy"]), /--action/);
-  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "report"]), /--report-file/);
-  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "status", "--report-file", "unused"]), /--report-file/);
+  assert.deepEqual(help.handoff.args, ["HANDOFF_ID"]);
+  const command = ["handoff", "1".repeat(32), "--action"];
+  assert.throws(() => parseCommand(["handoff", "exp_1", "1"]), /HANDOFF_ID/);
+  assert.throws(() => parseCommand([...command, "deploy"]), /--action/);
+  assert.throws(() => parseCommand([...command, "report"]), /--report-file/);
+  assert.throws(() => parseCommand([...command, "status", "--report-file", "unused"]), /--report-file/);
   assert.throws(() => parseCommand(["panel","--handoff-file","untrusted"]), /Unexpected/);
   assert.deepEqual(help.handoff.options.action, ["status", "claim", "inputs", "report", "recheck"]);
-  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "start"]), /--action/);
+  assert.throws(() => parseCommand([...command, "start"]), /--action/);
   for (const name of ["start", "verify", "pause", "resume", "cancel", "repair"]) {
     assert.throws(() => parseCommand([name, "exp_1", "1"]), /--help/);
     assert.throws(() => execFileSync(process.execPath, [script, "project", name], { stdio: "pipe" }), /Unknown UEP project action/);
@@ -76,7 +79,8 @@ test("status never writes or prints credentials and deploy requires an approved 
     const bytes = readFileSync(new URL("../../skills/uep/" + file, import.meta.url));
     hash.update(file).update("\0").update(String(bytes.length)).update("\0").update(bytes).update("\0");
   }
-  const task = {exp_id:"exp_1",round:1,plan_id,handoff_id,status:"pending",prompt:token,
+  const ref = {exp_id:"exp_1",round:1,plan_id,handoff_id};
+  const task = {...ref,status:"pending",prompt:token,
     execution:"external",handoff_skill:{source:"skills/uep",version:"1",files,digest:hash.digest("hex")}};
   const root = "/experiments/exp_1/rounds/1/handoff";
   const plan = { plan_id, estimated_trials: 20, dynamic_trials: true, train_runs_per_case: 1, before: token, target: { target_id: "skill:one", version: { digest: "base" } } };
@@ -86,6 +90,7 @@ test("status never writes or prints credentials and deploy requires an approved 
       "/healthz": { ok: true, service: "rsi-server", protocol_version: "v1" },
       "/session": session,
       "/benchmarks/import": {format:"harbor",diagnostic:30,holdout:50,question:token},
+      ["/handoffs/" + handoff_id]: ref,
       [root]: task,
       [root+"/access"]:{...task,capability:"a".repeat(64)},
       [root+"/skill/claim"]:{...task,status:"claimed"},
@@ -166,7 +171,15 @@ test("status never writes or prints credentials and deploy requires an approved 
   await assert.rejects(() => run("preview-bench",link+"?token=secret"), /public GitHub URL/);
   assert.deepEqual(await run("preview-bench",link), {format:"harbor",diagnostic:30,holdout:50,saved:false});
   assert.deepEqual(JSON.parse(writes.at(-1)[2]),{format:"workbench_source",github_url:link,preview:true});
-  const call = (op, ...opts) => run("handoff", ...args, "--plan-id",plan_id,"--handoff-id",handoff_id,"--action",op,...opts);
+  const call = (op, ...opts) => run("handoff", handoff_id, "--action",op,...opts);
+  await assert.rejects(() => run("handoff", "invalid"), /Use the handoff ID/);
+  await assert.rejects(() => run("handoff", "2".repeat(32)), /HTTP 404/);
+  ref.handoff_id = "2".repeat(32);
+  await assert.rejects(() => call("claim"), /Invalid handoff reference/);
+  ref.handoff_id = handoff_id;
+  ref.plan_id = "a".repeat(64);
+  await assert.rejects(() => call("claim"), /does not match this plan/);
+  ref.plan_id = plan_id;
   assert.equal((await call("status")).status, "pending");
   await assert.rejects(() => call("claim"), /not authorized/);
   assert.equal(writes.length, 4);

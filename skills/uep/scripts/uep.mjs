@@ -340,11 +340,13 @@ async function main() {
   }
   if (action === "handoff") {
     const op = values.action ?? "status";
-    const plan_id = values["plan-id"], handoff_id = values["handoff-id"];
-    requireValue(canRun && /^exp_[\w-]+$/.test(id) && /^[1-9]\d*$/.test(arg) &&
-      /^[a-f0-9]{64}$/.test(plan_id) && /^[a-f0-9]{32}$/.test(handoff_id), "Use the IDs from the approved plan.");
-    const root = `/experiments/${id}/rounds/${arg}/handoff`;
-    const check = item => requireValue(item.exp_id === id && item.round === Number(arg) &&
+    requireValue(canRun && /^[a-f0-9]{32}$/.test(id), "Use the handoff ID from the approved plan.");
+    const { exp_id, round, plan_id, handoff_id } = await request("/handoffs/" + id);
+    requireValue(handoff_id === id && typeof exp_id === "string" && /^exp_[\w-]+$/.test(exp_id) &&
+      Number.isSafeInteger(round) && round > 0 && typeof plan_id === "string" && /^[a-f0-9]{64}$/.test(plan_id),
+      "Invalid handoff reference.");
+    const root = `/experiments/${exp_id}/rounds/${round}/handoff`;
+    const check = item => requireValue(item.exp_id === exp_id && item.round === round &&
       item.plan_id === plan_id && item.handoff_id === handoff_id, "The handoff does not match this plan.");
     const item = await request(root);
     check(item);
@@ -381,7 +383,7 @@ async function main() {
         "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","estimated_trials","dynamic_trials",
         "provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
       if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids");
-      return { exp_id:id, round:item.round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])) };
+      return { exp_id, round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])) };
     }
     return externalReceipt(result);
   }

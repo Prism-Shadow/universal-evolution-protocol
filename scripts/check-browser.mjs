@@ -394,7 +394,7 @@ async function connectFixture(cdp, first) {
   await cdp.waitFor(`!document.querySelector('.panel-backdrop')`, 'back to canvas after Skill selection');
 }
 
-async function checkCanvasLibrary(cdp, origin, token, sessions) {
+async function checkCanvasLibrary(cdp, origin, token, sessions, handoffFile) {
   const click = (selector, label) => cdp.clickButton(selector, label, label);
   const board = (id) => cdp.clickButton(`#board [data-node="${id}"]`, id);
   const resize = async (width, height) => {
@@ -622,9 +622,11 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     assert.equal(handoff.run_id, undefined, 'Authorization must not create a run');
     assert.equal(handoff.execution, 'external');
     assert.equal(handoff.prompt, prompt);
-    assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), {
-      exp_id: ref.expId, round: ref.round, plan_id: ref.planId, handoff_id: handoff.handoff_id,
-    });
+    const ids = JSON.parse(prompt.split("\n").at(-1));
+    assert.deepEqual(ids, { handoff_id: handoff.handoff_id });
+    const receipt = JSON.parse(execFileSync(process.execPath, [join(repoRoot, "skills/uep/scripts/uep.mjs"),
+      "handoff", ids.handoff_id, "--action", "status", "--handoff-file", handoffFile], {encoding:"utf8"}));
+    assert.deepEqual(receipt, {exp_id:ref.expId, round:ref.round, status, execution:"external"});
   };
   await checkHandoff('pending');
   await click('.rsi-engine-card button', '授权本次启动');
@@ -963,7 +965,7 @@ esac
     await checkSpotlight(cdp, "sessions");
     await cdp.clickButton(".tour-close", "close resumed guide");
     await cdp.waitFor(`!document.querySelector(".tour-layer")`, "resume dismissal");
-    await checkCanvasLibrary(cdp, origin, handoff.console_token, sessions);
+    await checkCanvasLibrary(cdp, origin, handoff.console_token, sessions, join(home, ".penguin", "rsi-server", "workbench-handoff.json"));
 
     assert.deepEqual(cdp.pageErrors, [], `Unexpected page errors: ${cdp.pageErrors.join("; ")}`);
     assert.deepEqual(cdp.consoleErrors, [], `Unexpected console errors: ${cdp.consoleErrors.join("; ")}`);

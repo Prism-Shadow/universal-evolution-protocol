@@ -152,8 +152,28 @@ it.each([
     expect(h.status).toBe("pending");
     expect(h.prompt).not.toContain(content);
     expect(h.prompt).not.toContain(secret);
-    const refs = JSON.parse(h.prompt.split("\n").at(-1)!);
+    const ref = JSON.parse(h.prompt.split("\n").at(-1)!);
+    expect(ref).toEqual({ handoff_id: h.handoff_id });
+    const lookup = "handoffs/" + ref.handoff_id;
+    const response = await request(lookup);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const refs = await response.json() as { plan_id: string; handoff_id: string };
     expect(refs).toEqual({ exp_id: experiment.exp_id, round: 1, plan_id, handoff_id: h.handoff_id });
+    if (mode === "external") {
+      expect((await request("handoffs/invalid")).status).toBe(404);
+      expect((await request("handoffs/" + "0".repeat(32))).status).toBe(404);
+      expect((await stack.app.request("/console/v1/" + lookup)).status).toBe(401);
+      for (const status of [403, 404]) {
+        const other = await admin(stack.app, "/admin/v1/console-tokens", {
+          method: "POST", body: JSON.stringify({ project_id: "p1", name: "other-" + status,
+            scopes: status === 403 ? ["experiment:read"] : ["experiment:read", "experiment:run"] }),
+        });
+        const { secret } = await other.json() as { secret: string };
+        expect((await stack.app.request("/console/v1/" + lookup, {
+          headers: { authorization: "Bearer " + secret },
+        })).status).toBe(status);
+      }
+    }
     const binding = { plan_id: refs.plan_id, handoff_id: refs.handoff_id };
     expect((await request(root + "/access", binding)).status).toBe(403);
     expect((await request(root + "/authorize", binding)).status).toBe(200);

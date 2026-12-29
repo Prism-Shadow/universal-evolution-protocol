@@ -14,7 +14,7 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 ## 用外部 Harness 运行实验
 
-前五步保持不变。用户先选 Harness，确认安装适配器，再选定并备份 Skill、会话，最后导入题库。第六步由工作台生成[外部 Agent 交接 Prompt](external-handoff.zh.md)。接收方在自己的 Harness 中担任 Teacher，执行所选算法、调度 Student、选择并冻结版本、组织测试。L3 不调用模型，也不启动评测容器。关闭外部 Agent 后，L3 不会接手剩余工作。
+前五步保持不变。用户先选 Harness，确认安装适配器，再选定并备份 Skill、会话，最后导入题库。第六步由工作台生成[外部 Agent 交接 Prompt](external-handoff.zh.md)。接收方在自己的 Harness 中执行所选算法、调度被测 Agent、选择并冻结版本、组织测试。L3 不调用模型，也不启动评测容器。关闭外部 Agent 后，L3 不会接手剩余工作。
 
 ### 项目模式
 
@@ -33,12 +33,10 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 将整个 [`skills/uep` 目录](../../skills/uep/) 放入支持 Skill 的 Harness 的技能目录，保留 `SKILL.md` 和 `scripts/` 的相对位置。也可以直接在仓库根目录用 Node.js 24 调用脚本。以下操作需要本机已有 CLI 创建的连接文件。
 
-先在工作台或 Console 核对并授权计划，再将生成的 Prompt 交给可信主机上的外部 Agent。以下命令只查看状态，参数使用 Prompt 中的实际值。
+先在工作台或 Console 核对并授权计划，再将生成的 Prompt 交给可信主机上的外部 Agent。以下命令只查看状态，把 `HANDOFF_ID` 替换为 Prompt 中的 `handoff_id` 即可。
 
 ```bash
-node skills/uep/scripts/uep.mjs list
-node skills/uep/scripts/uep.mjs show EXP_ID
-node skills/uep/scripts/uep.mjs handoff EXP_ID 1 --plan-id PLAN_ID --handoff-id HANDOFF_ID --action status
+node skills/uep/scripts/uep.mjs handoff HANDOFF_ID --action status
 ```
 
 授权后用 `claim` 领取一次，`inputs` 获取原版 Skill 和训练题 ID，`report --report-file PATH` 分批提交记录。用 `recheck` 核对回执。CLI 自动读取本机凭据，不要在 Prompt 中传递令牌或连接文件。命令详见 [CLI 指南](cli.md#external-evaluation-through-the-portable-skill)。

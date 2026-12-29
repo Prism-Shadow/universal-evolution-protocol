@@ -21,13 +21,14 @@ it("pins the shipped handoff Skill and formats a public, actionable plan", () =>
     bytes: readFileSync(new URL(`../../../skills/uep/${rel_path}`, import.meta.url)) })));
   expect(h.handoff_skill).toEqual({ source: "skills/uep", version: "1", files, digest });
   const refs = JSON.parse(h.prompt.split("\n").at(-1)!);
-  expect(refs).toEqual({ exp_id: row.expId, round: 1, plan_id: preview.plan_id, handoff_id: h.handoff_id });
+  expect(refs).toEqual({ handoff_id: h.handoff_id });
   expect(h.external.inputs).toMatchObject({
-    ...refs, canvas_id: "canvas", harness: "codex", provider: "custom", algorithm_version: "1",
+    ...refs, exp_id: row.expId, round: 1, plan_id: preview.plan_id,
+    canvas_id: "canvas", harness: "codex", provider: "custom", algorithm_version: "1",
     source_id: row.sourceId, digest: preview.target.version.digest, benchmark_digest: row.benchmarkContentSha256,
     split_digest: expect.stringMatching(/^[a-f0-9]{64}$/), student: "alias", algorithm: "skillopt", gate_policy: row.gatePolicy,
   });
-  expect(h.prompt).toContain("使用 UEP Skill 领取已授权的实验");
+  expect(h.prompt).toMatch(/^请阅读 UEP Skill，并根据以下实验参数，负责本次 RSI 优化实验。/);
   expect(h.prompt).toContain("被测 Agent　Codex CLI + alias（medium）");
   expect(h.prompt).not.toMatch(/node scripts|--report-file|"kind"|handoff_skill|digest|gate_policy|canvas_id/);
   expect(h.prompt).not.toMatch(/private-|capability|authorization|bearer|handoff\.mjs start|--action start/i);
@@ -48,7 +49,7 @@ it("pins the shipped handoff Skill and formats a public, actionable plan", () =>
 it("accepts every documented handoff example through the actual external report contract", () => {
   const skill = readFileSync(new URL("../../../skills/uep/SKILL.md", import.meta.url), "utf8");
   for (const action of ["status", "claim", "inputs", "report", "recheck"]) expect(skill).toContain(action);
-  expect(skill).toContain('node "$helper" handoff EXP_ID ROUND --plan-id PLAN_ID --handoff-id HANDOFF_ID --action report --report-file PATH');
+  expect(skill).toContain('node "$helper" handoff HANDOFF_ID --action report --report-file PATH');
   const samples = skill.match(/```jsonl\n([\s\S]+?)\n```/)![1]!.split("\n");
   const row = {
     state: { split: { diagnostic: ["train-1"], holdout: ["test-1"] }, train_runs_per_case: 1 },

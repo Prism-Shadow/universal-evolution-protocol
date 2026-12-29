@@ -100,10 +100,10 @@ node skills/uep/scripts/uep.mjs plan EXP_ID 1
 ```
 
 3. Review the plan and generate the handoff in Workbench or via the [Console API](external-handoff.zh.md). Creating a plan or copying a prompt does not grant access. Only the owner can authorize the handoff.
-4. On the trusted host, the receiving Agent uses the IDs from the prompt. Start with `status`. After authorization use `claim` once, then `inputs`. The CLI obtains the scoped capability locally. Never put credentials in a prompt.
+4. On the trusted host, pass the prompt's `handoff_id` to the matching UEP Skill. The CLI resolves the experiment, round and plan through the authenticated Console API. Start with `status`. After authorization use `claim` once, then `inputs`. The CLI obtains the scoped capability locally. Never put credentials in a prompt.
 
 ```bash
-node skills/uep/scripts/uep.mjs handoff EXP_ID 1 --plan-id PLAN_ID --handoff-id HANDOFF_ID --action status
+node skills/uep/scripts/uep.mjs handoff HANDOFF_ID --action status
 ```
 
 5. Use `--action report --report-file PATH` to send one JSON record at a time. Record the training trials and the candidates chosen by the algorithm. Freeze the final version before requesting test IDs through `inputs`. Report both complete test series and finish with `complete`. Use `recheck` after a lost response. The default is one attempt per training case and three per test case for each version. The actual training count depends on the algorithm.

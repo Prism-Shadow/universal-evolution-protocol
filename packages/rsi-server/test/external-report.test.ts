@@ -107,7 +107,7 @@ it("permits retaining the baseline and keeps its two independent test arms separ
   expect(view().trial_progress.scored).toBe(2);
 });
 
-it("presents one tested Agent and three steps without embedding private inputs", () => {
+it("leaves optimization steps to the selected algorithm and keeps the test and write-back constraints", () => {
   const plan = {
     handoff_id: "h", exp_id: "e", canvas_id: "c", round: 1, plan_id: "p",
     harness: "codex", source_id: "local", target_id: "skill:office-v0", scope: "default", skill_name: "office-v0",
@@ -117,7 +117,7 @@ it("presents one tested Agent and three steps without embedding private inputs",
     private_field: "private-data",
   };
   const prompt = externalPrompt(plan);
-  expect(prompt.match(/^- .+$/gm)).toEqual([
+  expect(prompt.split("\n\n")[1]!.split("\n").slice(1)).toEqual([
     "- 被测 Agent　Codex CLI + DeepSeek Flash（medium）",
     "- 优化目标　office-v0",
     "- Benchmark　Office 80（30 道训练，50 道测试）",
@@ -125,13 +125,10 @@ it("presents one tested Agent and three steps without embedding private inputs",
     "- 重复次数　训练 1 次，测试 3 次",
     "- 并发上限　30",
   ]);
-  expect(prompt.match(/^\d+\. .+$/gm)).toEqual([
-    expect.stringMatching(/^1\. .*训练集.*Trace/),
-    expect.stringMatching(/^2\. 仅用训练数据.*按所选算法.*冻结.*保留原版/),
-    expect.stringMatching(/^3\. .*原版和冻结版.*测试集/),
-  ]);
-  expect(prompt).toContain("写回由用户确认");
-  expect(prompt).not.toMatch(/--action start|private-data|undefined/);
+  expect(prompt).toContain("仅用训练数据");
+  expect(prompt).toMatch(/冻结最终版本后.*相同条件.*原版和冻结版.*完整测试集/);
+  expect(prompt).toContain("未经用户确认不得写回");
+  expect(prompt).not.toMatch(/Teacher|执行步骤|^\d+\. |exp_id|plan_id|round|--action start|private-data|undefined/m);
 
   const custom = externalPrompt({ ...plan, harness: "opencode", student: "my-model", thinking: "high",
     target_id: "skill:office-v0#rules", scope: "project", algorithm: "custom-algorithm",

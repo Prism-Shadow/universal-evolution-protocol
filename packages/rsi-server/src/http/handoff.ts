@@ -35,6 +35,13 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
       status: report?.status === "completed" ? "completed" : run?.status ?? (isExpired(item, time) ? "expired" : item.status),
       run_id: run?.run_id };
   };
+  app.get("/handoffs/:handoffId", owner, c => {
+    const id = c.req.param("handoffId");
+    const binding = /^[a-f0-9]{32}$/.test(id) && repo.findHandoffBinding(id, c.get("consoleAuth").token);
+    if (!binding) fail(404, "not_found", "未找到交接。");
+    c.header("Cache-Control", "no-store");
+    return c.json(binding);
+  });
   app.get(path, owner, async c => {
     const h = lookup(c.req.param("expId")!, Number(c.req.param("round")));
     if (h.owner !== c.get("consoleAuth").token.tokenId) fail(404, "not_found", "未找到交接。");

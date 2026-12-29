@@ -9,7 +9,7 @@ export const commands = {
   show: command(["EXP_ID"], {}, true),
   panel: { args: [], options: { "codex-home": "DIR" }, readOnly: false },
   "preview-bench": command(["GITHUB_URL"], {}, true),
-  handoff: command(["EXP_ID", "ROUND"], { "plan-id":"ID", "handoff-id":"ID",
+  handoff: command(["HANDOFF_ID"], {
     action:["status","claim","inputs","report","recheck"], "report-file":"PATH" }),
   "bind-source": command(["SOURCE_ID", "ENDPOINT_URL"], {
     driver: ["custom", "codex", "penguin", "claude_code", "opencode"], "credentials-file": "PATH",
