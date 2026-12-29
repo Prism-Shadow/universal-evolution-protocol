@@ -107,20 +107,37 @@ it("permits retaining the baseline and keeps its two independent test arms separ
   expect(view().trial_progress.scored).toBe(2);
 });
 
-it("delegates the chosen algorithm, iteration count and candidate choice to the Agent", () => {
+it("presents one tested Agent and three steps without embedding private inputs", () => {
   const plan = {
     handoff_id: "h", exp_id: "e", canvas_id: "c", round: 1, plan_id: "p",
-    harness: "codex", source_id: "local", target_id: "skill:office", scope: "default", digest: "d",
-    provider: "custom", student: "model", thinking: "medium", algorithm: "custom-algorithm", algorithm_version: "17",
+    harness: "codex", source_id: "local", target_id: "skill:office-v0", scope: "default", skill_name: "office-v0",
+    provider: "penguin-go", student: "deepseek-flash", thinking: "medium", algorithm: "skillopt", concurrency: 30,
     benchmark_id: "office80", benchmark_digest: "b", split_digest: "s", gate_policy: "score_strict",
     training: 30, test: 50, train_runs_per_case: 1, runs_per_case: 3,
     private_field: "private-data",
   };
   const prompt = externalPrompt(plan);
-  expect(prompt).toContain("custom-algorithm（目录版本 17）");
-  expect(prompt).toContain("custom / model（medium）");
-  expect(prompt).toContain("office80，训练 30 题，测试 50 题");
-  expect(prompt).toMatch(/先用 V0.*Trace[\s\S]*按所选算法迭代[\s\S]*freeze.*inputs.*各完整评测 3 遍/);
-  expect(prompt).toContain("禁止自行写回");
+  expect(prompt.match(/^- .+$/gm)).toEqual([
+    "- 被测 Agent　Codex CLI + DeepSeek Flash（medium）",
+    "- 优化目标　office-v0",
+    "- Benchmark　Office 80（30 道训练，50 道测试）",
+    "- RSI 算法　SkillOpt",
+    "- 重复次数　训练 1 次，测试 3 次",
+    "- 并发上限　30",
+  ]);
+  expect(prompt.match(/^\d+\. .+$/gm)).toEqual([
+    expect.stringMatching(/^1\. .*训练集.*Trace/),
+    expect.stringMatching(/^2\. 仅用训练数据.*按所选算法.*冻结.*保留原版/),
+    expect.stringMatching(/^3\. .*原版和冻结版.*测试集/),
+  ]);
+  expect(prompt).toContain("写回由用户确认");
   expect(prompt).not.toMatch(/--action start|private-data|undefined/);
+
+  const custom = externalPrompt({ ...plan, harness: "opencode", student: "my-model", thinking: "high",
+    target_id: "skill:office-v0#rules", scope: "project", algorithm: "custom-algorithm",
+    benchmark_id: "suite-v2", training: 2, test: 4, train_runs_per_case: 2, runs_per_case: 5, concurrency: 7 });
+  for (const value of ["OpenCode + my-model（high）", "skill:office-v0#rules（作用域 project）",
+    "custom-algorithm", "suite-v2（2 道训练，4 道测试）", "训练 2 次，测试 5 次", "并发上限　7"]) {
+    expect(custom).toContain(value);
+  }
 });

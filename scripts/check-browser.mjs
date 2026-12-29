@@ -607,7 +607,8 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   await click('.rsi-engine-actions button', '生成实验 Prompt');
   await cdp.waitFor('!!window.releaseAllocation && window.allocationStatus === 201', 'new allocation');
   await cdp.evaluate('window.releaseAllocation()');
-  await cdp.waitFor('document.querySelector(".rsi-engine-pre")?.textContent.includes("holdout_mean_gt_3pp_v1")', 'frozen policy in prompt');
+  const prompt = await cdp.waitFor('document.querySelector(".rsi-engine-pre")?.textContent', 'external handoff prompt');
+  assert.match(prompt, /被测 Agent　.+ \+ browser-student（/);
   const ref = await cdp.waitFor(state + '.items[0].refs.planRef', 'plan reference');
   const checkHandoff = async status => {
     const response = await fetch(`${origin}/console/v1/experiments/${encodeURIComponent(ref.expId)}/rounds/${ref.round}/handoff`, {
@@ -620,7 +621,10 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     assert.equal(handoff.status, status);
     assert.equal(handoff.run_id, undefined, 'Authorization must not create a run');
     assert.equal(handoff.execution, 'external');
-    assert.ok(handoff.prompt.includes('"student":"browser-student"'));
+    assert.equal(handoff.prompt, prompt);
+    assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)), {
+      exp_id: ref.expId, round: ref.round, plan_id: ref.planId, handoff_id: handoff.handoff_id,
+    });
   };
   await checkHandoff('pending');
   await click('.rsi-engine-card button', '授权本次启动');

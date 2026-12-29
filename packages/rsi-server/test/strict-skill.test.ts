@@ -152,14 +152,17 @@ it.each([
     expect(h.status).toBe("pending");
     expect(h.prompt).not.toContain(content);
     expect(h.prompt).not.toContain(secret);
-    const binding = { plan_id, handoff_id: h.handoff_id };
+    const refs = JSON.parse(h.prompt.split("\n").at(-1)!);
+    expect(refs).toEqual({ exp_id: experiment.exp_id, round: 1, plan_id, handoff_id: h.handoff_id });
+    const binding = { plan_id: refs.plan_id, handoff_id: refs.handoff_id };
     expect((await request(root + "/access", binding)).status).toBe(403);
     expect((await request(root + "/authorize", binding)).status).toBe(200);
     const { capability } = await (await request(root + "/access", binding)).json() as { capability: string };
     const call = (action: string, body: unknown = binding) => stack.app.request(`/console/v1/${root}/skill/${action}`, {
       method: "POST", headers: { authorization: `Bearer ${capability}`, "content-type": "application/json" }, body: JSON.stringify(body),
     });
-    expect(h.prompt).toContain(`"algorithm":"${algorithm}"`);
+    expect(h.prompt).toContain(`- RSI 算法　${algorithm === "gepa" ? "GEPA" : "SkillOpt"}`);
+    if (section) expect(h.prompt).toContain(target_id);
     const cutoff = new Date(NOW.getTime() - 24 * 60 * 60_000).toISOString();
     expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
     expect((await call("inputs")).status).toBe(409);
