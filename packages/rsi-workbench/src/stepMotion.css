@@ -1,0 +1,33 @@
+.panel-backdrop[data-compact] {
+  --panel-width:356px; position:fixed; inset:auto; margin:0; border-radius:15px;
+  border-color:var(--stroke); box-shadow:var(--lift),0 0 0 1px var(--line);
+}
+.panel-backdrop[data-compact]::backdrop { background:rgba(10,10,12,.12); backdrop-filter:none; }
+.panel-backdrop[data-compact] .panel-head {padding:9px 12px 9px 16px}
+.panel-backdrop[data-compact] .panel-body {padding:14px 16px 16px}
+.panel-backdrop[data-compact] .step-form {font-size:13px;gap:9px;line-height:1.45}
+.panel-backdrop[data-compact] .step-form button {padding:7px 11px; min-height:34px}
+.panel-backdrop[data-compact] .step-form footer {padding:12px 0 0;gap:6px}
+.panel-backdrop[data-compact] .step-form summary {padding:3px 0;cursor:pointer;color:var(--sub)}
+.panel-backdrop[data-compact] code {font:12px/1.5 var(--mono);white-space:normal;overflow-wrap:anywhere}
+ .harness-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.harness-grid button[data-driver] {display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:center;font-weight:600;text-align:left}
+.harness-grid b {font:600 16px var(--mono);color:var(--signal);grid-row:span 2;width:21px;text-align:center}
+.harness-grid button[aria-pressed=true] {background:var(--apricot);border-color:var(--signal)}
+.harness-grid small {font-weight:400}
+.source-setup {display:grid;gap:7px;min-width:0}
+.source-setup code {padding:8px;background:var(--tint);border-radius:7px;user-select:all}
+.panel-backdrop[data-compact]:has(.session-picker,.task-review,.step-form pre,.step-form input[type=search]) {--panel-width:580px}
+.panel-backdrop[data-compact]:has(.session-picker,.task-review) .panel-body {padding:16px 20px}
+.uep-root[data-motion="full"]:has(.panel-backdrop[data-compact][open]) #canvasArea {scale:1}
+.step-receipt {position:fixed;z-index:10;left:50%;top:42%;translate:-50% 0;padding:16px 22px;
+  display:flex;align-items:center;gap:9px;max-width:calc(100% - 28px);width:max-content;overflow-wrap:anywhere;
+  background:var(--card-glass);color:var(--ink);box-shadow:var(--lift);border:1px solid var(--signal-border);border-radius:14px}
+.step-receipt svg {color:var(--signal);flex:none}
+#experiment-page[data-phase] .page-content {opacity:.38}
+[data-motion="full"] #experiment-page[data-phase="leaving"] {animation:panel-out .17s ease-in forwards}
+.step-transfer>path {stroke:var(--signal);stroke-width:3;stroke-linecap:round;fill:none}
+.step-transfer rect {fill:var(--signal);stroke:var(--surface);stroke-width:2}
+.step-transfer text {font:650 13px var(--mono);fill:#191512}
+.step-transfer g path {stroke:#191512;stroke-width:1.6;fill:none;stroke-linejoin:round}
+#board[data-return="arrived"] [data-node="adapter"] {border-color:var(--signal);box-shadow:0 0 0 4px var(--apricot),var(--shade)}

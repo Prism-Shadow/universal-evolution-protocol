@@ -62,7 +62,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain(host === 'penguin' ? 'penguin rsi status --json' : 'uep-rsi status');
     expect(html).toContain(host === 'penguin' ? '发给Penguin帮忙' : '复制排查信息');
     expect(html).toContain('已修复，重试');
-    expect(html).toMatch(/disabled="">核对计划<\/button>/);
+    expect(html).toMatch(/disabled="">生成实验 Prompt<\/button>/);
   });
 
   it.each(['comparison', 'observe', 'evolve'] as const)('describes the actual writeback and evidence policy for %s', mode => {
@@ -108,7 +108,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain('id="experiment-page"');
     expect(html).not.toContain('<dialog');
     expect(html.match(/>返回画布<\/button>/g)).toHaveLength(1);
-    expect(html).toContain(node === 'engine' ? '验证结果' : '查看进度');
+    expect(html).toContain(node === 'engine' ? '应用结果' : '查看进度');
     expect(html).toContain('本轮详情');
   });
 
@@ -135,7 +135,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     const html = renderToStaticMarkup(<Engine {...props} />);
     expect(html).toContain('核心检查集 · 训练集 4 题 · 测试集 4 题');
     expect(html).toContain('每题重复次数必须是整数');
-    expect(html).toContain('核对计划');
+    expect(html).toContain('生成实验 Prompt');
     expect(html).toContain('只观测，不签发写回凭证');
   });
 
@@ -214,7 +214,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
 
     const html = dashboard();
     expect(html).toContain('验证通过 · 等待确认应用');
-    expect(html).toContain('稳定通过率');
+    expect(html).toContain('每次均满分的题目占比');
     expect(html).toContain('极限通过率');
     expect(html).toContain('本版提升');
     expect(html).toContain('+75 pp');
@@ -235,7 +235,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     const partialCredit = dashboard();
     expect(partialCredit).toContain('训练集均分变化曲线');
     expect(partialCredit).toContain('<title>V1: +38.00 分</title>');
-    expect(partialCredit).toContain('稳定通过率 0%，与原版持平');
+    expect(partialCredit).toContain('每次均满分的题目占比 0%，与原版持平');
     expect(partialCredit).toContain('+38');
     // Some adapters can report paired means but no precise full-credit counts.
     comp.candidate = { ...comp.candidate!, all_perfect_rate: null, all_perfect_cases: null,
@@ -249,6 +249,34 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(scores).toContain('当前精度无法判定满分率');
     expect(scores).not.toContain('>0 pp<');
     expect(scores).toContain('skillopt · aaaaaaaa · 每题 2 次');
+
+    report.gate_policy = 'holdout_mean_gt_3pp_v1';
+    report.proof_issued = true;
+    report.selected_attempt = 1;
+    comp.candidate = { ...comp.candidate, all_perfect_rate: 1, all_perfect_cases: 4, mean: 100 };
+    comp.mean_delta = 46;
+    const pair = {...comp, mean_delta:20, baseline:{...comp.baseline,mean:65}, candidate:{...comp.candidate,mean:85}};
+    report.statistics!.holdout = { planned_cases:4,versions:[],comparisons:[pair,{...pair,attempt:2,mean_delta:35}] };
+    expect(computeDashboardMetrics(report).candidateImprovement.pp).toBe(100);
+    const frozen = dashboard();
+    expect(frozen).toContain('本轮独立测试均分变化');
+    expect(frozen).toContain('>+20 pp<');
+    expect(frozen).toContain('本轮门禁结果');
+    expect(frozen).toContain('>通过<');
+    expect(frozen).toContain('训练集辅助指标');
+    expect(frozen).not.toMatch(/累计最佳|本版提升|\+100 pp|\+35 pp/);
+    pair.paired_cases = 3;
+    expect(dashboard()).not.toContain('>+20 pp<');
+    pair.paired_cases = 4;
+    report.selected_attempt = null;
+    expect(dashboard()).not.toMatch(/\+20 pp|\+35 pp/);
+    report.selected_attempt = 1;
+    pair.mean_delta = 3;
+    report.gate = 'rejected';
+    expect(dashboard()).toContain('>未通过<');
+    pair.mean_delta = 3.01;
+    report.gate = 'approved';
+    expect(dashboard()).toContain('>+3.01 pp<');
   });
 
   it.each([

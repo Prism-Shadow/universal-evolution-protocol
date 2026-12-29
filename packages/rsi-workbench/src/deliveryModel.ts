@@ -138,6 +138,18 @@ export function evaluateApplyEligibility(
   const candidateHash = resolveCandidateHash(roundSummary, report);
   const blockers = [...(report?.blockers ?? []), ...(roundSummary?.blockers ?? [])];
 
+  if (report?.gate_policy === 'holdout_mean_gt_3pp_v1') {
+    const split = report.statistics?.holdout;
+    const pair = split?.comparisons.find(c => c.attempt === report.selected_attempt);
+    if (report.gate !== 'approved' || !report.proof_issued || !report.proof_valid || report.can_apply === false ||
+        !candidateHash || !split?.planned_cases || !pair || pair.paired_cases !== split.planned_cases ||
+        !pair.baseline || !pair.candidate || pair.mean_delta == null || !(pair.mean_delta > 3) ||
+        [pair.baseline,pair.candidate].some(side => side.scored_trials !== split.planned_cases * report.runs_per_case)) {
+      return {allowed:false, isReadyToApply:false, canOverride:false, candidateHash, blockers,
+        reason:'需要完整配对、有效凭证和独立测试均分绝对提升超过 3 个百分点。'};
+    }
+  }
+
   if (status.isRunning || status.isPaused) {
     return {
       allowed: false,
@@ -655,6 +667,21 @@ export function reconcileDeployFromState(
 
   if (isRoundRolledBack(detail, report, roundSummary)) {
     return { settled: true, outcome: 'rolled_back', message: revertedMessage };
+  }
+
+  if (report?.gate_policy === 'holdout_mean_gt_3pp_v1' || detail?.gate_policy === 'holdout_mean_gt_3pp_v1') {
+    const applied = receipt?.applied_version;
+    const current = detail?.target_replica?.current_version;
+    if (!applied || !current || !receipt.restore_ref || !applied.digest || !applied.binding_id) {
+      return {settled:false,outcome:'not_found_yet',message:'等待写回凭据与版本回读，不可重复提交。'};
+    }
+    if ((deployed?.request_id && deployed.request_id !== expectedRequestId) ||
+        resolveCandidateHash(roundSummary, report) !== expectedCandidateHash ||
+        applied.binding_id !== receipt.binding_id || applied.generation !== current.generation ||
+        applied.binding_id !== current.binding_id || applied.digest !== current.digest) {
+      return {settled:true,outcome:'conflict_external',message:'写回回执与目标版本不一致，已停止操作。'};
+    }
+    return {settled:true,outcome:'confirmed',message:'回执与目标副本版本一致。'};
   }
 
   if (deployed?.request_id && deployed.request_id === expectedRequestId) {

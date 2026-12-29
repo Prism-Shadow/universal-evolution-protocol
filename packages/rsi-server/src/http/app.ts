@@ -79,6 +79,10 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
   if (deps.project) projectAssets(app);
   else if (deps.browserOrigin) mountBrowser(app, {
     origin: deps.browserOrigin, lease: deps.browserLease, now,
+    canConnect(secret, projectId, agentId) {
+      const row = deps.repo.findTokenByHash(hashRsiToken(secret));
+      return !!row && row.projectId === projectId && (row.agentId ?? null) === agentId && row.scopes.includes("sources:manage");
+    },
     valid(secret) {
       const row = deps.repo.findTokenByHash(hashRsiToken(secret));
       return !!row && row.role === "console" && !row.revokedAt && row.scopes.includes("experiment:read") &&

@@ -173,6 +173,12 @@ async function main() {
   if (process.argv.length === 3 && process.argv[2] === "--help") return commands;
   const { positionals, values } = parseCommand(process.argv.slice(2));
   const [action, id, arg, benchmark] = positionals;
+  if (action === "panel") {
+    const dir = values["codex-home"];
+    requireValue(dir === undefined || isAbsolute(dir), "Use an absolute Codex home.");
+    projectCommand(["open", "--panel-only", ...(dir ? ["--driver","codex","--codex-home",dir] : [])]);
+    return;
+  }
   const creating = action === "create";
   const starting = action === "start";
   const deploying = action === "deploy";
@@ -264,13 +270,13 @@ async function main() {
     (h.agent_id === null || typeof h.agent_id === "string"),
     "Expected a local v1 stack handoff.");
 
-  async function request(path, body) {
+  async function request(path, body, credential = h.console_token) {
     const health = path === "/healthz";
     let response;
     try {
       response = await fetch(h.l3_url + (health ? "" : "/console/v1") + path, {
-        redirect: "error", signal: AbortSignal.timeout(15000),
-        headers: health ? {} : { authorization: "Bearer " + h.console_token, "content-type": "application/json" },
+        redirect: "error", signal: AbortSignal.timeout(action === "preview-bench" ? 100000 : 15000),
+        headers: health ? {} : { authorization: "Bearer " + credential, "content-type": "application/json" },
         ...(body && { method: "POST", body: JSON.stringify(body) }),
       });
     } catch (error) {
@@ -293,6 +299,47 @@ async function main() {
   requireValue(matches(session) && session.scopes.includes("experiment:read"), "Console binding mismatch.");
   const bound = (e) => matches(e) && e.source_id === h.source_id;
   const canRun = session.scopes.includes("experiment:run");
+  if (action === "preview-bench") {
+    requireValue(canRun && /^https:\/\/github\.com\/[\w-]+\/[\w.-]+(?:\/tree\/[\w.-]+(?:\/[\w.-]+)*)?$/.test(id) &&
+      !id.split("/").some(p => p === "." || p === "..") && !/gh[pousr]_|github_pat_/i.test(id),
+      "Use a public GitHub URL and an authorized local Workbench.");
+    const result = await request("/benchmarks/import", {format:"workbench_source",github_url:id,preview:true});
+    const { format, snapshot_sha, content_sha256, split_digest, diagnostic, holdout, needs_split, status } = result;
+    return { format, snapshot_sha, content_sha256, split_digest, diagnostic, holdout, needs_split, status, saved:false };
+  }
+  if (action === "handoff") {
+    const op = values.action ?? "status";
+    const plan_id = values["plan-id"], handoff_id = values["handoff-id"];
+    requireValue(canRun && /^exp_[\w-]+$/.test(id) && /^[1-9]\d*$/.test(arg) &&
+      /^[a-f0-9]{64}$/.test(plan_id) && /^[a-f0-9]{32}$/.test(handoff_id), "Use the IDs from the approved plan.");
+    const root = `/experiments/${id}/rounds/${arg}/handoff`;
+    const check = item => requireValue(item.exp_id === id && item.round === Number(arg) &&
+      item.plan_id === plan_id && item.handoff_id === handoff_id, "The handoff does not match this plan.");
+    const item = await request(root);
+    check(item);
+    const binding = { handoff_id, plan_id };
+    if (!["authorized","claimed"].includes(item.status) || item.read_only) {
+      requireValue(op === "status" || op === "recheck" || item.run_id, "This plan is not authorized.");
+      return { exp_id:id,round:item.round,run_id:item.run_id,status:item.status,stage:item.stage,gate:item.gate,
+        scored:item.trial_progress?.scored,planned:item.trial_progress?.planned };
+    }
+    const hash = createHash("sha256").update("rsi-skill-v1\0");
+    for (const file of ["SKILL.md","scripts/handoff.mjs"]) {
+      const path = new URL("../" + file, import.meta.url);
+      requireValue(lstatSync(path).isFile(), "Unexpected handoff Skill file.");
+      const data = readFileSync(path);
+      hash.update(file).update("\0").update(String(data.length)).update("\0").update(data).update("\0");
+    }
+    requireValue(item.handoff_skill?.source === "skills/uep" && item.handoff_skill.version === "1" &&
+      item.handoff_skill.digest === hash.digest("hex"), "Install the trusted Skill matching this handoff.");
+    const access = await request(root+"/access",binding);
+    check(access);
+    requireValue(/^[a-f0-9]{64}$/.test(access.capability), "Expected scoped handoff access.");
+    const result = await request(root+"/skill/"+op,binding,access.capability);
+    check(result);
+    const {exp_id,round,run_id,status,stage,gate,issue} = result;
+    return {exp_id,round,run_id,status,stage,gate,issue,scored:result.trial_progress?.scored,planned:result.trial_progress?.planned};
+  }
   const algorithms = (session.features?.experiment_algorithms ?? []).filter((a) => a.stages.auto).map((a) => a.name);
   if (action === "list") {
     const { experiments } = await request("/experiments");
@@ -446,7 +493,10 @@ async function main() {
 
 try {
   if (process.argv[2] === "project") projectCommand(process.argv.slice(2));
-  else console.log(JSON.stringify(await main()));
+  else {
+    const output = await main();
+    if (output !== undefined) console.log(JSON.stringify(output));
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

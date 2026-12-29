@@ -1,4 +1,4 @@
-import { RsiError } from "@prismshadow/rsi-protocol";
+import { RsiError, type CodexRuntimeEvidence } from "@prismshadow/rsi-protocol";
 import type { EvaluationPlan } from "./evaluation.js";
 import { usage, type Usage } from "../experiments/usage.js";
 
@@ -10,6 +10,8 @@ const failures = [
 export type TrialFailure = typeof failures[number];
 
 export interface TrialOutcome {
+  runtime_evidence?: CodexRuntimeEvidence;
+  grader_runtime?: CodexRuntimeEvidence;
   trial_id: string;
   session_id?: string;
   score: number | null;
@@ -78,8 +80,10 @@ export function trialRecorder(
     const raw = observation.unrounded_score;
     const record: TrialRecord = {
       ...scope, trial_id, session_id, status, failure, score: failure ? null : score,
+      ...(observation.runtime_evidence ? { runtime_evidence: observation.runtime_evidence } : {}),
+      ...(observation.grader_runtime ? { grader_runtime: observation.grader_runtime } : {}),
       ...(!failure && typeof raw === "number" && raw >= 0 && raw <= 100 &&
-        Math.round(raw * 100) / 100 === score ? { unrounded_score: raw } : {}),
+        (raw === score || Math.round(raw * 100) / 100 === score) ? { unrounded_score: raw } : {}),
       duration_ms: duration_ms !== undefined && Number.isFinite(duration_ms) && duration_ms >= 0 ? duration_ms : undefined,
       tokens: measured(tokens), grader_tokens: grader_tokens === undefined ? undefined : measured(grader_tokens) ?? null,
       evidence_digest: evidence_digest && /^[a-f0-9]{64}$/.test(evidence_digest) ? evidence_digest : undefined,

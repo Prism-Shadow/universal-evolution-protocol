@@ -1,3 +1,5 @@
+import { frozenComparison } from './reportModel';
+import { inspectBenchmarkComposition } from './selection';
 import type { Benchmark, Draft, Source, Target } from './contract';
 import type {
   BenchmarkDetail,
@@ -332,7 +334,7 @@ export function validateBenchmarkSplit(
       canRunMode: false,
       errorCode: 'missing_checks',
       message: isSingleDraft
-        ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
+        ? inspectBenchmarkComposition(benchmark, detail).draftReason
         : explainReason('missing_checks'),
     };
   }
@@ -669,6 +671,10 @@ export function computeDashboardMetrics(
     });
   }
 
+  // 新门禁的训练曲线只画均分，不将满分率的百分点当作成绩。
+  if (report.gate_policy === 'holdout_mean_gt_3pp_v1') {
+    for (const point of trajectory) { point.actualPp = null; point.bestPp = null; }
+  }
   const cumulativeBestPp = trajectory.at(-1)?.bestPp ?? null;
   const cumulativeBestLabel =
     !trajectory.length ? '—' : cumulativeBestPp === null ? '未知' : formatPp(cumulativeBestPp);
@@ -703,7 +709,7 @@ export function computeDashboardMetrics(
       ? `已完成 ${completed} 次`
       : finishedWithoutRetry
         ? `已完成 · 实际 ${completed} 次`
-        : `${completed} / ${maxTrials} 次`;
+        : `已完成 ${completed} 次 · 预算上限 ${maxTrials} 次`;
 
   const budgetDetail =
     maxTrials === null
@@ -714,7 +720,9 @@ export function computeDashboardMetrics(
           ? `本轮计分 ${initialTrials} 次 + 纠错预留 ${retryTrials} 次`
           : `固定上限 ${maxTrials} 次`;
 
-  const holdoutComp = holdout?.comparisons.at(-1);
+  const holdoutComp = report.gate_policy === 'holdout_mean_gt_3pp_v1'
+    ? frozenComparison(holdout, report.selected_attempt, report.runs_per_case)
+    : holdout?.comparisons.at(-1);
   const holdoutImprovement = holdoutComp ? improvementFromComparison(holdoutComp) : null;
 
   const counts = report.trial_counts;

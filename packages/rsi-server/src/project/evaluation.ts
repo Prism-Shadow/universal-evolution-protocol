@@ -16,6 +16,9 @@ export type ProjectTarget = ProjectCatalog["targets"][number];
 
 /** The approved trial budget and frozen inputs belong to one run, independent of its UI. */
 export interface EvaluationPlan {
+  gatePolicy?: RsiExperimentRow["gatePolicy"];
+  requireRuntimeEvidence?: boolean;
+  expectedModel?: string;
   concurrency?: number;
   id: string;
   benchmarkDigest: string;
@@ -71,6 +74,31 @@ export function projectComplete(plan: EvaluationPlan, runs: number) {
   return (attempts === 1 || attempts === 2) && plan.limit === max_trials && plan.completed === used;
 }
 
+export function runtimeEvidenceIssue(plan: EvaluationPlan | undefined, expected: RsiExperimentRow["runtime"]) {
+  if (!plan?.requireRuntimeEvidence) return;
+  const calls = plan.recovery?.calls?.filter(call => call.outcome === "ok") ?? [];
+  if (!calls.some(c => c.stage === "diagnose") || !calls.some(c => c.stage === "propose")) return "runtime_unconfirmed";
+  return recordedRuntimeIssue(plan, expected);
+}
+
+// 修复前只有训练基线；最终证明仍需上面的教师诊断与提案回执。
+export function recordedRuntimeIssue(plan: EvaluationPlan, expected: RsiExperimentRow["runtime"]) {
+  if (!plan.expectedModel) return "runtime_unconfirmed";
+  const trials = plan.trials ?? [];
+  const calls = plan.recovery?.calls?.filter(call => call.outcome === "ok") ?? [];
+  const observations = [...trials.flatMap(t => [t.runtime_evidence, t.grader_runtime]), ...calls.map(c => c.runtime_evidence)];
+  if (trials.some(t => t.runtime_evidence && t.runtime_evidence.session_id !== t.session_id) ||
+      observations.some(r => r && (r.requested_model !== expected.model_id || r.requested_effort !== expected.thinking ||
+        r.expected_model !== plan.expectedModel || (r.observed_model != null && r.observed_model !== plan.expectedModel) ||
+        (r.observed_effort != null && r.observed_effort !== expected.thinking)))) return "runtime_mismatch";
+  if (!trials.length || trials.length !== plan.completed ||
+      observations.some(r => !r || !r.session_id || !r.image_id || r.source !== "response.completed" || !r.observed_model || !r.observed_effort)) {
+    return "runtime_unconfirmed";
+  }
+  if (new Set(observations.map(r => r!.session_id)).size !== observations.length ||
+      new Set(observations.map(r => r!.image_id)).size !== 1) return "runtime_mismatch";
+}
+
 export function markdown(bundle?: SkillBundle | null) {
   return bundle?.files.find(f => f.rel_path === "SKILL.md" && f.encoding === "utf8")?.content;
 }
@@ -105,7 +133,7 @@ export function projectLosses(round: ExperimentRoundState, plan: Pick<Evaluation
 
 export class PauseRequested extends Error {}
 
-function combine(parts: SideEvalOutput[]): SideEvalOutput {
+function combine(parts: SideEvalOutput[], raw: boolean): SideEvalOutput {
   const first = parts[0]!;
   const coverage = { ...first.data_coverage, domains: { ...first.data_coverage.domains } };
   // Several drivers reuse identical counter objects across domains. Sum each independently.
@@ -121,10 +149,14 @@ function combine(parts: SideEvalOutput[]): SideEvalOutput {
   const sum = (field: "cost_usd" | "duration_ms") => parts.every(p => p.metrics[field] != null)
     ? parts.reduce((total, p) => total + p.metrics[field]!, 0) : null;
   const cases = parts.flatMap(p => p.case_scores);
+  if (raw) for (const item of cases) {
+    item.score = item.runs.reduce((sum, run) => sum + run.score, 0) / item.runs.length;
+  }
+  const mean = cases.reduce((total, c) => total + c.score, 0) / cases.length;
   return {
     agent_state_version: first.agent_state_version, case_scores: cases, data_coverage: coverage,
     metrics: {
-      score: Math.round(cases.reduce((total, c) => total + c.score, 0) / cases.length * 100) / 100,
+      score: raw ? mean : Math.round(mean * 100) / 100,
       cost_usd: sum("cost_usd"), duration_ms: sum("duration_ms"),
       tokens: {
         input: parts.reduce((n, p) => n + p.metrics.tokens.input, 0),
@@ -148,6 +180,7 @@ export async function evaluateProject(
 ): Promise<Partial<Record<Side, SideEvalOutput>>> {
   const { experiment: exp, cases } = ctx;
   const plan = evaluationPlan(exp, round.round)!;
+  if (plan.gatePolicy !== undefined && plan.gatePolicy !== exp.gatePolicy) conflict();
   const splitName = stage === "holdout_eval" ? "holdout" : "diagnostic";
   const sides: Side[] = stage === "holdout_eval" ? ["baseline", "candidate"]
     : stage === "diagnose_eval" ? ["baseline"] : ["candidate"];
@@ -244,6 +277,13 @@ export async function evaluateProject(
         trial_id: run.run_id ?? run.session_id, session_id: run.session_id,
         score: run.score, duration_ms: run.duration_ms, evidence_digest: run.target_run?.target_evidence_sha256,
       });
+      if (exp.gatePolicy === "holdout_mean_gt_3pp_v1") {
+        const records = plan.trials?.filter(t => t.split === splitName && t.side === side &&
+          t.case_id === item.case_id && t.attempt === scope.attempt);
+        if (records?.length !== exp.runsPerCase || result.runs.some(run => !records.some(t =>
+          t.status === "scored" && t.version === scope.version && t.session_id === run.session_id &&
+          t.trial_id === run.run_id && t.score === run.score && t.evidence_digest === run.target_run?.target_evidence_sha256))) conflict();
+      }
       partial[side].push(part);
       plan.completed += exp.runsPerCase;
       emit("case.completed", { round: round.round, stage, side, case_id: item.case_id, score: result.score,
@@ -252,7 +292,7 @@ export async function evaluateProject(
     for (const job of jobs) if (job.status === "rejected") throw job.reason;
   }
   const results: Partial<Record<Side, SideEvalOutput>> = {};
-  for (const side of sides) results[side] = combine(partial[side]);
+  for (const side of sides) results[side] = combine(partial[side], exp.gatePolicy === "holdout_mean_gt_3pp_v1" && splitName === "holdout");
   delete plan.partial;
   return results;
 }

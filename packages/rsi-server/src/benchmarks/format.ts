@@ -84,6 +84,26 @@ const BENCHMARK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const EXEC_SCRIPT_EXT = /\.(?:mjs|js|cjs|ts|mts|cts|sh|bash|ps1|bat|cmd|py)$/i;
 const ORIGIN_KINDS: readonly BenchmarkOriginKind[] = ["builtin", "manual", "agent", "git", "zip"];
 
+export function extractTopLevelTomlId(manifestText: string): string | null {
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (line === "") continue;
+    if (line.startsWith("[")) break;
+    const m = /^id\s*=\s*["']([^"']+)["']\s*$/.exec(line);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+export function sanitizeBenchmarkId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  return isValidBenchmarkId(cleaned) ? cleaned : "harbor-benchmark";
+}
+
 export function isValidBenchmarkId(id: string): boolean {
   return BENCHMARK_ID_PATTERN.test(id) && !id.includes("..");
 }
@@ -184,15 +204,15 @@ export function checkBenchmarkManifest(manifest: BenchmarkManifest): void {
 
 export function parseBenchmarkManifestToml(text: string, dirId: string): BenchmarkManifest {
   let section = "";
-  const root: Record<string, unknown> = {};
-  const tables: Record<string, Record<string, unknown>> = {};
+  const root: Record<string, unknown> = Object.create(null);
+  const tables: Record<string, Record<string, unknown>> = Object.create(null);
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = stripTomlComment(rawLine).trim();
     if (line === "") continue;
     if (line.startsWith("[") && line.endsWith("]")) {
       section = line.slice(1, -1).trim();
-      if (!tables[section]) tables[section] = {};
+      if (!tables[section]) tables[section] = Object.create(null);
       continue;
     }
     const eq = line.indexOf("=");

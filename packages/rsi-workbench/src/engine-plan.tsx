@@ -1,3 +1,4 @@
+import { handoffPath } from './RunMonitor';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { host as defaultHost } from './client';
 import { inspectBenchmarkComposition } from './selection';
@@ -72,6 +73,8 @@ export async function runPlanVerification(opts: {
   api: Api;
   draft: Draft;
   existingExpId?: string;
+  models?: { teacher_model: string; student_model: string };
+  canvasId?: string;
   round: number;
   mode: VerificationMode;
   runsPerCase: number;
@@ -102,7 +105,7 @@ export async function runPlanVerification(opts: {
       try {
         previews = await mapLimited(evidence, check, async session_id => {
           const row = draft.imported?.find(item => item.source_id === draft.source?.source_id && item.session_id === session_id);
-          if (!row || draft.useExistingBank) throw new Error();
+          if (!row || (draft.useExistingBank && draft.history !== 'confirmed')) throw new Error();
           return reviewEvidence(api, row, check);
         });
       } catch {
@@ -110,6 +113,11 @@ export async function runPlanVerification(opts: {
       }
     }
     const body: Record<string, unknown> = {
+      ...(mode === 'evolve' && opts.canvasId ? {
+        canvas_id: opts.canvasId,
+        target_version: draft.target.version,
+        benchmark_digest: draft.benchmark.content_sha256,
+      } : {}),
       source_id: draft.source.source_id,
       benchmark_id: draft.benchmark.benchmark_id,
       target_id: draft.target.target_id,
@@ -117,6 +125,7 @@ export async function runPlanVerification(opts: {
       scope: draft.target.scope,
       ...(draft.target.binding_id ? { binding_id: draft.target.binding_id } : {}),
       verification_mode: mode,
+      ...(mode === 'evolve' ? {...opts.models, gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness'} : {}),
       runs_per_case: runsPerCase,
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
@@ -297,6 +306,7 @@ export async function startVerifiedRound(opts: {
 }
 
 export interface EnginePlanProps {
+  canvasId?: string;
   api: Api;
   overview?: Overview;
   host?: 'penguin' | 'browser';
@@ -343,6 +353,9 @@ export default function EnginePlan(props: EnginePlanProps) {
     open,
   } = props;
 
+  const runtime = session.features.experiment_runtime;
+  const student = runtime?.model_id;
+  const teacher = runtime?.optimizer_model_id ?? student;
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
   const section = target?.target_id.includes('#');
   const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
@@ -483,6 +496,8 @@ export default function EnginePlan(props: EnginePlanProps) {
       api,
       draft,
       existingExpId,
+      canvasId: props.canvasId,
+      ...(teacher && student ? { models: { teacher_model: teacher, student_model: student } } : {}),
       round,
       mode,
       runsPerCase: runsCheck.value,
@@ -495,6 +510,25 @@ export default function EnginePlan(props: EnginePlanProps) {
     });
 
     if (controller.signal.aborted || planRequest.current !== controller) return;
+    if (outcome.confirmed && mode === 'evolve' && props.canvasId) {
+      const {expId, round, plan} = outcome.confirmed;
+      try {
+        await api(handoffPath(expId, round), {plan_id:plan.plan_id,canvas_id:props.canvasId,concurrency:plan.concurrency}, controller.signal);
+      } catch (err) {
+        if (controller.signal.aborted || planRequest.current !== controller) return;
+        const parsed = extractApiError(err);
+        if (!isAmbiguousFailure(parsed)) {
+          planRequest.current = null;
+          setPlanPending(false);
+          setActionError(explainReason(parsed.code, parsed.message));
+          if (outcome.experiment) draftExpRef.current = {exp:outcome.experiment, signature:currentSignature};
+          return;
+        }
+        // 仅在回执不明时通过 GET 对账，不重复提交启动。
+      }
+      if (controller.signal.aborted || planRequest.current !== controller) return;
+      setDraft(current => ({...current, planRef:{expId,round,planId:plan.plan_id}}));
+    }
     planRequest.current = null;
     setPlanPending(false);
     if (outcome.experiment) {
@@ -524,7 +558,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   }
 
   async function handleStartRound() {
-    if (!isPlanValid || !confirmed || startPending || planPending || !canRun) return;
+    if (!isPlanValid || !confirmed || confirmed.plan.mode === 'evolve' || startPending || planPending || !canRun) return;
     setStartPending(true);
     setActionError(null);
 
@@ -613,6 +647,21 @@ export default function EnginePlan(props: EnginePlanProps) {
       )}
 
       <div className="rsi-engine-card">
+        {!followUp && <div className="rsi-engine-actions">
+          <button type="button" className="rsi-engine-btn" onClick={() => open('skill')}>更改目标</button>
+          <button type="button" className="rsi-engine-btn" onClick={() => open('bench')}>更改题库</button>
+        </div>}
+        {mode === 'evolve' && <>
+          <p>evolve · target_harness · holdout_mean_gt_3pp_v1</p>
+          <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>
+          <div className="rsi-engine-actions">
+            <label>教师模型 <select disabled={followUp || !teacher} aria-label="教师模型"><option>{teacher ?? '未提供'}</option></select></label>
+            <label>学生模型 <select disabled={followUp || !student} aria-label="学生模型"><option>{student ?? '未提供'}</option></select></label>
+          </div>
+          <p>{teacher && student ? '当前服务为每个角色仅提供一种配置。' : '当前服务未提供可选模型。'}
+            {typeof runtime?.expected_model === 'string' && `预期返回 ${runtime.expected_model} · medium，尚未核验本轮实际响应。`}</p>
+          <p>隔离执行器 {session.features.experiment_runtime?.runner ?? '待核验'} · 使用题库评分器。实际运行身份以 L3 证据为准。</p>
+        </>}
         <dl className="rsi-engine-specs">
           <div className="rsi-engine-spec">
             <dt>当前目标</dt>
@@ -625,12 +674,12 @@ export default function EnginePlan(props: EnginePlanProps) {
                 ? `${benchmark.name} · 训练集 ${splitCheck.diagnosticCount} 题 · 测试集 ${splitCheck.holdoutCount} 题`
                 : '未选定'}
               {benchComp?.isSingleRealDraft && <span className="rsi-bench-badge rsi-bench-badge--draft">草稿</span>}
-              {benchComp?.isSyntheticFourCase && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
+              {benchComp?.syntheticHoldout && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
             </dd>
           </div>
         </dl>
 
-        {benchComp?.isSyntheticFourCase && (
+        {benchComp?.syntheticHoldout && (
           <div className="rsi-bench-notice" role="status">
             <strong>{benchComp.breakdownLabel}</strong>
             <small>{benchComp.syntheticNotice}</small>
@@ -822,7 +871,7 @@ export default function EnginePlan(props: EnginePlanProps) {
             disabled={!canPlan}
             onClick={() => void handleVerifyPlan()}
           >
-            {planPending ? '正在核对计划…' : '核对计划'}
+            {planPending ? '正在核对计划…' : mode === 'evolve' ? '生成实验 Prompt' : '核对计划'}
           </button>
         </div>
       </div>
@@ -945,7 +994,7 @@ export default function EnginePlan(props: EnginePlanProps) {
             <button
               type="button"
               className="rsi-engine-btn primary"
-              disabled={!canRun || startPending || planPending}
+              disabled={confirmed.plan.mode === 'evolve' || !canRun || startPending || planPending}
               onClick={() => void handleStartRound()}
             >
               {startPending

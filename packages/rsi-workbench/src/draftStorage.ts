@@ -20,8 +20,14 @@ export function draftReferences(draft: Draft) {
   const imports = draft.imported ?? draft.restoreSessions;
   return {
     source: draft.source?.source_id,
+    // Stable property order across the in-memory writer and restored tab snapshots.
+    write: draft.write && {expId:draft.write.expId, round:draft.write.round, candidateHash:draft.write.candidateHash,
+      requestId:draft.write.requestId, verifiedVersion:draft.write.verifiedVersion},
+    connector: draft.connector, history: draft.history, planRef: draft.planRef, retainedRound: draft.retainedRound,
+    backup: target?.backup_ref, path: target?.path,
+    content: draft.benchmark?.content_sha256, split: draft.benchmark?.split_digest,
     target: target && { id: target.target_id, scope: target.scope, version: target.version, binding: target.binding_id },
-    bank: draft.benchmark?.benchmark_id,
+    bank: draft.benchmark?.benchmark_id, draftOnly:draft.benchmark?.draft_only || undefined,
     // Only an ID, never plan approval. Do not reuse an unconfirmed evidence grant on reload.
     allocation: draft.evidence?.length ? undefined : draft.reservedExpId,
     independent: draft.useExistingBank,
@@ -63,10 +69,24 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
   if (source) {
     // Until reconciliation finds the actual authorized source, isSessionFault keeps this offline.
     draft.source = { source_id: source, name: '已选来源', driver: '' };
+    const link = refs.connector;
+    if (record(link) && link.sourceId === source && typeof link.driver === 'string') {
+      draft.connector = {sourceId: source, driver: link.driver, version: text(link.version), name:text(link.name)};
+    }
+    const write = refs.write;
+    if (record(write) && typeof write.expId === 'string' && turn(write.round) && typeof write.candidateHash === 'string' && typeof write.requestId === 'string') {
+      draft.write = {expId:write.expId, round:turn(write.round), candidateHash:write.candidateHash, requestId:write.requestId, verifiedVersion:text(write.verifiedVersion)};
+    }
+    const plan = refs.planRef;
+    if (record(plan) && typeof plan.expId === 'string' && typeof plan.planId === 'string' && turn(plan.round)) {
+      draft.planRef = {expId: plan.expId, planId: plan.planId, round: turn(plan.round)};
+    }
+    if (turn(refs.retainedRound)) draft.retainedRound = turn(refs.retainedRound);
+    if (refs.history === 'skipped' || refs.history === 'confirmed') draft.history = refs.history;
     const target = refs.target;
     if (record(target) && typeof target.id === 'string' && typeof target.scope === 'string') {
       draft.target = { source_id: source, target_id: target.id, scope: target.scope,
-        version: text(target.version), binding_id: text(target.binding) };
+        backup_ref: text(refs.backup), path: text(refs.path), version: text(target.version), binding_id: text(target.binding) };
     }
     const read = (rows: unknown) => {
       const seen = new Set<string>();
@@ -103,7 +123,8 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
     }
   }
   if (typeof refs.bank === 'string' && refs.bank) {
-    draft.benchmark = { benchmark_id: refs.bank, name: '已选题库' };
+    draft.benchmark = { benchmark_id: refs.bank, name: '已选题库', content_sha256: text(refs.content), split_digest: text(refs.split) };
+    if (refs.draftOnly===true) draft.benchmark.draft_only=true;
     if (refs.independent === true) draft.useExistingBank = true;
   }
   if (draft.target && draft.benchmark && typeof refs.allocation === 'string' && refs.allocation) {

@@ -172,6 +172,17 @@ interface StepFailure {
 }
 
 function checkGate(proof: VerificationProof): StepFailure | null {
+  if (proof.gate_policy === "holdout_mean_gt_3pp_v1") {
+    if (proof.gate_decision !== "approved" || proof.override !== null) {
+      return { reason: "override_forbidden", details: {} };
+    }
+    const before = proof.baseline.metrics.score;
+    const after = proof.candidate.metrics.score;
+    if (before < 0 || after > 100 || proof.delta.score !== after - before || after - before <= 3 + 1e-12) {
+      return { reason: "holdout_mean_not_gt_3pp", details: {} };
+    }
+    return null;
+  }
   if (proof.gate_decision === "override_by_user") {
     const o = proof.override;
     const complete =
@@ -349,7 +360,7 @@ function readProof(raw: Record<string, unknown>): VerificationProof {
       cost_usd: optionalNumber(delta.cost_usd, "delta.cost_usd"),
       duration_ms: optionalNumber(delta.duration_ms, "delta.duration_ms"),
     },
-    gate_policy: oneOf(raw.gate_policy, ["score_strict", "pareto"], "gate_policy"),
+    gate_policy: oneOf(raw.gate_policy, ["score_strict", "pareto", "holdout_mean_gt_3pp_v1"], "gate_policy"),
     pareto_improved: flag(raw.pareto_improved, "pareto_improved"),
     regressions: list(raw.regressions, "regressions").map((entry, i) => {
       const r = rec(entry, `regressions[${i}]`);

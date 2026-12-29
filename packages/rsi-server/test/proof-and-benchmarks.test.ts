@@ -147,6 +147,27 @@ describe("ProofKeyStore and VerificationProof issuer", () => {
       expect(verdict).toEqual({ ok: true });
     }
 
+    const baseHash = "c".repeat(64);
+    const holdout = (score: number) => ({
+      ...baseInput, base_hash: baseHash, gate_policy: "holdout_mean_gt_3pp_v1" as const,
+      baseline: { ...baseInput.baseline, agent_state_version: baseHash, bundle_sha256: baseHash,
+        metrics: { ...baseInput.baseline.metrics, score: 70 }, data_coverage: fullCoverage(4) },
+      candidate: { ...baseInput.candidate, agent_state_version: candSha,
+        metrics: { ...baseInput.candidate.metrics, score }, data_coverage: fullCoverage(4) },
+      case_scores: [
+        { case_id: "CASE-001", baseline_score: 70, candidate_score: 69 },
+        { case_id: "CASE-002", baseline_score: 70, candidate_score: 2 * score - 69 },
+      ],
+    });
+    expect(issueVerificationProof(holdout(73), keyStore)).toMatchObject({ ok: false, reasons: ["holdout_mean_not_gt_3pp"] });
+    expect(issueVerificationProof(holdout(73.01), keyStore)).toMatchObject({ ok: true,
+      proof: { gate_policy: "holdout_mean_gt_3pp_v1", regressions: [{ case_id: "CASE-001" }] } });
+    expect(issueVerificationProof(holdout(73.0001), keyStore).ok).toBe(true);
+    expect(issueVerificationProof({ ...holdout(75), case_scores: holdout(75).case_scores.slice(1) }, keyStore).ok).toBe(false);
+    expect(issueVerificationProof({ ...holdout(75), override: { approved_at: NOW.toISOString(),
+      approved_by: "owner", reason: "manual", acknowledged_regressions: ["CASE-001"] } }, keyStore))
+      .toMatchObject({ ok: false, reasons: ["override_forbidden"] });
+
     // Draft benchmark refused
     expect(
       issueVerificationProof({ ...baseInput, benchmark_status: "draft" }, keyStore),

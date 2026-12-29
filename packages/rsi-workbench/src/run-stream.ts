@@ -35,11 +35,15 @@ export function normalizeSseEvent(
   currentStage?: string,
 ): RunEventItem {
   const data = rawData && typeof rawData === 'object' ? (rawData as Record<string, unknown>) : {};
+  const progress = data.trial_progress as RunEventItem['trial_progress'];
   const parsedSeq = /^\d+$/.test(id.trim()) ? Number(id.trim()) : fallbackSeq;
   const stage = typeof data.stage === 'string' ? data.stage : currentStage;
   return {
     run_id: runId,
     seq: parsedSeq,
+    ...(progress && [progress.scored, progress.planned, progress.max_trials, progress.invalid,
+      progress.unconfirmed, progress.interrupted, progress.retry_trials].every(n => Number.isSafeInteger(n) && n >= 0)
+      ? {trial_progress: progress} : {}),
     ts: typeof data.ts === 'string' ? data.ts : new Date().toISOString(),
     event,
     ...(stage ? { stage } : {}),

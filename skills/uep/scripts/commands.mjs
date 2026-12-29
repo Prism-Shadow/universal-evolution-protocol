@@ -7,6 +7,9 @@ function command(args, options = {}, readOnly = false) {
 export const commands = {
   list: command([], {}, true),
   show: command(["EXP_ID"], {}, true),
+  panel: { args: [], options: { "codex-home": "DIR" }, readOnly: false },
+  "preview-bench": command(["GITHUB_URL"], {}, true),
+  handoff: command(["EXP_ID", "ROUND"], { "plan-id":"ID", "handoff-id":"ID", action:["status","claim","start","recheck"] }),
   "bind-source": command(["SOURCE_ID", "ENDPOINT_URL"], {
     driver: ["custom", "codex", "penguin", "claude_code", "opencode"], "credentials-file": "PATH",
   }),

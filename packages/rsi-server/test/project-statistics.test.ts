@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExperimentRoundState, SideEvalOutput } from "../src/experiments/engine.js";
-import type { ProjectPlan } from "../src/project/evaluation.js";
+import { runtimeEvidenceIssue, type ProjectPlan } from "../src/project/evaluation.js";
 import { projectStatistics } from "../src/project/statistics.js";
 import { trialRecorder } from "../src/project/trial-ledger.js";
 
@@ -33,6 +33,35 @@ function paired(v0: number[][], v1: number[][]) {
 }
 
 describe("project statistics", () => {
+  it("requires distinct, matching student, teacher and grader responses for a Demo proof", () => {
+    const { plan } = paired([[0, 0]], [[3, 4]]);
+    const expected = { model_id: "deepseek-flash", provider: "openai", thinking: "medium" };
+    const observe = (session_id: string) => ({ session_id, requested_model: expected.model_id, requested_effort: "medium" as const,
+      source: "response.completed" as const, expected_model: "provider-release", observed_model: "provider-release",
+      observed_effort: "medium", image_id: "image" });
+    plan.expectedModel = "provider-release";
+    plan.requireRuntimeEvidence = true;
+    plan.completed = plan.trials!.length;
+    expect(runtimeEvidenceIssue(plan, expected)).toBe("runtime_unconfirmed");
+    for (const trial of plan.trials!) {
+      trial.runtime_evidence = observe(trial.session_id!);
+      trial.grader_runtime = observe("grader-" + trial.session_id);
+    }
+    plan.recovery = { policy: "auto", attempts: [], retries: [], calls: (["diagnose", "propose"] as const).map(stage => ({
+      stage, attempt: 1, retry: 0, outcome: "ok", tokens: null, duration_ms: 1, runtime_evidence: observe(stage),
+    })) };
+    expect(runtimeEvidenceIssue(plan, expected)).toBeUndefined();
+    plan.trials![0]!.grader_runtime = { ...observe("grader"), observed_effort: null };
+    expect(runtimeEvidenceIssue(plan, expected)).toBe("runtime_unconfirmed");
+    plan.trials![0]!.grader_runtime = { ...observe("grader"), observed_effort: "low" };
+    expect(runtimeEvidenceIssue(plan, expected)).toBe("runtime_mismatch");
+    plan.trials![0]!.grader_runtime = observe("diagnose");
+    expect(runtimeEvidenceIssue(plan, expected)).toBe("runtime_mismatch");
+    plan.trials![0]!.grader_runtime = { ...observe("different"), observed_model: "other" };
+    expect(runtimeEvidenceIssue(plan, expected)).toBe("runtime_mismatch");
+    delete plan.trials![0]!.grader_runtime;
+    expect(runtimeEvidenceIssue(plan, expected)).toBe("runtime_unconfirmed");
+  });
   it("matches the historical paired repeat distribution without pooling task difficulty", () => {
     const pass = [100, 100, 100], fail = [0, 0, 0];
     const same = [...Array(4).fill(pass), ...Array(5).fill(fail)];

@@ -177,6 +177,24 @@ describe("step 4: the gate", () => {
     expect(verifyVerificationProof(proof, PRFC_CONTEXT)).toEqual({ ok: true });
   });
 
+  it("requires more than three points for the holdout gate even with regressions", () => {
+    const proof = (diff: number) => resealed(p => {
+      p.gate_policy = "holdout_mean_gt_3pp_v1";
+      p.baseline.metrics.score = 70;
+      p.candidate.metrics.score = 70 + diff;
+      p.baseline.evaluation_id = computeEvaluationId(p.baseline);
+      p.candidate.evaluation_id = computeEvaluationId(p.candidate);
+      p.delta.score = p.candidate.metrics.score - 70;
+      p.regressions = [regression];
+    });
+    expect(failure(proof(3))).toMatchObject({ step: 4, reason: "holdout_mean_not_gt_3pp" });
+    expect(verifyVerificationProof(proof(3.01), PRFC_CONTEXT)).toEqual({ ok: true });
+    expect(failure(resealed(p => {
+      p.gate_policy = "holdout_mean_gt_3pp_v1";
+      p.gate_decision = "override_by_user";
+    }))).toMatchObject({ step: 4, reason: "override_forbidden" });
+  });
+
   it("score_strict with any regression fails even when the total score rose", () => {
     const verdict = failure(resealed((p) => (p.regressions = [regression])));
     expect(verdict).toMatchObject({ step: 4, reason: "regressions_present" });

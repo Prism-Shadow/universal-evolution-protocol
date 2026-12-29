@@ -587,11 +587,13 @@ export async function fetchHostSession(
       return { ok: false, status: res.status, ...(err.code ? { code: err.code } : {}), error: err.message };
     }
     const rawSession = (data?.session && typeof data.session === 'object' ? data.session : data) as Record<string, unknown> | null;
-    const resolvedId = typeof rawSession?.sessionId === 'string' ? rawSession.sessionId : sessionId;
+    if (rawSession?.sessionId !== sessionId) {
+      return { ok: false, error: '当前会话与宿主返回的会话不一致，请重新选择。' };
+    }
     return {
       ok: true,
       session: {
-        sessionId: resolvedId,
+        sessionId,
         ...(rawSession?.archived === true ? { archived: true } : {}),
         ...(typeof rawSession?.projectId === 'string' ? { projectId: rawSession.projectId } : {}),
         ...(typeof rawSession?.agentId === 'string' ? { agentId: rawSession.agentId } : {}),
@@ -725,9 +727,12 @@ async function postSessionTask(
       const err = readHostError(data, res.status);
       return { ...classifyTaskError(res.status, err.code, err.message), sessionId };
     }
+    if (data?.sessionId !== sessionId || (data.queued !== undefined && typeof data.queued !== 'boolean')) {
+      return unconfirmedTask(sessionId);
+    }
     return {
       ok: true,
-      sessionId: typeof data?.sessionId === 'string' ? data.sessionId : sessionId,
+      sessionId,
       queued: Boolean(data?.queued),
       ...(opts.session ? { session: opts.session } : {}),
     };
@@ -826,7 +831,7 @@ export async function createAndDispatchSession(opts: {
       createData?.session && typeof createData.session === 'object' ? createData.session : createData
     ) as Record<string, unknown> | null;
     const newSessionId = typeof rawSession?.sessionId === 'string' ? rawSession.sessionId.trim() : '';
-    if (!newSessionId) {
+    if (!isValidTargetSessionId(newSessionId)) {
       return { ok: false, reason: 'error', error: '宿主新建会话未返回 sessionId。' };
     }
 
@@ -838,6 +843,9 @@ export async function createAndDispatchSession(opts: {
       ...(typeof rawSession?.approvalMode === 'string' ? { approvalMode: rawSession.approvalMode } : {}),
     };
 
+    if (createdSession.projectId !== opts.projectId || createdSession.agentId !== opts.agentId || rawSession?.archived === true) {
+      return { ok: false, reason: 'project_conflict', error: '新建会话的项目、Agent 或状态与请求不一致。请核对后再发送。' };
+    }
     if (opts.title?.trim()) {
       const cleanTitle = sanitizeSingleLine(opts.title, 80);
       if (cleanTitle) {

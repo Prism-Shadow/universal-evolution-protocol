@@ -561,11 +561,13 @@ function createDefaultExperimentDrivers(
       ? config.experimentEvalCodexHome
       : undefined;
   let backend, model, codexCell, cell;
+  let demoCell: ReturnType<typeof matchedCodexBackend> | undefined;
   if (config.experimentModelDriver === "codex-cli") {
     if (!codexHomeSource) throw new Error("codex-cli requires a Codex home with auth.json.");
     try {
       backend = matchedCodexBackend(config.experimentModel, image);
       cell = { image: backend.imageId, version: backend.runtime.version };
+      if (backend.runtime.demo_config_sha256) demoCell = backend;
     } catch (err) {
       if (allowHostEval) {
         backend = hostCodexBackend({
@@ -607,7 +609,12 @@ function createDefaultExperimentDrivers(
       timeoutMs: config.experimentModelTimeoutMs,
     });
   }
-  const optimizerModel = config.optimizerProfile
+  const teacherTimeoutMs = Number(process.env.RSI_CODEX_DEMO_TEACHER_TIMEOUT_MS ?? config.experimentModelTimeoutMs);
+  const demoTeacher = demoCell && codexHomeSource ? { backend: demoCell, codexHomeSource } : undefined;
+  if (demoTeacher && (!Number.isSafeInteger(teacherTimeoutMs) || teacherTimeoutMs < 1000 || teacherTimeoutMs > 600000)) {
+    throw new Error("RSI_CODEX_DEMO_TEACHER_TIMEOUT_MS must be 1000..600000.");
+  }
+  const optimizerModel = demoTeacher ? createCodexModelClient({ stateDir: config.dataDir, ...demoTeacher, timeoutMs: teacherTimeoutMs }) : config.optimizerProfile
     ? createExperimentModelClient({
         ...config.optimizerProfile,
         timeoutMs: config.experimentModelTimeoutMs,
@@ -642,6 +649,16 @@ function createDefaultExperimentDrivers(
     benchmarks: deps.benchmarks,
     model: optimizerModel,
   });
+  if (demoTeacher && cell) {
+    const frozen = cell;
+    const runtime = demoTeacher.backend.runtime;
+    drivers.recheckDemo = () => {
+      const current = matchedCodexBackend(runtime.model, image);
+      if (current.imageId !== frozen.image || current.runtime.version !== frozen.version ||
+          current.runtime.demo_config_sha256 !== runtime.demo_config_sha256) throw new Error("Codex Demo runtime changed.");
+      return { image: frozen.image, model: runtime.model, timeoutMs: teacherTimeoutMs };
+    };
+  }
   return { drivers, cell, algorithms: {
     ...algorithms,
     [SKILLOPT_EXPERIMENT_ALGORITHM]: drivers,

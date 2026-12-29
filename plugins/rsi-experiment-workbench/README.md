@@ -51,18 +51,21 @@ In `workbenches`, `pluginVersion` for `rsi-experiment` records the package versi
 
 Open **UEP Workbench** in Penguin. Use **在浏览器打开** to open the same workspace in a browser. External agents can run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.
 
-On your first visit to an empty canvas, **新手引导** highlights six controls in turn. Click **下一步** or use the arrow keys to browse. Click an available highlighted node to act on it. Browsing alone never starts a scan, evaluation, or write. Click **跳过** or press Esc to dismiss the tour and prevent it from reopening automatically.
+On your first visit to an empty canvas, **新手引导** highlights seven controls in turn. Click **下一步** or use the arrow keys to browse. Click an available highlighted node to act on it. Browsing alone never starts a scan, evaluation, or write. Click **跳过** or press Esc to dismiss the tour and prevent it from reopening automatically.
 
 Choose **新手引导** in the sidebar to resume at the current step. Open **用户手册** to read about all four stages, click **在画布上看** to locate a stage, or restart the tour from the top of the manual. On narrow screens, expand the sidebar from the upper left.
 
 If the local service is disconnected, click **连接本机工作台** in the guide or the **连接 Agent** panel. After dismissing the desktop notice, use **接入 Agent** on the canvas to reopen the panel.
 
-1. Click **启动扫描** to discover authorized local Codex, Penguin, Claude Code and OpenCode sources and sync their global Skills. Unchanged versions are reused. Select a name to optimize the whole Skill or expand its sections to choose one editable target advertised by the adapter. Switching sections within the same version keeps imported tasks and the saved benchmark. Scanning other authorized directories is a separate action.
-2. Open **测试题库** and click **使用此题库** on a saved benchmark, or build one from **历史会话**. Select 1–32 sessions under **来源会话**, then choose **让Penguin提取题目** or **导入所选会话**. Previewing alone does not save a session. Import and extraction save the selected snapshots on the connected service, so check for sensitive data first. Other canvases in this project can reuse them under **已导入** for the same source. For manual imports, review the tasks and scoring rules before clicking **生成测试题库**. Only explicitly selected training sessions serve as full attribution evidence.
-3. Open **自进化引擎** and check the target, optimizer, split and budget on the plan page. Only starting the run dispatches evaluations and may incur costs. Switch between progress and results, or use **返回画布** or Esc to return to the canvas without stopping the run.
-4. Review regressions, independent test results and the diff before confirming a write. Rollback requires separate confirmation. When any step fails, use **发给Penguin帮忙** to inspect or dispatch diagnostics.
+1. Open **连接 Agent**. Choose the Harness and an authorized source, then confirm.
+2. Open **安装连接器**. Review the Adapter, hook and scope before connecting. Existing components stay in place.
+3. Open **选择优化目标** and click **开始扫描**. Once the scan finishes, click **查看目标** to preview the Skill and confirm its backup.
+4. Open **选择历史会话**. Scan on demand or reuse approved snapshots. Preview and save only selected records. Training evidence needs separate consent. Saving unlocks step 5.
+5. Open **导入 Benchmark**. Choose a saved suite, paste a public GitHub repository or folder URL under **手动导入**, or pick a local ZIP or folder. **让 Agent 导入** copies a prompt for Penguin to preview the source. Confirm the counts and split before saving. Harbor tasks with a `task.toml`, `instruction.md` and `rubric.md` support text grading. Incomplete rubrics produce a draft. Import never executes repository scripts.
+6. In **自进化引擎**, review the target, models, optimizer and budget. Generate the prompt and authorize the launch separately. Use the trusted UEP Skill to claim and monitor it. The canvas shows scored trials. Open the report for independent test results, regressions and the Skill diff.
+7. In **应用结果**, review the target, baseline, backup and proof before confirming. An external edit blocks the write. A verified receipt animates the return to step 2 once. Rollback requires separate confirmation.
 
-When creating a benchmark manually, add at least one question to each split and keep the counts within one of each other. Duplicate warnings above the save button identify both questions by split and number.
+The new gate requires a mean gain strictly greater than three percentage points across the independent test set. Individual regressions remain visible. Training and test groups may have different sizes.
 
 If the plan shows **执行器未就绪**, check the evaluation model and runner configuration on the server. Click **已修复，重试** to refresh service capabilities and source health. Starting an evaluation still requires separate confirmation.
 

@@ -3,7 +3,7 @@ import { host as defaultHost } from './client';
 import type { Draft, ImportedSession, PanelProps, SessionItem } from './contract';
 import { SvgIcon } from './boardIcons';
 import { sameSessionRead, type SessionReadScope } from './sourceRetry';
-import { driverName, mapLimited, targetLabel } from './skillCatalog';
+import { driverName, mapLimited, sourceLabel, targetLabel } from './skillCatalog';
 import {
   MAX_SELECTED_SESSIONS,
   extractErrorDetails,
@@ -49,6 +49,7 @@ interface ExtractionAttempt {
 
 export interface SessionExtractProps extends PanelProps {
   win?: WindowLike | null;
+  reviewOnly?: boolean;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -126,7 +127,7 @@ function SessionPicker(props: SessionExtractProps) {
   const source = draft.source;
   const imported = draft.imported ?? [];
   const selected = draft.selectedSessions ?? imported;
-  const [choosing, choose] = useState(() => !imported.length || selected.length !== imported.length ||
+  const [choosing, choose] = useState(() => !!(draft.connector && draft.sessionIndex) || !imported.length || selected.length !== imported.length ||
     !!Object.keys(draft.selectedTurns ?? {}).length ||
     selected.some((row, i) => sessionVersionKey(row) !== sessionVersionKey(imported[i]!)));
   const [onlySelected, restrict] = useState(() => !draft.sessionIndex && selected.length > 0);
@@ -141,6 +142,10 @@ function SessionPicker(props: SessionExtractProps) {
   const [busy, setBusy] = useState('');
   const [busyAction, setBusyAction] = useState<'extract' | 'import' | 'other' | ''>('');
   const [attempt, setAttempt] = useState<ExtractionAttempt>();
+  const [snapshot, allowSnapshot] = useState(false);
+  const [material, allowMaterial] = useState(false);
+  const [evidenceAllowed, allowTraining] = useState(false);
+  const explicit = !!draft.connector;
   const [useNewSession, setUseNewSession] = useState(false);
   const controller = useRef<{ active: AbortController; action: string } | null>(null);
   const feedbackRef = useRef<HTMLDivElement | null>(null);
@@ -170,7 +175,10 @@ function SessionPicker(props: SessionExtractProps) {
   const receiptMissing = dispatchOutcome?.reason === 'delivery_unknown';
   const extractLabel = blocked ? '准备任务单' : receiptMissing ? '核对后重发' : '让Penguin提取题目';
   const allStored = selected.length > 0 && selected.every(isStored);
-  const extractHint = receiptMissing
+  const showExtraction = !explicit && (effectiveHost === 'penguin' || source?.driver === 'penguin');
+  const extractHint = !showExtraction
+    ? `选 1–${MAX_SELECTED_SESSIONS} 条会话，${explicit ? '预览后确认快照和用途' : '手动导入'}`
+    : receiptMissing
     ? '可打开会话或检查题库'
     : target.available && targetResolution.parentSessionId && !useNewSession
       ? '将发送至当前会话 · 选 1–32 条可让Penguin提取题目'
@@ -328,7 +336,7 @@ function SessionPicker(props: SessionExtractProps) {
     void request('读取中…', { retry: () => switchList(saved) }, async signal => {
       const page = await sessionPage(api, sourceId, 0, signal, saved);
       setDraft({ ...draftRef.current, sessionIndex: page });
-      cache(new Map());
+      if (!explicit) cache(new Map());
       expand(undefined);
       restrict(false);
       filter('');
@@ -401,11 +409,13 @@ function SessionPicker(props: SessionExtractProps) {
     void request('导入中…', 'confirm', async signal => {
       const tasks = await importSessions(api, selected, imported, turns, questions, signal);
       const changed = tasks.length !== imported.length || tasks.some((row, i) => row !== imported[i]);
+      signal.throwIfAborted();
       const current = draftRef.current;
       setDraft({
         ...current, imported: tasks, selectedSessions: undefined, selectedTurns: undefined,
         ...(changed ? { benchmark: current.useExistingBank ? current.benchmark : undefined,
           evidence: undefined, pendingBenchmarkId: undefined } : {}),
+        ...(explicit ? { materialAllowed: material, evidence: evidenceAllowed ? tasks.map(t => t.session_id) : undefined } : {}),
       });
       choose(false);
       expand(undefined);
@@ -435,7 +445,7 @@ function SessionPicker(props: SessionExtractProps) {
     const { task, brief } = prepared;
     if (!isCurrent(task, signal)) return;
     setAttempt(undefined);
-    const create = !opts.queueSessionId && Boolean(opts.forceNew || useNewSession || !targetResolution.sessionId);
+    const create = !opts.queueSessionId && Boolean(opts.forceNew || useNewSession);
     const outcome: DispatchOutcome | undefined = target.available && (!create || canCreateNewSession)
       ? await sendPenguinTask(target, {
           prompt: brief,
@@ -565,7 +575,7 @@ function SessionPicker(props: SessionExtractProps) {
               <button type="button" className={`seg-btn${!stored ? ' active' : ''}`} disabled={!!busy} aria-pressed={!stored} onClick={() => switchList(false)}>来源会话</button>
             </div>
             <strong>
-              {driverName(source)} · {next != null ? '已加载 ' : ''}
+              {explicit ? sourceLabel(source) : driverName(source)} · {next != null ? '已加载 ' : ''}
               {items.length} 条会话
             </strong>
             <button
@@ -580,6 +590,7 @@ function SessionPicker(props: SessionExtractProps) {
           {locked ? <small>仅供查看。本轮题目请在测试题库中查看。</small> : (
             <small>{stored
               ? '可复用此来源已保存的快照。选题和编辑只影响当前实验。'
+              : !showExtraction ? '预览不会保存会话。确认导入后，所选快照才会保存到当前服务。'
               : '预览不会保存会话。导入或提题时，所选会话的快照将保存到当前服务，供其他实验复用。'}</small>
           )}
 
@@ -828,7 +839,7 @@ function SessionPicker(props: SessionExtractProps) {
                       </div>
                       {expanded && (
                         <section className="task-preview">
-                          {!locked && !!list?.length && <small>选题仅影响手动导入，Penguin 按会话提题。</small>}
+                          {showExtraction && !locked && !!list?.length && <small>选题仅影响手动导入，Penguin 按会话提题。</small>}
                           {!list ? (
                             <small>{busy || '暂时无法预览'}</small>
                           ) : list.length === 0 ? (
@@ -875,10 +886,10 @@ function SessionPicker(props: SessionExtractProps) {
             <p className="picker-empty">选择「已导入」复用快照，或查看来源会话。</p>
           )}
           {!onlySelected && draft.sessionIndex && !items.length && !message && !busy && (
-            <p className="picker-empty">{stored ? '此来源暂无已导入的会话，请切换到「来源会话」。' : '这个 Agent 还没有可用的历史会话。'}</p>
+            <p className="picker-empty">{stored ? '此来源暂无已导入的会话，请切换到「来源会话」。' : '这个 Agent 还没有可用的历史会话。请在当前专用项目中完成一条不含敏感信息的演示对话，保存后重新扫描；也可返回选择已授权快照。'}</p>
           )}
 
-          {!locked && (
+          {!locked && showExtraction && (
             <div className="rsi-extract-box">
               <label className="rsi-extract-box__field">
                 <small>改进目标（选填，留空亦可）</small>
@@ -902,10 +913,10 @@ function SessionPicker(props: SessionExtractProps) {
                           ? `将发送至当前停靠会话 ${targetResolution.sessionId}`
                           : `将发送至会话 ${targetResolution.sessionId}（已绑定）`
                         : canCreateNewSession
-                          ? '将自动新建会话发送提题任务'
+                          ? useNewSession ? '将新建会话发送提题任务' : '未绑定当前会话，可复制任务单或选择新建会话'
                           : '未检测到同源 Penguin 宿主项目/Agent，将提供任务单与 CLI 示例'}
                   </small>
-                  {targetResolution.sessionId && canCreateNewSession && (
+                  {canCreateNewSession && (
                     <button
                       type="button"
                       className="quiet-link"
@@ -915,7 +926,7 @@ function SessionPicker(props: SessionExtractProps) {
                         setUseNewSession(v => !v);
                       }}
                     >
-                      {useNewSession ? '改回当前会话' : '改用新建会话'}
+                      {useNewSession ? targetResolution.sessionId ? '改回当前会话' : '取消新建' : '改用新建会话'}
                     </button>
                   )}
                 </div>
@@ -938,7 +949,7 @@ function SessionPicker(props: SessionExtractProps) {
           )}
 
           {!locked && (items.length > 0 || selected.length > 0 || imported.length > 0) && (
-            <footer className="picker-footer">
+            <footer className={explicit ? 'picker-footer trace-footer' : 'picker-footer'}>
               <div>
                 {selected.length ? (
                   <button
@@ -962,7 +973,7 @@ function SessionPicker(props: SessionExtractProps) {
                         : allStored && !receiptMissing ? '复用已保存的快照' : extractHint}
                 </small>
               </div>
-              {!!imported.length && (
+              {!explicit && !!imported.length && (
                 <button
                   disabled={!!busy}
                   className="quiet-link"
@@ -976,19 +987,25 @@ function SessionPicker(props: SessionExtractProps) {
                   返回
                 </button>
               )}
-              <button
+              {explicit ? <div className="trace-consent">
+                <label><input type="checkbox" checked={snapshot} disabled={!!busy} onChange={e => allowSnapshot(e.target.checked)}/>保存或复用所选会话快照</label>
+                <label><input type="checkbox" checked={material} disabled={!!busy} onChange={e => allowMaterial(e.target.checked)}/>用作提题素材（实验性）</label>
+                <label><input type="checkbox" checked={evidenceAllowed} disabled={!!busy} onChange={e => allowTraining(e.target.checked)}/>整条会话用作训练证据</label>
+                <small>请逐条预览后确认，每条会话选择一条 Trace。</small>
+              </div> : showExtraction && <button
                 type="button"
                 disabled={!!busy || !selected.length || selected.length > MAX_SELECTED_SESSIONS}
                 onClick={startPenguinExtraction}
               >
                 {busyAction === 'extract' && busy ? busy : extractLabel}
-              </button>
+              </button>}
+              {explicit && <button type="button" disabled={!!busy} onClick={() => open(null)}>取消</button>}
               <button
                 className="primary"
-                disabled={!!busy || !selected.length}
+                disabled={!!busy || !selected.length || (explicit && (!snapshot || selected.some(row => !questions.get(sessionVersionKey(row))?.length)))}
                 onClick={importSelected}
               >
-                {busyAction === 'import' && busy ? busy : allStored ? '使用所选会话' : '导入所选会话'}
+                {busyAction === 'import' && busy ? busy : explicit ? '确认使用所选记录' : allStored ? '使用所选会话' : '导入所选会话'}
               </button>
             </footer>
           )}
@@ -997,7 +1014,7 @@ function SessionPicker(props: SessionExtractProps) {
         <>
           <div className="tool-line">
             <strong>已导入 {imported.length} 条会话</strong>
-            {!locked && (
+            {!locked && !props.reviewOnly && (
               <button className="quiet-link" onClick={showList}>
                 <SvgIcon id="plus" size={14} /> 调整会话
               </button>
@@ -1036,7 +1053,7 @@ function SessionPicker(props: SessionExtractProps) {
                         onChange={e => update(row, { rubric: e.target.value })}
                       />
                     </label>
-                    {group === '训练' && !locked && !draft.useExistingBank && (
+                    {group === '训练' && !locked && !props.reviewOnly && !draft.useExistingBank && (
                       <label className="evidence-option">
                         <input
                           type="checkbox"
@@ -1089,7 +1106,7 @@ function SessionPicker(props: SessionExtractProps) {
               />
             </div>
           )}
-          {!locked && (
+          {!locked && !props.reviewOnly && (
             <footer className="picker-footer">
               <span>
                 训练 {training.length} 题 · 测试 {test.length} 题

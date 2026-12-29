@@ -466,7 +466,7 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
           manifest: { title: 'my-skill · 提题', origin: { kind: 'agent' } },
           split: { diagnostic: ['d1', 'd2'], holdout: ['h1', 'h2'] },
           cases: [
-            { case_id: 'd1', statement: 'real', rubric: 'r' },
+            { case_id: 'd1', statement: 'real', rubric: 'r', origin: 'real' },
             { case_id: 'd2', statement: 'synth1', rubric: 'r', origin: 'synthetic' },
             { case_id: 'h1', statement: 'synth2', rubric: 'r', origin: 'synthetic' },
             { case_id: 'h2', statement: 'synth3', rubric: 'r', origin: 'synthetic' },
@@ -538,6 +538,19 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
 });
 
 describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLibrary, and canvasState', () => {
+  it('never infers real cases from an agent import, a 2+2 split or a synthetic holdout', () => {
+    const bank = {benchmark_id:'official', name:'Office', origin_kind:'agent', diagnostic:2, holdout:2};
+    expect(inspectBenchmarkComposition(bank).syntheticHoldout).toBe(false);
+    const flagged = {...bank, synthetic_holdout:true};
+    for (const origin_counts of [undefined, {real:1,synthetic:4}]) {
+      expect(inspectBenchmarkComposition({...flagged,origin_counts}).breakdownLabel).toBe('训练集 2 题 · 测试集 2 题');
+    }
+    const split = {diagnostic:['a','b'], holdout:['c','d']};
+    const cases = ['a','b','c','d'].map(case_id => ({case_id,origin:'synthetic'}));
+    expect(inspectBenchmarkComposition(flagged,{split,cases}).breakdownLabel).toBe('4 道合成题');
+    expect(inspectBenchmarkComposition({...bank,diagnostic:1,holdout:0}).draftReason).not.toContain('真实题');
+  });
+
   it('detects and renders 4-case synthetic benchmarks and 1-real-case draft blocking in Library and EnginePlan', () => {
     const synthSummary = {
       benchmark_id: 'b-synth',
@@ -545,6 +558,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
       diagnostic: 2,
       holdout: 2,
       synthetic_holdout: true,
+      origin_counts: { real: 1, synthetic: 3 },
       origin_kind: 'agent' as const,
     };
     const draftSummary = {
@@ -553,6 +567,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
       diagnostic: 1,
       holdout: 0,
       draft_only: true,
+      origin_counts: { real: 1, synthetic: 0 },
       origin_kind: 'agent' as const,
     };
 
@@ -619,7 +634,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
     );
     expect(draftEngineHtml).toContain('草稿');
     expect(draftEngineHtml).toContain('测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。');
-    expect(draftEngineHtml).toMatch(/<button[^>]*disabled[^>]*>核对计划<\/button>/);
+    expect(draftEngineHtml).toMatch(/<button[^>]*disabled[^>]*>生成实验 Prompt<\/button>/);
 
     const synthEngineHtml = renderToStaticMarkup(
       <EnginePlan
@@ -765,7 +780,9 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
       />,
     );
     polls.discard('c1');
-    expect(standalonePenguinHtml).toContain('将自动新建会话发送提题任务');
+    expect(standalonePenguinHtml).toContain('未绑定当前会话，可复制任务单或选择新建会话');
+    expect(standalonePenguinHtml).toContain('改用新建会话');
+    expect(standalonePenguinHtml).not.toContain('自动新建');
     expect(standalonePenguinHtml).toContain('正在等待 Penguin 导入题库 bench-demo');
     // Feedback region is rendered above the session list so users see status without scrolling past 25 rows.
     expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeGreaterThan(-1);

@@ -345,6 +345,16 @@ describe("console target preview and selective versioned import", () => {
     );
     expect(stack.repo.listTargetVersions(sourceId, "repo:demo", "skill:review")).toHaveLength(1);
 
+    const selected = (action: string) => stack.app.request(`/console/v1/sources/${sourceId}/targets/${action}`, {
+      method: "POST", headers: bearer(con, true), body: JSON.stringify({ ...repoItem, backup: true }),
+    });
+    expect(await (await selected("preview")).json()).toMatchObject({ target: {
+      files: ["SKILL.md"], markdown: expect.stringContaining("Repo-specific"),
+    } });
+    expect(await (await selected("import")).json()).toMatchObject({ target: { backup_ref: expect.stringContaining(repoItem.version) } });
+    expect(stack.repo.listTargetVersions(sourceId, "repo:demo", "skill:review")).toHaveLength(1);
+    pullCalls.splice(1);
+
     // Digest drift between preview and import is rejected without writing to DB.
     const staleDefaultVersion = previewBody.targets[1]!.version;
     defaultReview = makeSkill("review", "Edited externally on disk.", 2);

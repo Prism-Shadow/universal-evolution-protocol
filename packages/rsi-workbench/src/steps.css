@@ -1,0 +1,32 @@
+.step-form { display:flex; flex-direction:column; align-items:stretch; gap:12px; min-width:0; overflow-wrap:anywhere; color:var(--ink); }
+.step-form fieldset { border:1px solid var(--stroke); border-radius:10px; padding:12px; margin:0; min-width:0; }
+.step-form legend { font-weight:600; padding-inline:4px; }
+.step-form p, .step-form small { margin:0; color:var(--sub); line-height:1.55; }
+.step-form [role=alert] { color:var(--danger); }
+.step-form pre { white-space:pre-wrap; max-height:35vh; overflow:auto; background:var(--back); padding:12px; }
+.step-form label { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-block:6px; }
+.step-form input:not([type=radio]) { flex:1; min-width:0; max-width:100%; }
+.step-form button { white-space:normal; height:auto; min-height:32px; overflow-wrap:anywhere; }
+.step-form footer { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; background:var(--surface); border-top:1px solid var(--line); padding-block:10px; }
+/* 授权随列表自然滚动。侧栏的可用宽度不能从视口宽度推断。 */
+.session-picker .picker-footer.trace-footer {
+  position:static; flex-wrap:wrap; justify-content:flex-end; gap:10px;
+  min-width:0; margin:0; padding:12px 0 0; box-shadow:none;
+}
+.trace-footer.picker-footer > div { flex:0 0 100%; min-width:0; }
+.trace-consent { display:flex; flex-wrap:wrap; gap:8px 16px; font-size:13px; }
+.trace-consent label { display:flex; gap:6px; align-items:center; max-width:100%; line-height:1.6; }
+.trace-consent small { flex-basis:100%; }
+.task-preview label span { min-width:0; overflow-wrap:anywhere; }
+
+.canvas-scoring { position:absolute; transform:translateX(-50%); pointer-events:none; height:53px; color:var(--ink); background:var(--card-glass); padding:3px 10px; border-radius:10px; }
+.trial-meter { font-size:13px; line-height:1.5; font-variant-numeric:tabular-nums; }
+.trial-meter.compact { font-size:11px; line-height:15px; }
+.trial-meter > span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.trial-meter > div { display:flex; align-items:center; gap:8px; min-height:15px; }
+.trial-meter progress, .meter-track { flex:1; width:0; height:7px; border:0; border-radius:5px; overflow:hidden; background:var(--rail); accent-color:var(--signal); }
+.trial-meter progress::-webkit-progress-bar { background:var(--rail); }
+.trial-meter progress::-webkit-progress-value { background:var(--signal); }
+
+#board .canvas-scoring ~ .engine-node { transition-property: border-color, box-shadow, background-color, opacity; }
+#board.tall .n-name { white-space:normal; line-height:1.2; }

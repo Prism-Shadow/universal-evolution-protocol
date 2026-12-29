@@ -79,11 +79,13 @@ pnpm build
 
 在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。
 
-执行 `penguin rsi up`，或在插件设置中点击 **启动本地 RSI 栈**。打开 UEP 工作台，点击 **启动扫描** 读取全局 Skill。选好 Skill 后，导入会话并核对任务，再生成测试题库。评测前确认计划与预算。检查测试集得分、退步题和候选差异后，单独确认写回。
+打开工作台，在原画布上逐步确认来源、连接器、Skill 备份和历史会话。点 **导入 Benchmark**，粘贴 GitHub 链接、选择本地文件或复用已有题库。第⑥步核对模型与预算，生成 Prompt 并授权 Agent 启动。独立测试通过后再决定是否应用结果。可用[合成办公示例](examples/harbor-office)检查导入流程。
 
 详见[工作台操作指南](plugins/rsi-experiment-workbench/README.zh.md)和 [CLI 参数](docs/rsi/cli.md)。
 
 ### 2. 独立运行（无需 Penguin 主服务）
+
+在已构建的仓库运行 `node skills/uep/scripts/uep.mjs panel`，只打开面板。要指定已授权的专用 Codex 来源，可加 `--codex-home /绝对路径`。连接和扫描分别在画布上确认。
 
 构建后可双击 `packages/rsi-stack/UEP Workbench.command`（macOS）或 `UEP Workbench.cmd`（Windows）。也可以在 Penguin 设置中点击 **在浏览器中打开工作台**。独立页面不加载 Penguin 助手。浏览器链接包含一次性凭据，不要分享。详见[选择项目与设置并发](docs/rsi/project-workbench.zh.md)。
 

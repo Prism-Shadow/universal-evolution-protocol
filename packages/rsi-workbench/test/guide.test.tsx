@@ -84,29 +84,28 @@ it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and sho
   expect(GUIDE_STEPS.map((step) => step.title)).toEqual([
     '连接环境',
     '准备实验',
-    '自动进化',
-    '验证与应用',
+    '自进化与验证',
+    '应用结果',
   ]);
   for (const node of [
     '连接 Agent',
-    '连接检查',
+    '安装连接器',
     '优化目标',
     '历史会话',
     '测试题库',
     '自进化引擎',
-    '验证与应用',
+    '应用结果',
   ]) {
     expect(html).toContain(node);
   }
   for (const harness of ['Codex', 'Claude Code', 'OpenCode', 'Penguin']) {
     expect(html).toContain(harness);
   }
-  expect(html).toContain('启动扫描全局 Skills → 选择 Harness → 连接');
+  expect(html).toContain('只保存已授权来源');
   expect(html).toContain('penguin rsi up');
   expect(html).toContain('uep-rsi open --cwd .');
-  expect(html).toContain('1–32 条');
-  expect(html).toContain('让Penguin提取题目');
-  expect(html).toContain('导入所选会话');
+  expect(html).toContain('选择并保存历史会话快照');
+  expect(html).toContain('导入 Benchmark');
   expect(html).toContain('核对计划与预算');
   expect(html).toContain('隔离环境');
   expect(html).toContain('不会自动改动原文件');
@@ -116,14 +115,14 @@ it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and sho
   expect(html).toContain('class="guide-page"');
   expect(html).toContain('返回工作台');
   expect(html).toContain('在画布上查看准备实验');
-  expect(html).not.toContain('跳过');
+  expect(html).not.toContain('启动扫描全局 Skills');
   expect(html).toContain('开始第一步');
   expect(html).toContain('侧栏「新手引导」可以随时重看演示');
 });
 
-it('renders a 6-step spotlight tour targeting live canvas nodes with concise step-by-step navigation', () => {
+it('renders a 7-step spotlight tour targeting live canvas nodes with concise step-by-step navigation', () => {
   expect(GUIDE_TOUR_STEPS.map((s) => s.id)).toEqual([
-    'agent',
+    'agent', 'adapter',
     'skill',
     'sessions',
     'bench',
@@ -142,8 +141,8 @@ it('renders a 6-step spotlight tour targeting live canvas nodes with concise ste
   const first = renderTour({ stepIndex: 0, overview: overviewOf() });
   expect(first).toContain('class="tour-layer"');
   expect(first).toContain('fill-rule="evenodd"');
-  expect(first).toContain('1 / 6');
-  expect(first).toContain('连接本机 Agent');
+  expect(first).toContain('1 / 7');
+  expect(first).toContain('选择 Harness');
   expect(first).toContain('penguin rsi up');
   expect(first).toContain('uep-rsi open --cwd .');
   expect(first).toContain('>跳过<');
@@ -153,19 +152,20 @@ it('renders a 6-step spotlight tour targeting live canvas nodes with concise ste
   const codex: Source = { source_id: 's', name: 'Codex', driver: 'codex', global_skills: true };
   const firstWithSource = renderTour({ stepIndex: 0, overview: overviewOf([codex]) });
   expect(firstWithSource).not.toContain('penguin rsi up');
+  expect(firstWithSource).not.toContain('启动扫描');
 
-  const mid = renderTour({ stepIndex: 2, overview: overviewOf([codex]) });
-  expect(mid).toContain('3 / 6');
-  expect(mid).toContain('从历史会话提题');
-  expect(mid).toContain('让Penguin提取题目');
+  const mid = renderTour({ stepIndex: 3, overview: overviewOf([codex]) });
+  expect(mid).toContain('4 / 7');
+  expect(mid).toContain('选择历史会话');
+  expect(mid).toContain('按需扫描');
   expect(mid).toContain('>上一步<');
   expect(mid).toContain('>下一步<');
 
-  const last = renderTour({ stepIndex: 5, overview: overviewOf([codex]) });
-  expect(last).toContain('6 / 6');
-  expect(last).toContain('确认无退步再写回');
+  const last = renderTour({ stepIndex: 6, overview: overviewOf([codex]) });
+  expect(last).toContain('7 / 7');
+  expect(last).toContain('核对门禁、差异和备份');
   expect(last).toContain('独立测试集得分、退步题和文件差异');
-  expect(last).toContain('启动扫描全局 Skills');
+  expect(last).toContain('选择 Harness');
   expect(last).toContain('用户手册');
   expect(last).toContain('>上一步<');
   expect(last).toContain('>开始第一步<');
@@ -264,10 +264,10 @@ it('offers the guide again from the sidebar, compact rail and current-flow docs'
   expect(rail).toContain('aria-label="新手引导"');
   expect(rail).toContain('aria-label="用户手册"');
   const docs = overlay({ modal: 'docs' });
-  expect(docs).toContain('启动扫描全局 Skills → 选择 Harness → 连接');
+  expect(docs).toContain('只保存已授权来源');
   expect(docs).toContain('OpenCode');
   expect(docs).toContain('Target');
-  expect(docs).toContain('让Penguin提取题目');
+  expect(docs).toContain('选择并保存历史会话快照');
   expect(docs).toContain('发给Penguin帮忙');
   expect(docs).toContain('写回后可回滚');
   expect(docs).not.toContain('勾选至少两条任务不同的会话');
@@ -370,40 +370,34 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
   const noGlobal = overviewOf([{ ...codex, global_skills: false }]);
   const withGlobal = overviewOf([codex]);
   const draft = (patch: Partial<Draft>): Draft => ({ ...patch });
-  const target = { source_id: 's', scope: 'default', target_id: 'skill:S', version: 'digest:1' };
-  const imported = [{ source_id: 's', session_id: 'one', statement: 'x', rubric: 'y' }];
+  const connector = {sourceId:'s',driver:'codex'};
+  const target = { source_id: 's', scope: 'default', target_id: 'skill:S', version: 'digest:1', backup_ref:'ref' };
+  const imported = [{ source_id: 's', session_id: 'one', stored_revision:1, statement: 'x', rubric: 'y' }];
   const bench = { benchmark_id: 'b', name: 'B' };
   const running: Experiment = { exp_id: 'e', source_id: 's', current_round: 1, name: 'E', status: 'running' };
   const finished: Experiment = { ...running, status: 'awaiting_deploy' };
 
   expect(nextGuideAction(draft({}), noGlobal)).toEqual({ type: 'open', node: 'agent' });
-  expect(nextGuideAction(draft({}), withGlobal)).toEqual({ type: 'scanSkills' });
-  expect(nextGuideAction(draft({ source: codex }), withGlobal)).toEqual({ type: 'scanSkills' });
-  expect(nextGuideAction(draft({ source: codex, catalog: { sources: [codex], skills: [target], issues: [] } }), withGlobal))
-    .toEqual({ type: 'open', node: 'skill' });
-  expect(nextGuideAction(draft({ source: codex, target }), withGlobal)).toEqual({ type: 'scanSessions' });
-  expect(nextGuideAction(draft({ source: codex, target, sessionIndex: { items: [], next: null } }), withGlobal))
-    .toEqual({ type: 'open', node: 'sessions' });
-  expect(nextGuideAction(draft({ source: codex, target, imported }), withGlobal))
-    .toEqual({ type: 'open', node: 'sessions' });
-  expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal))
-    .toEqual({ type: 'open', node: 'engine' });
-  expect(buildGuideView({ source: codex, target, benchmark: bench }, withGlobal).primaryLabel)
-    .toBe('继续 · 核对计划与启动');
+  expect(nextGuideAction({}, withGlobal)).toEqual({type:'open',node:'agent'});
+  expect(nextGuideAction({source:codex}, withGlobal)).toEqual({type:'open',node:'adapter'});
+  expect(nextGuideAction({source:codex,connector}, withGlobal)).toEqual({type:'open',node:'skill'});
+  expect(nextGuideAction({source:codex,connector,target}, withGlobal)).toEqual({type:'open',node:'sessions'});
+  expect(nextGuideAction({source:codex,connector,target,history:'skipped'}, withGlobal)).toEqual({type:'open',node:'sessions'});
+  expect(nextGuideAction({source:codex,connector,target,history:'confirmed',imported,benchmark:bench},withGlobal)).toEqual({type:'open',node:'engine'});
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, running))
     .toEqual({ type: 'open', node: 'engine' });
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, finished))
     .toEqual({ type: 'open', node: 'delivery' });
 
-  const midView = buildGuideView(draft({ source: codex, target }), withGlobal);
+  const midView = buildGuideView(draft({ source: codex, connector, target }), withGlobal);
   const applied: Experiment = { ...running, status: 'applied' };
-  const midProgress = buildTourProgress(draft({ source: codex, target }), withGlobal);
-  expect(midProgress.completedCount).toBe(2);
-  expect(midProgress.resumeIndex).toBe(2);
-  expect(buildTourProgress({ source: codex, target, imported }, withGlobal).resumeIndex).toBe(3);
-  expect(buildTourProgress({ source: codex, target, benchmark: bench }, withGlobal).resumeIndex).toBe(4);
+  const midProgress = buildTourProgress(draft({ source: codex, connector, target }), withGlobal);
+  expect(midProgress.completedCount).toBe(3);
+  expect(midProgress.resumeIndex).toBe(3);
+  expect(buildTourProgress({ source: codex, connector, target, history:'confirmed', imported }, withGlobal).resumeIndex).toBe(4);
+  expect(buildTourProgress({ source: codex, connector, target, history:'confirmed', imported, benchmark: bench }, withGlobal).resumeIndex).toBe(5);
   expect(midProgress.statuses).toEqual({
-    agent: 'done',
+    agent:'done', adapter:'done',
     skill: 'done',
     sessions: 'current',
     bench: 'upcoming',
@@ -411,14 +405,14 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
     delivery: 'upcoming',
   });
   expect(midProgress.primaryLabel).toBe('继续当前步骤');
-  expect(midProgress.primaryHint).toBe('扫描历史会话');
+  expect(midProgress.primaryHint).toBe('选择历史会话');
 
   const doneProgress = buildTourProgress(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, applied);
   expect(doneProgress.complete).toBe(true);
   expect(doneProgress.primaryLabel).toBe('完成');
 
   const doneHtml = renderTour({
-    stepIndex: 5,
+    stepIndex: 6,
     draft: draft({ source: codex, target, imported, benchmark: bench }),
     overview: withGlobal,
     experiment: applied,
@@ -428,7 +422,7 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
 
   expect(midView.completedCount).toBe(1);
   expect(midView.stages.map((s) => s.status)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
-  expect(midView.primaryLabel).toBe('继续 · 扫描历史会话');
+  expect(midView.primaryLabel).toBe('继续 · 选择历史会话');
 });
 
 it.each([
@@ -450,12 +444,12 @@ it.each([
   expect(tour.primaryAction).toEqual(view.primaryAction);
   expect(tour.primaryHint).toBe(view.primaryLabel);
   expect(tour.statuses.engine).toBe(stage);
-  expect(tour.steps[4]?.title).toBe(view.stages[2]?.actionLabel);
-  expect(tour.steps[4]?.body).toContain(view.stages[2]!.summary);
-  expect(tour.steps[5]?.body).toContain(view.stages[3]!.summary);
+  expect(tour.steps[5]?.title).toBe(view.stages[2]?.actionLabel);
+  expect(tour.steps[5]?.body).toContain(view.stages[2]!.summary);
+  expect(tour.steps[6]?.body).toContain(view.stages[3]!.summary);
   expect(tour.steps.map(step => step.body).join(' ')).not.toContain('启动扫描');
   expect(tour.statuses.bench).toBe('done');
-  expect(tour.resumeIndex).toBe(tour.complete ? 0 : node === 'engine' ? 4 : 5);
+  expect(tour.resumeIndex).toBe(tour.complete ? 0 : node === 'engine' ? 5 : 6);
   expect(view.primaryAction).toEqual({ type: 'open', node });
   expect(view.primaryLabel).toBe(`第 3 轮 · ${label}`);
   expect(view.stages[2]?.status).toBe(stage);
@@ -472,8 +466,8 @@ it('keeps the selected historical round in the guide while a newer round is runn
   const tour = buildTourProgress({}, overviewOf(), exp, 1);
   expect(tour.primaryAction).toEqual(view.primaryAction);
   expect(tour.primaryHint).toBe('第 1 轮 · 查看报告');
-  expect(tour.steps[5]?.title).toBe('查看报告');
-  expect(tour.steps[5]?.body).toContain('第 1 轮历史记录');
+  expect(tour.steps[6]?.title).toBe('查看报告');
+  expect(tour.steps[6]?.body).toContain('第 1 轮历史记录');
   expect(view.stages[2]?.summary).toBe('第 1 轮历史记录');
 });
 

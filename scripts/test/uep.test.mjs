@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -16,7 +18,11 @@ const bind = ["bind-source", "source", "http://127.0.0.1:7337"];
 test("help needs no stack and lists only read-only commands as such", () => {
   const help = JSON.parse(execFileSync(process.execPath, [script, "--help"], { encoding: "utf8" }));
   assert.deepEqual(help, commands);
-  assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show", "plan", "report"]);
+  assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show", "preview-bench", "plan", "report"]);
+  assert.equal(help.panel.readOnly, false);
+  assert.equal(help.handoff.readOnly, false);
+  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "deploy"]), /--action/);
+  assert.throws(() => parseCommand(["panel","--handoff-file","untrusted"]), /Unexpected/);
   for (const name of ["import-session", "import-bench", "bind-source", "create", "start", "deploy", "verify", "pause", "resume", "cancel"]) {
     assert.equal(help[name].readOnly, false, name);
   }
@@ -50,12 +56,26 @@ test("status never writes or prints credentials and deploy requires an approved 
   const writes = [];
   const session = { ...binding, scopes: ["experiment:read", "skills:deploy_approved"] };
   const plan_id = "f".repeat(64);
+  const handoff_id = "1".repeat(32);
+  const hash = createHash("sha256").update("rsi-skill-v1\0");
+  for (const file of ["SKILL.md","scripts/handoff.mjs"]) {
+    const bytes = readFileSync(new URL("../../skills/uep/" + file, import.meta.url));
+    hash.update(file).update("\0").update(String(bytes.length)).update("\0").update(bytes).update("\0");
+  }
+  const task = {exp_id:"exp_1",round:1,plan_id,handoff_id,status:"pending",prompt:token,
+    handoff_skill:{source:"skills/uep",version:"1",digest:hash.digest("hex")}};
+  const root = "/experiments/exp_1/rounds/1/handoff";
   const plan = { plan_id, max_trials: 20, before: token, target: { target_id: "skill:one", version: { digest: "base" } } };
   const server = createServer(async (req, res) => {
     const route = req.url.replace(/^\/console\/v1/, "");
     const data = {
       "/healthz": { ok: true, service: "rsi-server", protocol_version: "v1" },
       "/session": session,
+      "/benchmarks/import": {format:"harbor",diagnostic:30,holdout:50,question:token},
+      [root]: task,
+      [root+"/access"]:{...task,capability:"a".repeat(64)},
+      [root+"/skill/claim"]:{...task,status:"claimed"},
+      [root+"/skill/start"]:{...task,status:"running",run_id:"run_1"},
       "/sources": { sources: [{ ...binding, harness_type: "codex" }] },
       "/verifications": { experiment: exp },
       "/experiments/exp_1/rounds/1/plan": plan,
@@ -74,6 +94,7 @@ test("status never writes or prints credentials and deploy requires an approved 
       let body = "";
       for await (const chunk of req) body += chunk;
       writes.push([req.method, route, body]);
+      if (route.startsWith(root+"/skill/")) assert.equal(req.headers.authorization,"Bearer "+"a".repeat(64));
     }
     res.writeHead(data ? 200 : 404, { "content-type": "application/json" });
     res.end(JSON.stringify(data ?? {}));
@@ -123,4 +144,19 @@ test("status never writes or prints credentials and deploy requires an approved 
   exp.latest_run = { run_id: "run_1" };
   await assert.rejects(() => run("verify", ...args, "--plan-id", plan_id, "--max-trials", "20"), /already has a run/);
   assert.equal(writes.length, 5);
+  const link = "https://github.com/owner/repo/tree/main/office";
+  await assert.rejects(() => run("preview-bench",link+"?token=secret"), /public GitHub URL/);
+  assert.deepEqual(await run("preview-bench",link), {format:"harbor",diagnostic:30,holdout:50,saved:false});
+  assert.deepEqual(JSON.parse(writes.at(-1)[2]),{format:"workbench_source",github_url:link,preview:true});
+  const call = op => run("handoff", ...args, "--plan-id",plan_id,"--handoff-id",handoff_id,"--action",op);
+  await assert.rejects(() => call("start"),/not authorized/);
+  assert.equal(writes.length,6);
+  task.status = "authorized";
+  assert.equal((await call("claim")).status,"claimed");
+  task.status = "claimed";
+  assert.equal((await call("start")).run_id,"run_1");
+  Object.assign(task,{run_id:"run_1",status:"running",trial_progress:{scored:7,planned:16}});
+  assert.deepEqual(await call("recheck"), {exp_id:"exp_1",round:1,run_id:"run_1",status:"running",scored:7,planned:16});
+  assert.equal((await call("start")).run_id,"run_1");
+  assert.deepEqual(writes.slice(6).map(w=>w[1]),[root+"/access",root+"/skill/claim",root+"/access",root+"/skill/start"]);
 });

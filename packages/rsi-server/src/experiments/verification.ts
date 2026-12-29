@@ -78,6 +78,10 @@ export async function prepareVerification(
 ) {
   const benchmark = await benchmarks.getBenchmarkDetail(exp.projectId, exp.benchmarkId);
   if (exp.benchmarkContentSha256 !== benchmark.content_sha256) conflict();
+  if (exp.gatePolicy === "holdout_mean_gt_3pp_v1" &&
+      (mode !== "evolve" || policy === "observe" || !base.strict || exp.evalEnvironment !== "target_harness")) {
+    throw new ConsoleError(409, "unsupported_capability", "This gate requires strict target evaluation in evolve mode.");
+  }
   const split = exp.state.split as EvaluationPlan["split"] | undefined ?? benchmark.split;
   const { diagnostic, holdout } = split;
   const comparison = input.candidate;
@@ -108,17 +112,24 @@ export async function prepareVerification(
   );
   const target = { scope: exp.scope ?? "default", target_id: exp.targetId ?? "skill:" + exp.skillName, version: base.version };
   const seedEvidence = evidenceDigest(seeds);
+  const requireRuntimeEvidence = process.env.RSI_CODEX_DEMO === "1" && exp.gatePolicy === "holdout_mean_gt_3pp_v1";
+  const expectedModel = requireRuntimeEvidence ? process.env.RSI_CODEX_DEMO_EXPECTED_MODEL : undefined;
+  if (requireRuntimeEvidence && (!expectedModel || !/^[a-zA-Z0-9._:/-]{1,128}$/.test(expectedModel))) {
+    throw new ConsoleError(409, "unsupported_capability", "Configure the expected provider model before verification.");
+  }
   const id = createHash("sha256").update(JSON.stringify([
     exp.expId, exp.currentRound, exp.sourceId, exp.agentId, target, base.strict, exp.benchmarkContentSha256,
     tasks, split, seedEvidence, exp.runtime, exp.evalEnvironment, exp.state.algorithm, exp.gatePolicy,
     mode, policy, comparison, exp.runsPerCase, budget,
+    ...(requireRuntimeEvidence ? ["codex_runtime_evidence_v2", expectedModel] : []),
     ...(mode !== "comparison" && exp.state.algorithm_version ? [exp.state.algorithm_version] : []),
     ...(mode !== "comparison" && selection === "aggregate" ? [selection] : []),
     ...(explicitConcurrency !== undefined ? [explicitConcurrency] : []),
   ])).digest("hex");
   const plan: EvaluationPlan = {
-    id, benchmarkDigest: benchmark.content_sha256, taskDigests: tasks, split, target, evidenceDigest: seedEvidence,
+    id, gatePolicy: exp.gatePolicy, benchmarkDigest: benchmark.content_sha256, taskDigests: tasks, split, target, evidenceDigest: seedEvidence,
     limit: budget.max_trials, completed: 0, trials: [],
+    ...(requireRuntimeEvidence ? { requireRuntimeEvidence, expectedModel } : {}),
     ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
     ...(typeof comparison === "string" ? { comparison } : { recovery: { policy, selection, attempts: [], retries: [] } }),
   };
@@ -126,7 +137,8 @@ export async function prepareVerification(
     plan,
     preview: {
       ...(mode !== "comparison" ? { algorithm: exp.state.algorithm, algorithm_version: exp.state.algorithm_version } : {}),
-      plan_id: id, mode, target, before, benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase,
+      ...(expectedModel ? { expected_model: expectedModel } : {}),
+      plan_id: id, gate_policy: exp.gatePolicy, mode, target, before, benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase,
       ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
       diagnostic: diagnostic.length, holdout: holdout.length, ...budget, diagnostic_policy: plan.recovery?.policy,
       max_model_retries: plan.recovery ? MAX_MODEL_RETRIES : 0,

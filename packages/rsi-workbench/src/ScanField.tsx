@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { tallLayout, wideLayout } from './canvasGeometry.js';
 import type { Spring } from './canvasPhysics.js';
-import type { ScanFrame, ScanNode } from './discovery.js';
+import type { ScanNode } from './discovery.js';
 
 interface Props {
-  frame: ScanFrame;
+  frame: {node: ScanNode | 'engine'; count?: number};
   camera: RefObject<{ x: Spring; y: Spring; z: Spring } | null>;
   viewport: RefObject<HTMLElement | null>;
   portrait: boolean;
@@ -12,7 +12,7 @@ interface Props {
 }
 
 interface Wave {
-  node: ScanNode;
+  node: Props['frame']['node'];
   start: number;
   duration: number;
   radius: number;
@@ -26,7 +26,7 @@ export function ScanField({ frame, camera, viewport, portrait, squash }: Props) 
   useLayoutEffect(() => {
     const emit = () => {
       const start = performance.now();
-      const radius = { agent: 455, adapter: 390, skill: 354, sessions: 340, bench: 335 }[node];
+      const radius = { agent: 455, adapter: 390, skill: 354, sessions: 340, bench: 335, engine: 354 }[node];
       waves.current.push({ node, start, duration: 1500, radius, strength: 1 });
       if (node === 'agent') {
         waves.current.push({ node, start: start + 220, duration: 1110, radius: 302, strength: .6 });
@@ -37,6 +37,7 @@ export function ScanField({ frame, camera, viewport, portrait, squash }: Props) 
       return;
     }
     emit();
+    if (node === 'engine') return;
     const repeat = window.setInterval(emit, 1400);
     return () => window.clearInterval(repeat);
   }, [node, count]);
@@ -117,5 +118,5 @@ export function ScanField({ frame, camera, viewport, portrait, squash }: Props) 
     };
   }, [camera, viewport, portrait, squash]);
 
-  return <canvas aria-hidden="true" className="scan-field" ref={field} />;
+  return <canvas aria-hidden="true" className="scan-field" data-wave={node} ref={field} />;
 }

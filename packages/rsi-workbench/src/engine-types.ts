@@ -308,7 +308,17 @@ export interface FindingItem {
   };
 }
 
+export interface TrialProgress {
+  scored: number; planned: number; max_trials: number; invalid: number;
+  unconfirmed: number; interrupted: number; retry_trials: number;
+}
+
 export interface VerificationReport {
+  plan_id?: string;
+  can_apply?: boolean;
+  seq?: number;
+  gate_policy?: string;
+  trial_progress?: TrialProgress;
   exp_id: string;
   round: number;
   run_id?: string | null;
@@ -390,6 +400,7 @@ export interface VerificationReport {
 }
 
 export interface RunEventItem {
+  trial_progress?: TrialProgress;
   run_id: string;
   seq: number;
   ts: string;

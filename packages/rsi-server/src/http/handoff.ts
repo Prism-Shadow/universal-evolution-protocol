@@ -1,0 +1,100 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { Hono, MiddlewareHandler } from "hono";
+import { handoffFor, requireActive, type Handoff } from "../experiments/handoff.js";
+import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
+import type { ConsoleDeps } from "./console-routes.js";
+import { bearerToken } from "./gate.js";
+import { readJsonObject } from "./shared.js";
+
+const path = "/experiments/:expId/rounds/:round/handoff";
+function fail(status: number, code: string, message: string): never { throw new ConsoleError(status, code, message); }
+
+export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: MiddlewareHandler<ConsoleEnv>) {
+  const { repo, experiments, now } = deps;
+  const capability = (h: Handoff) => createHmac("sha256", deps.masterKey)
+    .update(JSON.stringify(["uep-handoff-v1", h.owner, h.exp_id, h.round, h.handoff_id, h.plan_id, h.expires_at])).digest("hex");
+  const lookup = (id: string, round: number) => {
+    const row = repo.getExperiment(id);
+    const item = row && handoffFor(row, round);
+    if (!item) fail(404, "not_found", "未找到交接。");
+    return item;
+  };
+  const view = (item: Handoff) => {
+    const { owner: _, ...fields } = item;
+    const run = repo.getRunSummary(item.exp_id, item.round);
+    if (!item.handoff_skill) {
+      // 旧交接仅提供定位和查单信息，不下发旧指令或补发启动权。
+      return { exp_id: item.exp_id, round: item.round, plan_id: item.plan_id, handoff_id: item.handoff_id,
+        canvas_id: item.canvas_id, expires_at: item.expires_at, read_only: true, status: run?.status ?? "expired", run_id: run?.run_id };
+    }
+    return { ...fields, status: run?.status ?? (item.status !== "revoked" && Date.parse(item.expires_at) <= now().getTime()
+      ? "expired" : item.status), run_id: run?.run_id };
+  };
+  app.get(path, owner, async c => {
+    const h = lookup(c.req.param("expId")!, Number(c.req.param("round")));
+    if (h.owner !== c.get("consoleAuth").token.tokenId) fail(404, "not_found", "未找到交接。");
+    const item = view(h);
+    if (!item.run_id) return c.json(item);
+    const { stage, gate, trial_progress } = await experiments.roundReport(c.get("consoleAuth"),h.exp_id,h.round);
+    return c.json({ ...item, stage, gate, trial_progress });
+  });
+  for (const action of ["create", "authorize", "revoke", "access"] as const) {
+    app.post(path + (action === "create" ? "" : "/" + action), owner, async c => {
+      const id = c.req.param("expId")!;
+      const round = Number(c.req.param("round"));
+      const auth = c.get("consoleAuth");
+      const input = await readJsonObject(c, fail);
+      if (action === "access") {
+        const h = lookup(id, round);
+        if (h.owner !== auth.token.tokenId || h.handoff_id !== input.handoff_id || h.plan_id !== input.plan_id ||
+            (h.status !== "authorized" && h.status !== "claimed")) fail(403, "permission_denied", "请先授权本次启动。");
+        requireActive(h, now());
+        c.header("Cache-Control", "no-store");
+        return c.json({ ...view(h), capability: capability(h) });
+      }
+      return c.json(view(await experiments.updateHandoff(auth, id, round, action, input)));
+    });
+  }
+  app.post(path + "/skill/:action", async c => {
+    const action = c.req.param("action");
+    const id = c.req.param("expId")!;
+    const round = Number(c.req.param("round"));
+    let h = lookup(id, round);
+    const supplied = bearerToken(c.req.header("authorization"));
+    if (!supplied || !/^[a-f0-9]{64}$/.test(supplied) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(capability(h)))) {
+      fail(403, "permission_denied", "交接身份未核实。");
+    }
+    requireActive(h, now());
+    const token = repo.getToken(h.owner);
+    if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= now().getTime()) ||
+        !token.scopes.includes("experiment:run")) fail(403, "permission_denied", "授权已失效。");
+    const input = await readJsonObject(c, fail);
+    if (input.handoff_id !== h.handoff_id || input.plan_id !== h.plan_id ||
+        Object.keys(input).some(k => k !== "handoff_id" && k !== "plan_id")) fail(409, "plan_mismatch", "只能操作已确认的计划。");
+    const executor = `skill:${h.handoff_id}`;
+    const auth = { token, projectId: token.projectId, agentId: token.agentId ?? null, actor: executor, scopes: ["experiment:observe"] };
+    if (action !== "claim" && action !== "start" && action !== "status" && action !== "recheck") {
+      fail(403, "permission_denied", "不支持此操作。");
+    }
+    if (action === "claim" && h.status !== "claimed") {
+      h = await experiments.updateHandoff(auth, id, round, "claim", { ...input, executor });
+    }
+    if (action === "start") {
+      if (h.executor !== executor || h.status !== "claimed") fail(409, "claim_required", "请先领取交接。");
+      if (!repo.getRunSummary(id, round)) {
+        try {
+          await experiments.startStageRun(auth, id, round, "auto", "first_start",
+            { plan_id: h.plan_id, max_trials: h.max_trials, concurrency: h.concurrency }, executor);
+        } catch {
+          if (!repo.getRunSummary(id, round)) fail(409, "start_unconfirmed", "未确认启动，请核对原计划和依赖，禁止重发。");
+        }
+      }
+    }
+    const { status, run_id } = view(h);
+    const report = run_id ? await experiments.roundReport(auth, id, round) : undefined;
+    return c.json({ exp_id: id, round, plan_id: h.plan_id, handoff_id: h.handoff_id, status, run_id,
+      seq: report?.seq, stage: report?.stage, trial_progress: report?.trial_progress, gate: report?.gate,
+      ...(status === "failed" || status === "paused" ? { issue: report?.pause_reason === "evaluation_unconfirmed"
+        ? "evaluation_unconfirmed" : "inspect_in_workbench", actions: ["status", "recheck"] } : {}) });
+  });
+}

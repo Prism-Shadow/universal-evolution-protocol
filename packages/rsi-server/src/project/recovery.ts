@@ -29,6 +29,7 @@ const instructions: Record<RetryReason, string> = {
 export const MAX_MODEL_RETRIES = 4;
 
 export interface ModelAttempt {
+  runtime_evidence?: ModelCallMetrics["runtime_evidence"];
   stage: Stage;
   attempt: number;
   retry: number;
@@ -165,6 +166,7 @@ export async function requestModel<T>(
     const record = (outcome: ModelAttempt["outcome"]) => {
       const t = metrics?.tokens;
       (ctx.recovery.calls ??= []).push({
+        ...(metrics?.runtime_evidence ? { runtime_evidence: metrics.runtime_evidence } : {}),
         stage, attempt, retry, outcome, duration_ms: metrics?.duration_ms ?? Math.max(0, Date.now() - started),
         tokens: usage(t?.input, t?.output, t?.cached_input) ?? null,
       });

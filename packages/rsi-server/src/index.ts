@@ -83,6 +83,8 @@ export {
   RSI_SIDECAR_DIR,
   SCOREBOARD_FILE,
   serializeBenchmarkManifestToml,
+  extractTopLevelTomlId,
+  sanitizeBenchmarkId,
   serializeScoreboardYaml,
   type BenchmarkCaseScore,
   type BenchmarkManifest,

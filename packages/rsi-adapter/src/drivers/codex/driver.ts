@@ -6,6 +6,7 @@
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import pkg from "../../../package.json" with { type: "json" };
 import type {
   HarnessCapabilities,
   HarnessType,
@@ -58,6 +59,7 @@ export interface CodexDriverOptions {
 
 export class CodexDriver implements HarnessDriver {
   readonly harnessType: HarnessType = "codex";
+  readonly adapterInfo = { version: "1", id: pkg.name, implementation_version: pkg.version } as const;
   readonly supportsPreviewPull = true;
   readonly backgroundDiscovery: boolean;
   private readonly capture: CaptureQueue;

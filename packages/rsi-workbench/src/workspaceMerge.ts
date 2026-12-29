@@ -18,6 +18,20 @@ type Snapshot = ReturnType<typeof workspaceSnapshot>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const settings = (item: Canvas) => [item.refs, item.expId, item.round];
 
+// A rollback and an overview refresh can remove the same receipt in either order.
+// Merge only that removal; never merge across bindings, plans or different receipts.
+function rollbackRefs(prior: Canvas, local: Canvas, current: Canvas) {
+  const write=prior.refs.write;
+  if (!write?.verifiedVersion || !prior.expId || write.expId!==prior.expId || write.round!==prior.round) return;
+  const scope = (c:Canvas) => [c.expId,c.round,c.refs.source,c.refs.target,c.refs.planRef];
+  for (const side of [local,current]) {
+    if (!same(scope(prior),scope(side)) || (side.refs.write && !same(side.refs.write,write))) return;
+  }
+  const cleared={...prior.refs,write:undefined};
+  if (same(local.refs,cleared)) return {...current.refs,write:undefined};
+  if (same(current.refs,cleared)) return {...local.refs,write:undefined};
+}
+
 // Apply only the tab's changes since its last successful write. A background refresh
 // must never replace another tab's drafts, undo removals or duplicate a synced run.
 export function mergeWorkspace(base: Snapshot, next: Snapshot, disk: Snapshot) {
@@ -62,9 +76,11 @@ export function mergeWorkspace(base: Snapshot, next: Snapshot, disk: Snapshot) {
       if (changed || prior.name !== item.name) conflict = true;
       continue;
     }
+    let refs = item.refs;
     if (changed && !same(settings(prior), settings(current)) && !same(settings(item), settings(current))) {
-      conflict = true;
-      continue;
+      const merged = rollbackRefs(prior,item,current);
+      if (!merged) { conflict = true; continue; }
+      refs = merged;
     }
     if (item.name !== prior.name && current.name !== prior.name && current.name !== item.name) {
       conflict = true;
@@ -79,7 +95,7 @@ export function mergeWorkspace(base: Snapshot, next: Snapshot, disk: Snapshot) {
     }
     saved.set(current.id, {
       ...current,
-      ...(changed ? { refs: item.refs, expId: item.expId, round: item.round } : {}),
+      ...(changed ? { refs, expId: item.expId, round: item.round } : {}),
       ...(item.name !== prior.name || item.named !== prior.named ? { name: item.name, named: item.named } : {}),
       ...(item.pinned !== prior.pinned ? { pinned: item.pinned } : {}),
       ...(item.archived !== prior.archived ? { archived: item.archived } : {}),

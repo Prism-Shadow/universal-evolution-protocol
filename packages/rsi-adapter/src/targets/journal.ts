@@ -4,7 +4,7 @@
  * requested deployment or trusts an arbitrary path in a backup.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, open, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readlink, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   canonicalize,
@@ -44,6 +44,7 @@ interface WriteIntent {
   stageId: string;
   backupSha256?: string;
   noContentChange: boolean;
+  markdownOnly?: true;
 }
 
 interface WritePlan {
@@ -280,6 +281,21 @@ export function createTargetJournal(
     const after = row.appliedVersion.digest;
     let disk = await readDigest(slot);
     if (before === after && !intent.noContentChange) throw blocked();
+    if (intent.markdownOnly !== undefined) {
+      // Atomic SKILL.md replacement has no parked directory. A consumed stage with
+      // the old digest is an external revert, not a safe-to-retry interrupted write.
+      if (intent.markdownOnly !== true || slot.kind !== "skill" || before === "absent" || after === "absent" ||
+          before === after || (await statIfPresent(parked)) !== null || !(await statIfPresent(staged))?.isDirectory()) throw blocked();
+      const file = await statIfPresent(path.join(staged, "SKILL.md"));
+      if (disk === after) {
+        if (file) throw blocked();
+        await syncDirectory(path.join(slot.root, slot.name));
+      } else {
+        if (disk !== before || !file?.isFile() || file.nlink !== 1 ||
+            await readDigest({ ...slot, root: path.dirname(staged) }) !== after) throw blocked();
+        if (row.action === "push") await readBackup(slot, row, true);
+      }
+    }
     if (disk === after) {
       // A lost backup cannot yield a successful, restorable receipt. Preserve
       // the parked original and the grant claim until an operator reconciles.
@@ -365,6 +381,28 @@ export function createTargetJournal(
           if (hash(await readFile(file, "utf8")) !== intent.backupSha256) throw corrupt();
         }
       }
+      const destination = path.join(slot.root, slot.name);
+      if (!dryRun && !project && !noContentChange && slot.kind === "skill" &&
+          previousVersion.digest !== "absent" && plan.asset?.kind === "skill") {
+        const current = await readInstalledSkillBundle(slot.root, slot.name, action);
+        if (current?.bundle.content_sha256 !== previousVersion.digest) {
+          throw new RsiError("binding_conflict", "The Skill changed during staging.", { phase: action });
+        }
+        const desired = validateAndDecodeSkillBundle(plan.asset.body);
+        const before = validateAndDecodeSkillBundle(current.bundle);
+        if (!desired.ok || !before.ok) throw corrupt();
+        const files = new Map(before.files.map(file => [file.rel_path, file.bytes]));
+        if (files.has("SKILL.md") && files.size === desired.files.length &&
+            desired.files.every(file => file.rel_path === "SKILL.md" ||
+              (files.has(file.rel_path) && Buffer.from(file.bytes).equals(files.get(file.rel_path)!)))) {
+          intent.markdownOnly = true;
+          const live = await lstat(path.join(destination, "SKILL.md"));
+          if (!live.isFile() || live.nlink !== 1 || !(await lstat(destination)).isDirectory()) {
+            throw new RsiError("binding_conflict", "Unsafe Skill path.", { phase: action });
+          }
+          await chmod(path.join(next, slot.name, "SKILL.md"), live.mode & 0o777);
+        }
+      }
       await verifyBase();
       plan.checkAuthorization();
       const createdAt = now().toISOString();
@@ -379,8 +417,11 @@ export function createTargetJournal(
       if (!noContentChange && project) {
         await project.replace(scope, bindingId, previousVersion.digest, plan.asset, action);
         await syncDirectory(path.join(slot.root, slot.name));
+      } else if (intent.markdownOnly) {
+        // The target lock covers cooperating writers. Rename never removes the live directory.
+        await rename(path.join(next, slot.name, "SKILL.md"), path.join(destination, "SKILL.md"));
+        await syncDirectory(destination);
       } else if (!noContentChange) {
-        const destination = path.join(slot.root, slot.name);
         if (slot.kind === "skill" && previousVersion.digest !== "absent") {
           const parked = path.join(stage, "previous");
           await mkdir(parked);

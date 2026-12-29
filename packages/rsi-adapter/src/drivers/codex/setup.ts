@@ -51,6 +51,10 @@ export function createCodexStack(
   options: CodexStackOptions = {},
 ): CodexStack {
   const image = config.evalImage;
+  if (process.env.RSI_CODEX_DEMO === "1" && (!config.codexEvalModel ||
+      config.codexHome !== process.env.RSI_CODEX_DEMO_HOME || process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true")) {
+    throw new Error("Codex Demo requires an explicit model, isolated home and Docker-only evaluation.");
+  }
   const allowHostEval = process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true";
   let matched: (EvalBackend & { runtime: { version: string; model: string } }) | undefined;
   if (config.codexEvalModel !== undefined) {

@@ -1,3 +1,4 @@
+import { RunMonitor } from './RunMonitor';
 import {
   useCallback,
   useEffect,
@@ -46,9 +47,7 @@ import { Board } from './board.js';
 import { CompactRail, Overlay, Side, Top, type ModalId } from './sidebar.js';
 import { isDetailPage, PanelHost } from './canvasPanel.js';
 import { DiscoveryContext, useDiscovery } from './discovery.js';
-import { selectSource, syncGlobalSkills, withCatalog } from './skillCatalog.js';
-import { generateFromSessions, generationIssue, sessionPage } from './sessionTasks.js';
-import { manualBenchmarkDraft } from './selection.js';
+
 import { receiveCanvasExtraction, useExtractionPolls } from './extractionPolling.js';
 import { readPenguinTarget } from './usePenguinTarget.js';
 import { PluginUpdates, usePluginUpdates } from './PluginUpdates.js';
@@ -62,7 +61,9 @@ import {
   shouldAutoShowGuide,
   type GuideAction,
 } from './guide.js';
+import { useStepMotion } from './stepMotion';
 import './style.css';
+import './stepMotion.css';
 
 export interface AppProps {
   api: Api;
@@ -258,12 +259,13 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const [saveError, setSaveError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [scanError, setScanError] = useState('');
+
   const [modal, setModal] = useState<ModalId>(null);
   const [guideStep, setGuideStep] = useState(0);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [systemQuiet, setSystemQuiet] = useState<boolean>(() => prefersReducedMotion());
   const [narrow, setNarrow] = useState(false);
+  const [summary, setSummary] = useState<string>();
   const [drawer, setDrawer] = useState(false);
   const collapsed = narrow ? !drawer : prefs.collapsed;
 
@@ -292,6 +294,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   }, []);
 
   const quiet = prefs.reduced || systemQuiet;
+  const motion = useStepMotion(workspace,setWorkspace,quiet,!!modal || drawer);
   const updates = usePluginUpdates(host, modal === 'settings', overview?.session);
 
   // A manual stack restart does not reload the canvas. Retire only its matching notice.
@@ -437,7 +440,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const handleOpenNode = useCallback((canvasId: string, node: NodeId | null): void => {
     setWorkspace((prev) => (prev ? setCanvasOpenNode(prev, canvasId, node) : prev));
     const previous = activeCanvas?.openNode;
-    if (!node && isDetailPage(previous)) {
+    if (!node && previous) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>(`#board [data-node="${previous}"]`)?.focus({ preventScroll: true }));
     }
   }, [activeCanvas?.openNode]);
@@ -554,68 +557,24 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const boundCanvasId = activeCanvas.id;
   const { draft } = activeCanvas;
   const states = computeNodeStates(activeCanvas, overview, activeExperiment);
-  const canOpenNoticeBench = (node: NodeId | null) =>
-    node === 'bench' && Boolean(draft.pendingNoticeBenchmark);
+
   const open = (node: NodeId | null) => {
-    setScanError('');
+    setSummary(undefined);
+
     setWorkspace((prev) => {
       if (!prev) return prev;
       const current = prev.items.find((c) => c.id === boundCanvasId);
-      if (node && current && computeNodeStates(current, overview, activeExperiment)[node] === 'locked' && !canOpenNoticeBench(node)) {
+      if (node && current && computeNodeStates(current, overview, activeExperiment)[node] === 'locked') {
         return prev;
       }
       return setCanvasOpenNode(prev, boundCanvasId, node);
     });
     const previous = activeCanvas?.openNode;
-    if (!node && isDetailPage(previous)) {
+    if (!node && previous) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>(`#board [data-node="${previous}"]`)?.focus({ preventScroll: true }));
     }
   };
-  const failed = (err: Error) => setScanError(err.message || '操作失败，请重试。');
-  const scanSkills = () => {
-    if (scanning || activeExperiment) return;
-    const fromSkill = activeCanvas.openNode === 'skill';
-    open('agent');
-    void discovery.run('skill', async (signal, progress) => {
-      const next = await loadOverview(false, signal);
-      if (!next || next.namespace !== overview.namespace || next.session.connected === false) return;
-      const catalog = await syncGlobalSkills(api, next, signal, progress);
-      return { count: catalog.skills.length, reveal: () => {
-        handleSetDraft(boundCanvasId, current => withCatalog(current, catalog));
-        handleOpenNode(boundCanvasId, fromSkill ? 'skill' : 'agent');
-        refresh();
-      } };
-    }).catch(failed);
-  };
-  const scanSessions = () => {
-    const source = draft.source;
-    if (scanning || !source || states.sessions === 'locked') return;
-    open('sessions');
-    void discovery.run('sessions', async signal => {
-      const saved = await sessionPage(api, source.source_id, 0, signal, true);
-      const sessionIndex = saved.items.length ? saved : await sessionPage(api, source.source_id, 0, signal);
-      return { count: sessionIndex.items.length, reveal: () => {
-        setWorkspace(prev => {
-          const current = prev?.items.find(item => item.id === boundCanvasId);
-          if (!prev || !current || current.draft.source?.source_id !== source.source_id) return prev;
-          return setCanvasDraft(prev, boundCanvasId, { ...current.draft, sessionIndex });
-        });
-      } };
-    }).catch(failed);
-  };
-  const generateBench = () => {
-    if (scanning || activeExperiment || !draft.imported?.length || states.sessions === 'locked') return;
-    if (draft.pendingBenchmarkId) handleSetDraft(boundCanvasId, manualBenchmarkDraft);
-    open('sessions');
-    void discovery.run('bench', async signal => {
-      const benchmark = await generateFromSessions(api, draft, signal);
-      return { count: (benchmark.diagnostic ?? 0) + (benchmark.holdout ?? 0), reveal: () => {
-        handleSetDraft(boundCanvasId, current => manualBenchmarkDraft(current, benchmark));
-        open(null);
-        refresh();
-      } };
-    }).catch(failed);
-  };
+
   const expand = () => narrow ? setDrawer(true) : setPrefs(p => ({ ...p, collapsed: false }));
   const collapse = () => narrow ? setDrawer(false) : setPrefs(p => ({ ...p, collapsed: true }));
   const select = (id: string) => {
@@ -646,25 +605,19 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   };
   const finishGuideAction = (action: GuideAction) => {
     closeGuide();
-    if (action.type === 'scanSkills') scanSkills();
-    else if (action.type === 'scanSessions') scanSessions();
-    else open(action.node);
+    open(action.type === 'open' ? action.node : action.type === 'scanSkills' ? 'agent' : 'sessions');
   };
-  const openBoardNode = (node: NodeId, action?: boolean) => {
-    if (scanning || states[node] === 'locked') return;
-    if (node === 'agent' && !activeExperiment && !draft.source && overview.sources.length) return scanSkills();
-    if (node === 'sessions') {
-      if (draft.restoreSessions?.length) return open(node);
-      if (!draft.imported?.length) return draft.sessionIndex ? open(node) : scanSessions();
-      if (action && !draft.benchmark && !generationIssue(draft)) return generateBench();
-    }
+  const openBoardNode = (node: NodeId) => {
+    if (scanning) return;
     open(node);
+    if (isDetailPage(node)) setSummary(`${boundCanvasId}:${node}`);
   };
+  const quick = summary===`${boundCanvasId}:${activeCanvas.openNode}`;
 
   // Modal dialogs make the desktop notice inert, even when it hasn't been dismissed.
   const localConnection = onConnectLocal && isRecoverableLocalOffline(host, overview.session) ? (
     <section className="desktop-tools" aria-busy={connectingLocal}>
-      <p>尚未连接本机服务。连接后点击「启动扫描」查找 Agent。</p>
+      <p>尚未连接本机服务。连接后请选择 Harness。</p>
       {connectError && <p role="alert">{connectError}</p>}
       <button type="button" className="primary" disabled={connectingLocal} onClick={onConnectLocal}>
         {connectingLocal ? '连接中…' : '连接本机工作台'}
@@ -673,9 +626,14 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   ) : undefined;
 
   const panel = activeCanvas.openNode &&
-    (states[activeCanvas.openNode] !== 'locked' || canOpenNoticeBench(activeCanvas.openNode)) && (
+    (states[activeCanvas.openNode] !== 'locked') && (
     <PanelHost
-      key={boundCanvasId}
+      key={JSON.stringify([boundCanvasId,activeCanvas.openNode,activeCanvas.round])}
+      expandDetails={quick ? ()=>setSummary(undefined) : undefined}
+      signal={motion.signal}
+      onReadback={motion.confirmed}
+      finishStep={()=>open(null)}
+      saveError={saveError}
       Panel={Panel}
       host={host}
       localConnection={localConnection}
@@ -692,10 +650,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       round={activeCanvas.round}
       setRound={(round) => handleSetRound(boundCanvasId, round)}
       open={open}
-      scanSkills={scanSkills}
-      scanSessions={scanSessions}
-      generateBench={generateBench}
-      scanError={scanError}
+
       refresh={refresh}
       refreshKey={refreshKey}
       boundSessionId={boundSessionId}
@@ -703,7 +658,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       extractionPolls={extractionPolls}
     />
   );
-  const detailPage = panel && isDetailPage(activeCanvas.openNode);
+  const detailPage = panel && !quick && isDetailPage(activeCanvas.openNode);
   const tourNode = modal === 'guide' ? GUIDE_TOUR_STEPS[guideStep]?.id : undefined;
 
   const desktop = (
@@ -847,6 +802,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
             overview={overview}
             experiment={activeExperiment}
             touring={!!tourNode}
+            signal={motion.signal}
             onCameraChange={(camera) => handleCameraChange(boundCanvasId, camera)}
             open={openBoardNode}
             quiet={quiet}
@@ -872,14 +828,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
         systemQuiet={systemQuiet}
         deleteTargetId={deleteTargetId}
         activeSourceId={draft.source?.source_id}
-        onSelectSource={
-          !activeExperiment
-            ? (source) => {
-                handleSetDraft(boundCanvasId, selectSource(draft, source));
-                handleOpenNode(boundCanvasId, 'skill');
-              }
-            : undefined
-        }
+        onSelectSource={!activeExperiment ? () => { setModal(null); open('agent'); } : undefined}
         onClose={() => {
           setModal(modal === 'tourDocs' ? 'guide' : null);
           setDeleteTargetId(null);
@@ -926,7 +875,11 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       )}
     </div>
   );
-  return <DiscoveryContext.Provider value={discovery}>{desktop}</DiscoveryContext.Provider>;
+  return <DiscoveryContext.Provider value={discovery}>
+    <RunMonitor key={JSON.stringify([boundCanvasId,activeExperiment?.exp_id,activeCanvas.round,draft.planRef?.planId])}
+      api={api} canvasId={boundCanvasId} overview={overview} experiment={activeExperiment}
+      round={activeCanvas.round} draft={draft} refresh={refresh}>{desktop}</RunMonitor>
+  </DiscoveryContext.Provider>;
 }
 
 export default App;

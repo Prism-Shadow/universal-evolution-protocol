@@ -125,11 +125,7 @@ export default function GuideTour({
     '--tour-max-height': `${layout.maxHeight}px`,
   } as CSSProperties;
   const needsConnection = step.id === 'agent' && !experiment && (localConnection || !overview.sources.length);
-  const targetLabel = step.id === 'agent' && !draft.source && !experiment && !needsConnection
-    ? '启动扫描'
-    : step.id === 'sessions' && !draft.imported?.length && !draft.sessionIndex && !experiment
-      ? '扫描会话'
-      : `打开${NODE_LABELS[step.id]}`;
+  const targetLabel = step.id === 'agent' && !draft.source && !experiment ? '选择 Harness' : `打开${NODE_LABELS[step.id]}`;
 
   return (
     <dialog

@@ -955,7 +955,7 @@ export default {
           api: {
             main: {
               async handle(request: WorkbenchRequest): Promise<WorkbenchResponse> {
-                const caller = (request as { caller?: { role?: string; via?: string } }).caller;
+                const caller = (request as { caller?: { role?: string; via?: string; sessionId?: string; projectId?: string; agentId?: string } }).caller;
                 if (caller !== undefined && (caller?.role !== "owner" || caller?.via !== "human")) {
                   return errorResponse(
                     403,
@@ -1221,6 +1221,7 @@ export default {
                   const notice = localUrl ? await embedded?.localWorkbenchNotice?.(localUrl) : undefined;
                   return buildCanvasOverview({
                     resolved,
+                    hostCaller: host.localConsole ? undefined : caller,
                     workbenchNotice: notice?.textZh,
                     hostKind: host.localConsole ? "browser" : "penguin",
                     activeLocalSourceIds:
@@ -2104,9 +2105,9 @@ export default {
                   }
                   return forwardL3(cfg, "POST", route, { body });
                 }
-                if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(plan|verify|resume|cancel|report)$/))) {
+                if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(plan|verify|resume|cancel|report|handoff(?:\/authorize|\/revoke)?)$/))) {
                   const id = decodeAndEncodeSeg(match[1]!);
-                  const method = match[3] === "report" ? "GET" : "POST";
+                  const method = match[3] === "report" || (match[3] === "handoff" && request.method === "GET") ? "GET" : "POST";
                   if (!id || request.method !== method) return errorResponse(400, "invalid_request", "Invalid verification request.");
                   return forwardL3(cfg, method, "/experiments/" + id + "/rounds/" + match[2] + "/" + match[3],
                     method === "POST" ? { body: request.body } : {});

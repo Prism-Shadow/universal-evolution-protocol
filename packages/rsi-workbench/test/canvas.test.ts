@@ -104,7 +104,7 @@ describe('canvasState reconciliation & 0-source onboarding', () => {
     expect(states.delivery).toBe('locked');
 
     const agentContent = computeNodeContent(canvas, overview, 'agent');
-    expect(agentContent.action).toBe('接入 Agent');
+    expect(agentContent.action).toBe('选择 Harness');
     expect(stageIndex(canvas, overview)).toBe(0);
     expect(statusLabel(canvas, overview).text).toBe('待接入来源');
   });
@@ -117,11 +117,11 @@ describe('canvasState reconciliation & 0-source onboarding', () => {
     const ws = reconcileOverview(null, ov);
     const bound = ws.items[0]!;
     expect(bound.draft.benchmark?.benchmark_id).toBe('bm-1');
-    expect(computeNodeContent(bound, ov, 'skill', exp).title).toBe('review');
+    expect(computeNodeContent(bound, ov, 'skill', exp).detail).toContain('review');
     expect(computeNodeStates(bound, ov, exp)).toMatchObject({skill:'complete',bench:'complete'});
     const fresh = addCanvas(ws).items[0]!;
     expect(fresh.draft).toEqual({});
-    expect(computeNodeStates(fresh, ov)).toMatchObject({ bench: 'available', engine: 'locked' });
+    expect(computeNodeStates(fresh, ov)).toMatchObject({ bench: 'locked', engine: 'locked' });
   });
 
   it.each([
@@ -264,7 +264,7 @@ describe('namespace & per-canvas isolation', () => {
     expect(copy.draft.imported).toEqual(sourceItem.draft.imported);
     expect(copy.draft.imported?.[0]).not.toBe(sourceItem.draft.imported?.[0]);
     expect(copy.draft.benchmark).toEqual(ov.benchmarks[0]);
-    expect(computeNodeStates(copy,ov).bench).toBe('complete');
+    expect(computeNodeStates(copy,ov).bench).toBe('locked');
   });
 
   it('isolates persisted workspace references by namespace without persisting evidence', () => {

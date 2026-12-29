@@ -141,6 +141,7 @@ export interface RsiUpOptions {
   cwd?: string;
   bindingsFile?: string;
   managed?: boolean;
+  panelOnly?: boolean;
   l3Port?: number;
   l2Port?: number;
   l3DataDir?: string;
@@ -1560,6 +1561,7 @@ async function fetchActiveSkills(
   l3Url: string,
   consoleToken: string,
   sourceId: string,
+  listSkills: boolean,
 ): Promise<number | undefined> {
   try {
     const res = await authenticatedFetch(
@@ -1569,7 +1571,14 @@ async function fetchActiveSkills(
     );
     if (!res.ok) return undefined;
     const body = (await res.json()) as { active_skills?: unknown[] };
-    return Array.isArray(body.active_skills) ? body.active_skills.length : undefined;
+    if (Array.isArray(body.active_skills)) return body.active_skills.length;
+    if (!listSkills) return undefined;
+    const list = await authenticatedFetch(fx,
+      `${l3Url}/console/v1/sources/${encodeURIComponent(sourceId)}/targets/preview`, consoleToken,
+      { method: "POST", body: JSON.stringify({ kind: "skill", scope: "default", include_sections: false }) });
+    if (!list.ok) return undefined;
+    const { targets } = await list.json() as { targets?: unknown[] };
+    return Array.isArray(targets) ? targets.length : undefined;
   } catch {
     return undefined;
   }
@@ -1725,14 +1734,14 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
   };
 
   // Reject a conflicting listener before registering a source or replacing credentials.
-  if (resolved.managed && resolved.codexHome) {
+  if (!options.panelOnly && resolved.managed && resolved.codexHome) {
     const primary = await readLocalCredentials(resolved.l2StateDir, resolved.sourceId, effects);
     if (primary?.codex_home && resolved.cwd) {
       resolved = { ...resolved, codexHome: primary.codex_home };
     }
   }
-  const adapter = await inspectAdapter(effects, resolved);
-  if (adapter.conflict) {
+  const adapter = options.panelOnly ? undefined : await inspectAdapter(effects, resolved);
+  if (adapter?.conflict) {
     return {
       ...base,
       ok: false,
@@ -1750,11 +1759,19 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
   if (serverEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
     serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
   }
+  if (options.panelOnly && resolved.driver === "codex" && options.codexHome) {
+    serverEnv.RSI_PANEL_CODEX = JSON.stringify({
+      cli: fileURLToPath(new URL("./bin.js", import.meta.url)),
+      source_id: resolved.sourceId, project_id: resolved.projectId, agent_id: resolved.agentId,
+      codex_home: resolved.codexHome, l2Port: resolved.l2Port, l3Port: resolved.l3Port,
+      l3DataDir: resolved.l3DataDir, l2StateDir: resolved.l2StateDir, handoff: resolved.handoffFile,
+    });
+  }
   if (resolved.managed) {
     serverEnv.RSI_MANAGED_STACK = "1";
   }
   if (
-    !serverEnv.RSI_EXPERIMENT_ENV_FILE &&
+    !options.panelOnly && !serverEnv.RSI_EXPERIMENT_ENV_FILE &&
     !serverEnv.RSI_EXPERIMENT_MODEL &&
     !serverEnv.RSI_EXPERIMENT_MODEL_URL &&
     !serverEnv.RSI_EXPERIMENT_DRIVERS_MODULE &&
@@ -1851,6 +1868,16 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     if (needsProjectScopes && !CONSOLE_SCOPES.every(scope => existing!.scopes.includes(scope))) {
       throw new Error("Cannot upgrade a restricted Console connection. Select an authorized local workbench.");
     }
+    if (!adapter) {
+      const panel = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+      const handoff: LocalRsiHandoff = {
+        version: 1, l3_url: l3Url, console_token: panel.consoleToken, project_id: resolved.projectId,
+        agent_id: resolved.agentId, source_id: resolved.sourceId, driver: resolved.driver, updated_at: effects.now().toISOString(),
+      };
+      await effects.mkdir(path.dirname(resolved.handoffFile));
+      await effects.writeFileAtomic(resolved.handoffFile, JSON.stringify(handoff) + "\n");
+      return { ...base, ok: true, l3: { status: l3.status, healthy: true }, l2: { status: "not_started", healthy: false } };
+    }
     tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
     let session =
       existing !== null && !needsProjectScopes
@@ -1890,7 +1917,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
       }
     }
     prepared = await prepareHandoff(effects, resolved, session);
-    if (resolved.managed && !effects.env.RSI_LOCAL_PROJECT_ID) {
+    if (resolved.managed && !effects.env.RSI_LOCAL_PROJECT_ID && !effects.env.RSI_PANEL_CODEX && effects.env.RSI_CODEX_DEMO !== "1") {
       const globalResult = await registerGlobalBindings(
         effects,
         { ...resolved, codexHome: options.codexHome },
@@ -1998,7 +2025,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
   }
 
   const activeSkills = effects.env.RSI_LOCAL_PROJECT_ID ? undefined :
-    await fetchActiveSkills(effects, l3Url, handoff.console_token, resolved.sourceId);
+    await fetchActiveSkills(effects, l3Url, handoff.console_token, resolved.sourceId, !resolved.managed && resolved.installHooks);
 
   return {
     ...base,
@@ -2038,7 +2065,7 @@ export async function rsiStatus(
   if (session !== null) {
     const { consoleToken } = session;
     // Source health makes L3 send its control token to the registered L2 endpoint.
-    if (l2Healthy && !fx.env.RSI_LOCAL_PROJECT_ID) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId);
+    if (l2Healthy && !fx.env.RSI_LOCAL_PROJECT_ID) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId, !resolved.managed && resolved.installHooks);
     try {
       const qs = new URLSearchParams({
         limit: "1",

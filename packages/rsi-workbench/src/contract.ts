@@ -2,7 +2,7 @@ import type { ExtractionPolls } from './extractionPolling';
 
 export type Api = <T = unknown>(path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 export type NodeId = 'agent' | 'adapter' | 'skill' | 'sessions' | 'bench' | 'engine' | 'delivery';
-export interface Source { source_id: string; name: string; driver: string; global_skills?: boolean; }
+export interface Source { source_id: string; name: string; driver: string; global_skills?: boolean; pending_connection?:boolean; project_id?:string; agent_id?:string; codex_home?:string; }
 export interface Target {
   source_id: string;
   target_id: string;
@@ -10,8 +10,11 @@ export interface Target {
   binding_id?: string;
   version?: string;
   sections?: string[];
+  path?: string;
+  backup_ref?: string;
 }
 export interface SkillCatalog {
+  scannedScope?:string;
   sources: Source[];
   skills: Target[];
   issues: string[];
@@ -51,11 +54,14 @@ export interface ImportedSession extends SessionItem {
 }
 export interface Benchmark {
   benchmark_id: string;
+  split_digest?: string;
+  content_sha256?: string;
   allow_uneven_split?: boolean;
   name: string;
   diagnostic?: number;
   holdout?: number;
   synthetic_holdout?: boolean;
+  origin_counts?: { real: number; synthetic: number };
   draft_only?: boolean;
   origin_kind?: string;
 }
@@ -73,6 +79,12 @@ export interface Overview {
 }
 export interface Draft {
   source?: Source;
+  connector?: { sourceId: string; driver: string; version?: string; name?:string };
+  history?: 'skipped' | 'confirmed';
+  materialAllowed?: boolean;
+  retainedRound?: number;
+  write?: {expId:string; round:number; candidateHash:string; requestId:string; verifiedVersion?:string};
+  planRef?: { expId: string; round: number; planId: string };
   catalog?: SkillCatalog;
   sessionIndex?: { items: SessionItem[]; next: number | null; stored?: boolean };
   imported?: ImportedSession[];
@@ -109,6 +121,8 @@ export interface PanelProps {
   node: NodeId;
   draft: Draft;
   setDraft: (next: DraftUpdate) => void;
+  onReadback?: (message:string, verifiedVersion:string) => void;
+  finishStep?: () => void;
   experiment?: Experiment;
   bind: (experiment: Experiment) => void;
   round: number;

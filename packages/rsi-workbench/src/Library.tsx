@@ -116,9 +116,9 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment,s
           <small title={b.benchmark_id}>
             {b.name!==b.benchmark_id && `${b.benchmark_id.length > 24 ? '…' + b.benchmark_id.slice(-8) : b.benchmark_id} · `}
             {comp.isSingleRealDraft
-              ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
-              : comp.isSyntheticFourCase
-                ? '1 道真实题 · 3 道合成题 · 合成测试集不等于独立真实会话验证。'
+              ? comp.draftReason
+              : comp.syntheticHoldout
+                ? `${comp.breakdownLabel} · ${comp.syntheticNotice}`
                 : b.diagnostic !== undefined && b.holdout !== undefined
                   ? `训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`
                   : '查看题目和分组'}
@@ -129,10 +129,10 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment,s
       {detail && <><div className="tool-line"><h3>{detailComp?.displayTitle ?? detail.manifest.title}</h3>
         <div className="tool-line">
           {detailComp?.isSingleRealDraft && <span className="rsi-bench-badge rsi-bench-badge--draft">草稿</span>}
-          {detailComp?.isSyntheticFourCase && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
+          {detailComp?.syntheticHoldout && <span className="rsi-bench-badge rsi-bench-badge--synth">含合成测试集</span>}
           <button disabled={busy} onClick={()=>show(undefined)}>管理题库</button>
         </div></div>
-        {detailComp?.isSyntheticFourCase && (
+        {detailComp?.syntheticHoldout && (
           <div className="rsi-bench-notice" role="status">
             <strong>{detailComp.breakdownLabel}</strong>
             <small>{detailComp.syntheticNotice}</small>

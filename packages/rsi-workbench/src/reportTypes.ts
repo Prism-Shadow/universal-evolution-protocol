@@ -246,6 +246,7 @@ export interface RoundReport {
   completed?: number;
   max_trials?: number;
   gate?: string | null;
+  gate_policy?: string;
   reasons?: string[];
   proof_issued?: boolean;
   proof_valid?: boolean;

@@ -44,6 +44,7 @@ import {
   findRoundSummary,
   formatDurationMs,
   formatPpDelta,
+  frozenComparison,
   formatRate,
   hasKnownFullRate,
   formatScore,
@@ -104,8 +105,13 @@ function renderSplitComparisonSummary(
   legacyBaselineScore: number | null | undefined,
   legacyCandidateScore: number | null | undefined,
   selectedAttempt: number | null | undefined,
+  frozenRuns?: number,
 ) {
-  const comparison = selectedCandidate(split?.comparisons, selectedAttempt);
+  const comparison = frozenRuns !== undefined ? frozenComparison(split, selectedAttempt, frozenRuns)
+    : selectedCandidate(split?.comparisons, selectedAttempt);
+  if (frozenRuns !== undefined && !comparison) return <div className="rsi-report__section">
+    <h4 className="rsi-report__section-title">{title}</h4>暂无完整的冻结候选配对成绩。
+  </div>;
 
   const baseMean = comparison?.baseline?.mean ?? legacyBaselineScore ?? null;
   const candMean = comparison?.candidate?.mean ?? legacyCandidateScore ?? null;
@@ -140,9 +146,9 @@ function renderSplitComparisonSummary(
           </div>
           <div className="rsi-report__metric">
             <div className="rsi-report__metric-label">均分变化</div>
-            <div className="rsi-report__metric-value">{formatSignedDelta(meanDelta)}</div>
+            <div className="rsi-report__metric-value">{formatSignedDelta(meanDelta)}{frozenRuns !== undefined && ' pp'}</div>
             <div className="rsi-report__metric-sub">
-              {comparison
+              {frozenRuns !== undefined ? '逐题等权 · 百分制均分变化' : comparison
                 ? comparison.full_rate_delta_pp == null ? '当前精度无法判定满分率' : `满分率变化 ${formatPpDelta(comparison.full_rate_delta_pp)}`
                 : '单次汇总'}
             </div>
@@ -231,7 +237,11 @@ function RoundDelivery(props: PanelProps) {
   const [caseSplit, setCaseSplit] = useState<'holdout' | 'diagnostic'>('holdout');
   const [showFullContent, setShowFullContent] = useState(false);
 
-  const [deployState, setPendingDeploy] = useState<PendingDeployState | null>(null);
+  const retained = props.draft.retainedRound === activeRound;
+  const write = props.draft.write;
+  const activeWrite = write && write.expId === expId && write.round === activeRound ? write : undefined;
+  const [deployState, setPendingDeploy] = useState<PendingDeployState | null>(() => activeWrite && !activeWrite.verifiedVersion
+    ? {...activeWrite,phase:'uncertain',lastCheckedAt:null,message:'正在核对写入结果，请查询原回执。'} : null);
   const [rollbackState, setPendingRollback] = useState<PendingRollbackState | null>(null);
   // Keep the original failure intact when a newer report read supersedes a lookup.
   const [checking, setChecking] = useState(false);
@@ -256,6 +266,10 @@ function RoundDelivery(props: PanelProps) {
   const rollbackButton = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const revealAfterWrite = useRef(false);
+  const submitting = useRef(false);
+  const clearWrite = () => props.setDraft(current => current.write?.expId===expId && current.write?.round===activeRound &&
+    current.write?.requestId===activeWrite?.requestId && current.write?.verifiedVersion===activeWrite?.verifiedVersion
+    ? {...current,write:undefined} : current);
   // Results appear above a long report. Reveal each submission once, without
   // stealing focus or scrolling back on subsequent report refreshes.
   const revealWriteResult = useCallback((banner: HTMLDivElement | null) => {
@@ -312,7 +326,7 @@ function RoundDelivery(props: PanelProps) {
           versions = versionsRes.versions;
         }
         setTargetVersions(versions);
-        setPendingDeploy(pending => pending && refreshedWrite(pending, reconcileDeployFromState(
+        if (roundReport.gate_policy !== 'holdout_mean_gt_3pp_v1') setPendingDeploy(pending => pending && refreshedWrite(pending, reconcileDeployFromState(
           expDetail, roundReport, targetRound, pending.requestId, pending.candidateHash,
         )));
         setPendingRollback(pending => pending && refreshedWrite(pending, reconcileRollbackFromState(
@@ -393,8 +407,9 @@ function RoundDelivery(props: PanelProps) {
   );
 
   const ready = !loading && !loadError && !nextRoundBusy && report?.round === activeRound && !!detail;
-  const canStartWrite = ready && !pendingDeploy && !pendingRollback;
-  const deployMatches = ready && applyEligibility.allowed && pendingDeploy?.candidateHash === applyEligibility.candidateHash;
+  const needsReadback = report?.gate_policy === 'holdout_mean_gt_3pp_v1' && statusView.isApplied && !activeWrite?.verifiedVersion;
+  const canStartWrite = ready && !pendingDeploy && !pendingRollback && !needsReadback;
+  const deployMatches = !retained && ready && applyEligibility.allowed && pendingDeploy?.candidateHash === applyEligibility.candidateHash;
   const rollbackMatches = ready && rollbackEligibility.allowed &&
     pendingRollback?.restoreRef === rollbackEligibility.restoreRef && pendingRollback?.mode === rollbackEligibility.mode;
   const help = {
@@ -416,7 +431,7 @@ function RoundDelivery(props: PanelProps) {
   };
 
   const openApplyConfirm = () => {
-    if (!expId || !canStartWrite || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
+    if (retained || !expId || !canStartWrite || !applyEligibility.allowed || !applyEligibility.candidateHash) return;
     setNotice(null);
     setPendingDeploy({
       phase: 'confirming',
@@ -430,26 +445,27 @@ function RoundDelivery(props: PanelProps) {
   };
 
   const executeDeploy = async (state: PendingDeployState) => {
-    if (state.phase !== 'confirming' || !deployMatches) return;
+    if (state.phase !== 'confirming' || !deployMatches || submitting.current) return;
+    submitting.current=true;
     revealAfterWrite.current = true;
     setPendingDeploy({ ...state, phase: 'submitting', message: null });
+    props.setDraft(current => ({...current, write:{expId:state.expId,round:state.round,candidateHash:state.candidateHash,requestId:state.requestId}}));
     try {
-      const result = await deployRound(api, state.expId, state.round, {
+      const response=await deployRound(api, state.expId, state.round, {
         candidate_hash: state.candidateHash,
         rollout_stage: 'full',
         request_id: state.requestId,
       });
       if (!mounted.current) return;
-      setPendingDeploy(null);
-      setNotice({ action: result?.push?.already_applied === true ? 'replay' : 'deploy' });
-      await loadRoundData(state.expId, state.round);
-      if (mounted.current) refresh();
+      setPendingDeploy({...state,phase:'uncertain',message:'正在核对写入结果…'});
+      const receipt=response?.write_receipt;
+      await handleReconcileDeploy(response?.push?.already_applied ? undefined : receipt);
     } catch (err) {
       if (mounted.current) setPendingDeploy({ ...state, ...writeFailure('写回', err) });
-    }
+    } finally { submitting.current=false; }
   };
 
-  const handleReconcileDeploy = async () => {
+  const handleReconcileDeploy = async (fresh?:Awaited<ReturnType<typeof deployRound>>['write_receipt']) => {
     if (!pendingDeploy || loading || checking) return;
     const seq = fetchSeqRef.current;
     setChecking(true);
@@ -468,6 +484,20 @@ function RoundDelivery(props: PanelProps) {
       setReport(snap.report);
       setPendingDeploy(checkedWrite(pendingDeploy, snap.reconcile));
       if (snap.reconcile.outcome === 'confirmed' || snap.reconcile.outcome === 'rolled_back') {
+        const version = snap.detail.target_replica?.current_version;
+        if (snap.reconcile.outcome === 'confirmed' && version && snap.report.gate_policy === 'holdout_mean_gt_3pp_v1') {
+          const verifiedVersion = `${version.digest}:${version.generation}`;
+          props.setDraft(current => current.write?.requestId===pendingDeploy.requestId && current.write.round===activeRound &&
+            current.write.expId===pendingDeploy.expId && current.write.candidateHash===pendingDeploy.candidateHash
+            ? {...current,write:{...current.write,verifiedVersion}} : current);
+          const applied=findRoundSummary(snap.detail,activeRound);
+          if (fresh?.applied_version && !activeWrite && snap.detail.current_round===activeRound &&
+              applied?.deployed?.request_id===pendingDeploy.requestId && applied.write_receipt?.restore_ref===fresh.restore_ref &&
+              fresh.applied_version.binding_id===version.binding_id && fresh.applied_version.digest===version.digest &&
+              fresh.applied_version.generation===version.generation) {
+            props.onReadback?.(`Skill 写回并回读成功 · ${version.digest.slice(0,8)}:${version.generation}`,verifiedVersion);
+          }
+        } else clearWrite();
         setNotice({ action: 'deploy', message: snap.reconcile.message });
         refresh();
       }
@@ -509,6 +539,7 @@ function RoundDelivery(props: PanelProps) {
       await rollbackTargetOrSkill(api, detail.source_id, rollbackEligibility, payload.body);
       if (!mounted.current) return;
       setPendingRollback(null);
+      clearWrite();
       setNotice({ action: 'rollback' });
       await loadRoundData(state.expId, state.round);
       if (mounted.current) refresh();
@@ -538,6 +569,7 @@ function RoundDelivery(props: PanelProps) {
       setTargetVersions(snap.targetVersions);
       setPendingRollback(checkedWrite(pendingRollback, snap.reconcile));
       if (snap.reconcile.outcome === 'confirmed') {
+        clearWrite();
         setNotice({ action: 'rollback', message: snap.reconcile.message });
         refresh();
       }
@@ -669,7 +701,7 @@ function RoundDelivery(props: PanelProps) {
       <header className="rsi-delivery__header">
         <div className="rsi-delivery__title-block">
           <div className="rsi-delivery__eyebrow">
-            <span className={badgeClass}>{loadError ? '报告加载失败' : report ? statusView.verdictLabel : '正在读取报告…'}</span>
+            <span className={badgeClass}>{needsReadback ? '待核对写回回执' : loadError ? '报告加载失败' : report ? statusView.verdictLabel : '正在读取报告…'}</span>
             <span className="rsi-report__badge rsi-report__badge--neutral">{permBadge}</span>
             {detail?.scope && detail.scope !== 'default' ? (
               <span className="rsi-report__badge rsi-report__badge--neutral">
@@ -712,6 +744,8 @@ function RoundDelivery(props: PanelProps) {
         </div>
       </header>
 
+      <p className="rsi-delivery__hint">{props.draft.source?.name} · {props.draft.target?.path ?? targetInfo.locator} · 基线备份 {props.draft.target?.backup_ref ?? '历史记录未提供'}</p>
+      {activeWrite?.verifiedVersion && !statusView.isRolledBack && <p role="status">{['已写回',activeWrite.verifiedVersion,roundSummary?.write_receipt?.applied_at,roundSummary?.write_receipt?.restore_ref].filter(value=>value?.trim()).join(' · ')}</p>}
       {loadError ? (
         <div ref={notice ? revealWriteResult : undefined} className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">
           <div>
@@ -799,7 +833,7 @@ function RoundDelivery(props: PanelProps) {
             >
               {pendingDeploy.phase === 'reconciling' ? '查单中…' : '超时查单'}
             </button>
-            {canRetryWrite(pendingDeploy) && deployMatches ? (
+            {report?.gate_policy !== 'holdout_mean_gt_3pp_v1' && canRetryWrite(pendingDeploy) && deployMatches ? (
               <button
                 type="button"
                 className="rsi-delivery__btn rsi-delivery__btn--warn"
@@ -812,7 +846,7 @@ function RoundDelivery(props: PanelProps) {
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--ghost"
-              disabled={pendingDeploy.phase === 'reconciling'}
+              disabled={pendingDeploy.phase === 'reconciling' || !!activeWrite}
               onClick={() => setPendingDeploy(null)}
             >
               关闭提示
@@ -950,6 +984,7 @@ function RoundDelivery(props: PanelProps) {
                   report?.holdout?.baseline?.score ?? roundSummary?.holdout_baseline_score,
                   report?.holdout?.candidate?.score ?? roundSummary?.holdout_candidate_score,
                   report?.selected_attempt,
+                  report?.gate_policy === 'holdout_mean_gt_3pp_v1' ? report.runs_per_case : undefined,
                 )}
                 {renderSplitComparisonSummary(
                   '训练集',
@@ -957,6 +992,7 @@ function RoundDelivery(props: PanelProps) {
                   report?.diagnostic?.baseline?.score ?? roundSummary?.diagnostic_baseline_score,
                   report?.diagnostic?.candidate?.score ?? roundSummary?.diagnostic_candidate_score,
                   report?.selected_attempt,
+                  report?.gate_policy === 'holdout_mean_gt_3pp_v1' ? report.runs_per_case : undefined,
                 )}
 
                 <div className="rsi-report__section">
@@ -1355,7 +1391,10 @@ function RoundDelivery(props: PanelProps) {
 
       {!loadError && <footer className="rsi-delivery__actions" aria-label="交付与流转操作">
         <div className="rsi-delivery__action-group">
-          {applyEligibility.allowed ? (
+          {retained && <span role="status">已保留原版</span>}
+          {applyEligibility.allowed && !retained && <button type="button" className="rsi-delivery__btn" disabled={!canStartWrite}
+            onClick={() => props.setDraft(current => ({...current,retainedRound:activeRound}))}>保留原版</button>}
+          {applyEligibility.allowed && !retained ? (
             <button
               type="button"
               className="rsi-delivery__btn rsi-delivery__btn--primary"
@@ -1477,7 +1516,7 @@ function RoundDelivery(props: PanelProps) {
               disabled={pendingDeploy.phase === 'submitting' || !deployMatches}
               onClick={() => void executeDeploy(pendingDeploy)}
             >
-              {pendingDeploy.phase === 'submitting' ? '写回中…' : '确认写回'}
+              {pendingDeploy.phase === 'submitting' ? '核对版本 → 写入 → 回读确认' : '确认写回 Skill'}
             </button>
           </div>
         </WriteConfirmation>

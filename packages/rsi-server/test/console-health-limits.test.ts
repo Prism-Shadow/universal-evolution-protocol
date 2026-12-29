@@ -1,10 +1,3 @@
-/**
- * Console source health and write bounds:
- * - Given a pull source, health probes /v1/info and skills.pull and returns active Skills.
- * - Given a push source, health reports its latest session sync state.
- * - Given a pull source without an endpoint, or an adapter that fails info/skills, health is not ok.
- * - Given a console JSON write over 2 MiB, the request is refused with 413 before parsing.
- */
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
@@ -26,7 +19,7 @@ describe("console source health and write bounds", () => {
     while (stacks.length > 0) await stacks.pop()!.close();
   });
 
-  it("reports active Skills for pull sources and sync state for push sources", async () => {
+  it("checks adapter identity without reading Skills and reports push sync state", async () => {
     let skillProbes = 0;
     let mode: "ok" | "trace-only" | "info-fail" | "skills-fail" = "ok";
     let discovery: Record<string, unknown> = {};
@@ -116,7 +109,6 @@ describe("console source health and write bounds", () => {
         ok: true,
         mode: "pull",
         info: { source_id: "src-pull" },
-        active_skills: [{ name: "review-helper" }],
       });
       expect(await health("src-push")).toMatchObject({
         ok: true,
@@ -135,7 +127,7 @@ describe("console source health and write bounds", () => {
       const traceOnly = await health("src-pull");
       expect(traceOnly).toMatchObject({ ok: true, info: { source_id: "src-pull" } });
       expect(traceOnly).not.toHaveProperty("active_skills");
-      expect(skillProbes).toBe(1);
+      expect(skillProbes).toBe(0);
 
       mode = "ok";
       for (discovery of [
@@ -151,7 +143,7 @@ describe("console source health and write bounds", () => {
         });
       }
       discovery = {};
-      expect(skillProbes).toBe(1);
+      expect(skillProbes).toBe(0);
 
       mode = "info-fail";
       expect(await health("src-pull")).toMatchObject({
@@ -161,12 +153,8 @@ describe("console source health and write bounds", () => {
       });
 
       mode = "skills-fail";
-      expect(await health("src-pull")).toMatchObject({
-        ok: false,
-        mode: "pull",
-        info: { source_id: "src-pull" },
-        error: { code: "unauthorized" },
-      });
+      expect(await health("src-pull")).toMatchObject({ ok: true, mode: "pull" });
+      expect(skillProbes).toBe(0);
     } finally {
       await new Promise<void>((resolve, reject) =>
         adapter.close((err) => (err ? reject(err) : resolve())),

@@ -1,267 +1,251 @@
-import { useEffect, useRef, useState } from 'react';
-import type { PanelProps, Source, Target } from './contract';
-import { host } from './client';
-import { targetKey } from './selection';
-import { driverName, globalSources, needsSourceChangeConfirmation, sameSkillVersion, sectionLabel, selectSkill, selectSource, skillSections, targetLabel, wholeSkillId } from './skillCatalog';
-import { SvgIcon } from './boardIcons';
 import AskPenguinHelp from './AskPenguinHelp';
+import { DiscoveryContext } from './discovery';
+import { useContext, useEffect, useRef, useState } from 'react';
+import type { Draft, PanelProps, Target } from './contract';
+import type { SourceHealthResponse } from './engine-types';
+import { parseSession } from './engine-metrics';
+import { draftReferences } from './draftStorage';
+import { targetKey } from './selection';
+import { sourceLabel, targetLabel } from './skillCatalog';
+import { sessionPage } from './sessionTasks';
 import Engine from './Engine';
 import Delivery from './Delivery';
-import Library from './Library';
-import { extractErrorDetails } from './sessionTasks';
-import { retrySourceRead, type SourceRequest } from './sourceRetry';
+import SessionLibrary from './SessionLibrary';
+import BenchmarkPicker from './BenchmarkPicker';
+import './steps.css';
+
+const drivers = [['penguin', 'Penguin'], ['codex', 'Codex CLI'], ['claude_code', 'Claude Code'], ['opencode', 'OpenCode']] as const;
 
 export default function Panel(p: PanelProps) {
   if (p.localConnection && (p.node === 'agent' || p.node === 'adapter')) return p.localConnection;
-  const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
+  const key = JSON.stringify([p.canvasId, p.node, p.draft.source?.source_id, p.draft.target?.version, p.round]);
   if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
-  if (p.node === 'engine' && !p.experiment && (!p.draft.target || !p.draft.benchmark)) {
-    const missingNode = !p.draft.source ? 'agent' : !p.draft.target ? 'skill' : 'bench';
-    const missingLabel = !p.draft.source
-      ? '前往连接 Agent'
-      : !p.draft.target
-        ? '前往选择优化目标'
-        : '前往准备测试题库';
-    return <section className="desktop-tools">
-      <h2>自进化引擎暂不可用</h2>
-      <p>{!p.draft.target ? '请先连接 Agent 并选择优化目标。' : '请选择已有题库或创建新题库。'}</p>
-      <button type="button" className="primary" onClick={() => p.open(missingNode)}>{missingLabel}</button>
-    </section>;
+  if (p.node === 'engine' && !p.experiment && (!p.draft.source || !p.draft.target || !p.draft.benchmark)) {
+    const missing = !p.draft.source ? 'agent' : !p.draft.target ? 'skill' : 'bench';
+    return <button onClick={() => p.open(missing)}>{missing === 'agent' ? '前往连接 Agent' : missing === 'skill' ? '前往选择优化目标' : '前往准备测试题库'}</button>;
   }
-  // Late start/control responses must update only the round that issued them.
-  if (p.node === 'engine') return <Engine key={`${key}:${p.round}`} {...p}/>;
-  if (p.node === 'sessions' || p.node === 'bench') return <Library key={key} {...p}/>;
-  if (p.experiment) {
-    const target = p.draft.target?.target_id ?? p.experiment.target_id;
-    return <section className="desktop-tools">
-      <h2>{p.node === 'skill' ? (target ? targetLabel(target) : '本轮目标') :
-        p.draft.source ? driverName(p.draft.source) : '本轮来源'}</h2>
-      <p>本轮设置已锁定。要更换来源或 Skill，请复制草稿。</p>
-      <button onClick={() => p.open('engine')}>查看本轮详情</button>
-    </section>;
-  }
-  return <Selection key={key} {...p}/>;
+  if (p.node === 'engine') return <Engine key={key} {...p}/>;
+  return <>{p.scanError && <p role="alert">{p.scanError}</p>}{p.scanError && <AskPenguinHelp host={p.host ?? 'browser'} overview={p.overview} operation="读取来源" error={p.scanError} retryKind="readonly" onRetry={p.refresh} compact/>}<Steps key={key} {...p}/></>;
 }
 
-function Selection({draft, overview, open, setDraft, node, api, refresh, scanSkills, scanError, host: propHost}: PanelProps) {
-  const [error, fail] = useState<{request: SourceRequest; message: string; status?: number}>();
-  const [busy, setBusy] = useState(false);
-  const [search, filter] = useState('');
-  const [expanded, expand] = useState<Record<string, boolean>>({});
-  const [pending, confirm] = useState<{source: Source; target: Target}>();
-  const [pendingSource, confirmSource] = useState<Source>();
-  const [chosenSourceId, setChosenSourceId] = useState<string | undefined>(() => draft.source?.source_id);
-  const [other, browse] = useState<{source: Source; targets: Target[]}>();
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => {
-    if (draft.source?.source_id) setChosenSourceId(draft.source.source_id);
-  }, [draft.source?.source_id]);
-  const { catalog } = draft;
-  const eligible = globalSources(overview);
-  const sources = catalog ? eligible.filter(s => catalog.sources.some(item => item.source_id === s.source_id)) : eligible;
-  const selectedSource = eligible.find(s => s.source_id === chosenSourceId) ?? draft.source ?? catalog?.sources[0] ?? eligible[0];
-  const activeSources = !other && draft.source && sources.some(s => s.source_id === draft.source?.source_id)
-    ? sources.filter(s => s.source_id === draft.source?.source_id)
-    : sources;
-  const items = other?.targets ?? (catalog?.skills ?? overview.targets).filter(t =>
-    t.scope === 'default' && /^skill:[^#]+$/.test(t.target_id) && activeSources.some(s => s.source_id === t.source_id));
-  const query = async (request: SourceRequest, action: (signal: AbortSignal) => Promise<void>) => {
-    if (controller.current) return;
-    const task = new AbortController();
-    controller.current = task; setBusy(true); fail(undefined);
-    try { await action(task.signal); }
-    catch (e) { if (!task.signal.aborted) fail({request, ...extractErrorDetails(e)}); }
-    finally { if (!task.signal.aborted) { controller.current = null; setBusy(false); } }
-  };
+function SourceSetup({driver,refresh}:{driver:string;refresh:()=>void}) {
+  const [path,setPath]=useState('');
+  const [notice,note]=useState('');
+  const valid=!path || (path.startsWith('/') && !/[\r\n\0]/.test(path));
+  const cwd=path ? `--cwd '${path.replaceAll("'", "'\\''")}'` : '--choose';
+  const command=`uep-rsi open --driver ${driver} ${cwd}`;
+  return <section className="source-setup">
+    <p>尚无授权来源。在装有 UEP 的本机终端执行，选择专用项目后使用新打开的工作台。不会安装 Hook。</p>
+    <label>项目路径<input value={path} placeholder="留空，在启动时选择目录" onChange={e=>{setPath(e.target.value);note('');}}/></label>
+    {valid ? <code>{command}</code> : <p role="alert">请填写绝对路径或留空。</p>}
+    <footer><button onClick={refresh}>刷新来源</button><button disabled={!valid} onClick={async()=>{
+      try { await navigator.clipboard.writeText(command);note('已复制，请在本机终端运行。'); }
+      catch { note('请手动复制上方命令。'); }
+    }}>复制启动命令</button></footer>
+    {notice && <small role="status">{notice}</small>}
+  </section>;
+}
 
-  function chooseWorkspace() {
-    void query({kind:'workspace'}, async signal => {
-      const result = await api<{cancelled: boolean}>('/workspaces/choose', {}, signal);
-      if (!signal.aborted && !result.cancelled) refresh();
-    });
+function Steps(p: PanelProps) {
+  const {draft, overview, open, node, api, experiment} = p;
+  const {source, target, connector, benchmark, history} = draft;
+  const discovery=useContext(DiscoveryContext);
+  const [editing, edit] = useState(node==='sessions' && !!draft.sessionIndex);
+  const [choice, choose] = useState('');
+  const [driver, chooseDriver]=useState('');
+  const sources=overview.sources.filter(s=>s.driver===driver);
+  const connected=useRef(false);
+  const [scope, setScope] = useState(draft.catalog?.scannedScope ?? '');
+  const [filter, search] = useState('');
+  const [list, show] = useState<Target[] | undefined>(draft.catalog?.scannedScope!==undefined ? draft.catalog.skills.filter(t=>t.source_id===source?.source_id) : undefined);
+  const [preview, select] = useState<Target & {markdown: string; files: string[]}>();
+  const [local, update] = useState<Draft | undefined>(()=>draft.sessionIndex ? {
+    source,connector,target,sessionIndex:draft.sessionIndex,imported:draft.imported,selectedSessions:draft.imported??[],
+  } : undefined);
+  const [busy, pending] = useState('');
+  const [error, fail] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const selected = sources.find(s => s.source_id === choice) ?? (sources.length===1?sources[0]:undefined);
+  const session = parseSession(overview.session);
+  const path = `/sources/${encodeURIComponent(source?.source_id ?? '')}`;
+  const rows = draft.imported ?? draft.restoreSessions ?? [];
+  const saved = node === 'agent' ? source : node === 'adapter' ? connector : node === 'skill' ? target?.backup_ref : node === 'sessions' ? history==='confirmed' : benchmark;
+  const cancel = <button type="button" onClick={() => open(null)}>取消</button>;
+  function save(next: Draft) {
+    const identity = (d:Draft) => {
+      const refs = draftReferences(d);
+      return JSON.stringify(node==='adapter' ? refs.connector : node==='sessions'
+        ? [refs.history,refs.sessions,!!d.materialAllowed,d.evidence] : node==='bench'
+        ? [refs.bank,refs.content,refs.split] : node==='skill' ? refs.backup : refs.source);
+    };
+    if (saved && identity(next)===identity(draft)) return open(null);
+    p.setDraft({...next, planRef: undefined, reservedExpId: undefined});
+    p.finishStep?.();
   }
-
-  function previewExplicitProjectSource(source: Source) {
-    void query({kind:'preview', source}, async signal => {
-      const result = await api<{targets: Target[]}>(`/sources/${encodeURIComponent(source.source_id)}/targets/preview`, {kind:'skill', include_sections:true}, signal);
-      if (!signal.aborted) browse({ source, targets: result.targets.filter(t =>
-        /^skill:[^#]+$/.test(t.target_id) && t.source_id === source.source_id && t.version) });
-    });
+  async function run(label: string, work: (signal: AbortSignal) => Promise<void>) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    pending(label);
+    fail('');
+    try { await work(controller.signal); }
+    catch (e) { if (!controller.signal.aborted) fail(e instanceof Error ? e.message : '操作失败，请核对连接。'); }
+    finally { if (request.current === controller) { request.current = null; pending(''); } }
   }
-
-  function useTarget(source: Source, target: Target) {
-    const apply = () => { setDraft(selectSkill(draft, source, target)); open(null); };
-    const parent = { ...target, target_id: wholeSkillId(target) };
-    if (!other || overview.targets.some(t => targetKey(t) === targetKey(parent) && t.version === target.version)) {
-      apply();
-      return;
-    }
-    void query({kind:'import', source}, async signal => {
-      const {target: saved} = await api<{target: Target}>(`/sources/${encodeURIComponent(source.source_id)}/targets/import`, {
-        target_id: parent.target_id, scope: target.scope, version: target.version,
-      }, signal);
-      if (signal.aborted) return;
-      if (targetKey(saved) !== targetKey(parent) || target.version !== saved.version) throw new Error('目标版本变化，请重新扫描。');
-      refresh(); apply();
-    });
+  const status = <>{busy && <span role="status">{busy}</span>}{error && <p role="alert">{error}</p>}</>;
+  if (experiment || (saved && !editing)) return <section className="desktop-tools step-form">
+    <strong role="status">{experiment ? '本轮配置已冻结' : '已保存'}</strong>
+    <p>{source && sourceLabel(source)}</p>
+    {node === 'agent' && <p>已选择来源，{connector ? '已确认连接器' : '下一步请确认连接器'}。</p>}
+    {node === 'adapter' && <p>已连接 · {connector?.name ?? 'Adapter'} · 版本 {connector?.version ?? '未提供'}</p>}
+    {node === 'skill' && <><p>{target?.path ?? target?.target_id} · {target?.scope}</p><details><summary>查看备份</summary>
+      <p>{target?.version}</p><p>{target?.backup_ref ?? '历史记录未提供引用'}</p></details><p>下一步确认历史会话。</p></>}
+    {node === 'sessions' && <><p>{history === 'skipped' ? '本轮未使用历史会话' : `已选 ${rows.length} 条会话，下一步选择测试题库。`}</p>
+      {rows.map(row => <details key={row.session_id}><summary>{row.session_id} · revision {row.stored_revision}</summary>
+        <p>内容 {row.content_sha256} · 元数据 {row.metadata_sha256}</p></details>)}
+      {!experiment && !!rows.length && <button onClick={() => p.setDraft({...draft, materialAllowed: !draft.materialAllowed})}>
+        {draft.materialAllowed ? '收起并取消提题授权' : '授权并查看提题草稿'}</button>}
+      {!experiment && !!rows.length && draft.materialAllowed && <SessionLibrary {...p} reviewOnly/>}
+      {!!rows.length && <p>提题素材 {draft.materialAllowed ? '已授权' : '未授权'} · 训练证据 {draft.evidence?.length ?? 0} 条</p>}</>}
+    {node === 'bench' && <><p>{benchmark?.name} · {benchmark?.benchmark_id} · 训练 {benchmark?.diagnostic} / 独立测试 {benchmark?.holdout}</p>
+      <p>内容 {benchmark?.content_sha256} · 划分 {benchmark?.split_digest}</p><p>{benchmark?.draft_only?'已保存草稿，尚未验证运行。请更改为可用版本后再启动。':'下一步在自进化引擎核对计划。'}</p></>}
+    <footer>{!experiment && <button onClick={() => { edit(true); select(undefined); show(undefined); }}>更改</button>}
+      <button className="primary" onClick={() => open(null)}>返回画布</button></footer>
+  </section>;
+  if (node === 'agent') return <section className="desktop-tools step-form">
+    <small>请选择专用项目。本步只保存来源，不安装或扫描。</small>
+    <div className="harness-grid">{drivers.map(([kind,name])=>{
+      const available=overview.sources.filter(s=>s.driver===kind);
+      return <button key={kind} data-driver={kind} aria-pressed={kind===driver} onClick={()=>{chooseDriver(kind);choose('');}}>
+        <b aria-hidden="true">{{penguin:'P',codex:'>_',claude_code:'✳',opencode:'◩'}[kind]}</b>
+        {name}<small>{available.length ? `${available.length} 个来源` : '添加来源'}</small>
+      </button>;
+    })}</div>
+    {driver && !sources.length && <SourceSetup key={driver} driver={driver} refresh={p.refresh}/>}
+    {sources.length>1 && sources.map(s=><label key={s.source_id}><input type="radio" name="source" checked={choice===s.source_id} onChange={()=>choose(s.source_id)}/>{sourceLabel(s)}</label>)}
+    {selected && <div><strong>{sourceLabel(selected)}</strong><p>项目 {selected.project_id ?? session.project_id ?? '未提供'} · Agent {selected.agent_id ?? session.agent_id ?? '未提供'}</p>
+      {selected.codex_home && <details><summary>专用 CODEX_HOME</summary><code>{selected.codex_home}</code></details>}</div>}
+    {source && selected && selected.source_id !== source.source_id && <p>原来源 {source.name} 将替换。连接器、备份、会话、题库和计划需重新确认。</p>}
+    <footer>{cancel}<button className="primary" disabled={!selected} onClick={() => {
+      if (!selected || selected.source_id === source?.source_id) return open(null);
+      void discovery?.run('agent',async () => ({count:1,reveal:()=>save({source:selected})}));
+    }}>确认使用</button></footer>
+  </section>;
+  if (!source) return <p role="alert">请先选择 Harness。</p>;
+  if (node === 'adapter') {
+    const connect = () => void discovery?.run('adapter',async signal=>{
+      fail('');
+      const lookup = async () => {
+        const current = await api<PanelProps['overview']>('/canvas/overview',undefined,signal);
+        signal.throwIfAborted();
+        const row = current.sources.find(s=>s.source_id===source.source_id && s.driver===source.driver);
+        if (!row || (source.project_id && row.project_id && source.project_id!==row.project_id)) throw new Error('来源已变化，请返回重新选择。');
+        return row;
+      };
+      let actual=await lookup();
+      if (actual.pending_connection && !connected.current) {
+        if (actual.driver!=='codex') throw new Error('当前宿主不支持直接连接，请使用本机启动命令。');
+        const result=await api<{ok:boolean}>(`${path}/connect`,{},signal);
+        signal.throwIfAborted();
+        if (!result.ok) throw new Error('连接未完成，请核对项目。');
+        connected.current=true;
+        actual=await lookup();
+      }
+      if (actual.pending_connection) throw new Error('来源尚未就绪，请稍后重试检查。');
+      const health=await api<SourceHealthResponse>(`${path}/health`,undefined,signal);
+      signal.throwIfAborted();
+      const info=health.info;
+      if (health.ok!==true || (info?.capabilities as {skills?:{pull?:boolean}})?.skills?.pull!==true ||
+          (info?.source_id && info.source_id!==actual.source_id)) {
+        throw new Error(health.error || health.reason || '无法核实当前连接的 Skill 读取权限。');
+      }
+      const adapter=(info?.extensions as {adapter?:{id?:string;implementation_version?:string}})?.adapter;
+      const version=typeof adapter?.implementation_version==='string'?adapter.implementation_version:undefined;
+      const name=typeof adapter?.id==='string'?adapter.id:undefined;
+      return {count:1,reveal:()=>{
+        save({...(connector && connector.version!==version ? {} : draft),source:actual,
+          connector:{sourceId:actual.source_id,driver:actual.driver,version,name}});
+        p.refresh();
+      }};
+    }).catch(e=>fail(e instanceof Error?e.message:'连接失败，请重试。'));
+    return <section className="desktop-tools step-form">
+      <strong>{sourceLabel(source)}</strong>
+      <p>{source.pending_connection?'使用内置 Adapter 连接专用项目。':'检查现有连接与读取权限。'}不安装 Hook，不扫描资产。</p>
+      <details><summary>连接范围与权限</summary><p>{[source.project_id,source.agent_id].filter(Boolean).join(' · ')}</p>
+        {source.codex_home && <code>{source.codex_home}</code>}<p>仅限当前来源的 Skill 和会话。</p></details>
+      {status}
+      {error && <details><summary>本机接入帮助</summary><SourceSetup driver={source.driver} refresh={p.refresh}/></details>}
+      <footer>{cancel}<button className="primary" disabled={!!busy} onClick={connect}>
+        {error?'重试':source.driver==='codex'?'连接 Codex CLI':'连接'}
+      </button></footer>
+    </section>;
   }
-
-  function connectHarness(source: Source) {
-    if (needsSourceChangeConfirmation(draft, source)) {
-      confirmSource(source);
-      return;
-    }
-    setDraft(selectSource(draft, source));
-    open('skill');
+  if (node === 'skill') {
+    const identity = (row: Target) => ({target_id: row.target_id, scope: row.scope, version: row.version});
+    return <section className="desktop-tools step-form"><strong>{sourceLabel(source)}</strong>
+      {preview ? <><button disabled={!!busy} onClick={() => select(undefined)}>返回列表</button>
+        <h3>确认目标与备份</h3><p>{preview.path} · {preview.scope} · {preview.version}</p>
+        <pre>{preview.markdown}</pre><p>完整包：{preview.files.join('、')}。保存到 UEP 受控备份，写回后可单独确认回滚。</p>
+        {target && <p>{target.target_id} → {preview.target_id}。更换目标后需重新确认会话、题库和计划。</p>}
+        <footer>{cancel}<button className="primary" disabled={!!busy} onClick={() => void run('备份中…', async signal => {
+          if (target?.backup_ref && targetKey(target) === targetKey(preview) && target.version === preview.version) return open(null);
+          const {target: saved} = await api<{target: Target}>(`${path}/targets/import`, {...identity(preview), backup:true}, signal);
+          signal.throwIfAborted();
+          if (!saved?.backup_ref || !saved.version || saved.version !== preview.version || targetKey(saved) !== targetKey(preview)) throw new Error('备份未核实，请重新扫描。');
+          save({source, connector, target: {...identity(saved), source_id: source.source_id, binding_id:saved.binding_id, backup_ref:saved.backup_ref, path:preview.path}});
+          p.refresh();
+        })}>确认目标并备份</button></footer></> : <>
+        <label>范围<input value={scope} disabled={!!busy} placeholder="此来源的授权范围" onChange={e => { setScope(e.target.value); show(undefined); }}/></label>
+        <button disabled={!!busy} onClick={()=>{
+          fail('');
+          void discovery?.run('skill',async signal=>{
+            const result=await api<{targets:Target[]}>(`${path}/targets/preview`,{kind:'skill',include_sections:true,scope:scope.trim() || undefined},signal);
+            signal.throwIfAborted();
+            const skills=result.targets.filter(t=>t.source_id===source.source_id && (!scope.trim() || t.scope===scope.trim()));
+            return {count:skills.length,reveal:()=>{
+              p.setDraft(current=>({...current,catalog:{sources:[source],skills,issues:[],scannedScope:scope.trim()}}));
+              p.finishStep?.();
+            }};
+          }).catch(e=>fail(e instanceof Error?e.message:'扫描失败，请重试。'));
+        }}>开始扫描</button>
+        {!list?.length ? <small>{list ? '当前范围没有 Skill' : '尚未扫描'}</small> : <input type="search" placeholder="搜索名称或路径" value={filter} onChange={e => search(e.target.value)}/>}
+        {list?.filter(t => `${t.target_id} ${t.path}`.includes(filter)).map(row => <button key={targetKey(row)} disabled={!!busy || !row.version} onClick={() => void run('预览中…', async signal => {
+          const result = await api<{target: Target & {markdown:string; files:string[]}}>(`${path}/targets/preview`, identity(row), signal);
+          signal.throwIfAborted();
+          const item = result.target;
+          if (!item?.markdown || !Array.isArray(item.files) || item.version !== row.version || targetKey(row) !== targetKey(item)) throw new Error('版本或正文无法核实，请重新扫描。');
+          select(item);
+        })}>{targetLabel(row.target_id)} · {row.scope} · {row.path} · {row.version}</button>)}
+        <footer>{cancel}</footer></>}{status}</section>;
   }
-
-  function choose(source: Source, target: Target) {
-    const reset = draft.source?.source_id !== source.source_id || (draft.target && !sameSkillVersion(draft.target, target));
-    if (reset && (draft.imported?.length || draft.restoreSessions?.length || draft.selectedSessions?.length || draft.evidence?.length || (draft.benchmark && !draft.useExistingBank))) confirm({source, target});
-    else useTarget(source, target);
-  }
-
-  const term = search.trim().toLowerCase();
-  const matches = items.flatMap(t => {
-    const source = other?.source ?? sources.find(s => s.source_id === t.source_id);
-    const byName = [t.target_id.slice(6), source?.name, source && driverName(source), other && t.scope]
-      .join(' ').toLowerCase().includes(term);
-    const sections = skillSections(t).filter(s => byName || [s.target_id, targetLabel(s.target_id)]
-      .join(' ').toLowerCase().includes(term));
-    return byName || sections.length ? [{t, sections, byName}] : [];
-  });
-  const effectiveHost = propHost ?? host;
-  const activeError = error?.message || scanError;
-  const failed = error?.request;
-  const diagnosticSource = failed ? failed.source : draft.source;
-  const scan = () => { fail(undefined); scanSkills?.(); };
-  return <section className="desktop-tools skill-picker" aria-busy={busy}>
-    {activeError && (
-      <div className="rsi-help-stack">
-        <p role="alert">{activeError}</p>
-        <AskPenguinHelp
-          host={effectiveHost}
-          overview={overview}
-          operation={failed?.kind === 'import' ? '导入项目 Skill 目标' : failed?.kind === 'preview' ? '预览已授权来源'
-            : failed?.kind === 'workspace' ? '选择项目目录' : '扫描 Skill 目标'}
-          driver={diagnosticSource?.driver}
-          sourceId={diagnosticSource?.source_id}
-          status={error?.status}
-          targetId={draft.target?.target_id}
-          error={activeError}
-          retryKind={failed?.kind === 'import' ? 'confirm' : 'readonly'}
-          onRetry={() => {
-            fail(undefined);
-            retrySourceRead(failed, overview.sources, {preview:previewExplicitProjectSource, chooseWorkspace, scanSkills});
-          }}
-          compact
-        />
-      </div>
-    )}
-    {pending ? <>
-      <h2>切换到 {targetLabel(pending.target.target_id)}？</h2>
-      <p>切换后会清除当前实验的会话选择和关联证据。已保存的快照和题库可以重新选用。</p>
-      <div className="tool-line">
-        <button disabled={busy} onClick={() => confirm(undefined)}>取消</button>
-        <button className="primary" disabled={busy} onClick={() => useTarget(pending.source, pending.target)}>确认切换</button>
-      </div>
-    </> : pendingSource ? <>
-      <h2>切换到 {driverName(pendingSource)}？</h2>
-      <p>切换来源会清除优化目标、会话选择和关联证据。已保存的快照和题库仍会保留。</p>
-      <div className="tool-line">
-        <button disabled={busy} onClick={() => confirmSource(undefined)}>取消</button>
-        <button className="primary" disabled={busy} onClick={() => {
-          const next = pendingSource;
-          confirmSource(undefined);
-          setDraft(selectSource(draft, next));
-          open('skill');
-        }}>确认切换</button>
-      </div>
-    </> : node !== 'skill' && !other ? <>
-      <small>1. 扫描全局 Skills → 2. 选择 Harness → 3. 连接</small>
-      {eligible.map(s => <button type="button" className="source-row" key={s.source_id}
-        aria-pressed={selectedSource?.source_id === s.source_id}
-        disabled={busy} onClick={() => {fail(undefined); setChosenSourceId(s.source_id);}}>
-        <div><strong>{driverName(s)}</strong>{s.name !== driverName(s) && <small>{s.name}</small>}</div>
-        <span>{catalog?.sources.some(item => item.source_id === s.source_id)
-          ? `已同步 ${catalog.skills.filter(t => t.source_id === s.source_id).length} 个 Skill` : '已发现 · 待扫描'}
-          {selectedSource?.source_id === s.source_id && <SvgIcon id="check" size={14}/>}</span>
-      </button>)}
-      {!eligible.length && !scanError && <p>尚未接入全局来源，请检查本机 Codex、Penguin、Claude Code 或 OpenCode 连接。</p>}
-      {eligible.length > 0 && (catalog ? <>
-        <button disabled={busy || !selectedSource} className="primary" onClick={() => selectedSource && connectHarness(selectedSource)}>
-          连接 {selectedSource ? driverName(selectedSource) : 'Harness'}</button>
-        <button disabled={busy} onClick={scan}>重新扫描全局 Skills</button>
-      </> : <>
-        <button disabled={busy} className="primary" onClick={scan}>启动扫描</button>
-        {selectedSource && <button disabled={busy} onClick={() => connectHarness(selectedSource)}>
-          连接 {driverName(selectedSource)}</button>}
-      </>)}
-      <details className="extra-sources">
-        <summary>其他已授权来源</summary>
-        <small>仅在你点击时读取该来源的全部授权目录，包括项目 Skills。</small>
-        {overview.sources.filter(s => ['codex', 'claude_code'].includes(s.driver)).map(s =>
-          <button key={s.source_id} disabled={busy} onClick={() => previewExplicitProjectSource(s)}>{s.name}</button>)}
-        {host === 'penguin' && <button disabled={busy} onClick={chooseWorkspace}>选择项目目录</button>}
-        <button disabled={busy} onClick={refresh}>刷新来源</button>
-      </details>
-    </> : <>
-      <div className="tool-line">
-        <strong>{other ? '选择要导入的 Skill' : `已同步 ${items.length} 个全局 Skill`}</strong>
-        {other ? <button className="quiet-link" disabled={busy} onClick={() => {fail(undefined); browse(undefined); filter('');}}>返回来源</button>
-          : <button className="quiet-link" onClick={scan}><SvgIcon id="scan" size={14}/> 重新扫描</button>}
-      </div>
-      {!other && sources.length > 1 && <div className="seg-group" role="group" aria-label="选择 Harness">
-        {sources.map(s => <button key={s.source_id} type="button"
-          aria-pressed={draft.source?.source_id === s.source_id}
-          className={`seg-btn${draft.source?.source_id === s.source_id ? ' active' : ''}`}
-          onClick={() => connectHarness(s)}>{driverName(s)}</button>)}
-      </div>}
-      {!!catalog?.issues.length && !other && <details className="scan-issues">
-        <summary>有 {catalog.issues.length} 项未同步，展开查看</summary>
-        {catalog.issues.map((issue, i) => <small key={i}>{issue}</small>)}
-      </details>}
-      {!!items.length && <input type="search" aria-label="搜索 Skill" placeholder="搜索 Skill、分段或 Agent" value={search} onChange={e => {filter(e.target.value); expand({});}}/>}
-      {!matches.length && <p>{search ? '没有匹配的 Skill。' : '暂无可用 Skill，请检查目录或权限后重新扫描。'}</p>}
-      {(other ? [other.source] : activeSources).map(s => {
-        const group = matches.filter(({t}) => t.source_id === s.source_id);
-        if (!group.length) return null;
-        return <section key={s.source_id} className="picker-group">
-          <div className="group-head"><span>{driverName(s)} · {group.length}</span>{s.name !== driverName(s) && <small>{s.name}</small>}</div>
-          {group.map(({t, sections, byName}) => {
-            const key = targetKey(t);
-            const name = t.target_id.slice(6);
-            const active = draft.target && sameSkillVersion(draft.target, t) ? draft.target.target_id : undefined;
-            const shown = expanded[key] ?? (!byName || !!active?.includes('#'));
-            return <div className="skill-branch" key={key}>
-              <div className="skill-line">
-                <button className="picker-row" disabled={busy} aria-pressed={active === t.target_id}
-                  aria-label={`选择整个 ${name}`} title={`选择整个 ${name}`} onClick={() => choose(s, t)}>
-                  <SvgIcon id="target" size={17}/><strong>{name}</strong>
-                  {other && <small>{t.scope === 'default' ? '全局' : t.scope}</small>}
-                  {active === t.target_id && <SvgIcon id="check" size={14}/>}
-                </button>
-                {sections.length > 0 && <button className="section-toggle" disabled={busy}
-                  aria-label={`${name} 的分段`} aria-expanded={shown} onClick={() => expand({...expanded, [key]:!shown})}>
-                  {!shown && active?.includes('#') && <SvgIcon id="check" size={14}/>}
-                  {sections.length} 个分段<SvgIcon id="chevronRight" size={13}/>
-                </button>}
-              </div>
-              {shown && sections.length > 0 && <div className="skill-sections" role="group" aria-label={name}>
-                {sections.map(part => {
-                  const slug = part.target_id.split('#')[1]!;
-                  return <button type="button" key={slug} title={part.target_id} disabled={busy}
-                    aria-pressed={active === part.target_id} onClick={() => choose(s, part)}>
-                    <span>{sectionLabel(slug)}</span>
-                    {active === part.target_id && <SvgIcon id="check" size={14}/>}
-                  </button>;
-                })}
-              </div>}
-            </div>;
-          })}
-        </section>;
-      })}
-    </>}
+  if (node === 'bench') return <BenchmarkPicker {...p} onSave={save}/>;
+  if (local) return <SessionLibrary {...p} open={next=>{
+    if (next===null) p.setDraft(current=>({...current,sessionIndex:undefined}));
+    open(next);
+  }} draft={local} setDraft={change => {
+    const next = typeof change === 'function' ? change(local) : change;
+    if (next.imported?.length && !next.selectedSessions) save({...next, history:'confirmed', sessionIndex:undefined});
+    else update(next);
+  }}/>;
+  return <section className="desktop-tools step-form"><strong>{sourceLabel(source)}</strong>
+    <p>只读取所选来源的索引，预览后再决定用途。更改会话需重新确认题库与计划。</p>
+    <button disabled={!!busy} onClick={()=>{
+      fail('');
+      void discovery?.run('sessions',async signal=>{
+        const sessionIndex=await sessionPage(api,source.source_id,0,signal,false);
+        signal.throwIfAborted();
+        return {count:sessionIndex.items.length,reveal:()=>{
+          p.setDraft(current=>({...current,sessionIndex}));
+          p.finishStep?.();
+        }};
+      }).catch(e=>fail(e instanceof Error?e.message:'读取失败，请重试。'));
+    }}>扫描历史会话</button>
+    <button disabled={!!busy} onClick={()=>void run('读取索引中…',async signal=>{
+      const sessionIndex=await sessionPage(api,source.source_id,0,signal,true);
+      signal.throwIfAborted();
+      update({source,connector,target,sessionIndex,imported:draft.imported,selectedSessions:draft.imported??[]});
+    })}>复用已授权快照</button>{status}
+    <footer>{cancel}</footer>
   </section>;
 }

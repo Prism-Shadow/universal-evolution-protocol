@@ -2,6 +2,19 @@
 
 All notable changes to the Universal Evolution Protocol (`@prismshadow/rsi-*` and `@penguinharness/rsi-experiment-workbench`) are documented in this file.
 
+## [v0.3.5] - 2026-12-29
+
+### Workbench
+
+- Keep the v0.3.4 canvas and scan animations. Choose the Harness, connect its Adapter, then scan and back up the selected Skill and sessions separately. Each action returns to the canvas. (#90)
+- Import a public GitHub repository or folder, a local archive or an existing suite. Review the training and test split before saving. Harbor tasks with complete text rubrics can use the text grader. The importer never runs repository scripts.
+- Use the UEP Skill to preview a source or hand off an authorized plan. Verify the Penguin destination before sending and explicitly opt into a new chat. Reopening a canvas keeps the same experiment and run.
+
+### Evaluation and application
+
+- Follow actual scored trials below the engine node. Compare paired scores and individual regressions before applying a Skill. The new gate requires complete evidence and a mean gain of more than three percentage points on the independent test set.
+- Check the reviewed Skill version before applying a change. A verified write returns to the connector once. Rollback requires separate confirmation.
+
 ## [v0.3.4] - 2026-12-28
 
 ### Workbench

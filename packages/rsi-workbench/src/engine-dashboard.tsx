@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { Api, Benchmark } from './contract';
 import { caseTitles } from './useBenchmarkDetail';
 import { computeLineDiff } from './engine-diff';
-import { formatScore, formatSignedDelta } from './reportModel';
+import { formatScore, formatSignedDelta, frozenComparison } from './reportModel';
 import {
   canRunExperiment,
   computeDashboardMetrics,
@@ -96,12 +96,13 @@ export function decisionSummary(report: VerificationReport): { label: string; to
       tone: 'neutral',
     };
   }
-  if ((report.regressions ?? []).some((r) => r.split === 'holdout')) {
+  if (report.gate_policy !== 'holdout_mean_gt_3pp_v1' && (report.regressions ?? []).some((r) => r.split === 'holdout')) {
     return { label: '保留原版 · 测试集存在退步', tone: 'danger' };
   }
   if (report.reasons?.includes('target_execution_unconfirmed')) {
     return { label: '保留原版 · 缺少执行器使用该 Skill 的证据', tone: 'neutral' };
   }
+  if (report.gate === 'approved' && report.gate_policy === 'holdout_mean_gt_3pp_v1' && (!report.proof_issued || !report.proof_valid)) return {label:'验证凭证无效 · 禁止写回', tone:'danger'};
   if (report.gate === 'approved' && report.proof_valid !== false) {
     return { label: '验证通过 · 等待确认应用', tone: 'signal' };
   }
@@ -422,7 +423,7 @@ function CaseListPanel(props: {
             <div key={v.attempt} style={{ fontSize: 12 }}>
               <strong>{v.attempt === 0 ? '原版' : `V${v.attempt}`}</strong>：已完成{' '}
               {v.complete_cases}/{splitStats.planned_cases} 题 · 已计分 {v.scored_trials} 次
-              {v.summary ? ` · 稳定通过率 ${formatPct(v.summary.all_perfect_rate)}` : ''}
+              {v.summary ? ` · 每次均满分的题目占比 ${formatPct(v.summary.all_perfect_rate)}` : ''}
             </div>
           ))}
         </div>
@@ -629,7 +630,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   const isRunning = !awaitingFinal && (status === 'running' || status === 'queued');
   const isPausing = !awaitingFinal && (status === 'pausing' || controlPending === 'pause');
   const isPaused = !awaitingFinal && status === 'paused' && controlPending !== 'resume';
-  const evaluationUnconfirmed = report?.pause_reason === 'evaluation_unconfirmed';
+  const evaluationUnconfirmed = report?.pause_reason === 'evaluation_unconfirmed' || !!report?.trial_progress?.unconfirmed;
 
   const latestAttempt: AttemptView | undefined = report?.attempts?.at(-1);
   const latestCandidateText = report?.candidate ?? latestAttempt?.candidate;
@@ -639,6 +640,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   }, [showDiff, report?.before, latestCandidateText]);
 
   const currentCandidateLabel = (() => {
+    if (report?.gate_policy === 'holdout_mean_gt_3pp_v1' && report.selected_attempt) return `冻结候选 V${report.selected_attempt}`;
     const attempt = report?.attempt ?? experiment.active_run?.attempt;
     if (attempt && attempt > 0) return `候选 V${attempt}`;
     if ((report?.attempts?.length ?? 0) > 0) return `候选 V${report!.attempts!.length}`;
@@ -722,6 +724,12 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           report.algorithm_version ?? experiment.algorithm_version,
         )
       : null;
+  const meanGate = report.gate_policy === 'holdout_mean_gt_3pp_v1';
+  const frozen = meanGate ? frozenComparison(report.statistics?.holdout, report.selected_attempt, report.runs_per_case) : undefined;
+  const gateLabel = report.status !== 'completed' ? (roundEnded(report.status) ? '未完成' : '待判定')
+    : report.gate === 'rejected' ? '未通过'
+    : !frozen || report.gate !== 'approved' ? '无法判定'
+    : report.proof_valid && report.proof_issued ? '通过' : '凭证无效';
   const comparison = report.statistics?.diagnostic?.comparisons.find(c => c.attempt === metrics.candidateImprovement.attempt);
   // Partial credit can change even when neither version obtains full marks.
   const showScores = comparison?.mean_delta != null && comparison.paired_cases > 0 &&
@@ -875,7 +883,28 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
       {/* KPI Cards */}
       <div className="rsi-engine-kpis" aria-label="关键指标">
-        {showScores ? <>
+        {meanGate ? <>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">独立测试集 · 原版均分</span>
+            <span className="rsi-engine-kpi-value">{formatScore(frozen?.baseline?.mean)}</span>
+            <span className="rsi-engine-kpi-note">{frozen ? `完整配对 ${frozen.paired_cases} 题` : '等待完整配对'}</span>
+          </div>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">独立测试集 · 冻结候选均分</span>
+            <span className="rsi-engine-kpi-value">{formatScore(frozen?.candidate?.mean)}</span>
+            <span className="rsi-engine-kpi-note">{report.selected_attempt ? `V${report.selected_attempt} · 每题 ${report.runs_per_case} 次` : '尚未冻结候选'}</span>
+          </div>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">本轮独立测试均分变化</span>
+            <span className="rsi-engine-kpi-value">{frozen ? `${formatSignedDelta(frozen.mean_delta)} pp` : '—'}</span>
+            <span className="rsi-engine-kpi-note">{frozen ? `逐题等权 · 退步 ${frozen.regressed} 题` : '不使用训练集分数代替'}</span>
+          </div>
+          <div className="rsi-engine-kpi">
+            <span className="rsi-engine-kpi-label">本轮门禁结果</span>
+            <span className="rsi-engine-kpi-value">{gateLabel}</span>
+            <span className="rsi-engine-kpi-note">均分提升须严格超过 3 个百分点，且证据完整</span>
+          </div>
+        </> : showScores ? <>
           <div className="rsi-engine-kpi">
             <span className="rsi-engine-kpi-label">原版均分</span>
             <span className="rsi-engine-kpi-value">{formatScore(comparison.baseline?.mean)}</span>
@@ -885,7 +914,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
             <span className="rsi-engine-kpi-label">候选均分</span>
             <span className="rsi-engine-kpi-value">{formatScore(comparison.candidate?.mean)}</span>
             <span className="rsi-engine-kpi-note">{metrics.candidateImprovement.pp == null
-              ? '当前精度无法判定满分率' : `稳定通过率 ${formatPct(comparison.candidate?.all_perfect_rate)}，与原版持平`}</span>
+              ? '当前精度无法判定满分率' : `每次均满分的题目占比 ${formatPct(comparison.candidate?.all_perfect_rate)}，与原版持平`}</span>
           </div>
           <div className="rsi-engine-kpi">
             <span className="rsi-engine-kpi-label">均分变化</span>
@@ -899,7 +928,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           </div>
         </> : <>
         <div className="rsi-engine-kpi">
-          <span className="rsi-engine-kpi-label">稳定通过率</span>
+          <span className="rsi-engine-kpi-label">每次均满分的题目占比</span>
           <span className="rsi-engine-kpi-value">{metrics.stablePassRate.label}</span>
           <span className="rsi-engine-kpi-note">
             {metrics.stablePassRate.allPerfectCases != null
@@ -969,6 +998,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
         <div style={{ display: 'grid', gap: 12 }}>
           <div className="rsi-engine-card">
+            {meanGate && <p className="rsi-engine-sub">训练集辅助指标 · 每次均满分的题目占比 {metrics.stablePassRate.label}，不计入独立测试成绩。</p>}
             <EvolutionChart trajectory={metrics.trajectory} ended={roundEnded(report.status)} />
 
             {/* Holdout summary is strictly separated from the diagnostic improvement curve */}
@@ -976,7 +1006,8 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               <div className="rsi-engine-header">
                 <strong>独立测试集对照</strong>
                 <span className="rsi-engine-sub">
-                  {metrics.holdoutImprovement
+                  {meanGate ? (frozen ? `均分变化 ${formatSignedDelta(frozen.mean_delta)} 个百分点` : '暂无完整的冻结候选成绩')
+                    : metrics.holdoutImprovement
                     ? `${metrics.holdoutImprovement.pp == null ? '' : metrics.holdoutImprovement.label + ' · '}均分 ${metrics.holdoutImprovement.meanLabel}`
                     : '尚未完成测试集对照'}
                 </span>
@@ -984,7 +1015,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               {metrics.holdoutImprovement && metrics.holdoutImprovement.pairedCases > 0 && (
                 <span className="rsi-engine-sub">
                   完整配对 {metrics.holdoutImprovement.pairedCases} 题
-                  {metrics.holdoutImprovement.pp != null &&
+                  {!meanGate && metrics.holdoutImprovement.pp != null &&
                     ` · 原版 ${metrics.holdoutImprovement.baselineAllPerfect} → 候选 ${metrics.holdoutImprovement.candidateAllPerfect} 题每次满分`}
                 </span>
               )}

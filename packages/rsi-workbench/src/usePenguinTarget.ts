@@ -4,8 +4,10 @@ import {
   createAndDispatchSession,
   dispatchToExistingSession,
   extractHostContext,
+  isValidTargetSessionId,
   resolveTargetSession,
   shouldUpdateBoundSession,
+  type DispatchOutcome,
   type HostFetch,
   type WindowLike,
 } from './penguinDispatch';
@@ -18,7 +20,10 @@ interface TargetOptions {
 }
 
 export function readPenguinTarget(options: TargetOptions) {
-  const resolution = resolveTargetSession(options);
+  const supplied = options.overview?.session.host_session_id;
+  const boundSessionId = options.host === 'penguin' && isValidTargetSessionId(supplied)
+    ? supplied : options.boundSessionId;
+  const resolution = resolveTargetSession({...options, boundSessionId});
   const context = extractHostContext(options.overview, null, options.win);
   const available = options.host === 'penguin' && !resolution.crossOrigin && resolution.mode !== 'unavailable';
   const canCreate = Boolean(available && context.projectId && context.agentId);
@@ -77,16 +82,21 @@ export async function sendPenguinTask(
     title: string;
     signal: AbortSignal;
     useNewSession: boolean;
+    requireMatchingContext?: boolean;
     queueSessionId?: string;
     onInterruptedPost?: (sessionId: string) => void;
     onBoundSessionChange?: (sessionId: string) => void;
     hostFetch?: HostFetch;
   },
-) {
+): Promise<DispatchOutcome | undefined> {
   const { context, resolution } = target;
   const { signal, prompt, title, queueSessionId, onInterruptedPost } = options;
   const current = () => !signal.aborted && target.isCurrent();
   if (!current() || !target.available) return;
+  const sessionId = queueSessionId ?? (options.useNewSession ? undefined : resolution.sessionId);
+  if (!sessionId && !options.useNewSession) {
+    return { ok: false, reason: 'missing_context', error: '未绑定当前会话。请复制任务单或明确选择新建会话。' };
+  }
   // The parent can change while GET /sessions/:id or POST /sessions is in flight.
   let interrupted: (() => void) | undefined;
   const hostFetch: HostFetch = async (url, init) => {
@@ -98,10 +108,16 @@ export async function sendPenguinTask(
       interrupted = () => onInterruptedPost(postedId);
       signal.addEventListener('abort', interrupted, { once: true });
     }
-    return (options.hostFetch ?? globalThis.fetch)(url, init);
+    const res = await (options.hostFetch ?? globalThis.fetch)(url, { ...init, redirect: 'error' });
+    if (options.requireMatchingContext && res.ok && init?.method === 'GET') {
+      const body = await res.clone().json();
+      const session = body?.session ?? body;
+      if (!context.projectId || !context.agentId || session?.projectId !== context.projectId ||
+          session?.agentId !== context.agentId) throw new Error('当前项目或 Agent 已变化，请重新绑定。');
+    }
+    return res;
   };
   const common = { signal, prompt, hostFetch, apiBase: context.apiBase };
-  const sessionId = queueSessionId ?? (options.useNewSession ? undefined : resolution.sessionId);
   const result = sessionId
     ? await dispatchToExistingSession({ ...common, sessionId, queueIfBusy: Boolean(queueSessionId), overviewProjectId: context.projectId })
     : await createAndDispatchSession({ ...common, title, projectId: context.projectId, agentId: context.agentId });

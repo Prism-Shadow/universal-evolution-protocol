@@ -1,0 +1,10 @@
+.benchmark-picker > * { min-width:0; max-width:100%; }
+.benchmark-picker .bank-methods { display:flex; flex-wrap:wrap; gap:8px; }
+.benchmark-picker .bank-methods button { flex:1 1 112px; min-width:0; }
+.benchmark-picker .bank-methods [aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.benchmark-picker .bank-row { width:100%; text-align:left; line-height:1.5; }
+.benchmark-picker .bank-row small { display:block; }
+.benchmark-picker input[type=file] { width:100%; padding:4px; }
+.benchmark-picker textarea { width:100%; min-width:0; resize:vertical; line-height:1.55; }
+.benchmark-picker summary { cursor:pointer; }
+.benchmark-picker details button { margin-top:6px; }

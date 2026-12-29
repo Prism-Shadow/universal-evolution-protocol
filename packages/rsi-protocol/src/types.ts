@@ -55,7 +55,7 @@ export type HookTrustStatus = "managed" | "trusted" | "untrusted" | "modified" |
 
 export type SkillTrustState = "active" | "pending_trust" | "rejected";
 
-export type GatePolicy = "score_strict" | "pareto";
+export type GatePolicy = "score_strict" | "pareto" | "holdout_mean_gt_3pp_v1";
 
 export type GateDecision = "approved" | "override_by_user";
 
@@ -164,8 +164,8 @@ export interface HarnessInfo {
   default_visibility: VisibilityMap;
   extensions?: {
     adapter?: AdapterExtensionInfo;
-    /** Runtime verified at adapter startup for isolated Codex evaluations. */
-    codex_cell?: { version: string; model: string };
+    /** Startup verifies the executable, not the provider response. */
+    codex_cell?: { version: string; model: string; demo_config_sha256?: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */
     binding?: { project_id: string; agent_id: string | null };
     /** Opt-in, selection-only project discovery. No implicit trace delivery. */
@@ -325,7 +325,19 @@ export interface EvalRunRequest {
   subject?: EvalSubject;
 }
 
+export interface CodexRuntimeEvidence {
+  session_id: string;
+  requested_model: string;
+  expected_model: string;
+  requested_effort: "medium";
+  image_id: string;
+  observed_model: string | null;
+  observed_effort: string | null;
+  source: "response.completed" | "unconfirmed";
+}
+
 export interface EvalRunResult {
+  runtime_evidence?: CodexRuntimeEvidence;
   status: EvalStatus;
   session_id: string;
   duration_ms: number;

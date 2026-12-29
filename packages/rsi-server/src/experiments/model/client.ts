@@ -1,3 +1,4 @@
+import type { CodexRuntimeEvidence } from "@prismshadow/rsi-protocol";
 import { runEvaluation, type EvalBackend } from "@prismshadow/rsi-eval-cell";
 import { usage, type Usage } from "../usage.js";
 
@@ -25,6 +26,7 @@ export class ModelReplyError extends ModelCallError {
 }
 
 export interface ModelCallMetrics {
+  runtime_evidence?: CodexRuntimeEvidence;
   duration_ms?: number;
   tokens?: Usage;
 }
@@ -60,6 +62,7 @@ export async function recordedModelJson<T>(
       ...detailed,
       metrics: {
         duration_ms: durationMs,
+        ...(detailed.metrics?.runtime_evidence ? { runtime_evidence: detailed.metrics.runtime_evidence } : {}),
         ...(detailed.metrics?.tokens !== undefined ? { tokens: detailed.metrics.tokens } : {}),
       },
     };
@@ -233,6 +236,7 @@ export function createCodexModelClient(config: {
     });
     const metrics: ModelCallMetrics = {
       duration_ms: result.duration_ms,
+      ...(result.runtime_evidence ? { runtime_evidence: result.runtime_evidence } : {}),
       tokens: usage(result.tokens?.input, result.tokens?.output),
     };
     if (result.status !== "completed" || !result.final_output) {

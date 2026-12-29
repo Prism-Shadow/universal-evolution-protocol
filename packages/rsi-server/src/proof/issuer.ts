@@ -208,7 +208,9 @@ function evaluateGate(input: IssueProofInput | IssueTargetProofInput): Approval 
   const candidateDigest = "candidate_digest" in input ? input.candidate_digest : input.candidate_bundle_sha256;
   const baseDigest = "base" in input ? input.base.digest : input.base_hash;
   const delta = {
-    score: roundDelta(input.candidate.metrics.score - input.baseline.metrics.score),
+    score: input.gate_policy === "holdout_mean_gt_3pp_v1"
+      ? input.candidate.metrics.score - input.baseline.metrics.score
+      : roundDelta(input.candidate.metrics.score - input.baseline.metrics.score),
     cost_usd: nullableDelta(input.baseline.metrics.cost_usd, input.candidate.metrics.cost_usd),
     duration_ms: nullableDelta(
       input.baseline.metrics.duration_ms,
@@ -254,6 +256,23 @@ function evaluateGate(input: IssueProofInput | IssueTargetProofInput): Approval 
 
   reasons.push(...validateCoverageAndSymmetry(input.baseline, input.candidate, caseIds));
   const summary = { delta, regressions, pareto_improved: paretoImproved };
+  if (input.gate_policy === "holdout_mean_gt_3pp_v1") {
+    if (input.override != null) reasons.push("override_forbidden");
+    for (const label of ["baseline", "candidate"] as const) {
+      const side = input[label];
+      const values = input.case_scores.map(item => item[`${label}_score`]);
+      const mean = values.reduce((sum, score) => sum + score, 0) / values.length;
+      if (values.some(score => !Number.isFinite(score) || score < 0 || score > 100) ||
+          !Number.isFinite(side.metrics.score) || Math.abs(mean - side.metrics.score) > 1e-12 ||
+          Object.keys(side.case_runs).length !== caseIds.length ||
+          side.data_coverage.sessions !== caseIds.length * side.runs_per_case ||
+          !side.bundle_sha256 || side.agent_state_version !== side.bundle_sha256) {
+        reasons.push(`${label}:holdout_evidence_mismatch`);
+      }
+    }
+    if (!(delta.score > 3 + 1e-12)) reasons.push("holdout_mean_not_gt_3pp");
+    return reasons.length ? { ...summary, ok: false, reasons } : { ...summary, ok: true, gate_decision: "approved" };
+  }
   // Only performance decisions can be overridden. Evidence errors always block issuance.
   if (input.override != null) {
     if (reasons.length) return { ...summary, ok: false, reasons };
@@ -365,13 +384,21 @@ export interface IssueTargetProofInput {
 
 export type IssueTargetProofResult = Rejection | (Approval & { proof_ref: ProofRef });
 
+export function targetGateDigest({ gate_policy, gate_decision, delta }: Pick<VerificationProof, "gate_policy" | "gate_decision" | "delta">) {
+  return createHash("sha256").update("rsi-gate-v1\0").update(canonicalize({ gate_policy, gate_decision, delta })).digest("hex");
+}
+
 export function issueTargetProof(
   input: IssueTargetProofInput,
   keyStore: ProofKeyStore,
 ): IssueTargetProofResult {
   const gate = evaluateGate(input);
   if (!gate.ok) return gate;
-  if (!input.baseline_run_ids.length || !input.candidate_run_ids.length) {
+  const ids = [...input.baseline_run_ids, ...input.candidate_run_ids];
+  if (!input.baseline_run_ids.length || !input.candidate_run_ids.length ||
+      (input.gate_policy === "holdout_mean_gt_3pp_v1" && (ids.some(id => !id.trim()) ||
+        new Set(ids).size !== ids.length || input.baseline_run_ids.length !== input.baseline.data_coverage.sessions ||
+        input.candidate_run_ids.length !== input.candidate.data_coverage.sessions))) {
     const { delta, regressions, pareto_improved } = gate;
     return { ok: false, reasons: ["run_ids_missing"], delta, regressions, pareto_improved };
   }
@@ -389,16 +416,7 @@ export function issueTargetProof(
       }),
     )
     .digest("hex");
-  const gateDigest = createHash("sha256")
-    .update("rsi-gate-v1\0")
-    .update(
-      canonicalize({
-        gate_policy: input.gate_policy,
-        gate_decision: gate.gate_decision,
-        delta: gate.delta,
-      }),
-    )
-    .digest("hex");
+  const gateDigest = targetGateDigest({ gate_policy: input.gate_policy, gate_decision: gate.gate_decision, delta: gate.delta });
 
   const payload: TargetProofPayload = {
     issuer: "rsi-server",

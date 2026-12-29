@@ -79,11 +79,13 @@ In Penguin, open UEP Workbench settings and choose **选择本机项目** (Choos
 
 Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing).
 
-Run `penguin rsi up` or choose **启动本地 RSI 栈** in the plugin settings. Open UEP Workbench and click **启动扫描** for global Skills. Select a Skill, then import sessions and review the tasks before generating a benchmark. Confirm the plan and budget before evaluation. Review test scores, regressions and the proposed changes before separately approving writeback.
+Open the canvas and confirm the source, Adapter, Skill backup and selected session snapshots. Choose **导入 Benchmark** to paste a GitHub link, upload a local suite or reuse a saved version. At step 6, review the models and budget, generate the prompt and authorize the Agent to start the run. Review the independent test and diff before applying the result. Try the [synthetic office sample](examples/harbor-office).
 
 See the [Workbench guide](plugins/rsi-experiment-workbench/README.md) and [CLI reference](docs/rsi/cli.md).
 
 ### 2. Standalone (no Penguin server)
+
+From a built checkout, `node skills/uep/scripts/uep.mjs panel` opens the panel. To offer a dedicated authorized Codex source, add `--codex-home /absolute/path`. Connect and scan separately on the canvas.
 
 ```bash
 pnpm --filter '@prismshadow/rsi-stack...' build

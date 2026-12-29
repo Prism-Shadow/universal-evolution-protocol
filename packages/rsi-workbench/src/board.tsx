@@ -1,3 +1,5 @@
+import { Transfer, type StepSignal } from './stepMotion';
+import { RunContext, TrialMeter, useApplicationAccess } from './RunMonitor';
 import {
   memo,
   useContext,
@@ -42,12 +44,11 @@ import {
 import { Art, Glyph, SvgIcon } from './boardIcons.js';
 import { Engine } from './boardMotor.js';
 import { DiscoveryContext, scanText, type ScanFrame } from './discovery.js';
-import { globalSources } from './skillCatalog.js';
 import { ScanField } from './ScanField.js';
 
 // Tween only toward observed counts. The response controls completion.
-function ScanReadout({ scan, quiet, sources }: { scan: ScanFrame; quiet: boolean; sources: number }) {
-  const value = scan.node === 'agent' ? sources : scan.progress?.completed;
+function ScanReadout({ scan, quiet }: { scan: ScanFrame; quiet: boolean }) {
+  const value = scan.progress?.completed;
   const [shown, setShown] = useState(0);
   const previous = useRef(0);
   useEffect(() => {
@@ -66,35 +67,30 @@ function ScanReadout({ scan, quiet, sources }: { scan: ScanFrame; quiet: boolean
     return () => cancelAnimationFrame(raf);
   }, [value, quiet, scan.count]);
   if (quiet || scan.count !== undefined || !value) return <span>{scanText(scan)}</span>;
-  if (scan.node === 'agent') return <span>发现 {shown} 个 Agent</span>;
   if (scan.node === 'sessions') return <span>已读取 {shown} 条会话</span>;
-  return <span>同步 Skill · {shown} / {scan.progress?.total}</span>;
+  return <span>扫描 Skill · {shown} / {scan.progress?.total}</span>;
 }
 
 function useBoardState(canvas: CanvasItem, overview: Overview, experiment?: Experiment) {
   const discovery = useContext(DiscoveryContext);
   const scan = discovery?.canvasId === canvas.id ? discovery.frame : null;
   const states = computeNodeStates(canvas, overview, experiment);
+  const mayReview = useApplicationAccess(canvas.draft, experiment, canvas.round);
+  if (!mayReview) states.delivery = 'locked';
   const live = computeWireLiveState(canvas, states, experiment);
   const badge = statusLabel(canvas, overview, experiment);
   if (scan) {
     // Keep discovery separate from selection, evidence and experiment progress.
     states[scan.node] = scan.count === undefined ? 'seeking' : 'found';
     if (scan.target !== scan.node && states[scan.target] === 'current') states[scan.target] = 'available';
-    if (scan.target === 'skill' && scan.node !== 'agent') {
-      states.agent = 'complete';
-      live.source = true;
-      if (scan.node === 'skill') {
-        states.adapter = scan.ready || scan.progress ? 'complete' : 'available';
-        live.get = true;
-      }
-    }
+    if (scan.node === 'skill') live.get = true;
     if (scan.target === 'sessions' && scan.node === 'sessions') live.collect = true;
     if (scan.target === 'bench' && scan.node === 'bench') {
       states.sessions = 'complete';
       live.samples = true;
     }
-    badge.text = scan.target === 'bench' ? (scan.count === undefined ? '生成题库中' : '题库已生成')
+    badge.text = scan.target === 'agent' || scan.target === 'adapter' ? scanText(scan)
+      : scan.target === 'bench' ? (scan.count === undefined ? '生成题库中' : '题库已生成')
       : scan.count === undefined ? '扫描中' : '扫描完成';
     badge.tone = scan.count === undefined ? 'live' : 'ok';
   }
@@ -102,6 +98,8 @@ function useBoardState(canvas: CanvasItem, overview: Overview, experiment?: Expe
 }
 
 interface WiresProps {
+  returning?:boolean;
+  scoring?: boolean;
   live: WireLiveState;
   portrait?: boolean;
   heights: Record<NodeId, number>;
@@ -112,6 +110,8 @@ interface WiresProps {
 }
 
 function Wires({
+  returning,
+  scoring = false,
   live,
   portrait = false,
   heights,
@@ -124,7 +124,7 @@ function Wires({
   const pulse = !scan ? null
     : scan.target === 'bench' ? (scan.count !== undefined ? 'benchmark' : 'samples')
     : scan.target === 'sessions' ? 'collect'
-    : scan.node === 'agent' ? 'source' : 'get';
+    : scan.node === 'agent' ? null : scan.node === 'adapter' ? 'source' : 'get';
 
   const normalizedHeights = useMemo(() => {
     const out = {} as Record<NodeId, number>;
@@ -135,8 +135,8 @@ function Wires({
   }, [heights, squash]);
 
   const wires = useMemo(
-    () => computeWires(live, portrait, normalizedHeights, mini),
-    [live, portrait, normalizedHeights, mini],
+    () => computeWires(live, portrait, normalizedHeights, mini, !!heights.engine && !mini && scoring),
+    [live, portrait, normalizedHeights, mini, scoring],
   );
 
   useLayoutEffect(() => {
@@ -234,6 +234,7 @@ function Wires({
             </circle>
           )),
         )}
+      {returning && wires.filter(w=>w.id==='deliver').map(w=><Transfer key={w.id} d={w.d}/>)}
     </svg>
   );
 }
@@ -338,6 +339,7 @@ function CanvasNode({
 
   const content = computeNodeContent(canvas, overview, id, experiment);
   const locked = mode === 'locked';
+  if (id === 'delivery' && locked && experiment && canvas.draft.planRef) content.detail = '等待通过门禁并核验证明';
   const primary = mode === 'current';
   const failed = mode === 'fault';
   const artId = NODE_ART_ID[id];
@@ -474,27 +476,23 @@ function CanvasNode({
             <span aria-hidden="true" className="scan-symbol"><SvgIcon id="scan" size={15} /></span>
           ) : <SvgIcon id="check" size={17} />}
         </div>
-        <div className="detail-text scan-readout"><ScanReadout key={scan.node} scan={scan} quiet={quiet} sources={globalSources(overview).length} /></div>
+        <div className="detail-text scan-readout"><ScanReadout key={scan.node} scan={scan} quiet={quiet} /></div>
       </div>
     );
   }
 
-  const inTransit = scan?.target === 'skill' && !canvas.draft.source;
-  const detail = inTransit && id === 'agent' ? `发现 ${globalSources(overview).length} 个 Agent`
-    : inTransit && id === 'sessions' ? '等待扫描完成'
-    : scan?.node === 'skill' && id === 'adapter' ? (mode === 'complete' ? '连接器已就绪' : '正在等待响应')
-    : content.detail;
+  const detail = content.detail;
   const head = (
     <div className="n-head">
       <Art id={artId} />
       <div className="n-titles">
-        <div className="n-name">{locked ? NODE_LABELS[id] : content.title}</div>
+        <div className="n-name">{content.title}</div>
       </div>
       {locked ? (
         <SvgIcon id="lock" size={16} />
       ) : failed ? (
         <SvgIcon id="alert" size={17} />
-      ) : mode === 'complete' && (id !== 'agent' || inTransit) ? (
+      ) : mode === 'complete' && id !== 'agent' ? (
         <SvgIcon id="check" size={17} />
       ) : !primary ? (
         <SvgIcon id="chevronRight" size={16} />
@@ -532,11 +530,6 @@ function CanvasNode({
             open(id, true);
           }}
         >
-          {id === 'agent' || (id === 'sessions' && !canvas.draft.imported?.length) ? (
-            <span className="start-icon">
-              <SvgIcon id="scan" size={15} />
-            </span>
-          ) : null}
           {content.action}
         </button>
       </div>
@@ -566,6 +559,7 @@ export interface BoardProps {
   canvas: CanvasItem;
   overview: Overview;
   experiment?: Experiment;
+  signal?: StepSignal;
   onCameraChange: (camera: CameraState) => void;
   open: (node: NodeId, action?: boolean) => void;
   quiet: boolean;
@@ -585,6 +579,7 @@ export function Board({
   overview,
   experiment,
   onCameraChange,
+  signal,
   open,
   quiet,
 }: BoardProps): ReactElement {
@@ -638,10 +633,11 @@ export function Board({
   const { portrait, short, boardW, boardH, fit } = computeCameraFit(
     size.w || 1080,
     size.h || 620,
+    !!experiment,
   );
   const squash = short ? boardH / 800 : 1;
   // Fit the entire tour without overwriting a saved pan or zoom.
-  const cam = touring ? { x: 0, y: 0, zoom: 1 } : canvas.camera;
+  const cam = touring || signal ? { x: 0, y: 0, zoom: 1 } : canvas.camera;
   const zoom = fit * cam.zoom;
   const { states, live, badge, scan } = useBoardState(canvas, overview, experiment);
   const heights = computeNodeHeights(states, portrait, false, short);
@@ -776,7 +772,10 @@ export function Board({
     onCameraChange({ x: 0, y: 0, zoom: 1 });
   };
 
-  const currentStage = scan?.target === 'skill' ? (scan.node === 'skill' ? 1 : 0) : stageIndex(canvas, overview, experiment);
+  const currentStage = stageIndex(canvas, overview, experiment);
+  const enginePulse = useContext(RunContext)?.enginePulse;
+  const wave = scan?.node === 'agent' || scan?.node === 'adapter' ? scan
+    : !scan && enginePulse ? {node:'engine' as const} : undefined;
   const layout = portrait ? tallLayout : wideLayout;
   const running = Boolean(experiment && isRunningStatus(experiment.status));
 
@@ -826,8 +825,8 @@ export function Board({
         </div>
       </div>
 
-      {scan && !quiet && size.w > 0 && (
-        <ScanField frame={scan} camera={cameraRigRef} viewport={viewportRef} portrait={portrait} squash={squash} />
+      {wave && !quiet && size.w > 0 && (
+        <ScanField key={wave.node} frame={wave} camera={cameraRigRef} viewport={viewportRef} portrait={portrait} squash={squash} />
       )}
       <div
         ref={viewportRef}
@@ -844,6 +843,7 @@ export function Board({
       >
         <div
           id="board"
+          data-return={signal?.phase}
           inert={!!scan}
           className={boardClass}
           ref={boardRef}
@@ -858,9 +858,14 @@ export function Board({
             portrait={portrait}
             heights={heights}
             squash={squash}
+            returning={signal?.phase==='flight' && !quiet}
+            scoring={!!experiment}
             hoveredNode={scan ? null : hoveredNode}
             scan={quiet ? null : scan}
           />
+          {experiment && <div className="canvas-scoring" style={{left:layout.engine[0], top:layout.engine[1]*squash + heights.engine/2 + 5, width:layout.engine[2]}}>
+            <TrialMeter compact/>
+          </div>}
           {NODE_ORDER.map((id) => {
             const [nx, ny, nw] = layout[id];
             return (

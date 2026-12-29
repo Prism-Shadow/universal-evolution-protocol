@@ -297,7 +297,9 @@ export async function importSkillTarget(args: {
   scope: string;
   version: string;
   at: string;
-}): Promise<{ target: SkillTargetImportItem }> {
+  preview?: boolean;
+  backup?: boolean;
+}): Promise<{ target: SkillTargetImportItem & { backup_ref?: string; path?: string; markdown?: string; files?: string[] } }> {
   const {
     repo,
     adapterClient,
@@ -379,6 +381,13 @@ export async function importSkillTarget(args: {
     );
   }
 
+  const identity = { source_id: source.sourceId, target_id: targetId, scope, version: actualVersion, binding_id: base.binding_id };
+  if (args.preview) {
+    const body = asset.body as import("@prismshadow/rsi-protocol").SkillBundle;
+    const markdown = body.files.find(f => f.rel_path === "SKILL.md" && f.encoding === "utf8")?.content;
+    return { target: { ...identity, path: target.locator, markdown, files: body.files.map(f => f.rel_path) } };
+  }
+  const backup_ref = `target:${source.sourceId}/${scope}/${targetId}@${actualVersion}`;
   const existing = repo.getTarget(source.sourceId, scope, targetId);
   if (existing !== null) {
     const versions = repo.listTargetVersions(source.sourceId, scope, targetId);
@@ -390,6 +399,9 @@ export async function importSkillTarget(args: {
           v.harnessGeneration === base.generation,
       )
     ) {
+      if (args.backup && existing.liveAssetDigest === base.digest && existing.liveGeneration === base.generation) {
+        return { target: { ...identity, backup_ref } };
+      }
       throw new ConsoleError(
         409,
         "target_already_imported",
@@ -415,6 +427,7 @@ export async function importSkillTarget(args: {
       scope: synced.target.scope,
       version: actualVersion,
       binding_id: synced.target.bindingId,
+      ...(args.backup ? { backup_ref } : {}),
     },
   };
 }

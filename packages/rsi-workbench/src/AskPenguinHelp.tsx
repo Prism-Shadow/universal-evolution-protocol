@@ -185,7 +185,10 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             type="button"
             className="rsi-help-box__btn rsi-help-box__btn--primary"
             disabled={dispatching || namespaceChanged}
-            onClick={() => void sendToPenguin()}
+            onClick={() => {
+              if (!targetResolution.sessionId && !useNewSession) setExpanded(true);
+              else void sendToPenguin();
+            }}
           >
             {dispatching ? '发送中…' : receiptMissing ? '核对后重发' : '发给Penguin帮忙'}
           </button>
@@ -298,12 +301,16 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             {canUseHostDispatch
               ? targetResolution.sessionId && !useNewSession
                 ? `目标会话：${targetResolution.sessionId}（${targetResolution.parentSessionId ? '当前停靠' : '已绑定'}）`
-                : '将新建诊断会话并发送脱敏摘要'
+                : '确认新建诊断会话后发送脱敏摘要'
               : '未连接同源宿主会话，请复制下方排查单给 Penguin，或在本机运行只读诊断：penguin rsi status --json'}
           </small>
           <pre className="rsi-help-box__pre">{brief}</pre>
           {canUseHostDispatch && (
             <div className="rsi-help-box__subactions">
+              {!targetResolution.sessionId && canCreateNew && (
+                <button type="button" className="rsi-help-box__btn" disabled={dispatching || namespaceChanged}
+                  onClick={() => void sendToPenguin({ forceNew: true })}>新建会话并发送</button>
+              )}
               <button type="button" className="rsi-help-box__btn" onClick={() => void handleCopy()}>
                 {copied ? '已复制排查信息' : '复制排查信息'}
               </button>

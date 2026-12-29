@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  applyTargetChange, computePromptAssetSha256, generateProofKeyPair, signPublishGrant, signTargetProof,
+  applyTargetChange, computePromptAssetSha256, computeSkillBundleSha256, generateProofKeyPair, signPublishGrant, signTargetProof,
   type BindingVersion, type TargetChange, type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import {
@@ -28,6 +28,7 @@ const agentId = "agent-demo";
 const scope = "default";
 const loop = "loop:retry.max_attempts";
 const skill = "skill:review#verify";
+const wholeSkill = "skill:review";
 const prompt = "prompt:review#verify";
 const initial = "---\nname: review\n---\n\n## Verify\nOld rule.\n\n## Style\nWrite clearly.\n";
 const expires = "2026-12-10T00:00:00.000Z";
@@ -81,12 +82,21 @@ function grant(action: "push" | "rollback", id: string, base: BindingVersion, di
   }, { key_id: "publisher", privateKey: publisher.privateKeyPem });
 }
 
+function directoryChange(): TargetChange {
+  const files = [
+    { rel_path: "SKILL.md", encoding: "utf8", content: initial.replace("Old rule.", "Check the output.") },
+    { rel_path: "guide.md", encoding: "utf8", content: "Additional guidance.\n" },
+  ];
+  const content_sha256 = computeSkillBundleSha256(files.map(file => ({ rel_path: file.rel_path, bytes: Buffer.from(file.content) })));
+  return { operation: "bind_artifact", value: { name: "review", kind: "skill", files, content_sha256 } };
+}
+
 async function request(f: ReturnType<typeof setup>, id: string, target = loop, value?: unknown) {
   const pulled = await f.pull(target);
   const base = pulled.binding_version;
   const change: TargetChange = target === loop
     ? { operation: "set_parameter", value: value ?? 6 }
-    : { operation: "replace_text", value: value ?? "Check the output." };
+    : target === wholeSkill ? directoryChange() : { operation: "replace_text", value: value ?? "Check the output." };
   const digest = applyTargetChange(pulled.asset, target, change, pulled.target.operations[0]).digest;
   const candidate = { binding_id: base.binding_id, target_id: target, base, change, candidate_digest: digest };
   const verification = signTargetProof({
@@ -487,11 +497,20 @@ describe("target backup integrity and crash reconciliation", () => {
     expect(reverted.applied_version).toEqual({ ...body.candidate.base, generation: 3 });
   });
 
-  async function interrupt(f: ReturnType<typeof setup>, target: string) {
+  async function interrupt(f: ReturnType<typeof setup>, target: string, beforeRename = false) {
     const body = await request(f, "interrupted", target);
-    vi.spyOn(f.db.targets, "commitWriteReceipt").mockImplementationOnce(() => {
-      throw new Error("simulated database outage");
-    });
+    if (beforeRename) {
+      const read = f.db.targets.getReceipt.bind(f.db.targets);
+      vi.spyOn(f.db.targets, "getReceipt").mockImplementation((...args) => {
+        const row = read(...args);
+        if (row?.status === "pending") throw new Error("simulated database outage");
+        return row;
+      });
+    } else {
+      vi.spyOn(f.db.targets, "commitWriteReceipt").mockImplementationOnce(() => {
+        throw new Error("simulated database outage");
+      });
+    }
     await expect(f.targets.push(body)).rejects.toThrow("simulated database outage");
     const [pending] = f.db.targets.listPendingReceipts({ sourceId });
     expect(pending?.status).toBe("pending");
@@ -510,7 +529,7 @@ describe("target backup integrity and crash reconciliation", () => {
     mkdirSync(root, { recursive: true });
     renameSync(path.join(f.skills, "review"), live);
     if (root !== alternate) symlinkSync(live, link, "dir");
-    const { body, pending } = await interrupt(f, skill);
+    const { body, pending } = await interrupt(f, wholeSkill);
     const { stageId } = JSON.parse(pending.intentJson!);
     renameSync(live, path.join(root, ".rsi-staging", stageId, "next", "review"));
     const restarted = f.open();
@@ -579,9 +598,47 @@ describe("target backup integrity and crash reconciliation", () => {
     expect(readFileSync(f.skillFile, "utf8")).toBe(initial);
   });
 
+  it("aborts a single-file write before rename and allows an authorized retry", async () => {
+    const f = setup();
+    const { body, pending } = await interrupt(f, skill, true);
+    const { stageId } = JSON.parse(pending.intentJson!);
+    const stage = path.join(f.skills, ".rsi-staging", stageId);
+    expect(readFileSync(path.join(stage, "next", "review", "SKILL.md"), "utf8")).toContain("Check the output.");
+    expect(existsSync(path.join(stage, "previous"))).toBe(false);
+    const restarted = f.open();
+    expect((await restarted.targets.reconcile()).aborted).toEqual([body.request_id]);
+    expect(readFileSync(f.skillFile, "utf8")).toBe(initial);
+    expect(restarted.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+    expect((await restarted.targets.push(body)).applied_version.generation).toBe(2);
+  });
+
+  it.each(["drift", "external revert", "missing backup", "damaged backup", "tampered stage", "lost stage"])(
+    "preserves ambiguous single-file evidence after %s", async failure => {
+      const f = setup();
+      const { body, pending } = await interrupt(f, skill, failure.endsWith("stage"));
+      const { stageId } = JSON.parse(pending.intentJson!);
+      const stage = path.join(f.skills, ".rsi-staging", stageId);
+      const staged = path.join(stage, "next", "review", "SKILL.md");
+      const backup = path.join(f.stateDir, "target-backups", pending.restoreRef + ".json");
+      if (failure === "drift") writeFileSync(f.skillFile, initial + "External edit.");
+      if (failure === "external revert") writeFileSync(f.skillFile, initial);
+      if (failure === "missing backup") rmSync(backup);
+      if (failure === "damaged backup") writeFileSync(backup, "{}");
+      if (failure === "tampered stage") writeFileSync(staged, initial);
+      if (failure === "lost stage") rmSync(staged);
+      const before = readFileSync(f.skillFile, "utf8");
+      const restarted = f.open();
+      expect((await restarted.targets.reconcile()).unresolved).toEqual([body.request_id]);
+      expect(restarted.db.targets.listPendingReceipts({ sourceId })).toHaveLength(1);
+      expect(restarted.db.targets.getConsumedGrant(sourceId, body.grant_ref.grant_id)).toBeNull();
+      await expect(restarted.targets.push(body)).rejects.toThrow();
+      expect(existsSync(stage)).toBe(true);
+      expect(readFileSync(f.skillFile, "utf8")).toBe(before);
+    });
+
   it.each(["staged", "between-renames"])("undoes an incomplete Skill switch at %s", async (when) => {
     const f = setup();
-    const { body, pending } = await interrupt(f, skill);
+    const { body, pending } = await interrupt(f, wholeSkill);
     const { stageId } = JSON.parse(pending.intentJson!);
     const stage = path.join(f.skills, ".rsi-staging", stageId);
     const live = path.join(f.skills, "review");
@@ -597,7 +654,7 @@ describe("target backup integrity and crash reconciliation", () => {
 
   it.each(["disk drift", "missing backup", "damaged backup"])("retains ambiguous evidence on %s", async (failure) => {
     const f = setup();
-    const { body, pending } = await interrupt(f, skill);
+    const { body, pending } = await interrupt(f, wholeSkill);
     const backup = path.join(f.stateDir, "target-backups", pending.restoreRef + ".json");
     if (failure === "disk drift") writeFileSync(f.skillFile, initial.replace("Old rule.", "A third state."));
     if (failure === "missing backup") rmSync(backup);

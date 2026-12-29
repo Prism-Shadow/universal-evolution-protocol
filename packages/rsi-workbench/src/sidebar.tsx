@@ -470,7 +470,7 @@ export function Side({
       ? `${statusLabel(c, overview, exp).text} · 第 ${c.round} 轮`
       : c.draft.target ? targetLabel(c.draft.target.target_id)
       : c.draft.catalog ? `${c.draft.catalog.skills.length} 个全局 Skill`
-      : c.draft.source ? driverName(c.draft.source) : '等待扫描';
+      : c.draft.source ? driverName(c.draft.source) : '等待选择';
 
     return (
       <div
@@ -1050,7 +1050,7 @@ export function Overlay({
                           <div>
                             <strong>{driverName(s)}</strong>
                             <span>
-                              {[s.global_skills ? '全局 Skills' : s.name, isActive && '当前已连接']
+                              {[s.global_skills ? '全局 Skills' : s.name, isActive && '当前已选择']
                                 .filter(Boolean)
                                 .join(' · ')}
                             </span>
@@ -1062,7 +1062,7 @@ export function Overlay({
                               aria-pressed={isActive}
                               onClick={() => needsConfirmation ? setPendingSourceId(s.source_id) : connect()}
                             >
-                              {isActive ? '已连接' : '连接'}
+                              {isActive ? '已选择' : '查看来源'}
                             </button>
                           )}
                         </div>

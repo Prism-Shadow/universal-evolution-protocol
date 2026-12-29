@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatScore, formatSignedDelta, frozenComparison } from './reportModel';
+import { RunContext, TrialMeter, HandoffReview, useApplicationAccess } from './RunMonitor';
+import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { host as defaultHost } from './client';
 import type { Api, Experiment, PanelProps } from './contract';
 import AskPenguinHelp from './AskPenguinHelp';
@@ -17,7 +19,7 @@ import type {
   StreamConnectionState,
   VerificationReport,
 } from './engine-types';
-import { mergeRunEvents, startRunStream, TERMINAL_RUN_STATUSES } from './run-stream';
+import { mergeRunEvents, TERMINAL_RUN_STATUSES } from './run-stream';
 
 export function shouldShowDashboard(opts: {
   experiment?: Experiment;
@@ -101,7 +103,10 @@ export default function Engine(props: PanelProps) {
   const benchmarkId = experiment?.benchmark_id ?? experimentDetail?.benchmark_id ?? activeBenchmark?.benchmark_id;
   const benchmarkDetail = useBenchmarkDetail(api, canRead ? benchmarkId : undefined, props.refreshKey);
   const activeRound = Math.max(1, round || experiment?.current_round || 1);
-  const [receivedReport, setReport] = useState<VerificationReport | null>(null);
+  const live = useContext(RunContext);
+  const mayReview = useApplicationAccess(draft, experiment, activeRound);
+  const [localReport, setReport] = useState<VerificationReport | null>(null);
+  const receivedReport = live?.report && (!localReport || (live.report.seq ?? -1) >= (localReport.seq ?? -1)) ? live.report : localReport;
   const report = receivedReport?.round === activeRound && receivedReport.exp_id === experiment?.exp_id
     ? receivedReport : null;
   const [events, setEvents] = useState<RunEventItem[]>([]);
@@ -221,29 +226,6 @@ export default function Engine(props: PanelProps) {
     if (ended && (staleDraft || isRunningStatus(experiment.status))) refresh();
   }, [report?.exp_id, report?.round, report?.run_id, report?.status, experiment?.exp_id, experiment?.current_round, experiment?.status, refresh]);
 
-  const liveRunId = useMemo(() => {
-    if (!experiment) return null;
-    const status =
-      report?.status ??
-      (experimentDetail?.active_run?.round === activeRound
-        ? experimentDetail.active_run.status
-        : experimentDetail?.latest_run?.round === activeRound
-          ? experimentDetail.latest_run.status
-          : experiment.status);
-    if (!status || TERMINAL_RUN_STATUSES.has(status) || status === 'paused' || status === 'draft' || status === 'created') {
-      return null;
-    }
-    const candidateRunId =
-      report?.run_id ??
-      (experimentDetail?.active_run?.round === activeRound ? experimentDetail.active_run.run_id : undefined) ??
-      (experimentDetail?.latest_run?.round === activeRound ? experimentDetail.latest_run.run_id : undefined) ??
-      (activeRound === experiment.current_round ? experiment.run_id : undefined);
-    return candidateRunId ?? null;
-  }, [experiment, experimentDetail, report?.run_id, report?.status, activeRound]);
-
-  const eventsRef = useRef<RunEventItem[]>(events);
-  eventsRef.current = events;
-
   const handleStreamSync = useCallback(
     (
       expectedExpId: string,
@@ -263,50 +245,6 @@ export default function Engine(props: PanelProps) {
     },
     [experiment?.exp_id, activeRound],
   );
-
-  useEffect(() => {
-    if (!experiment?.exp_id || !liveRunId) return;
-    const expId = experiment.exp_id;
-    const currentRound = activeRound;
-    const lastKnown = eventsRef.current.filter((e) => e.run_id === liveRunId).at(-1);
-
-    const stop = startRunStream({
-      api,
-      expId,
-      round: currentRound,
-      runId: liveRunId,
-      initialLastSeq: lastKnown ? String(lastKnown.seq) : '',
-      observeOnly,
-      onEvent: (item) => {
-        setEvents((prev) => mergeRunEvents(prev, [item]));
-        if (observeOnly) {
-          setReport((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  ...(item.stage ? { stage: item.stage } : {}),
-                  ...(item.attempt ? { attempt: item.attempt } : {}),
-                  ...(item.event === 'case.completed' ? { completed: prev.completed + 1 } : {}),
-                  ...(item.event === 'run.paused' ? { status: 'paused' } : {}),
-                  ...(item.event === 'run.completed' ? { status: 'completed' } : {}),
-                  ...(item.event === 'run.failed' ? { status: 'failed' } : {}),
-                  ...(item.event === 'run.cancelled' ? { status: 'cancelled' } : {}),
-                }
-              : prev,
-          );
-        }
-      },
-      onSync: (payload) => handleStreamSync(expId, currentRound, payload),
-      onConnectionChange: (state, note) => {
-        setConnectionState(state);
-        setConnectionNote(note);
-      },
-    });
-
-    return () => {
-      stop();
-    };
-  }, [api, experiment?.exp_id, activeRound, liveRunId, observeOnly, handleStreamSync]);
 
   const loadError = readError && readError.expId === experiment?.exp_id && readError.round === activeRound
     ? readError : null;
@@ -390,6 +328,19 @@ export default function Engine(props: PanelProps) {
         </div>
       )}
 
+      {showDashboard && <TrialMeter/>}
+      {report?.gate_policy === 'holdout_mean_gt_3pp_v1' && <section className="rsi-engine-card">
+        <strong>独立测试门禁 · holdout_mean_gt_3pp_v1</strong>
+        <p>均分绝对提升 &gt; 3 个百分点，且验证凭证有效。计分完成不代表可以写回。</p>
+        {(['holdout','diagnostic'] as const).map(key => {
+          const split = report.statistics?.[key];
+          const pair = frozenComparison(split, report.selected_attempt, report.runs_per_case);
+          return <p key={key}>{key === 'holdout' ? '独立测试集' : '训练集'} · {pair && pair.mean_delta != null && pair.baseline && pair.candidate
+            ? `原版 ${formatScore(pair.baseline.mean)} → 候选 ${formatScore(pair.candidate.mean)} · ${formatSignedDelta(pair.mean_delta)} 个百分点 · 配对 ${pair.paired_cases}/${split?.planned_cases} 题 · 退步 ${pair.regressed} 题`
+            : '暂无冻结候选的配对成绩'}</p>;
+        })}
+      </section>}
+      {mayReview && report?.gate === 'approved' && report.proof_valid === true && report.proof_issued && <button className="rsi-engine-btn" onClick={() => open('delivery')}>审阅应用结果</button>}
       {receivedReport && !report ? (
         <div className="rsi-engine-card danger-box" role="alert">报告与所选实验或轮次不匹配，请刷新后重新核对。</div>
       ) : showDashboard && experiment ? (
@@ -400,7 +351,7 @@ export default function Engine(props: PanelProps) {
           benchmark={activeBenchmark?.benchmark_id === benchmarkId ? activeBenchmark : undefined}
           benchmarkDetail={benchmarkDetail}
           experiment={
-            experimentDetail ?? {
+            live?.detail ?? experimentDetail ?? {
               exp_id: experiment.exp_id,
               source_id: experiment.source_id,
               name: experiment.name,
@@ -410,15 +361,18 @@ export default function Engine(props: PanelProps) {
           }
           report={report}
           readFailed={Boolean(loadError)}
-          events={events}
-          connectionState={connectionState}
-          connectionNote={connectionNote}
+          events={mergeRunEvents(events, live?.events ?? [])}
+          connectionState={live?.state ?? connectionState}
+          connectionNote={live?.note ?? connectionNote}
           observeOnly={observeOnly}
           onSync={(payload) => handleStreamSync(experiment.exp_id, activeRound, payload)}
           onRefresh={refresh}
         />
+      ) : draft.planRef && draft.planRef.expId === experiment?.exp_id && draft.planRef.round === activeRound ? (
+        <HandoffReview destination={props} confirmed={()=>open(null)} reset={() => setDraft(current => ({...current, planRef:undefined}))}/>
       ) : (
         <EnginePlan
+          canvasId={props.canvasId}
           key={activeRound}
           api={api}
           overview={overview}

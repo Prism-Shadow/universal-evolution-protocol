@@ -129,15 +129,21 @@ export function formatSseEvent(ev: RunEventRecord): string {
 }
 
 const PROGRESS_EVENTS = new Set([
-  "run.started", "run.paused", "run.resumed", "run.cancelled", "stage.started", "case.completed", "stage.completed",
+  "trial.recorded", "run.pause_requested", "run.started", "run.paused", "run.resumed", "run.cancelled", "stage.started", "case.completed", "stage.completed",
   "model.retry", "diagnostic.retry", "run.completed", "run.failed",
 ]);
 
-/** The observer counts case events without receiving their identities, scores or other payloads. */
 export function formatProgressEvent(ev: RunEventRecord): string {
   if (!PROGRESS_EVENTS.has(ev.event)) return "";
   const { stage, side, gate_status, round_status } = ev.data;
-  const data: Record<string, string | number> = {};
+  const data: Record<string, unknown> = {};
+  const progress = ev.data.trial_progress as Record<string, unknown> | undefined;
+  if (progress) {
+    const fields = ["scored", "planned", "max_trials", "invalid", "interrupted", "unconfirmed", "retry_trials"];
+    if (fields.every(k => Number.isSafeInteger(progress[k]) && Number(progress[k]) >= 0)) {
+      data.trial_progress = Object.fromEntries(fields.map(k => [k, progress[k]]));
+    }
+  }
   if (ev.data.attempt === 1 || ev.data.attempt === 2) data.attempt = ev.data.attempt;
   if (typeof stage === "string" && ["auto", "diagnose_eval", "diagnose", "propose", "holdout_eval"].includes(stage)) {
     data.stage = stage;

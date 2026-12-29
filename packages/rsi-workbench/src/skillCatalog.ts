@@ -5,6 +5,11 @@ export function driverName(source: Source) {
   return source.driver === 'codex' ? 'Codex' : source.driver === 'claude_code' ? 'Claude Code' : source.name;
 }
 
+export function sourceLabel(source: Source) {
+  const harness = { codex: 'Codex CLI', claude_code: 'Claude Code', penguin: 'Penguin', opencode: 'OpenCode' }[source.driver] ?? source.driver;
+  return [...new Set([harness, source.name?.trim(), source.source_id].filter(Boolean))].join(' · ');
+}
+
 export const wholeSkillId = (target: Target) => target.target_id.split('#')[0]!;
 
 export function sameSkillVersion(a: Target, b: Target) {

@@ -33,7 +33,7 @@ import { evaluationUnconfirmed, TrialError, type TrialOutcome } from "../../proj
 export interface ReferenceDriverDeps {
   adapterClient: Pick<AdapterClient, "pullSkills" | "runEval" | "getEvalJob"> &
     Partial<Pick<AdapterClient, "pullTarget" | "getInfo">>;
-  codexCell?: { version: string; model: string };
+  codexCell?: { version: string; model: string; demo_config_sha256?: string };
   benchmarks: Pick<BenchmarkStore, "getCaseDetail">;
   model: ExperimentModelClient;
   /** Diagnosis and edits only. Model-based graders must keep using model. */
@@ -524,6 +524,7 @@ async function evaluateCases(
           });
         }
         outcome.session_id = result.session_id;
+        if (result.runtime_evidence) outcome.runtime_evidence = result.runtime_evidence;
         outcome.duration_ms = result.duration_ms;
         outcome.tokens = usage(result.tokens?.input, result.tokens?.output);
         if (ctx.onTrial && result.status !== "completed") {
@@ -547,6 +548,12 @@ async function evaluateCases(
             });
           }
         }
+        if (ctx.experiment.gatePolicy === "holdout_mean_gt_3pp_v1" &&
+            (!subject || result.run_id !== runId || !result.session_id?.trim() || !result.final_output?.trim() ||
+              result.actual_binding?.digest !== agentStateVersion || !result.target_evidence_sha256 ||
+              !result.target_evidence?.some(entry => entry.coverage === "acted" && entry.call_id?.trim()))) {
+          throw new TrialError("missing_trajectory");
+        }
         const prompt = {
           system:
             'You are a strict benchmark grader. Return ONLY JSON {"score": <number 0..100>, "reason": <string>}.',
@@ -562,13 +569,19 @@ async function evaluateCases(
           // Grading is a distinct, non-repeatable request. Capture usage before validating the score.
           outcome.grader_tokens = null;
           const graded = await recordedModelJson<GraderVerdict>(deps.model, prompt);
+          if (graded.metrics?.runtime_evidence) outcome.grader_runtime = graded.metrics.runtime_evidence;
           const tokens = graded.metrics?.tokens;
           outcome.grader_tokens = usage(tokens?.input, tokens?.output, tokens?.cached_input) ?? null;
           verdict = graded.value;
         } else {
           verdict = await deps.model.completeJson<GraderVerdict>(prompt);
         }
-        score = clampScore(verdict.score);
+        if (ctx.experiment.gatePolicy === "holdout_mean_gt_3pp_v1" &&
+            (typeof verdict.score !== "number" || !Number.isFinite(verdict.score) || verdict.score < 0 || verdict.score > 100)) {
+          throw new TrialError("grading_failed");
+        }
+        score = ctx.experiment.gatePolicy === "holdout_mean_gt_3pp_v1" && ctx.splitName === "holdout"
+          ? verdict.score : clampScore(verdict.score);
         outcome.unrounded_score = Number(verdict.score);
       } catch (error) {
         stopCase = true;
@@ -721,7 +734,8 @@ export function createReferenceExperimentDrivers(
 
   function checkCell(info?: HarnessInfo) {
     const remote = info?.extensions?.codex_cell;
-    if (deps.codexCell && (remote?.model !== deps.codexCell.model || remote.version !== deps.codexCell.version)) {
+    if (deps.codexCell && (remote?.model !== deps.codexCell.model || remote.version !== deps.codexCell.version ||
+        remote.demo_config_sha256 !== deps.codexCell.demo_config_sha256)) {
       throw new RsiError("unsupported_capability", "L2 Codex version or model differs from L3.", {
         phase: "eval",
       });
@@ -730,6 +744,11 @@ export function createReferenceExperimentDrivers(
 
   return {
     async checkEvaluation({ experiment, source, info }) {
+      if (process.env.RSI_CODEX_DEMO === "1" && (source.harnessType !== "codex" ||
+          !deps.codexCell?.demo_config_sha256 || experiment.evalEnvironment !== "target_harness" ||
+          experiment.gatePolicy !== "holdout_mean_gt_3pp_v1")) {
+        throw new RsiError("unsupported_capability", "Codex Demo requires an isolated, matching source.", { phase: "eval" });
+      }
       if (experiment.evalEnvironment === "platform_mirror") {
         requireMirror();
         return;

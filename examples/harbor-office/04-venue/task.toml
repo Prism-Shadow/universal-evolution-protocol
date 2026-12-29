@@ -1,0 +1,7 @@
+[task]
+name = "04-venue"
+version = "1.0.0"
+
+[metadata]
+rsi_task_id = "04-venue"
+rsi_split = "test"

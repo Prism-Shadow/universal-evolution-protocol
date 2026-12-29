@@ -1,3 +1,5 @@
+import { ModelCallError } from "../src/experiments/model/client.js";
+import { evaluationPlan } from "../src/project/evaluation.js";
 import { randomUUID } from "node:crypto";
 import {
   computeSkillBundleSha256, computeTargetEvidenceSha256, extractMarkdownSections, verifyPublishGrant, verifyTargetProof,
@@ -8,12 +10,18 @@ import type { AdapterClient } from "../src/client/adapter-client.js";
 import { ProofKeyStore } from "../src/proof/key-store.js";
 import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
 
-it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
+it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair_twice", "mean", "mean_boundary", "mean_missing", "observed", "missing", "changed", "mirror", "absent", "policy-change",
   "section", "section_comparison", "section_mismatch", "section_unavailable", "section_standard", "section_range",
   "verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"])("Skill with %s execution", async (mode) => {
   const section = mode.startsWith("section");
   const comparison = mode === "comparison" || mode === "section_comparison";
-  const managed = section || ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
+  const meanGate = mode.startsWith("mean");
+  const repair = mode.startsWith("mean_repair");
+  let diagnoses = 0;
+  let image = "sha256:" + "a".repeat(64);
+  const runtime = (session_id: string) => ({session_id, requested_model:"default-model", expected_model:"fixture-exact",
+    requested_effort:"medium", observed_model:"fixture-exact", observed_effort:"medium", source:"response.completed", image_id:image} as const);
+  const managed = meanGate || section || ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
   const interrupt = ["paused", "cancelled", "pause_policy"].includes(mode);
   const keys = ProofKeyStore.createEphemeral(() => NOW);
   const source_id = "src-strict";
@@ -97,7 +105,17 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
   const stack = await openStack(() => NOW, {
     proofKeys: keys, adapterClient: client as AdapterClient,
     experimentDrivers: {
+      recheckDemo: () => ({image, model:"default-model", timeoutMs:300000}),
+      async checkEvaluation() {},
       async diagnoseDefects(ctx) {
+        if (repair) {
+          diagnoses++;
+          if (diagnoses === 1 || mode === "mean_repair_twice") {
+            const result = mode === "mean_repair_error" ? "failed" : "timeout";
+            throw new ModelCallError(`Isolated Codex returned no model response (${result}).`, { duration_ms:120005 });
+          }
+          ctx.onModelMetrics?.({runtime_evidence: runtime("diagnosis")});
+        }
         const diagnosis = await fakeExperimentDrivers().diagnoseDefects(ctx);
         if (mode === "diagnosis_only") {
           diagnosis.clusters[0]!.attribution = {
@@ -108,6 +126,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
       },
       async proposeCandidate(ctx) {
         proposals++;
+        if (repair) ctx.onModelMetrics?.({runtime_evidence: runtime("proposal")});
         if (section) expect(ctx.baseValue).toBe("Review the output.");
         return fakeExperimentDrivers().proposeCandidate({ ...ctx, round: proposals });
       },
@@ -138,7 +157,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
             for (const run of item.runs) {
               if (miss) run.score = 0;
               run.session_id += "-" + actual;
-              ctx.onTrial!({ trial_id: run.session_id, session_id: run.session_id,
+              if (!meanGate) ctx.onTrial!({ trial_id: run.session_id, session_id: run.session_id,
                 score: run.score, unrounded_score: run.score, tokens: { input: 8, cached_input: 2, output: 1 } });
             }
           }
@@ -147,7 +166,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
           const run_id = randomUUID();
           run.run_id = run_id;
           const levels = ["configured", "bound", "triggered", "acted"] as const;
-          const entries = levels.filter(level => mode !== "missing" || level !== "acted").map(coverage => ({
+          const entries = levels.filter(level => (mode !== "missing" && mode !== "mean_missing") || level !== "acted").map(coverage => ({
             run_id, target_id, binding_id, expected_digest: actual, actual_digest: actual, coverage,
             ...(coverage === "acted" ? { call_id: "read", record_index: 0 } : {}),
           }));
@@ -155,12 +174,23 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
             actual_binding: { ...base, digest: actual }, target_evidence: entries,
             target_evidence_sha256: computeTargetEvidenceSha256(entries),
           };
+          if (meanGate) {
+            if (ctx.splitName === "holdout") run.score = ctx.side === "baseline" ? 70 : mode === "mean_boundary" ? 73 : 73.01;
+            ctx.onTrial!({ trial_id: run_id, session_id: run.session_id, score: run.score, unrounded_score: run.score,
+              ...(repair ? {runtime_evidence: runtime(run.session_id),
+                grader_runtime: mode === "mean_repair_missing" ? undefined : runtime("grader-" + run.session_id)} : {}),
+              evidence_digest: run.target_run.target_evidence_sha256, tokens: { input: 8, cached_input: 2, output: 1 } });
+          }
         }
         return scores;
       },
     },
   });
   try {
+    if (repair) {
+      vi.stubEnv("RSI_CODEX_DEMO", "1");
+      vi.stubEnv("RSI_CODEX_DEMO_EXPECTED_MODEL", "fixture-exact");
+    }
     await admin(stack.app, "/admin/v1/sources", {
       method: "POST", body: JSON.stringify({
         source_id, project_id: "p1", harness_type: "codex",
@@ -184,22 +214,32 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
         { rel_path: "benchmark_config.toml", content: 'id = "bench-strict"\ntitle = "Strict"\nstatus = "published"\nruns = 2\n' },
         { rel_path: "CASE-001-a/statement/README.md", content: "Task A\n" },
         { rel_path: "CASE-002-b/statement/README.md", content: "Task B\n" },
+        ...(repair ? ["c","d"].map((v,i) => ({ rel_path:`CASE-00${i+3}-${v}/statement/README.md`,content:`Task ${v}` })) : []),
       ],
     });
     expect(imported.status).toBe(201);
-    const created = await request(managed ? "verifications" : "experiments", {
+    const allocation = {
+      ...(mode === "mean" ? { canvas_id: "canvas1", target_version: digest + ":7" } : {}),
       ...(managed ? { verification_mode: comparison ? "comparison" : mode === "observe" ? "observe" : "evolve" } : {}),
       ...(section ? { target_id, operation: mode === "section_mismatch" ? "bind_artifact" : "replace_text" } : {}),
       source_id, benchmark_id, skill_name: binding_id,
       ...(mode === "pareto" ? { gate_policy: "pareto" } : {}),
+      ...(meanGate ? { gate_policy: "holdout_mean_gt_3pp_v1" } : {}),
       eval_environment: mode === "mirror" ? "platform_mirror" : "target_harness",
-    });
+    };
+    const create = () => request(managed ? "verifications" : "experiments", allocation);
+    const [created, concurrent] = await Promise.all([create(), mode === "mean" ? create() : undefined]);
     if (mode === "section_mismatch") {
       expect(created.status).toBe(409);
       return;
     }
     expect(created.status).toBe(201);
     const { experiment } = await created.json() as { experiment: { exp_id: string } };
+    if (concurrent) {
+      expect(concurrent.status).toBe(201);
+      expect(await concurrent.json()).toMatchObject({ experiment: { exp_id: experiment.exp_id } });
+      expect((await request("verifications", { ...allocation, benchmark_digest: "f".repeat(64) })).status).toBe(409);
+    }
     const path = "experiments/" + experiment.exp_id;
     const roundPath = path + "/rounds/1/";
     if (managed) {
@@ -214,20 +254,138 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
         return;
       }
       expect(plan.status, await plan.clone().text()).toBe(200);
+      if (meanGate) expect(await plan.clone().json()).toMatchObject({ gate_policy: "holdout_mean_gt_3pp_v1" });
       if (section) expect(await plan.clone().json()).toMatchObject({target:{target_id,version:base},before:"Review the output."});
       const { plan_id, max_trials } = await plan.json() as { plan_id: string; max_trials: number };
-      expect(max_trials).toBe(comparison ? 8 : 10);
+      expect(max_trials).toBe(repair ? 20 : comparison ? 8 : 10);
       expect((await request(roundPath + "stages/auto/run", {})).status).toBe(409);
       expect((await request(roundPath + "verify", { ...selection, plan_id, max_trials: max_trials + 1 })).status).toBe(409);
       expect(baselineDispatches).toBe(0);
       const confirm = { ...selection, plan_id, max_trials };
-      const started = await request(roundPath + "verify", confirm);
+      let started: Response;
+      if (mode === "mean" || repair) {
+        const root = roundPath + "handoff";
+        const generated = await request(root, { plan_id, canvas_id: "canvas1" });
+        expect(generated.status, await generated.clone().text()).toBe(200);
+        const h = await generated.json() as { handoff_id: string; prompt: string; status: string };
+        if (mode === "mean") {
+          expect(await (await create()).json()).toMatchObject({ experiment: { exp_id: experiment.exp_id } });
+          expect(await (await request(root, { plan_id, canvas_id: "canvas1" })).json()).toMatchObject({ handoff_id: h.handoff_id });
+          expect((await request(root, { plan_id, canvas_id: "other" })).status).toBe(409);
+        }
+        expect(h.status).toBe("pending");
+        expect(h.prompt).not.toContain(content);
+        expect(h.prompt).not.toContain(secret);
+        const binding = { plan_id, handoff_id: h.handoff_id };
+        expect((await request(root + "/access", binding)).status).toBe(403);
+        expect((await request(roundPath + "verify", confirm)).status).toBe(409);
+        expect((await request(root + "/authorize", binding)).status).toBe(200);
+        const { capability } = await (await request(root + "/access", binding)).json() as { capability: string };
+        const call = (action: string, body: unknown = binding) => stack.app.request(`/console/v1/${root}/skill/${action}`, {
+          method: "POST", headers: { authorization: `Bearer ${capability}`, "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+        expect((await call("start")).status).toBe(409);
+        expect((await call("claim")).status).toBe(200);
+        expect((await call("start", { ...binding, candidate: "changed" })).status).toBe(409);
+        expect((await call("deploy")).status).toBe(403);
+        expect((await stack.app.request(`/console/v1/${roundPath}report`, { headers: { authorization: `Bearer ${capability}` } })).status).toBe(401);
+        expect(baselineDispatches).toBe(0);
+        const [one, two] = await Promise.all([call("start"), call("start")]);
+        expect(one.status, await one.clone().text()).toBe(200);
+        expect(two.status).toBe(200);
+        expect((await two.json() as {run_id:string}).run_id).toBe((await one.clone().json() as {run_id:string}).run_id);
+        expect(stack.repo.listRoundRuns(experiment.exp_id, 1)).toHaveLength(1);
+        expect(await (await call("status")).text()).not.toMatch(/case_id|session_id|markdown|candidate_hash/);
+        if (repair) {
+          const id = experiment.exp_id;
+          const run_id = (await one.json() as {run_id:string}).run_id;
+          const retry = { ...binding, run_id, teacher_timeout_ms:300000 };
+          const repairPath = roundPath + "repair";
+          await vi.waitFor(() => expect(stack.repo.getExperimentRun(run_id)?.status).toBe("failed"));
+          const saved = () => evaluationPlan(stack.repo.getExperiment(id)!)!;
+          const baseline = saved().trials!;
+          expect(baseline).toHaveLength(4);
+          expect(baselineDispatches).toBe(2);
+          expect(saved().recovery?.calls).toMatchObject([{stage:"diagnose",outcome:"model_error",duration_ms:120005}]);
+          expect((await request(roundPath+"resume",{})).status).toBe(409);
+          expect((await call("repair")).status).toBe(403);
+          for (const change of [{run_id:"other"},{plan_id:"changed"},{handoff_id:"changed"},{max_trials:21},{teacher_timeout_ms:120000}]) {
+            expect((await request(repairPath, {...retry,...change})).status).toBe(409);
+          }
+          const other = await admin(stack.app, "/admin/v1/console-tokens", { method:"POST",body:JSON.stringify({project_id:"p1",name:"other"}) });
+          const otherToken = (await other.json() as {secret:string}).secret;
+          expect((await stack.app.request("/console/v1/"+repairPath,{method:"POST",headers:{authorization:`Bearer ${otherToken}`,
+            "content-type":"application/json"},body:JSON.stringify(retry)})).status).toBe(409);
+          image = "changed";
+          expect((await request(repairPath,retry)).status).toBe(409);
+          image = "sha256:" + "a".repeat(64);
+          expect(saved().recovery?.retries).toHaveLength(0);
+          if (mode === "mean_repair_error" || mode === "mean_repair_missing") {
+            expect((await request(repairPath,retry)).status).toBe(409);
+            expect(diagnoses).toBe(1);
+            expect(proposals).toBe(0);
+            return;
+          }
+          const replies = await Promise.all([request(repairPath,retry),request(repairPath,retry)]);
+          expect(replies.map(r => r.status).sort(), await Promise.all(replies.map(r => r.clone().text())).then(x => x.join())).toEqual([202,409]);
+          expect(await replies.find(r => r.status === 202)!.json()).toMatchObject({run_id});
+          const end = mode === "mean_repair_twice" ? "failed" : "completed";
+          await vi.waitFor(() => expect(stack.repo.getExperimentRun(run_id)?.status).toBe(end));
+          expect((await request(repairPath,retry)).status).toBe(409);
+          expect(stack.repo.listRoundRuns(id,1)).toHaveLength(1);
+          expect(saved().trials?.slice(0,4)).toEqual(baseline);
+          expect(saved().limit).toBe(20);
+          expect(saved().completed).toBe(end === "failed" ? 4 : 16);
+          expect(saved().recovery?.retries).toEqual([{stage:"diagnose",attempt:1,reason:"model_unavailable"}]);
+          expect(saved().recovery?.calls?.slice(0,2)).toMatchObject([{outcome:"model_error",retry:0},{stage:"diagnose",retry:1}]);
+          expect(stack.repo.getExperimentRun(run_id)?.events).toEqual(expect.arrayContaining([
+            expect.objectContaining({event:"run.failed"}),expect.objectContaining({event:"diagnose.repair"}),expect.objectContaining({event:"run.resumed"})]));
+          expect(baselineDispatches).toBe(2);
+          expect(diagnoses).toBe(2);
+          if (end === "completed") {
+            // 只投影旧格式的读视图；不更改数据库中原来的签名、试次和授权。
+            const frozen = stack.repo.getExperiment(id)!;
+            const historical = structuredClone(frozen);
+            const prior = (historical.state.handoffs as Record<string,Record<string,unknown>>)[1]!;
+            delete prior.handoff_skill;
+            const get = stack.repo.getExperiment.bind(stack.repo);
+            const read = vi.spyOn(stack.repo,"getExperiment").mockImplementation(key => key === id ? structuredClone(historical) : get(key));
+            try {
+              const receipt = await (await request(root)).json();
+              expect(receipt).toMatchObject({run_id, plan_id, read_only:true, status:"completed"});
+              expect(receipt).not.toHaveProperty("prompt");
+              expect((await request(root+"/access",binding)).status).toBe(409);
+              expect((await call("start")).status).toBe(409);
+              const report = async () => (await request(roundPath+"report")).json();
+              expect(await report()).toMatchObject({run_id,plan_id,gate:"approved",proof_issued:true,proof_valid:true,can_apply:true});
+              const peer = {headers:{authorization:`Bearer ${otherToken}`}};
+              expect((await stack.app.request("/console/v1/"+root,peer)).status).toBe(404);
+              const limited = await (await stack.app.request("/console/v1/"+roundPath+"report",peer)).json();
+              expect(limited).toMatchObject({can_apply:false});
+              expect(limited).not.toHaveProperty("trials");
+              const record = evaluationPlan(historical)!.trials![0]!;
+              const original = record.evidence_digest;
+              record.evidence_digest = "0".repeat(64);
+              expect(await report()).toMatchObject({proof_issued:true,proof_valid:false,can_apply:false});
+              record.evidence_digest = original;
+              const state = historical.state as unknown as import("../src/experiments/engine.js").ExperimentState;
+              state.rounds[1]!.verification_proof!.proof_sha256 = "0".repeat(64);
+              expect(await report()).toMatchObject({proof_issued:true,proof_valid:false,can_apply:false});
+            } finally { read.mockRestore(); }
+            expect(stack.repo.getExperiment(id)).toEqual(frozen);
+            expect(stack.repo.listRoundRuns(id,1)).toHaveLength(1);
+            expect(push).not.toHaveBeenCalled();
+          }
+          return;
+        }
+        started = one;
+      } else started = await request(roundPath + "verify", confirm);
       if (mode === "stale") {
         expect(started.status).toBe(409);
         expect(baselineDispatches).toBe(0);
         return;
       }
-      expect(started.status, await started.clone().text()).toBe(202);
+      expect(started.status, await started.clone().text()).toBe(mode === "mean" ? 200 : 202);
       const { run_id } = await started.json() as { run_id: string };
       if (interrupt) {
         await paused;
@@ -292,6 +450,16 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
           round: 1, selected_attempt: 2, completed: 10, max_trials: 10,
         });
       }
+      if (meanGate) {
+        expect(report).toMatchObject({ gate_policy: "holdout_mean_gt_3pp_v1", proof_issued: mode === "mean",
+          proof_valid: mode === "mean", can_apply: mode === "mean",
+          gate: mode === "mean" ? "approved" : mode === "mean_boundary" ? "rejected" : "inconclusive" });
+        const candidate_hash = stack.repo.getExperimentRun(run_id)?.result?.candidate_hash;
+        expect((await request(roundPath + "deploy", { candidate_hash, override: { reason: "review" } })).ok).toBe(false);
+        expect(push).not.toHaveBeenCalled();
+        if (mode === "mean") expect((await request(roundPath + "deploy", { candidate_hash })).status).toBe(200);
+        return;
+      }
       if (comparison || mode === "observe") {
         expect(report.proof_issued).toBe(false);
         const candidate_hash = stack.repo.getExperimentRun(run_id)?.result?.candidate_hash;
@@ -348,6 +516,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
       liveAssetDigest: digest, liveGeneration: 9,
     });
   } finally {
+    if (repair) vi.unstubAllEnvs();
     await stack.close();
     expect(legacy).not.toHaveBeenCalled();
   }

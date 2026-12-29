@@ -64,8 +64,8 @@ async function allocatePort() {
   return port;
 }
 
-async function launchHeadlessChrome(chromeBin) {
-  const profileDir = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "uep-chr-"));
+export async function launchHeadlessChrome(chromeBin, isolatedRoot) {
+  const profileDir = mkdtempSync(join(isolatedRoot ?? (process.platform === "win32" ? tmpdir() : "/tmp"), "uep-chr-"));
   const args = [
     "--headless=new",
     "--disable-gpu",
@@ -81,7 +81,7 @@ async function launchHeadlessChrome(chromeBin) {
     "about:blank",
   ];
 
-  const chromeEnv = { ...process.env, TMPDIR: "/tmp" };
+  const chromeEnv = { ...process.env, TMPDIR: isolatedRoot ?? "/tmp" };
   try {
     chromeEnv.HOME = userInfo().homedir;
   } catch {}
@@ -343,7 +343,7 @@ export function ensureWorkbenchBuild(noBuild, { rootDir = repoRoot, env = proces
   }
 }
 
-const tourNodes = ["agent", "skill", "sessions", "bench", "engine", "delivery"];
+const tourNodes = ["agent", "adapter", "skill", "sessions", "bench", "engine", "delivery"];
 
 async function checkSpotlight(cdp, node) {
   await cdp.waitFor(`(() => {
@@ -368,6 +368,32 @@ async function pressTourKey(cdp, key, windowsVirtualKeyCode) {
   }
 }
 
+async function connectFixture(cdp, first) {
+  const action = text => cdp.clickButton('.step-form button', text, text);
+  const board = id => cdp.clickButton(`#board [data-node="${id}"]`, id);
+  if (!first) await board('agent');
+  const idle = () => cdp.waitFor(`!document.querySelector('dialog[open]')`,'停在原画布');
+  await cdp.waitFor(`document.querySelectorAll('.step-form [data-driver]:enabled').length === 4`, 'four harnesses');
+  await cdp.clickButton('[data-driver=codex]', 'select Codex CLI');
+  await action('确认使用'); await idle();
+  if (first) assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/sources/"))'), false);
+  const count = `performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/connect')).length`;
+  const before = await cdp.evaluate(count);
+  await board('adapter'); await action('连接 Codex CLI'); await idle();
+  assert.equal(await cdp.evaluate(count),before+(first?1:0));
+  await board('adapter');
+  await cdp.waitFor(`document.querySelector('.step-form')?.innerText.includes('@prismshadow/rsi-adapter') &&
+    !document.querySelector('.step-form').innerText.includes('版本 未提供')`, 'Adapter identity');
+  await action('返回画布'); await idle();
+  await board('skill');
+  if (first) assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/targets/preview"))'), false);
+  await action('开始扫描'); await idle(); await board('skill');
+  await cdp.clickButton('.step-form input[type=search] + button', 'orders target');
+  await cdp.waitFor(`document.querySelector('.step-form pre')?.innerText.includes('Check totals')`, 'preview Skill');
+  await action('确认目标并备份');
+  await cdp.waitFor(`!document.querySelector('.panel-backdrop')`, 'back to canvas after Skill selection');
+}
+
 async function checkCanvasLibrary(cdp, origin, token, sessions) {
   const click = (selector, label) => cdp.clickButton(selector, label, label);
   const board = (id) => cdp.clickButton(`#board [data-node="${id}"]`, id);
@@ -376,21 +402,36 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     await cdp.waitFor(`innerWidth === ${width}`, "resized canvas");
   };
   const ready = () => cdp.waitFor("!document.querySelector('dialog[open], .tour-layer')", "unobstructed canvas");
-  const connect = async () => {
+  const action = text => click('.step-form button', text);
+  const close = async () => { await action('返回画布'); await ready(); };
+  const reuseBank = async () => {
+    await board('bench');
+    await cdp.waitFor(`document.querySelector('.step-form')?.innerText.includes('orders-browser')`, 'official benchmark');
+    await cdp.clickButton('.step-form > strong + button', 'inspect shared bank');
+    await cdp.waitFor(`document.querySelector('.step-form [role=status]')?.innerText.includes('训练 2 / 独立测试 2')`, 'confirmed 2+2 split');
+    await action('确认使用此版本');
     await ready();
-    await board("agent");
-    await cdp.waitFor(`[...document.querySelectorAll(".source-row")].some(b => b.innerText.includes("Codex"))`, "Codex source");
-    await cdp.evaluate(`[...document.querySelectorAll(".source-row")].find(b => b.innerText.includes("Codex")).click()`);
-    await click(".skill-picker .primary", "连接 Codex");
-    await cdp.clickButton('button[aria-label="选择整个 orders"]', "orders target");
-    await ready();
+  };
+  const preview = async n => {
+    await cdp.clickButton(`.session-item:nth-child(${n}) .quiet-link`, `preview ${n}`);
+    await cdp.waitFor(`!!document.querySelector('.session-item:nth-child(${n}) .task-preview label')`, 'preview ready');
+  };
+  const confirm = async () => {
+    await cdp.clickButton('.trace-consent label:first-child input', 'authorize snapshots');
+    await cdp.clickButton('.trace-consent label:nth-child(2) input', 'authorize drafting');
+    await click('.trace-footer .primary', '确认使用所选记录');
+    await ready();await board('sessions');
   };
   const workspaceKey = 'Object.keys(localStorage).find(key => key.startsWith("uep-workbench-ws-v1:"))';
   const state = `JSON.parse(localStorage[${workspaceKey}])`;
   await ready();
   await board("sessions");
-  await click(".picker-filter button", "全选当前结果");
-  await click(".picker-footer .primary", "导入所选会话");
+  await action('扫描历史会话');await ready();
+  assert.equal(await cdp.evaluate('document.querySelector("#board [data-node=bench]").disabled'),true);
+  await board('sessions');
+  await preview(1); await preview(2);
+  await click('.picker-filter button', '全选当前结果');
+  await confirm();
   await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', "imported tasks");
   await cdp.clickButton(".task-review summary", "first imported task");
   const rubric = 'textarea[aria-label="第 1 题评分规则"]';
@@ -400,20 +441,22 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   assert.equal(await cdp.evaluate('JSON.stringify([localStorage, sessionStorage]).includes("Check a private")'), false);
   const beforeRestore = await cdp.evaluate("performance.timeOrigin");
   await cdp.send("Page.reload");
-  await cdp.waitFor(`performance.timeOrigin !== ${beforeRestore} &&
-    document.querySelector('${rubric}')?.value.includes("Custom scoring rule") &&
+  await cdp.waitFor(`performance.timeOrigin !== ${beforeRestore} && !!document.querySelector('#board .node')`, 'workspace restored');
+  if (!await cdp.evaluate('!!document.querySelector(".panel-body")')) await board('sessions');
+  await action('授权并查看提题草稿');
+  await cdp.waitFor(`document.querySelector('${rubric}')?.value.includes("Custom scoring rule") &&
     performance.getEntriesByType("resource").some(r => r.name.includes("?revision=1"))`, "restored snapshot and edited rubric");
   // An explicit refresh from an unchanged source resolves to the same two revisions.
-  await click(".session-picker .quiet-link", "调整会话");
-  await cdp.waitFor('document.querySelectorAll(".session-item").length === 2', "stored choices");
-  await click(".session-picker .seg-btn", "来源会话");
-  await click(".picker-filter button", "选用当前版本");
-  await click(".picker-footer .primary", "导入所选会话");
+  await action('更改'); await action('复用已授权快照');
+  await cdp.waitFor('document.querySelectorAll(".session-item").length === 2', 'stored choices');
+  await click('.session-picker .seg-btn', '来源会话');
+  await preview(1); await preview(2);
+  await click('.picker-filter button', '选用当前版本');
+  await confirm();
   await cdp.waitFor(`document.querySelector('${rubric}')?.value.includes("Custom scoring rule")`, "same revision kept edits");
   const materializations = 'performance.getEntriesByType("resource").filter(r => r.name.endsWith("/sessions/materialize")).length';
   assert.equal(await cdp.evaluate(materializations), 1);
-  await click(".picker-footer .primary", "生成测试题库");
-  await ready();
+  await close(); await reuseBank();
   await cdp.waitFor(state + ".items[0].refs.bank", "bank reference saved");
   const first = await cdp.evaluate(state + ".items[0].refs");
   assert.equal(first.sessions.length, 2);
@@ -445,12 +488,10 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   await cdp.waitFor(state + ".items.at(-1).camera.zoom !== " + zoomBefore, "other tab zoom saved");
   await cdp.evaluate("otherTab.close()");
   assert.equal(await cdp.evaluate(state + ".items.length"), 2, "Other tab must not drop a new canvas");
-  await board("bench");
-  await cdp.waitFor('document.querySelector(".desktop-tools button > span")?.textContent.includes("orders")', "generated bank");
-  await cdp.clickButton(".desktop-tools > button", "inspect shared bank");
-  await click(".desktop-tools .primary", "使用此题库");
-  await connect();
-  await board("sessions");
+  assert.ok(await cdp.evaluate('document.querySelector("#board [data-node=bench]").disabled'), 'fresh draft requires confirmation');
+  await connectFixture(cdp, false);
+  await board('sessions');
+  await action('复用已授权快照');
   await cdp.waitFor('document.querySelector(\'.session-picker button[aria-pressed="true"]\')?.innerText === "已导入"', "saved sessions tab");
   for (const [width, height] of [[390, 844], [1280, 800]]) {
     await resize(width, height);
@@ -458,14 +499,16 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
       .every(button => button.scrollHeight <= button.clientHeight && button.scrollWidth <= button.clientWidth)`),
     "Session filters must fit on a single line");
   }
-  await click(".picker-filter button", "全选当前结果");
-  await click(".picker-footer .primary", "使用所选会话");
+  await preview(1); await preview(2);
+  await click('.picker-filter button', '全选当前结果');
+  await confirm();
   await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', "reused tasks");
   assert.equal(await cdp.evaluate(`document.querySelector('${rubric}').value.includes("Custom scoring rule")`), false);
   assert.equal(await cdp.evaluate(materializations), 1, "Reusing saved revisions must not materialize again");
-  await cdp.clickButton(".panel-head button", "close sessions");
-  await ready();
+  await close(); await reuseBank();
   await cdp.waitFor(state + ".items[0].refs.sessions?.length === 2", "reused references saved");
+  // The session selection is already persisted when the asynchronous bank save starts.
+  await cdp.waitFor(state + ".items[0].refs.bank", "reused benchmark saved");
   const second = await cdp.evaluate(state + ".items[0]");
   assert.equal(second.refs.bank, first.bank);
   // The source and the stored library can return different sort orders.
@@ -512,8 +555,10 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     writeFileSync(file, readFileSync(file, "utf8").replace("Check a private", "A new live task about"));
   }
   await board("sessions");
-  await click(".session-picker .quiet-link", "调整会话");
-  await cdp.clickButton(".session-item .quiet-link", "preview saved version");
+  await action('授权并查看提题草稿');
+  await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', 'frozen tasks before revision replacement');
+  await action('更改'); await action('复用已授权快照');
+  await preview(2); await preview(1);
   await cdp.waitFor('document.querySelector(".task-preview label")?.innerText.includes("Check a private")', "saved preview");
   await click(".session-picker .seg-btn", "来源会话");
   await cdp.waitFor('document.querySelector(\'.session-picker button[aria-pressed="true"]\')?.innerText === "来源会话"', "live tab");
@@ -521,20 +566,21 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   await cdp.waitFor('!!document.querySelector(".task-preview label")', "live preview loaded");
   assert.match(await cdp.evaluate('document.querySelector(".task-preview label").innerText'), /A new live task about/);
   await cdp.clickButton('.session-item input[type="checkbox"]', "replace one snapshot with a live selection");
-  await click(".picker-footer .primary", "导入所选会话");
+  await confirm();
   await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', "two distinct session IDs");
   await cdp.waitFor(state + ".items[0].refs.sessions.some(row => row.revision === 2)", "new revision saved");
   assert.deepEqual(await cdp.evaluate(state + ".items[0].refs.sessions.map(row => row.revision).sort()"), [1, 2]);
   assert.deepEqual(await cdp.evaluate(state + ".items[1].refs.sessions.map(row => row.revision)"), [1, 1]);
-  await cdp.clickButton(".panel-head button", "close sessions again");
-  await ready();
+  await close(); await reuseBank();
 
   // Hold the real allocation response until the user changes the settings. No evaluation is started.
   await cdp.evaluate(`(() => {
     const fetch = window.fetch.bind(window);
     window.fetch = async (url, init) => {
-      if (String(url).endsWith("/health")) return Response.json({ ok: true, info: { capabilities: { eval: { run: true } } } });
-      if (String(url).endsWith("/verify")) throw Error("Unexpected evaluation request");
+      if (/\\/(?:verify|skill\\/start)(?:\\?|$)/.test(String(url))) {
+        window.unexpectedStart = true;
+        throw Error("Unexpected evaluation request");
+      }
       const result = await fetch(url, init);
       if (String(url).endsWith("/verifications")) {
         window.allocationStatus = result.status;
@@ -543,14 +589,14 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
       return result;
     };
   })()`);
-  await board("engine");
+  await board("engine"); await cdp.clickButton("dialog .step-form .primary", "open details");
   await cdp.waitFor('document.querySelector(".rsi-engine-actions button")?.disabled === false', "plan available");
-  await click(".rsi-engine-actions button", "核对计划");
+  await click(".rsi-engine-actions button", "生成实验 Prompt");
   await cdp.waitFor("!!window.releaseAllocation", "allocation response pending");
   assert.equal(await cdp.evaluate("window.allocationStatus"), 201);
   await cdp.clickButton('button[aria-label="增加每题重复次数"]', "edit pending plan");
   await cdp.waitFor(state + '.items[0].refs.runs === "3"', "changed runs saved");
-  await cdp.evaluate("window.releaseAllocation()");
+  await cdp.evaluate("window.releaseAllocation(); delete window.releaseAllocation");
   await cdp.waitFor('document.querySelector(".rsi-engine-actions button")?.disabled === false', "plan editable again");
   assert.equal(await cdp.evaluate('document.querySelector("#rsi-engine-runs")?.value'), "3");
   const afterEdit = await cdp.evaluate(state + ".items[0]");
@@ -558,6 +604,34 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   assert.equal(afterEdit.refs.allocation, undefined);
   assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.endsWith("/plan"))'), false);
   console.log("check-browser: verified concurrent tabs, versioned previews and stale plan rejection");
+  await click('.rsi-engine-actions button', '生成实验 Prompt');
+  await cdp.waitFor('!!window.releaseAllocation && window.allocationStatus === 201', 'new allocation');
+  await cdp.evaluate('window.releaseAllocation()');
+  await cdp.waitFor('document.querySelector(".rsi-engine-pre")?.textContent.includes("holdout_mean_gt_3pp_v1")', 'frozen policy in prompt');
+  const ref = await cdp.waitFor(state + '.items[0].refs.planRef', 'plan reference');
+  const checkHandoff = async status => {
+    const response = await fetch(`${origin}/console/v1/experiments/${encodeURIComponent(ref.expId)}/rounds/${ref.round}/handoff`, {
+      headers: {authorization: 'Bearer ' + token},
+    });
+    assert.equal(response.status, 200);
+    const handoff = await response.json();
+    assert.equal(handoff.canvas_id, second.id);
+    assert.equal(handoff.plan_id, ref.planId);
+    assert.equal(handoff.status, status);
+    assert.equal(handoff.run_id, undefined, 'Authorization must not create a run');
+  };
+  await checkHandoff('pending');
+  await click('.rsi-engine-card button', '授权本次启动');
+  await cdp.waitFor(`!document.querySelector('#experiment-page')`, '授权后停在画布');
+  await board('engine');await cdp.clickButton('dialog .step-form .primary','查看原任务');
+  await cdp.waitFor('document.body.innerText.includes("已授权 · 待领取")', 'authorized, not started');
+  assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.endsWith("/verify") || r.name.includes("/skill/start"))'), false);
+  await checkHandoff('authorized');
+  await click('.rsi-engine-card button', '撤销交接');
+  await cdp.waitFor('document.body.innerText.includes("已撤销")', 'handoff revoked');
+  await checkHandoff('revoked');
+  assert.equal(await cdp.evaluate('!!window.unexpectedStart'), false);
+  console.log('check-browser: verified real plan, authorization and revocation without starting an evaluation');
 }
 
 async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
@@ -584,13 +658,15 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     RSI_SERVER_PORT: l3,
     RSI_ADAPTER_PORT: l2,
     RSI_STACK_IDLE_MS: "60000",
+    RSI_ALLOW_HOST_CODEX_EVAL: "false", RSI_ADAPTER_STRICT_WRITES:"true",
+    RSI_ADAPTER_BACKGROUND_CAPTURE:"false", RSI_ADAPTER_CONNECTION_MODES:"pull",
     RSI_EXPERIMENT_DRIVERS_MODULE: path.join(repoRoot, "scripts/fixtures/project-drivers.mjs"),
   };
 
   const runCli = (action, ...args) =>
     execFileSync(
       process.execPath,
-      [cli, action, "--json", "--driver", "auto", "--l3-port", l3, "--l2-port", l2, ...args],
+      [cli, action, "--json", "--driver", "codex", "--codex-home", env.CODEX_HOME, "--l3-port", l3, "--l2-port", l2, ...args],
       { cwd, env, timeout: 45_000, encoding: "utf8", stdio: "pipe" },
     );
 
@@ -616,6 +692,13 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     '#!/bin/sh\n[ "$1" = "--version" ] && echo claude-fixture\n',
     { mode: 0o700 },
   );
+  // Only capability probes are supported. This test must never run an evaluation.
+  writeFileSync(join(home, 'docker'), `#!/bin/sh
+case "$1 $2" in
+  'version --format'|'image inspect') echo fixture; exit 0;;
+  *) exit 1;;
+esac
+`, {mode:0o700});
   const sessions = join(env.CODEX_HOME, "sessions");
   mkdirSync(sessions, { recursive: true });
   for (const id of ["invoice", "receipt"]) {
@@ -641,7 +724,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
 
   let cdp = null;
   try {
-    assert.deepEqual(JSON.parse(runCli("open", "--cwd", cwd)), { ok: true });
+    assert.deepEqual(JSON.parse(runCli("open", "--panel-only")), { ok: true });
     const handoff = JSON.parse(
       readFileSync(join(home, ".penguin", "rsi-server", "workbench-handoff.json"), "utf8"),
     );
@@ -649,6 +732,20 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
       typeof handoff?.console_token === "string" && handoff.console_token.trim().length > 0,
       "Expected non-empty console_token in workbench-handoff.json",
     );
+    const sources = await fetch(origin + '/console/v1/sources', {headers:{authorization:'Bearer ' + handoff.console_token}});
+    assert.deepEqual((await sources.json()).sources, []);
+    const bank = join(home,'orders-browser');
+    const ids = ['CASE-001-a','CASE-002-b','CASE-003-c','CASE-004-d'];
+    for (const id of ids) for (const kind of ['statement','rubric']) {
+      mkdirSync(join(bank,id,kind),{recursive:true});
+      writeFileSync(join(bank,id,kind,'README.md'), `${kind} for ${id}`);
+    }
+    writeFileSync(join(bank,'benchmark_config.toml'), 'id = "orders-browser"\ntitle = "orders"\nstatus = "published"\nruns = 2\n');
+    writeFileSync(join(bank,'split.json'),JSON.stringify({diagnostic:[ids[0],ids[2]],holdout:[ids[1],ids[3]]}));
+    const result = JSON.parse(execFileSync(process.execPath,[cli,'benchmark','import',bank,'--json','--handoff-file',
+      join(home,'.penguin','rsi-server','workbench-handoff.json')],{cwd, env, encoding:'utf8'}));
+    assert.equal(result.benchmark_id,'orders-browser');
+    assert.deepEqual(result.split.diagnostic,[ids[0],ids[2]]);
     const launchUrlRaw = readFileSync(join(home, "url"), "utf8").trim();
     const launchUrl = new URL(launchUrlRaw);
     assert.equal(launchUrl.origin, origin);
@@ -759,7 +856,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     await checkSpotlight(cdp, "agent");
     assert.ok(await cdp.evaluate('document.activeElement.matches(".tour-next")'), "Focus the first Next button");
     await pressTourKey(cdp, "ArrowRight", 39);
-    await checkSpotlight(cdp, "skill");
+    await checkSpotlight(cdp, "adapter");
     assert.equal(await cdp.evaluate('document.querySelector(".tour-ring button")'), null, "Locked nodes stay locked");
     await cdp.clickButton(".tour-prev", "previous tour step");
     for (const node of tourNodes) {
@@ -778,7 +875,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
       };
     })()`);
     assert.ok(guideInfo.width > 200 && guideInfo.height > 100 && guideInfo.inViewport, "Manual must fit in the viewport");
-    assert.deepEqual(guideInfo.steps, ["连接环境", "准备实验", "自动进化", "验证与应用"]);
+    assert.deepEqual(guideInfo.steps, ["连接环境", "准备实验", "自进化与验证", "应用结果"]);
     await cdp.clickButton(".guide-page .page-path button", "return to the previous tour step", "返回引导");
     await checkSpotlight(cdp, "delivery");
     await cdp.clickButton(".tour-manual", "read manual again");
@@ -843,7 +940,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     await cdp.waitFor(`document.querySelector('#app[data-motion="quiet"]') &&
       getComputedStyle(document.querySelector(".tour-ring")).transitionDuration === "0s"`, "reduced motion");
     await cdp.clickButton(".tour-dot:nth-child(2)", "jump to the second step");
-    await checkSpotlight(cdp, "skill");
+    await checkSpotlight(cdp, "adapter");
     await pressTourKey(cdp, "ArrowLeft", 37);
     await checkSpotlight(cdp, "agent");
     await pressTourKey(cdp, "Escape", 27);
@@ -855,11 +952,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     await reopenTour();
     await checkSpotlight(cdp, "agent");
     await cdp.clickButton(".tour-ring button", "highlighted Agent action");
-    await cdp.waitFor(`!document.querySelector(".tour-layer") &&
-      document.querySelector(".skill-picker .primary")?.textContent.includes("连接")`, "fixture source scan");
-    await cdp.clickButton(".skill-picker .primary", "connect selected fixture");
-    await cdp.clickButton(".skill-picker .picker-row", "choose a fixture Skill");
-    await cdp.waitFor(`!document.querySelector(".panel-backdrop")`, "back to canvas after Skill selection");
+    await connectFixture(cdp, true);
     await reopenTour();
     await checkSpotlight(cdp, "sessions");
     await cdp.clickButton(".tour-close", "close resumed guide");

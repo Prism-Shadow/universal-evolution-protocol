@@ -74,15 +74,15 @@ export const NODE_ART_ID: Record<NodeId, ArtId> = {
 
 export const NODE_LABELS: Record<NodeId, string> = {
   agent: '连接 Agent',
-  adapter: '连接检查',
+  adapter: '安装连接器',
   skill: '优化目标',
   sessions: '历史会话',
   bench: '测试题库',
   engine: '自进化引擎',
-  delivery: '验证与应用',
+  delivery: '应用结果',
 };
 
-export const PHASES: readonly string[] = ['连接环境', '准备实验', '自动进化', '验证结果'];
+export const PHASES: readonly string[] = ['连接环境', '准备实验', '自进化与验证', '应用结果'];
 
 export const wideLayout: Record<NodeId, readonly [number, number, number, number]> = {
   agent: [120, 316, 212, 166],
@@ -198,6 +198,7 @@ export function computeWires(
   portrait: boolean,
   heights: Record<NodeId, number>,
   mini = false,
+  scoring = false,
 ): WireSpec[] {
   const adapterH = heights.adapter;
   const sessionsH = heights.sessions;
@@ -252,9 +253,9 @@ export function computeWires(
         },
         {
           id: 'candidate',
-          d: `M103 ${514 + engineH / 2}V${713 - deliveryH / 2}`,
+          d: `M103 ${514 + engineH / 2 + (scoring ? 58 : 0)}V${713 - deliveryH / 2}`,
           arrowX: 103,
-          arrowY: 618,
+          arrowY: scoring ? (514 + engineH / 2 + 58 + 713 - deliveryH / 2) / 2 : 618,
           angle: 90,
         },
         {
@@ -263,7 +264,7 @@ export function computeWires(
           arrowX: 278,
           arrowY: 713,
           angle: 0,
-          pillText: states.applied ? '已应用' : '写回',
+          pillText: states.applied ? '已写回' : '写回',
           tx: 278,
           ty: 713,
         },
@@ -295,7 +296,7 @@ export function computeWires(
           arrowX: 792,
           arrowY: 512,
           angle: 180,
-          pillText: states.applied ? '已应用' : '待审核写回',
+          pillText: states.applied ? '已写回' : '待审核写回',
           tx: 813,
           ty: 512,
         },
@@ -338,7 +339,7 @@ export function computeWires(
   });
 }
 
-export function computeCameraFit(width: number, height: number): {
+export function computeCameraFit(width: number, height: number, scoring = false): {
   portrait: boolean;
   short: boolean;
   boardW: number;
@@ -346,7 +347,7 @@ export function computeCameraFit(width: number, height: number): {
   fit: number;
 } {
   const portrait = width < 810 || (width < 890 && height > width * 0.91);
-  const short = portrait && height < 692;
+  const short = !scoring && portrait && height < 692;
   const boardW = portrait ? 420 : 1360;
   const boardH = portrait ? (short ? 500 : 800) : 576;
   const fit = Math.max(

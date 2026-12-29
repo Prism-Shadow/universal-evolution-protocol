@@ -8,22 +8,35 @@ describe('canvas discovery', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('follows the demo clock without triggering the session branch', () => {
+  it.each([['agent',1300],['adapter',1040],['skill',1400],['sessions',1400]] as const)(
+    'plays only the confirmed %s beat, even when the result is immediate', (target, duration) => {
+      const frames: (ScanFrame | null)[] = [];
+      const reveal = vi.fn();
+      startScan(target, false, frame => frames.push(frame)).resolve({count:1,reveal});
+      vi.advanceTimersByTime(duration-1);
+      expect(frames.at(-1)).toEqual({node:target,target,ready:true,
+        ...(target === 'sessions' ? {progress:{completed:1,total:1}} : {})});
+      expect(reveal).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(frames.at(-1)).toMatchObject({node:target,count:1});
+      vi.advanceTimersByTime(420);
+      expect(reveal).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(5000);
+      expect(frames.at(-1)).toBeNull();
+      expect(frames.every(frame => !frame || frame.node === target)).toBe(true);
+    });
+
+  it('starts the requested preview on the Skill without replaying the connection', () => {
     const frames: (ScanFrame | null)[] = [];
     const scan = startScan('skill', false, frame => frames.push(frame));
     scan.progress(1, 3);
-    vi.advanceTimersByTime(1299);
-    expect(frames.at(-1)?.node).toBe('agent');
-    vi.advanceTimersByTime(1);
-    expect(frames.at(-1)?.node).toBe('adapter');
-    vi.advanceTimersByTime(1040);
     expect(frames.at(-1)).toMatchObject({node:'skill', progress:{completed:1,total:3}});
-    expect(scanText(frames.at(-1)!)).toBe('同步 Skill · 1 / 3');
-    expect(scanText(frames.at(-1)!, false)).toBe('同步全局 Skill');
+    expect(scanText(frames.at(-1)!)).toBe('扫描 Skill · 1 / 3');
+    expect(scanText(frames.at(-1)!, false)).toBe('扫描 Skill');
     scan.resolve({count:3});
     vi.advanceTimersByTime(1400);
     expect(frames.at(-1)).toMatchObject({node:'skill', count:3});
-    expect(frames.some(frame => frame?.node === 'sessions')).toBe(false);
+    expect(frames.every(frame => frame?.node === 'skill')).toBe(true);
     vi.runAllTimers();
     expect(frames.at(-1)).toBeNull();
   });
@@ -59,7 +72,7 @@ describe('canvas discovery', () => {
     const reveal = vi.fn();
     const scan = startScan('skill', false, paint);
     vi.advanceTimersByTime(15_000);
-    expect(paint.mock.calls.map(([frame]) => frame.node)).toEqual(['agent', 'adapter', 'skill']);
+    expect(paint.mock.calls.map(([frame]) => frame.node)).toEqual(['skill']);
     expect(paint).toHaveBeenLastCalledWith({target: 'skill', node: 'skill', ready: false});
     scan.reveal();
     expect(scan.signal.aborted).toBe(false);
@@ -75,7 +88,7 @@ describe('canvas discovery', () => {
     const scan = startScan('skill', false, paint);
     const reveal = vi.fn();
     scan.resolve({ count: 2, reveal });
-    expect(paint).toHaveBeenLastCalledWith({target: 'skill', node: 'agent', ready: true});
+    expect(paint).toHaveBeenLastCalledWith({target: 'skill', node: 'skill', ready: true});
     expect(reveal).not.toHaveBeenCalled();
     scan.reveal();
     vi.runAllTimers();
@@ -107,7 +120,7 @@ describe('canvas discovery', () => {
     const failed = startScan('skill', false, frame => frames.push(frame));
     failed.resolve(undefined);
     vi.runAllTimers();
-    expect(frames.slice(-2)).toEqual([{target:'skill', node:'agent', ready:false}, null]);
+    expect(frames.slice(-2)).toEqual([{target:'skill', node:'skill', ready:false}, null]);
   });
 
   it('skips choreography and completion delays with reduced motion', () => {

@@ -18,7 +18,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { demoRuntime, observeDemoSkill, invokeSkill } from "../src/codex-demo.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyTargetChange,
   computeLoopAssetSha256,
@@ -92,6 +93,106 @@ describe("isolation probing", () => {
     expect(() => matchedCodexBackend("local-model", undefined, (cmd, args) =>
       args[0] === "run" ? "codex-cli 0.173.0" : probe(cmd, args),
     )).toThrow(/version mismatch/);
+  });
+
+  it("fails closed before Docker probes and passes only explicit Demo configuration", () => {
+    const home = scratch();
+    const probe = vi.fn((_cmd: string, args: string[]) => args[0] === "image" ? "sha256:" + "a".repeat(64) : "codex-cli 0.180.0");
+    try {
+      vi.stubEnv("RSI_CODEX_DEMO", "1");
+      vi.stubEnv("RSI_CODEX_DEMO_HOME", home);
+      vi.stubEnv("RSI_CODEX_DEMO_BASE_URL", "https://demo.invalid/api");
+      vi.stubEnv("RSI_ALLOW_HOST_CODEX_EVAL", "false");
+      writeFileSync(path.join(home, "auth.json"), "{}");
+      expect(() => matchedCodexBackend("deepseek-flash", undefined, probe)).toThrow(/OPENAI_API_KEY/);
+      expect(probe).not.toHaveBeenCalled();
+      writeFileSync(path.join(home, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture-only" }));
+      vi.stubEnv("RSI_CODEX_DEMO_EXPECTED_MODEL", "");
+      expect(() => matchedCodexBackend("deepseek-flash", undefined, probe)).toThrow(/EXPECTED_MODEL/);
+      vi.stubEnv("RSI_CODEX_DEMO_EXPECTED_MODEL", "provider-release");
+      const cell = matchedCodexBackend("deepseek-flash", undefined, probe);
+      vi.stubEnv("RSI_CODEX_DEMO_EXPECTED_MODEL", "different-release");
+      expect(matchedCodexBackend("deepseek-flash", undefined, probe).runtime.demo_config_sha256)
+        .not.toBe(cell.runtime.demo_config_sha256);
+      const { args } = cell.command({ work: "work", home: "cell", tmp: "tmp" });
+      expect(args).toEqual(expect.arrayContaining(["deepseek-flash", 'model_reasoning_effort="medium"',
+        'model_provider="uep_demo"', expect.stringContaining('base_url="https://demo.invalid/api"')]));
+      expect(args.join(" ")).not.toContain("fixture-only");
+      expect(args).toEqual(expect.arrayContaining(["--log-driver=none", "RUST_LOG=codex_api::sse=trace", "NO_COLOR=1"]));
+      expect(dockerEvalCommand({ work: "work", home: "cell", tmp: "tmp" }).args.join(" ")).not.toContain("RUST_LOG");
+      vi.stubEnv("RSI_CODEX_DEMO_BASE_URL", "");
+      expect(() => matchedCodexBackend("deepseek-flash", undefined, probe)).toThrow(/BASE_URL/);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("takes only complete, consistent provider records from the trusted diagnostic stream", () => {
+    const prefix = "2026-12-28T16:18:42.889411Z TRACE codex_api::sse::responses: SSE event: ";
+    const completed = (id: string, model = "provider-release", effort = "medium") => prefix + JSON.stringify({
+      type: "response.completed", response: { id, status: "completed", model, reasoning: { effort } },
+    });
+    const read = (...lines: string[]) => {
+      const parser = demoRuntime("deepseek-flash", "image", "provider-release");
+      const bytes = Buffer.from(lines.join("\r\n"));
+      for (let offset = 0; offset < bytes.length; offset += 7) parser.write(bytes.subarray(offset, offset + 7));
+      return parser.finish("thread");
+    };
+    const first = completed("resp_1");
+    expect(read(first, completed("resp_2"))).toMatchObject({ source: "response.completed", observed_effort: "medium",
+      observed_model: "provider-release", requested_model: "deepseek-flash", session_id: "thread" });
+    expect(read(first, completed("resp_2", "other"))).toMatchObject({ observed_model: "mixed" });
+    expect(read(first, completed("resp_2", "provider-release", "low"))).toMatchObject({ observed_effort: "mixed" });
+    for (const lines of [["noise " + first], [first, first], [first, prefix + "{"], [first, completed("resp_2", "other", "")],
+      [first, prefix + JSON.stringify({ type: "response.created", response: { id: "unfinished" } })],
+      [prefix + JSON.stringify({ type: "response.output_text.delta", delta: first })]]) {
+      expect(read(...lines)).toMatchObject({ source: "unconfirmed", observed_model: null, observed_effort: null });
+    }
+  });
+
+  it("keeps CLI diagnostics out of all archives and ignores stdout identity claims", async () => {
+    const stateDir = scratch();
+    const home = scratch();
+    const content = "---\nname: review\ndescription: Review\n---\nReview the result.\n";
+    const digest = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(content) }]);
+    const base = { binding_id: "review", digest, generation: 1 };
+    const baseAsset: TargetAsset = { kind: "skill", format: "skill-bundle/1", digest,
+      body: { name: "review", kind: "skill", content_sha256: digest, files: [{ rel_path: "SKILL.md", encoding: "utf8", content }] } };
+    writeFileSync(path.join(home, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture-only" }));
+    try {
+      vi.stubEnv("RSI_CODEX_DEMO_HOME", home);
+      for (const mode of ["demo-stderr", "demo-spoof"]) {
+        const backend = { ...fixtureBackend(mode), demo: { model: "alias", expectedModel: "fixture-exact-model-1", imageId: "image" } };
+        const result = await runEvaluation({ stateDir, codexHomeSource: home, backend, subjectContext: { baseAsset },
+          request: request({ run_id: mode, subject: { type: "baseline", target_id: "skill:review", base } }) });
+        expect(result.runtime_evidence).toMatchObject(mode === "demo-stderr"
+          ? { observed_model: "fixture-exact-model-1", observed_effort: "medium", session_id: "thr_mock" }
+          : { source: "unconfirmed", observed_model: null });
+        const archive = path.join(stateDir, "eval", mode, "archive");
+        const names = readdirSync(archive);
+        expect(names.sort()).toEqual([`${mode}.jsonl`, `${mode}.result.json`]);
+        for (const name of names) expect(readFileSync(path.join(archive, name), "utf8"))
+          .not.toMatch(/sentinel|SSE event:|fixture-only/);
+        const teacher = await runEvaluation({ stateDir, codexHomeSource: home, backend, transient: true, request: request() });
+        expect(teacher.runtime_evidence).toEqual(result.runtime_evidence);
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("ties the Skill invocation to its thread, exact bytes and a subsequent answer", () => {
+    const content = "---\nname: review\ndescription: Review\n---\nReview the result.\n";
+    const digest = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(content) }]);
+    const binding = { binding_id: "review", digest, generation: 1 };
+    const asset: TargetAsset = { kind: "skill", format: "skill-bundle/1", digest,
+      body: { name: "review", kind: "skill", content_sha256: digest, files: [{ rel_path: "SKILL.md", encoding: "utf8", content }] } };
+    const observe = (command: string, output: string, session = "one") => observeDemoSkill("run", session, [
+      { type: "thread.started", thread_id: "one" },
+      { type: "item.completed", item: { type: "command_execution", id: "call", command,
+        exit_code: 0, status: "completed", aggregated_output: output } },
+      { type: "item.completed", item: { type: "agent_message", text: invokeSkill } },
+    ].map(event => JSON.stringify(event)).join("\n"), { targetId: "skill:review", actualBinding: binding, asset });
+    expect(observe(invokeSkill, content)).toMatchObject({ callId: "call", recordIndex: 1, binding });
+    expect(observe("cat SKILL.md", content)).toBeUndefined();
+    expect(observe(invokeSkill, "other")).toBeUndefined();
+    expect(observe(invokeSkill, content, "wrong")).toBeUndefined();
   });
 
   it("prefers Docker and skips the bubblewrap probe once Docker answers", () => {

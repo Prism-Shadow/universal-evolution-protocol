@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { readFileSync, symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -554,6 +554,8 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     await expect(targets.pull({ scope, target_id, agent_id: "other" })).rejects.toMatchObject({
       code: "permission_denied",
     });
+    const originalDirectory = statSync(local).ino;
+    const originalFile = statSync(repoSkill).ino;
     const pushed = await postJson(routes["targets.push"].path, scopedPush);
     expect(pushed.status).toBe(200);
     const scopedReceipt = await pushed.json() as WriteReceipt;
@@ -561,6 +563,11 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(db.targets.getReceipt(SOURCE_ID, AGENT_ID, "default", "local-write")).toBeNull();
     expect(db.targets.getReceipt(SOURCE_ID, AGENT_ID, scope, "local-write")?.usageEvidence).toEqual([]);
     expect(readFileSync(repoSkill, "utf8")).toBe(updatedSkillMd);
+    expect(statSync(local).ino).toBe(originalDirectory);
+    expect(statSync(repoSkill).ino).not.toBe(originalFile);
+    const appliedFile = statSync(repoSkill).ino;
+    expect((await postJson(routes["targets.push"].path, scopedPush)).status).toBe(200);
+    expect(statSync(repoSkill).ino).toBe(appliedFile);
     const rollback = {
       scope, request_id: "local-undo", binding_id, reason: "restore repo",
       expected_current: scopedReceipt.applied_version, restore_ref: scopedReceipt.restore_ref,
@@ -570,7 +577,21 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect((await postJson(routes["targets.rollback"].path, rollback, "legacy")).status).toBe(403);
     expect((await postJson(routes["targets.rollback"].path, rollback)).status).toBe(200);
     expect(readFileSync(repoSkill, "utf8")).toBe(original);
+    expect(statSync(local).ino).toBe(originalDirectory);
     expect((await targets.pull({ target_id })).binding_version).toEqual(pullSkillAfter.binding_version);
+    const restored = (await targets.pull({ scope, target_id })).binding_version;
+    const outside = original + "External edit.\n";
+    writeFileSync(repoSkill, outside);
+    const stale = await postJson(routes["targets.push"].path, {
+      ...scopedPush, request_id: "stale-local-write", candidate: { ...candidate, base: restored },
+      verification: signTargetProof({ ...loopProofPayload, scope, target_id, binding_id, base: restored,
+        candidate_digest: updatedSkillHash }, { key_id: "verifier-1", privateKey: verifierKeys.privateKeyPem }),
+      grant_ref: signPublishGrant({ grant_id: "repo-stale", action: "push", source_id: SOURCE_ID, agent_id: AGENT_ID,
+        scope, binding_id, expected_current: restored, target_digest: updatedSkillHash, expires_at: "2026-12-09T00:15:00.000Z" },
+      { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem }),
+    });
+    expect(stale.status).toBe(409);
+    expect(readFileSync(repoSkill, "utf8")).toBe(outside);
 
     // 6. eval.run with run_id idempotency and subject candidate synthesis
     const evalCandDigest = computeLoopAssetSha256({

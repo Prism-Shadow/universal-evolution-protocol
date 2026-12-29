@@ -10,12 +10,13 @@ const rows = Array.from({ length: 36 }, (_, index) => ({
   workspace_name: 'orders', started_at: '2026-12-26T03:00:00Z',
 }));
 
-function render(items: SessionItem[], selectedSessions: SessionItem[]) {
+function render(items: SessionItem[], selectedSessions: SessionItem[], selectedSource = source, explicit = false) {
+  const connector = explicit ? {sourceId:selectedSource.source_id,driver:selectedSource.driver} : undefined;
   return renderToStaticMarkup(
     <SessionLibrary
       host="browser" api={vi.fn() as unknown as Api} canvasId="c1" node="sessions"
-      overview={{ namespace: 'local', sources: [source], targets: [], benchmarks: [], experiments: [], session: {} }}
-      draft={{ source, sessionIndex: { items, next: null }, selectedSessions }}
+      overview={{ namespace: 'local', sources: [selectedSource], targets: [], benchmarks: [], experiments: [], session: {} }}
+      draft={{ source:selectedSource, connector, sessionIndex: { items, next: null }, selectedSessions }}
       setDraft={vi.fn()} bind={vi.fn()} round={1} setRound={vi.fn()} open={vi.fn()} refresh={vi.fn()}
     />,
   );
@@ -40,4 +41,27 @@ it('names the bulk action according to available space and keeps hidden selectio
   expect(hidden).toMatch(/<button[^>]*disabled=""[^>]*>已达选择上限<\/button>/);
   expect(hidden).toContain('32 条不在当前结果中');
   expect(render(rows.slice(0, 2), rows.slice(0, 2))).toContain('取消全选');
+});
+
+it('labels Codex CLI trace consent without offering Penguin dispatch', () => {
+  const codex = {...source, name:'Demo project'};
+  const html = render(rows.slice(0,1), [], codex, true);
+  expect(html).toContain('Codex CLI · Demo project · codex-local');
+  expect(html).toContain('预览后确认快照和用途');
+  expect(html).toContain('确认使用所选记录');
+  expect(html).toContain('整条会话用作训练证据');
+  expect(html).not.toContain('Penguin');
+  expect(render(rows.slice(0,1), [], codex)).not.toContain('Penguin');
+});
+
+it('retains Penguin extraction in its original picker and its source label in explicit consent', () => {
+  const penguin = {source_id:'penguin-local',name:'Demo project',driver:'penguin'};
+  const items = [{source_id:penguin.source_id,session_id:'demo',title:'Demo'}];
+  const original = render(items,items,penguin);
+  expect(original).toContain('>让Penguin提取题目</button>');
+  expect(original).toContain('改进目标（选填）');
+  const consent = render(items,[],penguin,true);
+  expect(consent).toContain('Penguin · Demo project · penguin-local');
+  expect(consent).toContain('确认使用所选记录');
+  expect(consent).not.toContain('Codex');
 });

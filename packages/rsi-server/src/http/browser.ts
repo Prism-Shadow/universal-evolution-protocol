@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import type { Hono } from 'hono';
@@ -12,6 +14,7 @@ interface Bridge {
 interface Options {
   origin: string;
   valid: (token: string) => boolean;
+  canConnect?: (token: string, projectId: string, agentId: string | null) => boolean;
   lease?: (client: string, release: boolean) => void;
   now: () => Date;
 }
@@ -22,6 +25,11 @@ const assets = new Set(['index.html', 'icon.svg', 'desktop.css', 'desktop.js']);
 
 export function mountBrowser(app: Hono, opts: Options, root = bundle) {
   const { origin, now } = opts;
+  const panel = process.env.RSI_PANEL_CODEX ? JSON.parse(process.env.RSI_PANEL_CODEX) as {
+    cli: string; source_id: string; project_id: string; agent_id: string | null; codex_home: string;
+    l2Port: number; l3Port: number; l3DataDir: string; l2StateDir: string; handoff: string;
+  } : null;
+  let connecting: Promise<unknown> | undefined;
   const host = new URL(origin).host;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error('Expected loopback workbench origin');
   const prune = () => {
@@ -103,6 +111,20 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     if (c.req.method !== 'GET') {
       try { body = JSON.parse((await c.req.text()) || 'null'); } catch { return c.body(null, 400); }
     }
+    const local = panel && opts.canConnect?.(session.token, panel.project_id, panel.agent_id) ? panel : null;
+    if (local && route === `/sources/${encodeURIComponent(local.source_id)}/connect` && c.req.method === 'POST') {
+      const args = [local.cli, 'up', '--no-install-hooks', '--driver', 'codex', '--project', local.project_id,
+        '--source-id', local.source_id, '--codex-home', local.codex_home, '--l3-port', String(local.l3Port),
+        '--l2-port', String(local.l2Port), '--l3-data-dir', local.l3DataDir, '--l2-state-dir', local.l2StateDir,
+        '--handoff-file', local.handoff, ...(local.agent_id ? ['--agent', local.agent_id] : [])];
+      try {
+        connecting ??= promisify(execFile)(process.execPath, args, { timeout: 60_000 }).finally(() => { connecting = undefined; });
+        await connecting;
+        return c.json({ ok: true });
+      } catch {
+        return c.json({ error: { code: 'connection_failed', message: '连接未确认，请检查本机 Adapter 状态和端口。' } }, 409);
+      }
+    }
     const client = c.req.header('x-uep-client') ?? '';
     if (/^\/stack\/(heartbeat|release|up)$/.test(route) && c.req.method === 'POST') {
       const id = (body as { clientId?: string } | null)?.clientId;
@@ -114,6 +136,13 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
       'x-uep-client': /^[\w-]{8,96}$/.test(client) ? client : page,
       'x-uep-page': c.req.header('x-uep-page') ?? '', 'last-event-id': c.req.header('last-event-id') ?? '',
     } });
+    if (local && route === '/canvas/overview' && res.status === 200) {
+      const overview = res.body as { sources?: Array<Record<string, unknown>>; session?: { authorized?: boolean } };
+      if (overview.session?.authorized && overview.sources && !overview.sources.some(s => s.source_id === local.source_id)) {
+        const { source_id, project_id, agent_id, codex_home } = local;
+        overview.sources.push({ source_id, project_id, agent_id, codex_home, driver: 'codex', name: 'Codex CLI', pending_connection: true });
+      }
+    }
     if (res.stream) {
       const events = res.stream;
       return new Response(new ReadableStream({ async pull(controller) {

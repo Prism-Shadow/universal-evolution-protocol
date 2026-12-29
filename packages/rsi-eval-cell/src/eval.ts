@@ -13,7 +13,7 @@
  */
 import { isUtf8 } from "node:buffer";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -22,7 +22,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
+  lstatSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -47,6 +47,7 @@ import {
   type TargetOperationSpec,
 } from "@prismshadow/rsi-protocol";
 import { sha256Prefixed } from "./hash.js";
+import { demoCredentials, demoEndpoint, demoRuntime, invokeSkill, observeDemoSkill } from "./codex-demo.js";
 import { killProcessTree } from "./process-tree.js";
 
 export const DEFAULT_EVAL_IMAGE = "rsi-codex-cell:0.173.0";
@@ -177,6 +178,7 @@ export type TargetObservation = {
 );
 
 export interface EvalBackend {
+  readonly demo?: { model: string; imageId: string; expectedModel: string };
   /** Return only direct observations of this execution, including the effective package digest. */
   observeTarget?(run: { runId: string; sessionId: string; home: string }): TargetObservation | undefined;
   readonly kind: "docker" | "bubblewrap";
@@ -221,6 +223,7 @@ export function dockerEvalCommand(input: {
   work: string;
   home: string;
   tmp: string;
+  demoEndpoint?: string;
   codexBinary?: string;
   model?: string;
   hasOutputSchema?: boolean;
@@ -245,6 +248,10 @@ export function dockerEvalCommand(input: {
       `${input.work}:/work`,
       "-v",
       `${input.home}:/rsi/home`,
+      ...(input.demoEndpoint && existsSync(path.join(input.home, "skills", "invoke-skill")) ? [
+        "-v", `${path.join(input.home, "skills")}:/rsi/home/skills:ro`,
+        "-v", `${path.join(input.home, "skills", "invoke-skill")}:/rsi/invoke-skill:ro`,
+      ] : []),
       "-v",
       `${input.tmp}:/rsi/tmp`,
       "-e",
@@ -253,6 +260,7 @@ export function dockerEvalCommand(input: {
       "TMPDIR=/rsi/tmp",
       "-e",
       "CODEX_HOME=/rsi/home",
+      ...(input.demoEndpoint ? ["--log-driver=none", "-e", "RUST_LOG=codex_api::sse=trace", "-e", "NO_COLOR=1"] : []),
       "-w",
       "/work",
       input.image ?? DEFAULT_EVAL_IMAGE,
@@ -265,6 +273,10 @@ export function dockerEvalCommand(input: {
       ...(input.model ? [
         "--ephemeral", "--ignore-user-config", "--model", input.model,
         "-c", 'model_reasoning_effort="medium"',
+        ...(input.demoEndpoint ? [
+          "-c", 'model_provider="uep_demo"',
+          "-c", `model_providers.uep_demo={name="UEP Demo",base_url=${JSON.stringify(input.demoEndpoint)},wire_api="responses",requires_openai_auth=true}`,
+        ] : []),
       ] : []),
       "--sandbox",
       "danger-full-access",
@@ -283,11 +295,12 @@ function containerUser(): string {
   return `${uid}:${process.getgid?.() ?? 65532}`;
 }
 
-export function dockerBackend(image = DEFAULT_EVAL_IMAGE, model?: string): EvalBackend {
+export function dockerBackend(image = DEFAULT_EVAL_IMAGE, model?: string, endpoint?: string, expectedModel?: string): EvalBackend {
   return {
+    ...(endpoint && model && expectedModel ? { demo: { model, imageId: image, expectedModel } } : {}),
     kind: "docker",
     command: ({ work, home, tmp, hasOutputSchema }) =>
-      dockerEvalCommand({ image, model, work, home, tmp, hasOutputSchema, user: containerUser() }),
+      dockerEvalCommand({ image, model, work, home, tmp, hasOutputSchema, user: containerUser(), demoEndpoint: endpoint }),
   };
 }
 
@@ -306,8 +319,13 @@ export function matchedCodexBackend(
   model: string,
   image?: string,
   probe = probeOutput,
-): EvalBackend & { imageId: string; runtime: { version: string; model: string } } {
+): EvalBackend & { imageId: string; runtime: { version: string; model: string; demo_config_sha256?: string } } {
   if (!model.trim()) throw new Error("A Codex model is required.");
+  const endpoint = process.env.RSI_CODEX_DEMO === "1" ? demoEndpoint() : undefined;
+  const expectedModel = endpoint ? process.env.RSI_CODEX_DEMO_EXPECTED_MODEL : undefined;
+  if (endpoint && (!expectedModel || !/^[a-zA-Z0-9._:/-]{1,128}$/.test(expectedModel))) {
+    throw new Error("Set RSI_CODEX_DEMO_EXPECTED_MODEL to the exact expected provider model.");
+  }
   const host = process.platform === "win32"
     ? probe("cmd.exe", ["/d", "/c", "codex --version"])
     : probe("codex", ["--version"]);
@@ -326,7 +344,9 @@ export function matchedCodexBackend(
     "--security-opt=no-new-privileges", id, "/usr/local/bin/codex", "--version",
   ]);
   if (actual !== host) throw new Error(`Codex version mismatch. Expected ${host} in ${tag}.`);
-  return { ...dockerBackend(id, model), imageId: id, runtime: { version, model } };
+  const demo = endpoint ? { demo_config_sha256: createHash("sha256")
+    .update(JSON.stringify([id, endpoint, model, expectedModel, "medium"])).digest("hex") } : {};
+  return { ...dockerBackend(id, model, endpoint, expectedModel), imageId: id, runtime: { version, model, ...demo } };
 }
 
 function resolveHostCodexExecutable(): { command: string; argsPrefix: string[] } {
@@ -493,6 +513,7 @@ export function hostCodexBackend(
     probe?: typeof probeOutput;
   } = {},
 ): EvalBackend & { runtime: { version: string; model: string } } {
+  if (process.env.RSI_CODEX_DEMO === "1") throw new Error("Codex Demo cannot use host evaluation.");
   const probe = options.probe ?? probeOutput;
   const host =
     process.platform === "win32"
@@ -629,7 +650,7 @@ export function collectArtifacts(root: string): EvalArtifact[] {
       const rel = prefix === "" ? name : `${prefix}/${name}`;
       let stat;
       try {
-        stat = statSync(full);
+        stat = lstatSync(full);
       } catch {
         continue;
       }
@@ -1049,6 +1070,10 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
   const clock = input.clock ?? (() => performance.now());
   const runId = input.transient ? randomUUID() : request.run_id ?? (input.newRunId ?? randomUUID)();
   const resolvedSubject = resolveEvalSubject(request, input.subjectContext);
+  const demo = input.backend.demo;
+  if (!demo && process.env.RSI_CODEX_DEMO === "1") throw new Error("Codex Demo requires a matched Docker backend.");
+  const invoke = demo && resolvedSubject?.asset?.kind === "skill";
+  if (demo && !input.transient && !invoke) throw new Error("Codex Demo requires a bound Skill.");
   const layout = input.homeLayout ?? CODEX_HOME_LAYOUT;
   const paths = evalPaths(input.stateDir, runId);
   mkdirSync(paths.root, { recursive: true, mode: 0o700 });
@@ -1090,7 +1115,16 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       );
     }
 
-    if (input.copyCredentials !== undefined) {
+    if (demo) {
+      const auth = demoCredentials(input.codexHomeSource);
+      writeFileSync(path.join(paths.home, "auth.json"), auth, { flag: "wx", mode: process.getuid?.() === 0 ? 0o644 : 0o600 });
+      if (invoke && resolvedSubject) {
+        const name = resolvedSubject.actualBinding.binding_id;
+        if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error("Invalid Demo Skill name.");
+        writeFileSync(path.join(paths.home, "skills", "invoke-skill"),
+          `exec /bin/cat /rsi/home/skills/${name}/SKILL.md\n`, { flag: "wx", mode: 0o444 });
+      }
+    } else if (input.copyCredentials !== undefined) {
       input.copyCredentials(paths.home);
     } else if (input.codexHomeSource !== undefined) {
       const auth = path.join(input.codexHomeSource, "auth.json");
@@ -1129,6 +1163,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     const stdoutChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = "";
+    const runtime = demo ? demoRuntime(demo.model, demo.imageId, demo.expectedModel) : undefined;
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdoutBytes >= MAX_STDOUT_BYTES) return;
       const slice =
@@ -1139,10 +1174,13 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       stdoutBytes += slice.length;
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(-MAX_STDERR_BYTES);
+      if (runtime) runtime.write(chunk);
+      else stderr = (stderr + chunk.toString("utf8")).slice(-MAX_STDERR_BYTES);
     });
     child.stdin?.on("error", () => undefined);
-    child.stdin?.end(request.prompt);
+    child.stdin?.end(invoke
+      ? `First run exactly \`${invokeSkill}\` as a single command, then use the returned Skill to answer.\n${request.prompt}`
+      : request.prompt);
 
     let timedOut = false;
     const exitCode = await new Promise<number | null>((resolve) => {
@@ -1191,7 +1229,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     );
     if (!input.transient) {
       writeFileSync(path.join(paths.archive, `${paths.fsId}.jsonl`), stdout, { mode: 0o600 });
-      if (stderr !== "")
+      if (!demo && stderr !== "")
         writeFileSync(path.join(paths.archive, `${paths.fsId}.stderr`), stderr, { mode: 0o600 });
     }
 
@@ -1217,13 +1255,16 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
               : {}),
             actualBinding: resolvedSubject.actualBinding,
             ...(resolvedSubject.asset ? { asset: resolvedSubject.asset } : {}),
-            ...(threadId && input.backend.observeTarget ? {
+            ...(invoke && status === "completed" ? {
+              observation: observeDemoSkill(runId, threadId, stdout, resolvedSubject),
+            } : threadId && input.backend.observeTarget ? {
               observation: input.backend.observeTarget({ runId, sessionId: threadId, home: paths.home }),
             } : {}),
           });
     const result: EvalRunResult = {
       status,
       session_id: threadId,
+      ...(runtime ? { runtime_evidence: runtime.finish(threadId) } : {}),
       duration_ms: durationMs,
       ...(tokens !== undefined ? { tokens } : {}),
       artifacts,

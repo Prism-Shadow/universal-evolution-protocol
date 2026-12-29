@@ -1363,13 +1363,12 @@ body,
   gap: 6px;
 }
 
-#board .node-demo.complete[data-node="skill"] .n-name {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.15;
+#board.wide .node-demo:is([data-node="adapter"], [data-node="skill"]) .n-head {
+  gap: 5px;
+}
+
+#board.wide.small .node-demo:is([data-node="adapter"], [data-node="skill"]) .n-name {
+  font-size: 15px;
 }
 
 #board.compact-board .node-demo.complete[data-node="skill"] {
@@ -1774,7 +1773,7 @@ body,
 }
 
 .uep-root[data-motion="full"] #canvasArea { transition: scale 190ms ease; }
-.uep-root[data-motion="full"]:has(.panel-backdrop[open]:not([data-closing], [data-scanning])) #canvasArea { scale: .98; }
+.uep-root[data-motion="full"]:has(.panel-backdrop[open]:not([data-closing], [data-scanning], [data-compact], [data-phase])) #canvasArea { scale: .98; }
 .panel-backdrop[data-size="medium"] { --panel-width: 580px; }
 .panel-backdrop::backdrop, .modal-backdrop {
   background: rgba(20, 20, 24, .28);

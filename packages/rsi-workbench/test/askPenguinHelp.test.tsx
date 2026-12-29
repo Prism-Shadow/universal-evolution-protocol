@@ -241,7 +241,7 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
         bind={vi.fn()}
       />,
     );
-    expect(engineHtml).toContain('核对计划');
+    expect(engineHtml).toContain('生成实验 Prompt');
 
     const deliveryHtml = renderToStaticMarkup(
       <Delivery

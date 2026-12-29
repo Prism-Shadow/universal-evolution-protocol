@@ -8,6 +8,8 @@ import {
   BENCHMARK_MANIFEST,
   BenchmarkError,
   checkBenchmarkManifest,
+  extractTopLevelTomlId,
+  sanitizeBenchmarkId,
   isValidBenchmarkId,
   parseBenchmarkManifestToml,
   parseHarborDatasetToml,
@@ -61,17 +63,6 @@ function assertContained(root: string, abs: string): void {
   if (resolvedAbs !== resolvedRoot && !resolvedAbs.startsWith(prefix)) {
     throw new BenchmarkError(400, "invalid_request", "Path escapes the benchmark directory.");
   }
-}
-
-function extractTopLevelTomlId(manifestText: string): string | null {
-  for (const rawLine of manifestText.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, "").trim();
-    if (line === "") continue;
-    if (line.startsWith("[")) break;
-    const m = /^id\s*=\s*"([^"]+)"\s*$/.exec(line);
-    if (m?.[1]) return m[1];
-  }
-  return null;
 }
 
 /** Collects an on-disk official benchmark tree into a console import payload. */
@@ -139,10 +130,23 @@ export async function collectOfficialBenchmarkFiles(
 
   await walk(root, "");
 
+  const splitPaths = ["split.json", ".rsi/split.json"].filter(rel => existsSync(path.join(root, rel)));
+  if (splitPaths.length > 1) throw new BenchmarkError(400, "invalid_request", "Provide only one split.json.");
+  let split: OfficialBenchmarkImportPayload["split"];
+  if (splitPaths[0]) {
+    const file = path.join(root, splitPaths[0]);
+    if (!(await assertSafeNoSymlinkContained(await realpath(root), file, "file"))) throw new BenchmarkError(400, "invalid_request", "Missing split.json.");
+    const parsed = JSON.parse(await readFile(file, "utf8"));
+    if (!Array.isArray(parsed?.diagnostic) || !Array.isArray(parsed?.holdout)) {
+      throw new BenchmarkError(400, "invalid_request", "Expected diagnostic and holdout groups in split.json.");
+    }
+    split = { diagnostic: parsed.diagnostic, holdout: parsed.holdout };
+  }
   const payload: OfficialBenchmarkImportPayload = {
     format: "official",
     benchmark_id: manifest.id,
-    files,
+    ...(split ? { split } : {}),
+    files: files.filter(f => f.rel_path !== "split.json"),
   };
   const json = JSON.stringify(payload);
   if (Buffer.byteLength(json, "utf8") > MAX_PAYLOAD_BYTES) {
@@ -153,15 +157,6 @@ export async function collectOfficialBenchmarkFiles(
     );
   }
   return payload;
-}
-
-function sanitizeBenchmarkId(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 128);
-  return isValidBenchmarkId(cleaned) ? cleaned : "harbor-benchmark";
 }
 
 function normalizeSelectionSplit(raw: string | undefined): HarborSplitHint | undefined {

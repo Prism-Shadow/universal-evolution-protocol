@@ -942,6 +942,7 @@ export class RsiRepo {
     row: RsiExperimentRow, pins: Array<RsiRevisionPinRow & { metadataSha256: string }>,
   ): RsiExperimentRow | null {
     return this.atomically(() => {
+      if (this.getExperiment(row.expId)) return null;
       for (const pin of pins) {
         const stored = this.getRevision(pin.sourceId, pin.sessionId, pin.revision);
         if (!stored || stored.contentSha256 !== pin.contentSha256 || stored.metadataSha256 !== pin.metadataSha256) return null;

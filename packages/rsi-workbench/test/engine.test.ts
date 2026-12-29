@@ -761,6 +761,15 @@ describe('A3 metrics, budget, diff, and dashboard mode', () => {
     expect(m.trialAccounting.invalid).toBe(1);
   });
 
+  it('labels the trial ceiling separately from the active 4/16 scoring plan', () => {
+    const metrics = computeDashboardMetrics({
+      exp_id:'demo', round:1, status:'running', runs_per_case:2, completed:4, max_trials:20, retry_trials:4,
+      trial_progress:{scored:4,planned:16,max_trials:20,retry_trials:0,invalid:0,unconfirmed:0,interrupted:0},
+    });
+    expect(metrics.budget.label).toBe('已完成 4 次 · 预算上限 20 次');
+    expect(metrics.budget.detail).toBe('本轮计分 16 次 + 纠错预留 4 次');
+  });
+
   it('marks pass rates as 未知 when rounded 100 hides exact full credit and excludes incomplete cases', () => {
     const report: VerificationReport = {
       exp_id: 'exp_1',

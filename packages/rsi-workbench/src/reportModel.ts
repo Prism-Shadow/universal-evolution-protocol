@@ -8,6 +8,7 @@ import type {
   RoundReport,
   SessionPermissions,
   SplitCaseRow,
+  SplitReport,
   TargetReplicaView,
   TargetVersionRow,
 } from './reportTypes';
@@ -240,6 +241,21 @@ export function checkProofValidity(
     proofValid: serverValid && notExpired,
     proofExpiresAt,
   };
+}
+
+// 门禁成绩只接受已冻结版本的完整配对；缺失时不能用末次或最高分替代。
+export function frozenComparison(
+  split: Pick<SplitReport, 'planned_cases' | 'comparisons'> | null | undefined,
+  selected: number | null | undefined,
+  repeats: number,
+) {
+  if (!split || !selected || selected < 1 || !(split.planned_cases > 0) || !(repeats > 0)) return;
+  const rows = split.comparisons.filter(row => row.attempt === selected);
+  const pair = rows[0];
+  if (!pair || rows.length !== 1 || pair.paired_cases !== split.planned_cases || !Number.isFinite(pair.mean_delta) ||
+      [pair.baseline, pair.candidate].some(side => !side || !Number.isFinite(side.mean) ||
+        side.scored_trials !== split.planned_cases * repeats)) return;
+  return pair;
 }
 
 export function selectedCandidate<T extends { attempt: number }>(
@@ -486,6 +502,8 @@ export function deriveReportStatus(
     holdoutAnswer = holdoutTested ? '独立测试执行中断或失败' : '未测试 · 流程失败';
   } else if (!holdoutTested) {
     holdoutAnswer = '未测试 · 尚未运行独立测试集';
+  } else if (report?.gate_policy === 'holdout_mean_gt_3pp_v1' && (gate === 'approved' || gate === 'rejected')) {
+    holdoutAnswer = `${gate === 'approved' ? '通过' : '未通过'} · 独立测试均分须提高超过 3 个百分点 · 退步 ${holdoutRegressions.length} 题`;
   } else if (gate === 'approved') {
     holdoutAnswer =
       holdoutRegressions.length === 0

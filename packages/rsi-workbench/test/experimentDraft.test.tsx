@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Api, Draft, Experiment, Overview, SessionRef } from '../src/contract';
 import {
-  addCanvas, archiveCanvas, bindCanvasExperiment, computeNodeStates, loadWorkspace, openRunRecord,
+  addCanvas, archiveCanvas, bindCanvasExperiment, computeNodeContent, computeNodeStates, loadWorkspace, openRunRecord,
   reconcileOverview, removeLocalCanvas, saveWorkspace, setCanvasDraft, storageKeyForNamespace,
   unsyncedExperiments, workspaceWriter,
 } from '../src/canvasState';
@@ -118,18 +118,18 @@ describe('shared workbench resources', () => {
     await expect(reviewEvidence(api, { ...task, metadata_sha256: 'changed' }, signal)).rejects.toThrow('不一致');
   });
 
-  it('opens a bank on a new canvas, preserves it through target selection, and clears old evidence when switching banks', () => {
-    const html = renderToStaticMarkup(<Panel canvasId="c" node="bench" overview={overview} draft={{}}
+  it('offers reuse after skipping history without bypassing missing prerequisites', () => {
+    const html = renderToStaticMarkup(<Panel canvasId="c" node="bench" overview={overview} draft={{source,target,history:"skipped"}}
       api={vi.fn()} setDraft={vi.fn()} bind={vi.fn()} round={1} setRound={vi.fn()} open={vi.fn()} refresh={vi.fn()}/>);
-    expect(html).toContain('选择已有题库');
+    expect(html).toContain('复用已有题库');
     expect(html).toContain(bank.name);
     const picked = selectSavedBank({ evidence: ['old'], pendingBenchmarkId: 'late' }, bank);
-    expect(computeNodeStates({ ...reconcileOverview(null, overview).items[0]!, draft: picked }, overview).bench).toBe('complete');
+    expect(computeNodeStates({ ...reconcileOverview(null, overview).items[0]!, draft: picked }, overview).bench).toBe('locked');
     expect(picked.evidence).toBeUndefined();
     expect(picked.pendingBenchmarkId).toBeUndefined();
     const draft = selectSkill(selectSource(picked, source), source, target);
     expect(draft.benchmark).toBe(bank);
-    expect(computeNodeStates({ ...reconcileOverview(null, overview).items[0]!, draft }, overview).engine).toBe('current');
+    expect(computeNodeStates({ ...reconcileOverview(null, overview).items[0]!, draft }, overview).engine).toBe('locked');
   });
 
   it('drops inputs on a direct rebind of the same Skill and version', () => {
@@ -218,6 +218,38 @@ describe('concurrent workbench tabs', () => {
     vi.stubGlobal('sessionStorage', storage());
     return { a, b: loadWorkspace(overview.namespace)! };
   }
+
+  it('merges the same verified receipt on rollback without treating JSON key order as an edit', async () => {
+    const {a}=twoTabs();
+    const writer=workspaceWriter(overview.namespace);
+    const write={expId:exp.exp_id,round:1,requestId:'request',candidateHash:'candidate',verifiedVersion:'digest:2'};
+    const applied=bindCanvasExperiment(setCanvasDraft(a,a.currentId!,{source,target,write}),a.currentId!,{...exp,status:'deployed'});
+    expect(await writer.save(applied)).toBe(true);
+    const other=loadWorkspace(overview.namespace)!;
+    const renamed={...other,items:other.items.map(item=>({...item,name:'另一个窗口',named:true}))};
+    expect(saveWorkspace(renamed,other)).toBe(true);
+    const rollback=setCanvasDraft(applied,a.currentId!,d=>({...d,write:undefined}));
+    expect(await writer.save(rollback)).toBe(true);
+    const restored=loadWorkspace(overview.namespace)!.items[0]!;
+    expect(restored.name).toBe('另一个窗口');
+    expect(restored.draft.write).toBeUndefined();
+    const synced=reconcileOverview(applied,{...overview,experiments:[{...exp,status:'rolled_back'}]});
+    expect(synced.items[0]!.draft.write).toBeUndefined();
+    expect(computeNodeContent(synced.items[0]!,overview,'adapter',{...exp,status:'rolled_back'}).detail).not.toContain('已写回');
+    expect(saveWorkspace(synced,applied)).toBe(true);
+  });
+
+  it('does not erase a different verified version or its edits during rollback', () => {
+    const {a}=twoTabs();
+    const write={expId:exp.exp_id,round:1,requestId:'r',candidateHash:'c',verifiedVersion:'one:2'};
+    const applied=setCanvasDraft(a,a.currentId!,{source,target,write});
+    expect(saveWorkspace(applied,a)).toBe(true);
+    const other=loadWorkspace(overview.namespace)!;
+    const changed=setCanvasDraft(other,a.currentId!,d=>({...d,runs:'5',write:{...write,verifiedVersion:'other:3'}}));
+    expect(saveWorkspace(changed,other)).toBe(true);
+    expect(saveWorkspace(setCanvasDraft(applied,a.currentId!,d=>({...d,write:undefined})),applied)).toBe('conflict');
+    expect(loadWorkspace(overview.namespace)!.items[0]!.draft).toMatchObject({runs:'5',write:{verifiedVersion:'other:3'}});
+  });
 
   it('flushes tab edits synchronously even if another page holds the workspace lock', async () => {
     const { a } = twoTabs();

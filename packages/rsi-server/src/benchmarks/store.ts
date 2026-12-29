@@ -1,9 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { computeBenchmarkContentSha256 } from "@prismshadow/rsi-protocol";
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { convertExplicitGroups, inspectWorkbenchSource } from "./workbench-source.js";
 import {
   convertPr48BenchmarkToOfficial,
   type BenchmarkFileInput,
@@ -62,6 +64,7 @@ export interface BenchmarkSummary {
   content_sha256: string;
   case_ids: string[];
   split: BenchmarkSplit;
+  split_digest?: string;
   evaluations_count: number;
   allow_uneven_split?: true;
 }
@@ -73,6 +76,7 @@ export interface BenchmarkDetail extends BenchmarkSummary {
 
 export interface OfficialBenchmarkImportPayload {
   format: "official";
+  split?: Pick<BenchmarkSplit, "diagnostic" | "holdout">;
   benchmark_id: string;
   files: readonly BenchmarkFileInput[];
 }
@@ -212,11 +216,59 @@ export class BenchmarkStore {
     return path.join(this.projectDir(projectId), benchmarkId);
   }
 
+  async importGroups(projectId: string, body: Record<string, unknown>, at: string) {
+    const { files, benchmarkId, manifest, split, all, payload } = convertExplicitGroups(body,at);
+    validateSplit(split, all, true);
+    const content_sha256 = computeBenchmarkContentSha256(files);
+    const split_digest = createHash("sha256").update(JSON.stringify(split)).digest("hex");
+    const summary = { benchmark_id: benchmarkId, name: manifest.title, content_sha256, split_digest,
+      diagnostic: split.diagnostic.length, holdout: split.holdout.length };
+    if (fs.existsSync(this.benchDir(projectId, benchmarkId))) {
+      const prior = await this.getBenchmarkSummary(projectId, benchmarkId);
+      if (prior.content_sha256 !== content_sha256 || prior.split.diagnostic.join() !== split.diagnostic.join() ||
+          prior.split.holdout.join() !== split.holdout.join()) {
+        throw new BenchmarkError(409, "benchmark_in_use", "Benchmark differs. Choose a new version ID.");
+      }
+      return { ...summary, reused: true };
+    }
+    if (body.preview !== false) return summary;
+    await this.importBenchmark(projectId, { ...payload, split }, at, () => true, true);
+    return summary;
+  }
+
+  async prepareWorkbenchSource(body: Record<string,unknown>, now: string) {
+    const { benchmarkId, name, status, format, case_ids, decoded, splits, snapshot_sha } = await inspectWorkbenchSource(body,now);
+    const checked = splits.map(split => validateSplit(split,case_ids,true));
+    const requiresSplit = !checked.length;
+    if (requiresSplit && body.preview !== true) {
+      throw new BenchmarkError(400, "split_required", "请先指定训练集和独立测试集。");
+    }
+    const { diagnostic, holdout } = checked[0] ?? { diagnostic:[], holdout:[] };
+    const split = { diagnostic,holdout };
+    if (checked.some(partition => JSON.stringify(partition) !== JSON.stringify(split))) {
+      throw new BenchmarkError(400, "invalid_request", "训练集和测试集的划分冲突。");
+    }
+    const split_digest = createHash("sha256").update(JSON.stringify(split)).digest("hex");
+    const content_sha256 = computeBenchmarkContentSha256(decoded);
+    const preview = { benchmark_id:benchmarkId, name, status, format, case_ids, split, content_sha256, split_digest,
+      ...(requiresSplit ? { needs_split: true } : {}),
+      ...(format === "harbor" && status === "published" ? { grading: "text_rubric" } : {}),
+      diagnostic:diagnostic.length, holdout:holdout.length, runtime_verified:false,
+      ...(snapshot_sha ? {snapshot_sha} : {}) };
+    if (body.preview === false && (body.expected_content_sha256 !== content_sha256 || body.expected_split_digest !== split_digest)) {
+      throw new BenchmarkError(409, "benchmark_changed", "题库或划分已变化，请重新预检。");
+    }
+    const payload: OfficialBenchmarkImportPayload = { format:"official", benchmark_id:benchmarkId, split,
+      files:decoded.map(({rel_path,bytes}) => ({rel_path,encoding:"base64",content:bytes.toString("base64")})) };
+    return {preview,payload};
+  }
+
   async importBenchmark(
     projectId: string,
     payload: unknown,
     nowIso: string,
     isReferenced: (projectId: string, benchmarkId: string) => boolean,
+    explicitGroups = false,
   ): Promise<BenchmarkSummary> {
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
       throw new BenchmarkError(400, "invalid_request", "Import payload must be a JSON object.");
@@ -236,7 +288,7 @@ export class BenchmarkStore {
           throw new BenchmarkError(400, "invalid_request", "Expected explicit training and test groups.");
         }
         explicitSplit = validateSplit(obj.split, decodedFiles.flatMap(file =>
-          file.rel_path.endsWith("/statement/README.md") ? [file.rel_path.split("/")[0]!] : []));
+          file.rel_path.endsWith("/statement/README.md") ? [file.rel_path.split("/")[0]!] : []), explicitGroups);
       }
     } else if (obj.format === "harbor_ref") {
       const converted = convertHarborRefToOfficial(
@@ -286,6 +338,12 @@ export class BenchmarkStore {
         const bytes =
           f.encoding === "base64" ? decodeStrictBase64(f.content) : Buffer.from(f.content, "utf8");
         decodedFiles.push({ rel_path: relPath, bytes });
+      }
+      if (obj.split !== undefined) {
+        const split = obj.split as Partial<BenchmarkSplit> | null;
+        explicitSplit = validateSplit({ diagnostic: split?.diagnostic, holdout: split?.holdout },
+          decodedFiles.flatMap(file => /^CASE-[^/]+\/statement\/README\.md$/.test(file.rel_path) ? [file.rel_path.split("/")[0]!] : []), true);
+        explicitGroups = true;
       }
     } else {
       throw new BenchmarkError(
@@ -342,13 +400,14 @@ export class BenchmarkStore {
       );
       const initialSplit =
         explicitSplit !== undefined
-          ? { ...validateSplit(explicitSplit, caseIds, obj.format === "harbor_ref" && this.acceptUnevenHarborImport), updated_at: nowIso }
+          ? { ...validateSplit(explicitSplit, caseIds, explicitGroups || (obj.format === "harbor_ref" && this.acceptUnevenHarborImport)), updated_at: nowIso }
           : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),
         `${JSON.stringify(initialSplit, null, 2)}\n`,
         "utf8",
       );
+      if (explicitGroups) await writeFile(path.join(sidecarDir, "explicit-groups"), "1");
       if (harborConfig !== undefined) {
         await writeFile(
           path.join(sidecarDir, HARBOR_SIDECAR_FILE),
@@ -358,7 +417,15 @@ export class BenchmarkStore {
       }
 
       if (fs.existsSync(targetDir)) {
-        if (isReferenced(projectId, benchmarkId)) {
+        if (explicitGroups) {
+          const prior = await this.getBenchmarkSummary(projectId, benchmarkId);
+          if (prior.content_sha256 === await hashBenchmarkDirectory(stageDir) &&
+              prior.split.diagnostic.join() === initialSplit.diagnostic.join() && prior.split.holdout.join() === initialSplit.holdout.join()) {
+            await rm(stageDir, { recursive: true });
+            return prior;
+          }
+        }
+        if (explicitGroups || fs.existsSync(path.join(targetDir, RSI_SIDECAR_DIR, "explicit-groups")) || isReferenced(projectId, benchmarkId)) {
           throw new BenchmarkError(
             409,
             "benchmark_in_use",
@@ -414,7 +481,11 @@ export class BenchmarkStore {
     const contentSha = await hashBenchmarkDirectory(dir);
     const caseIds = await listCaseIds(dir);
     const harbor = fs.existsSync(path.join(dir, RSI_SIDECAR_DIR, HARBOR_SIDECAR_FILE));
-    const split = await this.readOrInitSplit(projectId, benchmarkId, caseIds, harbor);
+    const explicitGroups = fs.existsSync(path.join(dir, RSI_SIDECAR_DIR, "explicit-groups"));
+    if (explicitGroups && !fs.existsSync(path.join(dir, RSI_SIDECAR_DIR, SPLIT_FILE))) {
+      throw new BenchmarkError(409, "split_missing", "The confirmed partition is missing.");
+    }
+    const split = await this.readOrInitSplit(projectId, benchmarkId, caseIds, harbor, explicitGroups);
     const evaluations = await this.readEvaluations(dir);
     return {
       benchmark_id: benchmarkId,
@@ -423,8 +494,9 @@ export class BenchmarkStore {
       content_sha256: contentSha,
       case_ids: caseIds,
       split,
+      split_digest: createHash("sha256").update(JSON.stringify({diagnostic:split.diagnostic,holdout:split.holdout})).digest("hex"),
       evaluations_count: evaluations.length,
-      ...(harbor && this.allowUnevenHarborSplits ? { allow_uneven_split: true } : {}),
+      ...(explicitGroups || (harbor && this.allowUnevenHarborSplits) ? { allow_uneven_split: true } : {}),
       evaluations,
     };
   }
@@ -613,7 +685,7 @@ export class BenchmarkStore {
     projectId: string,
     benchmarkId: string,
     caseIds: readonly string[],
-    harbor: boolean,
+    harbor: boolean, explicitGroups: boolean,
   ): Promise<BenchmarkSplit> {
     const file = path.join(this.benchDir(projectId, benchmarkId), RSI_SIDECAR_DIR, SPLIT_FILE);
     if (fs.existsSync(file)) {
@@ -628,7 +700,7 @@ export class BenchmarkStore {
         const checked = validateSplit(
           { diagnostic: parsed.diagnostic, holdout: parsed.holdout },
           // Disabling the opt-in must never reshuffle a saved Harbor test set.
-          caseIds, harbor || this.allowComparisonSplits,
+          caseIds, explicitGroups || harbor || this.allowComparisonSplits,
         );
         return {
           ...checked,
@@ -636,7 +708,7 @@ export class BenchmarkStore {
         };
       } catch (error) {
         // Never replace an operator's explicit test partition on a validation error.
-        if (this.allowComparisonSplits || (harbor && this.allowUnevenHarborSplits)) throw error;
+        if (explicitGroups || this.allowComparisonSplits || (harbor && this.allowUnevenHarborSplits)) throw error;
         // Re-initialize split if cases changed on disk.
       }
     }

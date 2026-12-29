@@ -1,12 +1,13 @@
 import type { Benchmark, Draft, Target } from './contract';
 
-export interface Question { case_id: string; workspace_files?:string[]; statement: string; rubric: string }
+export interface Question { case_id: string; origin?: string; workspace_files?:string[]; statement: string; rubric: string }
 export interface Bank {
   benchmark_id: string;
   allow_uneven_split?: boolean;
   manifest: { title: string; origin?: { kind?: string } };
   split: { diagnostic: string[]; holdout: string[] };
   cases: Question[];
+  origin_counts?: Benchmark['origin_counts'];
   origin_kind?: string;
   synthetic_holdout?: boolean;
   draft_only?: boolean;
@@ -16,6 +17,8 @@ export interface BenchmarkComposition {
   holdoutCount: number;
   originKind?: string;
   isSyntheticFourCase: boolean;
+  syntheticHoldout: boolean;
+  counts?: Benchmark['origin_counts'];
   isSingleRealDraft: boolean;
   displayTitle: string;
   breakdownLabel?: string;
@@ -52,6 +55,8 @@ export function inspectBenchmarkComposition(
     synthetic_holdout?: boolean;
     draft_only?: boolean;
     name?: string;
+    cases?: {case_id: string; origin?: unknown}[];
+    origin_counts?: Benchmark['origin_counts'];
   } | null,
 ): BenchmarkComposition {
   const diagnosticCount = detail?.split?.diagnostic?.length ?? benchmark?.diagnostic ?? 0;
@@ -61,20 +66,23 @@ export function inspectBenchmarkComposition(
   const isSingleRealDraft = Boolean(
     benchmark?.draft_only || detail?.draft_only || (diagnosticCount === 1 && holdoutCount === 0),
   );
-  const isSyntheticFourCase = Boolean(
-    !isSingleRealDraft &&
-      diagnosticCount === 2 &&
-      holdoutCount === 2 &&
-      (benchmark?.synthetic_holdout ||
-        detail?.synthetic_holdout ||
-        originKind === 'agent' ||
-        rawTitle.includes('含合成测试集')),
-  );
-  const displayTitle = isSyntheticFourCase && rawTitle && !rawTitle.includes('含合成测试集')
+  const total = diagnosticCount + holdoutCount;
+  const ids = [...(detail?.split?.diagnostic ?? []), ...(detail?.split?.holdout ?? [])];
+  const origins = new Map(detail?.cases?.map(row => [row.case_id, row.origin]));
+  const complete = total > 0 && ids.length === total && new Set(ids).size === total &&
+    detail?.cases?.length === total && ids.every(id => origins.get(id) === 'real' || origins.get(id) === 'synthetic');
+  const synthetic = ids.filter(id => origins.get(id) === 'synthetic').length;
+  const stats = detail?.origin_counts ?? benchmark?.origin_counts;
+  const counts = complete ? {real:total - synthetic, synthetic} : stats &&
+    [stats.real, stats.synthetic].every(n => Number.isSafeInteger(n) && n >= 0) && stats.real + stats.synthetic === total ? stats : undefined;
+  const syntheticHoldout = !isSingleRealDraft && Boolean(benchmark?.synthetic_holdout || detail?.synthetic_holdout ||
+    detail?.split?.holdout.some(id => origins.get(id) === 'synthetic') || (holdoutCount && counts?.synthetic === total));
+  const isSyntheticFourCase = syntheticHoldout && diagnosticCount === 2 && holdoutCount === 2;
+  const displayTitle = syntheticHoldout && rawTitle && !rawTitle.includes('含合成测试集')
     ? `${rawTitle}（含合成测试集）`
     : rawTitle;
   const splitBlockingReason = isSingleRealDraft
-    ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
+    ? counts?.real === 1 && total === 1 ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。' : '当前为题库草稿，请补充独立测试集后再开始优化。'
     : diagnosticCount === 0 || holdoutCount === 0
       ? '训练集和测试集都需要至少 1 道题目，当前不可开始优化。'
       : undefined;
@@ -83,19 +91,21 @@ export function inspectBenchmarkComposition(
     diagnosticCount,
     holdoutCount,
     ...(originKind ? { originKind } : {}),
-    isSyntheticFourCase,
+    isSyntheticFourCase, syntheticHoldout, counts,
     isSingleRealDraft,
     displayTitle,
-    ...(isSyntheticFourCase
+    ...(syntheticHoldout
       ? {
-          breakdownLabel: '1 道真实题 · 3 道合成题',
+          breakdownLabel: counts && counts.synthetic > 0
+            ? [counts.real && `${counts.real} 道真实题`, `${counts.synthetic} 道合成题`].filter(Boolean).join(' · ')
+            : `训练集 ${diagnosticCount} 题 · 测试集 ${holdoutCount} 题`,
           syntheticNotice: '合成测试集不等于独立真实会话验证。',
         }
       : {}),
     ...(isSingleRealDraft
       ? {
           draftBadge: '草稿',
-          draftReason: '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。',
+          draftReason: splitBlockingReason,
         }
       : {}),
     ...(splitBlockingReason ? { splitBlockingReason } : {}),
@@ -111,7 +121,8 @@ export function bankSummary(bank: Bank): Benchmark {
     diagnostic: bank.split.diagnostic.length,
     holdout: bank.split.holdout.length,
     ...(comp.originKind ? { origin_kind: comp.originKind } : {}),
-    ...(comp.isSyntheticFourCase ? { synthetic_holdout: true } : {}),
+    ...(comp.counts ? { origin_counts: comp.counts } : {}),
+    ...(comp.syntheticHoldout ? { synthetic_holdout: true } : {}),
     ...(comp.isSingleRealDraft ? { draft_only: true } : {}),
   };
 }

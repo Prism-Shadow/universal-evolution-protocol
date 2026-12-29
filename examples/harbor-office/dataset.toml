@@ -1,0 +1,4 @@
+[dataset]
+name = "office-handoff-sample"
+version = "1.0.0"
+description = "Four synthetic handoffs for the Workbench import flow."

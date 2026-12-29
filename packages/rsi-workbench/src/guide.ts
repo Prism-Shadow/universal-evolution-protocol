@@ -1,6 +1,6 @@
 import type { Draft, Experiment, NodeId, Overview } from './contract.js';
 import {
-  computeNodeContent,
+  computeNodeContent, hasSavedSessions,
   isAppliedStatus,
   isFailedStatus,
   isSessionFault,
@@ -25,25 +25,25 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'connect',
     title: '连接环境',
     body:
-      '在「连接 Agent」启动扫描全局 Skills → 选择 Harness → 连接。支持 Codex、Claude Code、OpenCode 和 Penguin。「连接检查」会显示连接器是否就绪。项目目录请在「其他已授权来源」中选择。',
+      '选择 Harness（Penguin、Codex CLI、Claude Code、OpenCode），只保存已授权来源。再到「安装连接器」连接并核对读取权限。',
   },
   {
     id: 'prepare',
     title: '准备实验',
     body:
-      '在「优化目标」选择整个 Skill 或其中一节。可从「测试题库」直接选用已有题库。要从会话出题，在「历史会话」复用已导入快照，或先检查敏感信息，勾选 1–32 条来源会话，点「让Penguin提取题目」或「导入所选会话」。核对任务和评分规则后点「生成测试题库」。',
+      '扫描所选来源，选择优化目标并备份。选择并保存历史会话快照，再导入 Benchmark 或复用已有测试题库。',
   },
   {
     id: 'evolve',
-    title: '自动进化',
+    title: '自进化与验证',
     body:
       '到「自进化引擎」核对计划与预算，确认优化范围、算法和评测上限后再启动。评测可能产生费用。候选方案在隔离环境中运行，不会自动改动原文件。',
   },
   {
     id: 'deliver',
-    title: '验证与应用',
+    title: '应用结果',
     body:
-      '在「验证与应用」核对独立测试集得分、退步题和文件差异。确认改进后再写回，写回后可回滚。遇到报错时，可在 Penguin 中点「发给Penguin帮忙」，或在浏览器里复制排查信息。',
+      '在「应用结果」核对独立测试集得分、退步题和文件差异。确认改进后再写回，写回后可回滚。遇到报错时，可在 Penguin 中点「发给Penguin帮忙」，或在浏览器里复制排查信息。',
   },
 ];
 
@@ -116,40 +116,26 @@ export function nextGuideAction(
   if (overview.session.connected === false || isSessionFault(overview, draft.source)) {
     return { type: 'open', node: 'agent' };
   }
-  if (!draft.source) {
-    return globalSources(overview).length > 0
-      ? { type: 'scanSkills' }
-      : { type: 'open', node: 'agent' };
-  }
-  if (!draft.target) {
-    if (draft.catalog) return { type: 'open', node: 'skill' };
-    return globalSources(overview).length ? { type: 'scanSkills' } : { type: 'open', node: 'agent' };
-  }
-  if (draft.bankEditor) return { type: 'open', node: 'bench' };
-  if (draft.benchmark) return { type: 'open', node: 'engine' };
-  if (!draft.imported?.length && !draft.restoreSessions?.length) {
-    return draft.sessionIndex ? { type: 'open', node: 'sessions' } : { type: 'scanSessions' };
-  }
-  return { type: 'open', node: 'sessions' };
+  return {type:'open', node: !draft.source ? 'agent' : !draft.connector ? 'adapter' : !draft.target?.backup_ref ? 'skill'
+    : !hasSavedSessions(draft) ? 'sessions' : !draft.benchmark ? 'bench' : 'engine'};
 }
 
 export function guideActionLabel(action: GuideAction): string {
-  if (action.type === 'scanSkills') return '启动扫描全局 Skills';
+  if (action.type === 'scanSkills') return '选择 Harness';
   if (action.type === 'scanSessions') return '扫描历史会话';
   switch (action.node) {
-    case 'agent':
-    case 'adapter':
-      return '连接 Agent';
+    case 'agent': return '选择 Harness';
+    case 'adapter': return '查看连接器';
     case 'skill':
       return '选择优化目标';
     case 'sessions':
-      return '准备测试题库';
+      return '选择历史会话';
     case 'bench':
       return '查看测试题库';
     case 'engine':
-      return '核对计划与启动';
+      return '生成实验 Prompt';
     case 'delivery':
-      return '查看验证与应用';
+      return '查看应用结果';
   }
 }
 
@@ -193,7 +179,7 @@ export function buildGuideView(
   };
 
   const doneFlags: Record<GuideStageId, boolean> = {
-    connect: !disconnected && Boolean(activeSource || targetId || experiment),
+    connect: !disconnected && Boolean(draft.connector || experiment),
     prepare: Boolean((targetId && hasBenchmark) || experiment),
     evolve: atDelivery,
     deliver: isAppliedStatus(currentStatus) || currentStatus === 'rolled_back',
@@ -201,22 +187,22 @@ export function buildGuideView(
 
   const summaries: Record<GuideStageId, string> = {
     connect: disconnected ? '来源连接异常，请重新连接' : activeSource
-      ? `已连接 ${driverName(activeSource)}`
+      ? `${draft.connector || experiment ? '已连接' : '已选择'} ${driverName(activeSource)}`
       : globals.length > 0
-        ? `已发现 ${globals.length} 个全局来源，待扫描连接`
+        ? `已发现 ${globals.length} 个可选来源`
         : '待连接本机 Agent 或项目来源',
     prepare:
       targetId && hasBenchmark
         ? `已选 ${targetLabel(targetId)} · 题库已就绪`
         : targetId
-          ? `已选 ${targetLabel(targetId)} · 待选择或生成测试题库`
+          ? `已选 ${targetLabel(targetId)} · 待导入或选择测试题库`
           : '待选择 Target 与测试题库',
     evolve: experiment ? content('engine').detail : '待核对计划并启动评测',
     deliver: experiment ? content('delivery').detail : '评测完成后核对退步与写回',
   };
 
   const actions: Record<GuideStageId, GuideAction> = {
-    connect: !experiment && !disconnected && globals.length > 0 && !draft.catalog ? { type: 'scanSkills' } : { type: 'open', node: 'agent' },
+    connect: {type:'open', node: draft.source ? 'adapter' : 'agent'},
     prepare: experiment || hasBenchmark ? { type: 'open', node: 'bench' } : primaryAction,
     evolve: { type: 'open', node: 'engine' },
     deliver: { type: 'open', node: 'delivery' },
@@ -259,7 +245,7 @@ export function buildGuideView(
 }
 
 export interface TourStep {
-  id: Exclude<NodeId, 'adapter'>;
+  id: NodeId;
   stage: GuideStageId;
   title: string;
   body: string;
@@ -269,46 +255,50 @@ export interface TourStep {
 export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'agent', stage: 'connect', placement: 'top',
-    title: '连接本机 Agent',
-    body: '点框内的「启动扫描」，选好 Agent 后连接。看到「连接检查」已就绪，就可以选择优化目标了。',
+    title: '选择 Harness',
+    body: '选择专用项目和目标 Agent。本步只保存来源。',
+  },
+  {
+    id: 'adapter', stage: 'connect', placement: 'top',
+    title: '连接 Adapter', body: '点击连接，检查当前来源的读取权限。',
   },
   {
     id: 'skill', stage: 'prepare', placement: 'bottom',
     title: '选择优化目标',
-    body: '连接后，点击名称选择整个 Skill。只改一段时，展开右侧箭头，选中对应章节。',
+    body: '仅扫描所选来源。查看路径、正文与配套文件，再确认备份。',
   },
   {
     id: 'sessions', stage: 'prepare', placement: 'bottom',
-    title: '从历史会话提题',
-    body: '可复用「已导入」的快照，或勾选 1–32 条来源会话，点「让Penguin提取题目」或手动导入。已有题库可跳到下一步。',
+    title: '选择历史会话', body: '按需扫描历史会话，再次打开列表，预览并保存所选快照。',
   },
   {
     id: 'bench', stage: 'prepare', placement: 'bottom',
-    title: '选择或生成测试题库',
-    body: '可直接选用已有题库，或在历史会话中核对任务与评分规则后生成。检查训练集和独立测试集再继续。',
+    title: '导入 Benchmark', body: '粘贴 GitHub 链接、选择本地文件或复用已有题库。也可以复制 Prompt 交给 Penguin 预检。',
   },
   {
     id: 'engine', stage: 'evolve', placement: 'left',
     title: '启动自进化引擎',
-    body: '先点「核对计划」，确认优化范围与预算。启动后才会在隔离环境中评测，可能产生费用。',
+    body: '生成实验 Prompt，核对预算并授权。外部 Agent 通过 UEP Skill 启动，评测可能产生费用。',
   },
   {
     id: 'delivery', stage: 'deliver', placement: 'left',
-    title: '确认无退步再写回',
+    title: '核对门禁、差异和备份',
     body: '对照独立测试集得分、退步题和文件差异。确认改进后再写回，需要时可回滚到原版本。',
   },
 ];
 
 function describeTourStep(step: TourStep, stage: GuideStageView, draft: Draft, experiment?: Experiment) {
   if (step.id === 'agent' && draft.source && !experiment) {
+    if (stage.summary.includes('异常')) return { ...step, title:'重新连接 Agent', body:'请检查来源连接。' };
     return stage.status === 'done'
       ? { ...step, title: '查看已连接的 Agent', body: `${stage.summary}。点这里查看或切换来源，再到「优化目标」选择 Skill。` }
-      : { ...step, title: '重新连接 Agent', body: '当前来源不可用。打开「连接 Agent」，检查本机服务并重新选择来源。' };
+      : { ...step, title: '已选择来源', body: '下一步连接 Adapter。' };
   }
   if (!experiment) return step;
   // Restored rounds may have no editable draft. Describe the actual read-only
   // controls so that a review never invites a second scan or run.
   switch (step.id) {
+    case 'adapter': return step;
     case 'agent':
       return { ...step, title: '查看本轮来源', body: '这里显示本轮连接的 Agent。来源已锁定，如需更换，请先复制草稿。' };
     case 'skill':
@@ -323,7 +313,7 @@ function describeTourStep(step: TourStep, stage: GuideStageView, draft: Draft, e
       return {
         ...step,
         title: stage.actionLabel || '等待验证结果',
-        body: `${stage.summary}。在「验证与应用」查看本轮记录，核对独立测试集得分和文件差异。`,
+        body: `${stage.summary}。在「应用结果」查看本轮记录，核对独立测试集得分和文件差异。`,
       };
   }
 }
@@ -340,13 +330,15 @@ export function buildTourProgress(
   // Split the preparation stage into three stops. A bound run can outlive all draft data.
   const prepared = {
     skill: Boolean(draft.target || experiment),
-    sessions: Boolean(draft.imported?.length || draft.restoreSessions?.length || hasBenchmark),
+    sessions: Boolean(hasSavedSessions(draft) || experiment),
     bench: hasBenchmark,
   };
   const statuses = {} as Record<TourStep['id'], GuideStageStatus>;
   let preparing = stages.get('prepare')!.status === 'current';
   for (const { id, stage } of GUIDE_TOUR_STEPS) {
-    if (id === 'skill' || id === 'sessions' || id === 'bench') {
+    if (id === 'agent') statuses.agent = experiment || (draft.source && !isSessionFault(overview, draft.source)) ? 'done' : 'current';
+    else if (id === 'adapter' && statuses.agent !== 'done') statuses.adapter = 'upcoming';
+    else if (id === 'skill' || id === 'sessions' || id === 'bench') {
       statuses[id] = prepared[id] ? 'done' : preparing ? 'current' : 'upcoming';
       if (!prepared[id]) preparing = false;
     } else {

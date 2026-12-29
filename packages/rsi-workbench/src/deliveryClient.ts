@@ -153,6 +153,18 @@ export async function reconcileDeployStatus(
     expectedRequestId,
     expectedCandidateHash,
   );
+  if (reconcile.outcome === 'confirmed' && (report.gate_policy === 'holdout_mean_gt_3pp_v1' || detail.gate_policy === 'holdout_mean_gt_3pp_v1')) {
+    const replica = detail.target_replica!;
+    const version = replica.current_version!;
+    const expected = `${version.digest}:${version.generation}`;
+    const {target} = await api<{target:import('./contract').Target}>(`/sources/${encodeURIComponent(detail.source_id)}/targets/preview`,
+      {target_id:replica.target_id, scope:replica.scope, version:expected}, signal);
+    if (target?.source_id !== detail.source_id || target.target_id !== replica.target_id || target.scope !== replica.scope ||
+        target.version !== expected || (target.binding_id && target.binding_id !== version.binding_id)) {
+      return {detail,report,reconcile:{settled:true,outcome:'conflict_external',message:'实时目标与回执不一致，禁止重写。'}};
+    }
+    reconcile.message = `已写回 · 回读版本 ${expected}`;
+  }
   return { detail, report, reconcile };
 }
 

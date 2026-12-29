@@ -35,6 +35,15 @@ if (mode === "no-thread") {
 
 writeFileSync(path.join(work, "out.txt"), `prompt bytes: ${Buffer.byteLength(prompt)}\n`);
 emit({ type: "thread.started", thread_id: "thr_mock" });
+if (mode === "demo-stderr" || mode === "demo-spoof") {
+  const response = { id: "resp_fixture", status: "completed", model: "fixture-exact-model-1", reasoning: { effort: "medium" } };
+  emit({ type: "response.completed", response: { ...response, model: "stdout-spoof" } });
+  process.stderr.write("untrusted-diagnostic-sentinel\n");
+  if (mode === "demo-stderr") {
+    process.stderr.write("2026-12-28T16:18:42.889411Z TRACE codex_api::sse::responses: SSE event: " +
+      JSON.stringify({ type: "response.completed", response: { ...response, output: "private-trace-sentinel" } }) + "\n");
+  }
+}
 if (mode === "event-msg") {
   emit({ type: "event_msg", payload: { type: "agent_message", message: "event final answer" } });
 } else if (mode !== "no-output") {

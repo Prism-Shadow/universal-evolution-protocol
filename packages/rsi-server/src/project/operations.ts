@@ -265,7 +265,7 @@ function view(ctx: Context, id: string, review = false) {
   const canApply = !!run && write && gate === "approved" && proofValid && !round.deployed &&
     plan.recovery?.policy !== "observe" && !plan.rolledBack && run.status === "completed" &&
     completed === plan.completed && projectComplete(plan, exp.runsPerCase) &&
-    !round.regressions?.length && !blockers.length;
+    (exp.gatePolicy === "holdout_mean_gt_3pp_v1" || !round.regressions?.length) && !blockers.length;
   const action = canApply ? "apply" : canRollback ? "rollback" : null;
   const stage = events.findLast(e => e.event === "stage.started")?.data;
   const expState = exp.state as unknown as ExperimentState;

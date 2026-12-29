@@ -1,7 +1,7 @@
 import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-export type ScanTarget = 'skill' | 'sessions' | 'bench';
-export type ScanNode = ScanTarget | 'agent' | 'adapter';
+export type ScanTarget = 'agent' | 'adapter' | 'skill' | 'sessions' | 'bench';
+export type ScanNode = ScanTarget;
 
 export interface ScanFrame {
   target: ScanTarget;
@@ -16,12 +16,13 @@ export interface ScanResult {
   reveal?: () => void;
 }
 
-// Timings choreograph the request's route. Only the response can finish it.
+// Keep the original beats, but each confirmation owns just its own beat.
+const duration = {agent:1300, adapter:1040, skill:1400, sessions:1400, bench:2090};
 export function startScan(target: ScanTarget, quiet: boolean, paint: (frame: ScanFrame | null) => void) {
   const controller = new AbortController();
   const { signal } = controller;
   const timers: ReturnType<typeof setTimeout>[] = [];
-  let node: ScanNode = quiet ? target : target === 'skill' ? 'agent' : 'sessions';
+  let node: ScanNode = !quiet && target === 'bench' ? 'sessions' : target;
   let result: ScanResult | undefined;
   let progress: ScanFrame['progress'];
   let reached = quiet;
@@ -55,13 +56,10 @@ export function startScan(target: ScanTarget, quiet: boolean, paint: (frame: Sca
 
   show(node);
   if (!quiet) {
-    if (target === 'skill') {
-      timers.push(setTimeout(() => show('adapter'), 1300));
-      timers.push(setTimeout(() => show('skill'), 2340));
-    } else if (target === 'bench') {
+    if (target === 'bench') {
       timers.push(setTimeout(() => show('bench'), 690));
     }
-    timers.push(setTimeout(settle, target === 'skill' ? 3740 : target === 'bench' ? 2090 : 1400));
+    timers.push(setTimeout(settle, duration[target]));
   }
 
   return {
@@ -83,18 +81,18 @@ export function startScan(target: ScanTarget, quiet: boolean, paint: (frame: Sca
 
 export function scanText(frame: ScanFrame, showProgress = true): string {
   const { node, target, count, progress } = frame;
+  if (target === 'agent') return count === undefined ? '确认所选来源' : '已选择 Agent';
+  if (target === 'adapter') return count === undefined ? '检查连接与权限' : '连接器已就绪';
   if (count !== undefined) {
     if (target === 'bench') return `已生成 ${count} 道题`;
     if (target === 'sessions') return count ? `已读取 ${count} 条会话` : '没有历史会话';
-    return count ? `已同步 ${count} 个 Skill` : '暂无可用 Skill';
+    return count ? `找到 ${count} 个 Skill` : '暂无可用 Skill';
   }
   if (target === 'bench') return node === 'sessions' ? '整理会话任务' : '生成训练集与测试集';
-  if (node === 'agent') return '发现本机 Agent';
-  if (node === 'adapter') return '检查连接与权限';
   if (node === 'skill' && progress?.total) {
-    return showProgress ? `同步 Skill · ${progress.completed} / ${progress.total}` : '同步全局 Skill';
+    return showProgress ? `扫描 Skill · ${progress.completed} / ${progress.total}` : '扫描 Skill';
   }
-  return node === 'skill' ? '扫描全局 Skills' : '扫描历史会话';
+  return node === 'skill' ? '扫描所选来源的 Skill' : '扫描历史会话';
 }
 
 type Read = (signal: AbortSignal, progress: (completed: number, total: number) => void) => Promise<ScanResult | undefined>;

@@ -1,6 +1,6 @@
 {
   "name": "universal-evolution-protocol",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "private": true,
   "type": "module",
   "description": "Universal Evolution Protocol (RSI API v1): protocol core, standalone L3/L2 runtime, CLI orchestrator, PenguinHarness plugin, and public benchmarks.",

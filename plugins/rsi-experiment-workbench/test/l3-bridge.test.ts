@@ -1994,6 +1994,12 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
                 manifest: { id: "bench_sql", title: "SQL Eval", status: "published" },
                 split: { diagnostic: ["c1", "c2"], holdout: ["c3", "c4", "c5"] },
               },
+              {
+                benchmark_id: "harbor-draft",
+                manifest: { title: "Harbor", status: "draft" },
+                content_sha256: "a".repeat(64), split_digest: "b".repeat(64),
+                split: { diagnostic: ["c1"], holdout: ["c2"] },
+              },
             ],
           });
         }
@@ -2069,6 +2075,8 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
     ]);
     expect(body.benchmarks).toEqual([
       { benchmark_id: "bench_sql", name: "SQL Eval", diagnostic: 2, holdout: 3 },
+      { benchmark_id: "harbor-draft", name: "Harbor", diagnostic: 1, holdout: 1, draft_only: true,
+        content_sha256: "a".repeat(64), split_digest: "b".repeat(64) },
     ]);
     expect(body.experiments).toEqual([
       {
@@ -2138,6 +2146,13 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       "GET /sources/codex%3Ademo%3A1/targets",
     ]);
     expect(calls.some((c) => /targets\/list|sync|pull|health|sessions|state/.test(c))).toBe(false);
+    const chat = async (projectId:string) => main.handle({
+      ...req({method:"GET",path:"/canvas/overview",query:{sessionId:"query-chat"}}),
+      caller:{role:"owner",via:"human",sessionId:"bound-chat",projectId},
+    } as WorkbenchRequest);
+    expect((await chat("proj_alpha")).body).toMatchObject({session:{host_session_id:"bound-chat"}});
+    expect((await chat("other")).body).not.toHaveProperty("session.host_session_id");
+    expect(body.session).not.toHaveProperty("host_session_id");
     expect(() => readFileSync(path.join(dir, "ui-state.json"), "utf8")).toThrow();
   });
 
