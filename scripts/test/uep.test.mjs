@@ -22,6 +22,8 @@ test("help needs no stack and lists only read-only commands as such", () => {
   assert.equal(help.panel.readOnly, false);
   assert.equal(help.handoff.readOnly, false);
   assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "deploy"]), /--action/);
+  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "report"]), /--report-file/);
+  assert.throws(() => parseCommand(["handoff", "exp_1", "1", "--action", "status", "--report-file", "unused"]), /--report-file/);
   assert.throws(() => parseCommand(["panel","--handoff-file","untrusted"]), /Unexpected/);
   for (const name of ["import-session", "import-bench", "bind-source", "create", "start", "deploy", "verify", "pause", "resume", "cancel"]) {
     assert.equal(help[name].readOnly, false, name);
@@ -76,6 +78,10 @@ test("status never writes or prints credentials and deploy requires an approved 
       [root+"/access"]:{...task,capability:"a".repeat(64)},
       [root+"/skill/claim"]:{...task,status:"claimed"},
       [root+"/skill/start"]:{...task,status:"running",run_id:"run_1"},
+      [root+"/skill/inputs"]:{...task,inputs:{before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
+        train_runs_per_case:1,runs_per_case:3,private_test_ids:[token]}},
+      [root+"/skill/report"]:task,
+      [root+"/skill/recheck"]:task,
       "/sources": { sources: [{ ...binding, harness_type: "codex" }] },
       "/verifications": { experiment: exp },
       "/experiments/exp_1/rounds/1/plan": plan,
@@ -148,7 +154,7 @@ test("status never writes or prints credentials and deploy requires an approved 
   await assert.rejects(() => run("preview-bench",link+"?token=secret"), /public GitHub URL/);
   assert.deepEqual(await run("preview-bench",link), {format:"harbor",diagnostic:30,holdout:50,saved:false});
   assert.deepEqual(JSON.parse(writes.at(-1)[2]),{format:"workbench_source",github_url:link,preview:true});
-  const call = op => run("handoff", ...args, "--plan-id",plan_id,"--handoff-id",handoff_id,"--action",op);
+  const call = (op, ...opts) => run("handoff", ...args, "--plan-id",plan_id,"--handoff-id",handoff_id,"--action",op,...opts);
   await assert.rejects(() => call("start"),/not authorized/);
   assert.equal(writes.length,6);
   task.status = "authorized";
@@ -159,4 +165,42 @@ test("status never writes or prints credentials and deploy requires an approved 
   assert.deepEqual(await call("recheck"), {exp_id:"exp_1",round:1,run_id:"run_1",status:"running",scored:7,planned:16});
   assert.equal((await call("start")).run_id,"run_1");
   assert.deepEqual(writes.slice(6).map(w=>w[1]),[root+"/access",root+"/skill/claim",root+"/access",root+"/skill/start"]);
+
+  await t.test("external Teacher can read approved training inputs and report, but cannot start auto", async () => {
+    const file = join(dir,"report.json");
+    const submit = () => call("report","--report-file",file);
+    delete task.run_id;
+    task.status = "claimed";
+    await assert.rejects(() => call("inputs"), /claimed external/);
+    await assert.rejects(submit, /claimed external/);
+    Object.assign(task,{execution:"external",status:"authorized"});
+    await assert.rejects(() => call("start"), /internal engine/);
+    await assert.rejects(() => call("inputs"), /claimed external/);
+    assert.equal((await call("claim")).status,"claimed");
+    task.status = "claimed";
+    assert.deepEqual((await call("inputs")).inputs, {before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
+      train_runs_per_case:1,runs_per_case:3});
+    assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id});
+    const previous = writes.length;
+    for (const value of [token, "[]", JSON.stringify({kind:"deploy"}), " ".repeat(1024*1024+1)]) {
+      writeFileSync(file,value);
+      await assert.rejects(submit, e => /JSON report file/.test(e.stderr) && !e.stderr.includes(token));
+    }
+    assert.equal(writes.length,previous);
+    const report = {kind:"trials",split:"train",side:"baseline",trials:[{case_id:"t1",repeat:1,score:83}]};
+    writeFileSync(file,JSON.stringify(report));
+    task.external_report = {stage:"train",status:"running",trial_progress:{scored:1,planned:8,invalid:2},
+      train:{baseline:{score_mean:83,score_std:null,n_attempt:1,raw:token}},
+      test:{baseline:{score_mean:71}},before:token,candidate:token,verified:false};
+    const receipt = await submit();
+    assert.equal(writes.at(-1)[1],root+"/skill/report");
+    assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id,report});
+    assert.deepEqual(receipt.external_report.trial_progress,{scored:1,planned:8,invalid:2});
+    assert.equal(receipt.external_report.train.baseline.score_mean,83);
+    assert.equal(receipt.external_report.test,undefined);
+    assert.deepEqual(await call("recheck"),receipt);
+    task.status = task.external_report.status = "completed";
+    assert.equal((await call("recheck")).external_report.test.baseline.score_mean,71);
+    await assert.rejects(submit,/claimed external/);
+  });
 });

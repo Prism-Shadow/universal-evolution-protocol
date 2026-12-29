@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { externalSettings } from "./external.js";
 import { applyTargetChange, extractTargetValue, type BindingVersion, type SkillBundle, type TargetAsset } from "@prismshadow/rsi-protocol";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import type { DiagnosticPolicy } from "../config.js";
@@ -105,7 +106,11 @@ export async function prepareVerification(
   if (typeof before !== "string" || (!base.section && !before) || !diagnostic.length || !holdout.length) conflict();
   const harbor = await benchmarks.readHarborConfig(exp.projectId, exp.benchmarkId);
   const tasks = harbor ? await taskDigests(harbor, benchmark.case_ids, benchmark.cases) : undefined;
-  const budget = trialBudget(split, exp.runsPerCase, mode !== "comparison");
+  const settings = externalSettings(exp);
+  const budget = settings.execution ? {
+    retry_trials: 0,
+    max_trials: 2 * (diagnostic.length * settings.train_runs_per_case + holdout.length * exp.runsPerCase),
+  } : trialBudget(split, exp.runsPerCase, mode !== "comparison");
   const explicitConcurrency = parseEvalConcurrency(
     input.concurrency ?? input.eval_concurrency,
     validConcurrency(exp.state.concurrency ?? exp.state.eval_concurrency),
@@ -120,6 +125,7 @@ export async function prepareVerification(
   const id = createHash("sha256").update(JSON.stringify([
     exp.expId, exp.currentRound, exp.sourceId, exp.agentId, target, base.strict, exp.benchmarkContentSha256,
     tasks, split, seedEvidence, exp.runtime, exp.evalEnvironment, exp.state.algorithm, exp.gatePolicy,
+    ...(settings.execution ? [settings] : []),
     mode, policy, comparison, exp.runsPerCase, budget,
     ...(requireRuntimeEvidence ? ["codex_runtime_evidence_v2", expectedModel] : []),
     ...(mode !== "comparison" && exp.state.algorithm_version ? [exp.state.algorithm_version] : []),
@@ -136,12 +142,13 @@ export async function prepareVerification(
   return {
     plan,
     preview: {
+      ...settings,
       ...(mode !== "comparison" ? { algorithm: exp.state.algorithm, algorithm_version: exp.state.algorithm_version } : {}),
       ...(expectedModel ? { expected_model: expectedModel } : {}),
       plan_id: id, gate_policy: exp.gatePolicy, mode, target, before, benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase,
       ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
       diagnostic: diagnostic.length, holdout: holdout.length, ...budget, diagnostic_policy: plan.recovery?.policy,
-      max_model_retries: plan.recovery ? MAX_MODEL_RETRIES : 0,
+      max_model_retries: !settings.execution && plan.recovery ? MAX_MODEL_RETRIES : 0,
     },
   };
 }

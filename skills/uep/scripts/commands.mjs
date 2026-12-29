@@ -9,7 +9,8 @@ export const commands = {
   show: command(["EXP_ID"], {}, true),
   panel: { args: [], options: { "codex-home": "DIR" }, readOnly: false },
   "preview-bench": command(["GITHUB_URL"], {}, true),
-  handoff: command(["EXP_ID", "ROUND"], { "plan-id":"ID", "handoff-id":"ID", action:["status","claim","start","recheck"] }),
+  handoff: command(["EXP_ID", "ROUND"], { "plan-id":"ID", "handoff-id":"ID",
+    action:["status","claim","start","recheck","inputs","report"], "report-file":"PATH" }),
   "bind-source": command(["SOURCE_ID", "ENDPOINT_URL"], {
     driver: ["custom", "codex", "penguin", "claude_code", "opencode"], "credentials-file": "PATH",
   }),
@@ -51,6 +52,11 @@ export function parseCommand(args) {
       }
       parsed.values[key] = n;
     }
+  }
+  if (action === "handoff") {
+    if (parsed.values.action === "report") {
+      if (!parsed.values["report-file"]?.trim()) throw new Error("Specify --report-file PATH for --action report.");
+    } else if ("report-file" in parsed.values) throw new Error("Use --report-file only with --action report.");
   }
   return parsed;
 }

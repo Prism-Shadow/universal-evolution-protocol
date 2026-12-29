@@ -1940,6 +1940,7 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
             features: {
               experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
               experiment_algorithms: [{ name: "skillopt", display_name: "SkillOpt", version: "1.0.0", recommended: true }],
+              external_algorithms: [{ name: "gepa", version: "1", control_token: "private_external" }],
               experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
               verification: { version: 1, diagnostic_policy: "auto" },
             },
@@ -2130,11 +2131,13 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       features: {
         experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
         experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+        external_algorithms: [{ name: "gepa", version: "1" }],
         verification: { version: 1, diagnostic_policy: "auto" },
       },
     });
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain("rsi_con_secret_overview");
+    expect(serialized).not.toContain("private_external");
     expect(serialized).not.toContain("/private/users/demo");
     expect(serialized).not.toContain("http://127.0.0.1:7374");
 

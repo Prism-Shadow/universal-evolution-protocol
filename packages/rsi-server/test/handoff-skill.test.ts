@@ -22,6 +22,14 @@ it("pins the shipped handoff Skill in the prompt without disclosing private inpu
   for (const action of ["status", "claim", "start", "recheck"]) expect(h.prompt).toContain(`node /uep/scripts/handoff.mjs ${action}`);
   expect(h.prompt).not.toMatch(/private-|capability|authorization|bearer|token/i);
   expect(() => requireActive(h, now)).not.toThrow();
+  const later = new Date(31 * 60_000);
+  const external = makeHandoff(row, { ...preview, execution: "external", train_runs_per_case: 1 },
+    "canvas", "private-owner", now, "codex");
+  expect(() => requireActive(external, later)).toThrow(/交接已失效/);
+  const claimed = { status: "claimed" as const, claimed_at: now.toISOString() };
+  expect(() => requireActive({ ...h, ...claimed }, later)).toThrow(/交接已失效/);
+  expect(() => requireActive({ ...external, ...claimed }, later)).not.toThrow();
+  expect(() => requireActive({ ...external, ...claimed }, new Date(86_400_000))).toThrow(/交接已失效/);
   const changed = JSON.parse(JSON.stringify(h));
   changed.handoff_skill.digest = "0".repeat(64);
   expect(() => requireActive(changed, now)).toThrow(/交接已失效/);

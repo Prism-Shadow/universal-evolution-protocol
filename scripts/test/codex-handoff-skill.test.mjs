@@ -6,7 +6,7 @@ import test from 'node:test';
 import { handoffCommand, launch, serveRequests, snapshotSkill } from '../lib/codex-launch.mjs';
 
 const files = ['SKILL.md','scripts/handoff.mjs'];
-const pin = { source:'skills/uep', version:'1', files, digest:'63efc42dc4b0b83e384ed29d75bae746b220c539cfb70cd6362d98217a1dac24' };
+const pin = { source:'skills/uep', version:'1', files, digest:'94fca69a95d0d5e1c1363c184c3f4908614b51ac13b78c99de0223be1543a7e7' };
 const secret = 'a'.repeat(64);
 function grant(skill = pin) {
   const summary = { handoff_skill:skill, plan_id:'plan', handoff_id:'handoff', exp_id:'exp_1', round:1 };

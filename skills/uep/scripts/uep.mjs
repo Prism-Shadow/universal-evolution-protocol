@@ -86,6 +86,33 @@ function readHandoff(file) {
   throw new Error("Missing or unsafe local handoff. Check the stack and its owner-only handoff file.");
 }
 
+function readExternalReport(file) {
+  try {
+    const stat = lstatSync(file);
+    if (stat.isFile() && stat.size <= 1024 * 1024) {
+      const value = JSON.parse(readFileSync(file, "utf8"));
+      if (["candidate", "trials", "freeze", "complete"].includes(value?.kind)) return value;
+    }
+  } catch { /* A parse error can include private file contents. */ }
+  throw new Error("Expected a regular JSON report file of at most 1 MiB with a supported kind.");
+}
+
+function externalReceipt(result) {
+  const { exp_id, round, status, execution = "external", external_report: report } = result;
+  const fields = { exp_id, round, status, execution };
+  if (!report) return fields;
+  const { stage, trial_progress, final_side, verified } = report;
+  const summary = stats => stats && Object.fromEntries(["score_by_attempt", "score_mean", "score_std", "n_attempt", "pass_rate", "pass@k"]
+    .map(key => [key, stats[key]]));
+  const scores = pair => pair && ({ baseline: summary(pair.baseline), candidate: summary(pair.candidate) });
+  const { improved, regressed, unchanged, mean_delta } = report;
+  return { ...fields, external_report: {
+    status: report.status, stage, final_side, verified, train: scores(report.train),
+    trial_progress: { scored: trial_progress?.scored, planned: trial_progress?.planned, invalid: trial_progress?.invalid },
+    ...(report.status === "completed" && { test: scores(report.test), improved, regressed, unchanged, mean_delta }),
+  } };
+}
+
 function summary(exp) {
   const { exp_id, source_id, target_id, benchmark_id, algorithm, algorithm_version, current_round, status, active_run_id } = exp;
   const { optimizer_model_id, optimizer_wire_api } = exp;
@@ -318,8 +345,14 @@ async function main() {
     const item = await request(root);
     check(item);
     const binding = { handoff_id, plan_id };
+    const external = item.execution === "external";
+    if (external) requireValue(op !== "start", "External RSI is executed by the Teacher. Do not start the internal engine.");
+    if (op === "inputs" || op === "report") {
+      requireValue(external && !item.read_only && item.status === "claimed", "A claimed external handoff is required.");
+    }
     if (!["authorized","claimed"].includes(item.status) || item.read_only) {
       requireValue(op === "status" || op === "recheck" || item.run_id, "This plan is not authorized.");
+      if (external) return externalReceipt(item);
       return { exp_id:id,round:item.round,run_id:item.run_id,status:item.status,stage:item.stage,gate:item.gate,
         scored:item.trial_progress?.scored,planned:item.trial_progress?.planned };
     }
@@ -332,11 +365,21 @@ async function main() {
     }
     requireValue(item.handoff_skill?.source === "skills/uep" && item.handoff_skill.version === "1" &&
       item.handoff_skill.digest === hash.digest("hex"), "Install the trusted Skill matching this handoff.");
+    const body = op === "report" ? { ...binding, report: readExternalReport(values["report-file"]) } : binding;
     const access = await request(root+"/access",binding);
     check(access);
     requireValue(/^[a-f0-9]{64}$/.test(access.capability), "Expected scoped handoff access.");
-    const result = await request(root+"/skill/"+op,binding,access.capability);
+    const result = await request(root+"/skill/"+op,body,access.capability);
     check(result);
+    if (op === "inputs") {
+      requireValue(typeof result.inputs?.before === "string" && Array.isArray(result.inputs.training_case_ids),
+        "Missing external RSI training inputs.");
+      const keys = ["before","training_case_ids","source_id","target_id","scope","benchmark_id","benchmark_digest",
+        "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","max_trials",
+        "student","thinking","digest","training","test","harness","test_case_ids","final_side"];
+      return { exp_id:id, round:item.round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])) };
+    }
+    if (external) return externalReceipt(result);
     const {exp_id,round,run_id,status,stage,gate,issue} = result;
     return {exp_id,round,run_id,status,stage,gate,issue,scored:result.trial_progress?.scored,planned:result.trial_progress?.planned};
   }

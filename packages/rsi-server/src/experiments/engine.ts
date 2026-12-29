@@ -84,7 +84,8 @@ import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { ModelCallMetrics } from "./model/client.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
-import { handoffFor, makeHandoff, requireActive, type Handoff } from "./handoff.js";
+import { externalReport, externalSettings, recordExternal } from "./external.js";
+import { activeUntil, handoffFor, makeHandoff, requireActive, type Handoff } from "./handoff.js";
 import { trialProgress } from "./trial-progress.js";
 import type { TrialOutcome } from "../project/trial-ledger.js";
 import { repairable, type Attribution } from "./diagnostic-attribution.js";
@@ -293,6 +294,8 @@ function optimizerSummary(optimizer?: OptimizerBinding, runtime?: ProofRuntime) 
 }
 
 export interface ExperimentState {
+  execution?: "external";
+  train_runs_per_case?: number;
   canvas_id?: string;
   target_version?: string;
   initial_scoped_binding?: BindingVersion;
@@ -1021,17 +1024,18 @@ export class ExperimentEngine {
       ? BUNDLED_OPTIMIZERS[name as keyof typeof BUNDLED_OPTIMIZERS] : undefined;
   }
 
-  private optimizer(name: string, target?: ReturnType<typeof experimentTargetOf>) {
+  private optimizer(name: string, target?: ReturnType<typeof experimentTargetOf>, external = false) {
     const wholeSkill = !target || (target.targetKind === "skill" && target.operation === "bind_artifact" &&
       target.targetId.startsWith("skill:") && !target.targetId.includes("#"));
     if (name === DEFAULT_EXPERIMENT_ALGORITHM && wholeSkill && this.deps.bundledAlgorithms?.has(SKILLOPT_EXPERIMENT_ALGORITHM)) {
       name = SKILLOPT_EXPERIMENT_ALGORITHM;
     }
+    const bundled = external && Object.hasOwn(BUNDLED_OPTIMIZERS, name)
+      ? BUNDLED_OPTIMIZERS[name as keyof typeof BUNDLED_OPTIMIZERS] : this.bundledOptimizer(name);
     if (typeof name !== "string" || !isAlgorithmName(name) ||
-        (name !== DEFAULT_EXPERIMENT_ALGORITHM && !Object.hasOwn(this.algorithms, name))) {
+        (!bundled && name !== DEFAULT_EXPERIMENT_ALGORITHM && !Object.hasOwn(this.algorithms, name))) {
       throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${name}".`);
     }
-    const bundled = this.bundledOptimizer(name);
     if (bundled && target && (!bundled.supported_target_kinds.includes(target.targetKind) ||
         !bundled.supported_operations.includes(target.operation) || (target.operation === "bind_artifact" && !wholeSkill))) {
       throw new ConsoleError(409, "unsupported_capability", `${name} cannot optimize this target operation.`);
@@ -1127,8 +1131,8 @@ export class ExperimentEngine {
   private async assertRuntime(row: RsiExperimentRow, source: RsiSourceRow): Promise<void> {
     if (row.state.algorithm_version !== undefined) {
       const name = this.algorithmOf(row);
-      const current = name === DEFAULT_EXPERIMENT_ALGORITHM || Object.hasOwn(this.algorithms, name)
-        ? this.optimizer(name, experimentTargetOf(row)) : undefined;
+      const current = row.state.execution === "external" || name === DEFAULT_EXPERIMENT_ALGORITHM || Object.hasOwn(this.algorithms, name)
+        ? this.optimizer(name, experimentTargetOf(row), row.state.execution === "external") : undefined;
       if (!current || current.name !== name || current.version !== row.state.algorithm_version) {
         throw new ConsoleError(409, "unsupported_capability", "Restore the optimizer used to create this experiment.");
       }
@@ -1138,7 +1142,7 @@ export class ExperimentEngine {
     if (binding && (profile?.runner !== "harbor" || binding.codex_version !== (profile.codex_version ?? null))) {
       throw new ConsoleError(409, "unsupported_capability", "Restore the isolated Harbor runner used to create this experiment.");
     }
-    if (binding && !projectPlan(row)?.comparison && row.state.verification_mode !== "comparison" &&
+    if (binding && !row.state.execution && !projectPlan(row)?.comparison && row.state.verification_mode !== "comparison" &&
         !isDeepStrictEqual(binding.optimizer, this.deps.isolatedHarbor?.optimizer)) {
       throw new ConsoleError(409, "unsupported_capability", "Restore the optimizer model used to create this experiment.");
     }
@@ -1340,6 +1344,7 @@ export class ExperimentEngine {
     const task = handoffFor(row, round);
     const owner = !task || task.owner === auth.token.tokenId;
     const review = owner && auth.scopes.includes("experiment:run") && (!state.project || auth.scopes.includes("project:preview"));
+    const external = task?.external && task.executor ? externalReport(row, task.external, review) : undefined;
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     const rolledBack = this.wasRolledBack(row, round);
     const meanGate = row.gatePolicy === "holdout_mean_gt_3pp_v1";
@@ -1365,6 +1370,10 @@ export class ExperimentEngine {
       completed: plan?.completed, max_trials: plan?.limit, gate: current.gate_status, reasons: review ? current.gate_reasons ?? [] : [],
       proof_issued: !!(current.verification_proof || current.target_proof_ref), applied: !!current.deployed && !rolledBack,
       ...(rolledBack ? { rolled_back: true } : {}),
+      ...externalSettings(row),
+      ...(external ? {external_report:external, plan_id:task?.plan_id, status:external.status, result:external.status, stage:external.stage,
+        completed:external.trial_progress.scored, trial_progress:external.trial_progress,
+        max_trials:external.trial_progress.planned, can_apply:false, proof_valid:false} : {}),
     };
   }
 
@@ -1393,6 +1402,8 @@ export class ExperimentEngine {
       seed_session_ids?: readonly string[];
       seed_previews?: PreviewRef[];
       verification_mode?: VerificationMode;
+      execution?: "external";
+      train_runs_per_case?: number;
     },
     project?: ProjectPlan,
   ): Promise<Record<string, unknown>> {
@@ -1401,7 +1412,10 @@ export class ExperimentEngine {
       auth.projectId,
       body.benchmark_id,
     );
-    const runsPerCase = body.runs_per_case ?? Math.max(2, benchmark.manifest.runs ?? 2);
+    const external = body.execution === "external";
+    if (external && (!body.canvas_id || body.verification_mode !== "evolve" || project ||
+        !Number.isInteger(body.train_runs_per_case) || body.train_runs_per_case! < 1 || body.train_runs_per_case! > 50)) conflict();
+    const runsPerCase = body.runs_per_case ?? (external ? 3 : Math.max(2, benchmark.manifest.runs ?? 2));
     if (!Number.isInteger(runsPerCase) || runsPerCase < 2 || runsPerCase > MAX_RUNS_PER_CASE) {
       throw new ConsoleError(
         400,
@@ -1427,7 +1441,8 @@ export class ExperimentEngine {
     const profile = this.runtimeProfile();
     const gatePolicy: GatePolicy = body.gate_policy ?? "score_strict";
     const meanGate = gatePolicy === "holdout_mean_gt_3pp_v1";
-    const evalEnv = body.eval_environment ?? (this.deps.codexModel && !meanGate ? "platform_mirror" : "target_harness");
+    const evalEnv = body.eval_environment ?? (this.deps.codexModel && !meanGate && !external ? "platform_mirror" : "target_harness");
+    if (external && (evalEnv !== "target_harness" || meanGate)) conflict();
     if (meanGate && (body.verification_mode !== "evolve" || this.diagnosticPolicy() === "observe" ||
         evalEnv !== "target_harness" || this.deps.isolatedHarbor)) {
       throw new ConsoleError(409, "unsupported_capability", "This gate requires live target evaluation in evolve mode.");
@@ -1435,7 +1450,10 @@ export class ExperimentEngine {
     const identity = inferTargetIdentity(body);
     const comparison = !!project?.comparison || body.verification_mode === "comparison";
     const requested = body.algorithm ?? DEFAULT_EXPERIMENT_ALGORITHM;
-    const optimizer = comparison ? undefined : this.optimizer(requested, identity);
+    if (external && requested === DEFAULT_EXPERIMENT_ALGORITHM) {
+      throw new ConsoleError(400, "invalid_request", "Select a named algorithm for the external Teacher.");
+    }
+    const optimizer = comparison ? undefined : this.optimizer(requested, identity, external);
     if (project?.algorithm && (project.algorithm !== optimizer?.name || project.algorithmVersion !== optimizer.version)) conflict();
     const algorithm = optimizer?.name ?? DEFAULT_EXPERIMENT_ALGORITHM;
     const runtime: ProofRuntime = {
@@ -1515,6 +1533,7 @@ export class ExperimentEngine {
       auth.projectId, source.sourceId, source.agentId, body.canvas_id, identity, body.target_version,
       benchmark.benchmark_id, benchmark.content_sha256, seedPreviews, body.verification_mode, gatePolicy,
       evalEnv, runtime, algorithm, optimizer?.version, runsPerCase, concurrency, seededSkillBundle?.content_sha256,
+      ...(external ? ["external", body.train_runs_per_case] : []),
     ])).digest("base64url").slice(0, 24) : undefined;
     const expId = project ? "exp_p_" + project.id : binding ? "exp_w_" + binding : `exp_${randomBytes(10).toString("base64url")}`;
     if (project && (project.benchmarkDigest !== benchmark.content_sha256 ||
@@ -1532,6 +1551,7 @@ export class ExperimentEngine {
     const state: ExperimentState = {
       algorithm,
       ...(binding ? { canvas_id: body.canvas_id, target_version: body.target_version } : {}),
+      ...(external ? { execution: body.execution, train_runs_per_case: body.train_runs_per_case } : {}),
       ...(optimizer ? { algorithm_version: optimizer.version, requested_algorithm: project?.requestedAlgorithm ?? requested } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
@@ -1540,7 +1560,7 @@ export class ExperimentEngine {
       ...(this.deps.isolatedHarbor
         ? { isolated_harbor: {
             codex_version: this.deps.isolatedHarbor.codexVersion ?? null,
-            ...(!comparison && this.deps.isolatedHarbor.optimizer && { optimizer: this.deps.isolatedHarbor.optimizer }),
+            ...(!external && !comparison && this.deps.isolatedHarbor.optimizer && { optimizer: this.deps.isolatedHarbor.optimizer }),
           } }
         : {}),
       ...(seededSkillBundle !== undefined ? { seeded_skill_bundle: seededSkillBundle } : {}),
@@ -1651,7 +1671,7 @@ export class ExperimentEngine {
 
   private trainingSelection(exp: RsiExperimentRow): TrainingSelection {
     if (exp.gatePolicy === "pareto" || exp.state.verification_mode === "comparison") return "strict";
-    return this.optimizer(this.algorithmOf(exp), experimentTargetOf(exp)).selection;
+    return this.optimizer(this.algorithmOf(exp), experimentTargetOf(exp), exp.state.execution === "external").selection;
   }
 
   diagnosticPolicy(): DiagnosticPolicy {
@@ -1660,6 +1680,16 @@ export class ExperimentEngine {
 
   evalConcurrency(row?: RsiExperimentRow, round?: number): number {
     return resolveEvalConcurrency(row ? { experiment: row, round } : undefined, this.deps.evalConcurrency);
+  }
+
+  // Name/version references for the Teacher; no local optimizer or model is required.
+  listExternalAlgorithms() {
+    const bundled = Object.entries(BUNDLED_OPTIMIZERS).map(([name, spec]) => ({
+      name, display_name: spec.display_name, version: spec.version, recommended: name === SKILLOPT_EXPERIMENT_ALGORITHM,
+      supported_operations: spec.supported_operations, supported_target_kinds: spec.supported_target_kinds,
+    }));
+    return [...bundled, ...this.listAlgorithms().filter(a => a.name !== DEFAULT_EXPERIMENT_ALGORITHM &&
+      !Object.hasOwn(BUNDLED_OPTIMIZERS, a.name))];
   }
 
   listAlgorithms() {
@@ -1700,6 +1730,7 @@ export class ExperimentEngine {
       scope: row.scope ?? "default",
       operation: row.operation ?? "bind_artifact",
       current_round: row.currentRound,
+      ...externalSettings(row),
       active_run_id: row.activeRunId,
       status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
       algorithm: this.algorithmOf(row),
@@ -2032,7 +2063,7 @@ export class ExperimentEngine {
       }
       this.assertNoActiveRun(expId);
       const state = this.stateOf(row);
-      if (projectPlan(row)) conflict();
+      if (projectPlan(row) || row.state.execution === "external") conflict();
       const nextRound = row.currentRound + 1;
       state.rounds[String(nextRound)] = emptyRoundState(nextRound);
       const nowIso = this.deps.now().toISOString();
@@ -2054,22 +2085,27 @@ export class ExperimentEngine {
       this.assertNoActiveRun(expId, round);
       const now = this.deps.now();
       if (action === "create") {
-        if (typeof input.canvas_id !== "string" || Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency"].includes(k))) conflict();
+        if (input.execution !== state.execution || typeof input.canvas_id !== "string" ||
+            Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency", "execution"].includes(k))) conflict();
         if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
         const preview = await this.previewVerification(auth, expId, round, { concurrency: input.concurrency });
         const { digest, generation } = preview.target.version;
         if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
-        if (prior && prior.status !== "revoked" && Date.parse(prior.expires_at) > now.getTime()) {
+        if (prior && prior.status !== "revoked" && Date.parse(activeUntil(prior)) > now.getTime()) {
           if (prior.plan_id !== preview.plan_id || prior.canvas_id !== input.canvas_id) conflict();
           return prior;
         }
+        if (state.execution && prior?.external && prior.executor) conflict();
+        if (state.execution) row.splitLocked = true;
         (state.handoffs ??= {})[round] = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
           this.experimentSource(auth, row).harnessType);
       } else {
         if (!prior || prior.handoff_id !== input.handoff_id || prior.plan_id !== input.plan_id) conflict();
-        if (action === "revoke") prior.status = "revoked";
-        else {
+        if (action === "revoke") {
+          prior.status = "revoked";
+          if (prior.external && prior.executor && !prior.external.completed) row.status = "cancelled";
+        } else {
           requireActive(prior, now);
           if (action === "authorize" && prior.status === "pending") prior.status = "authorized";
           if (action === "claim") {
@@ -2078,12 +2114,30 @@ export class ExperimentEngine {
             prior.status = "claimed";
             prior.executor = input.executor;
             prior.claimed_at ??= now.toISOString();
+            if (prior.external) row.status = "running";
           }
         }
       }
       row.state = state as unknown as Record<string, unknown>;
       this.deps.repo.upsertExperiment(row);
       return state.handoffs![round]!;
+    });
+  }
+
+  async recordExternalReport(auth: ConsoleAuthContext, expId: string, round: number, task: Handoff, payload: unknown) {
+    return this.withExperimentLock(expId, async () => {
+      const row = this.assertExperimentOwned(auth, expId);
+      const h = handoffFor(row, round);
+      if (!h?.external || row.currentRound !== round || row.state.execution !== "external" ||
+          h.owner !== auth.token.tokenId || h.handoff_id !== task.handoff_id || h.plan_id !== task.plan_id ||
+          h.status !== "claimed" || h.executor !== auth.actor) conflict();
+      const now = this.deps.now();
+      requireActive(h, now);
+      recordExternal(row, h.external, payload);
+      const report = externalReport(row, h.external);
+      row.status = report.status;
+      await this.saveExperiment(row, now.toISOString());
+      return report;
     });
   }
 
@@ -2101,6 +2155,9 @@ export class ExperimentEngine {
         throw new ConsoleError(400, "invalid_request", `Unknown experiment stage ${stage}.`);
       }
       const row = this.assertExperimentOwned(auth, expId);
+      if (row.state.execution === "external") {
+        throw new ConsoleError(409, "plan_mismatch", "外部执行计划不能启动内部优化。");
+      }
       const handoff = handoffFor(row, round);
       if (handoff || executor || (process.env.RSI_CODEX_DEMO === "1" && row.gatePolicy === "holdout_mean_gt_3pp_v1")) {
         if (!handoff || !executor || handoff.status !== "claimed" || handoff.executor !== executor ||
@@ -4450,6 +4507,8 @@ export class ExperimentEngine {
       ...(raw.requested_algorithm ? { requested_algorithm: raw.requested_algorithm } : {}),
       ...(typeof raw.concurrency === "number" ? { concurrency: raw.concurrency } : {}),
       ...(raw.project ? { project: raw.project } : {}),
+      ...(raw.canvas_id ? {canvas_id:raw.canvas_id, target_version:raw.target_version} : {}),
+      ...externalSettings(row),
       ...(raw.verification_mode ? { verification_mode: raw.verification_mode } : {}),
       ...(raw.verifications ? { verifications: raw.verifications } : {}),
       ...(raw.handoffs ? { handoffs: raw.handoffs } : {}),
@@ -4632,6 +4691,7 @@ export class ExperimentEngine {
         : {}),
       eval_environment: row.evalEnvironment,
       runs_per_case: row.runsPerCase,
+      ...externalSettings(row),
       ...(state.concurrency !== undefined ? { concurrency: state.concurrency } : {}),
       runtime: row.runtime,
       ...optimizerSummary(state.isolated_harbor?.optimizer),

@@ -46,7 +46,37 @@ function describeCase(item: Case | undefined, records: TrialRecord[], repeats: n
 type Stats = NonNullable<ReturnType<typeof describeCase>["statistics"]>;
 const average = (values: number[]) => values.reduce((n, v) => n + v, 0) / values.length;
 
-function aggregate(cases: Stats[]) {
+/** RFC-0002. Each row is one complete repetition, with the same ordered task IDs. */
+export function evaluationStatistics(
+  scores: readonly (readonly number[])[], passes?: readonly (readonly boolean[])[],
+) {
+  const tasks = scores[0]?.length;
+  if (!tasks || (passes && passes.length !== scores.length)) return null;
+  const passed = new Set<number>();
+  let passCount = 0;
+  const means: number[] = [];
+  for (const [j, row] of scores.entries()) {
+    const flags = passes?.[j];
+    if (row?.length !== tasks || (passes && flags?.length !== tasks)) return null;
+    let total = 0;
+    for (const [i, score] of row.entries()) {
+      if (!Number.isFinite(score) || score < 0 || score > 100 || (flags && typeof flags[i] !== "boolean")) return null;
+      total += score;
+      if (flags?.[i]) {
+        passed.add(i);
+        passCount++;
+      }
+    }
+    means.push(total / tasks);
+  }
+  const { mean, sample_stddev } = repeatStatistics(means);
+  return {
+    n_attempt: means.length, score_by_attempt: means, score_mean: mean!, score_std: sample_stddev,
+    ...(passes ? { pass_rate: 100 * passCount / (tasks * means.length), "pass@k": 100 * passed.size / tasks } : {}),
+  };
+}
+
+function aggregate(cases: Stats[], evaluation?: ReturnType<typeof evaluationStatistics>) {
   if (!cases.length) return null;
   const known = cases.every(c => c.full_rate != null);
   const degrees = cases.reduce((sum, c) => sum + c.count - 1, 0);
@@ -54,6 +84,7 @@ function aggregate(cases: Stats[]) {
   const zero = cases.filter(c => c.all_zero).length;
   const all = known ? cases.filter(c => c.full_rate === 1).length : null;
   return {
+    ...evaluation,
     mean: average(cases.map(c => c.mean)),
     pooled_stddev: degrees ? Math.sqrt(squares / degrees) : null,
     full_rate: known ? average(cases.map(c => c.full_rate!)) : null,
@@ -71,9 +102,11 @@ function difference(before: number, after: number) {
   return Math.abs(delta) <= 1e-12 ? 0 : delta;
 }
 
-function compare(attempt: number, pairs: Array<[Stats, Stats]>) {
-  const baseline = aggregate(pairs.map(p => p[0]));
-  const candidate = aggregate(pairs.map(p => p[1]));
+function compare(attempt: number, pairs: Array<[Stats, Stats]>,
+  before: ReturnType<typeof aggregate>, after: ReturnType<typeof aggregate>) {
+  // Early pairwise diagnostics may cover fewer tasks than a whole repetition.
+  const baseline = before && after ? before : aggregate(pairs.map(p => p[0]));
+  const candidate = before && after ? after : aggregate(pairs.map(p => p[1]));
   const changes = pairs.map(([a, b]) => difference(a.mean, b.mean));
   const improved = changes.filter(d => d > 0).length;
   const regressed = changes.filter(d => d < 0).length;
@@ -112,6 +145,15 @@ function reportSplit(plan: ReportPlan, split: Split, versions: Version[], repeat
       return { attempt, ...result, ...(findings?.length ? { findings } : {}) };
     });
   });
+  const summaries = columns.map((column, i) => {
+    const complete = column.flatMap(c => c.statistics ? [c.statistics] : []);
+    // Preserve the validated run_index order. Ledger arrival order can vary with concurrency.
+    const evaluation = complete.length === ids.length
+      ? evaluationStatistics(Array.from({ length: repeats }, (_, j) => column.map(c => c.scores[j]!))) : null;
+    return { attempt: versions[i]!.attempt, complete_cases: complete.length,
+      scored_trials: column.reduce((n, c) => n + c.scores.length, 0),
+      summary: evaluation ? aggregate(complete, evaluation) : null };
+  });
   const before = columns[0]!;
   const comparisons = columns.slice(1).map((column, index) => {
     const pairs: Array<[Stats, Stats]> = [];
@@ -119,16 +161,12 @@ function reportSplit(plan: ReportPlan, split: Split, versions: Version[], repeat
       const baseline = before[i]!.statistics;
       if (baseline && row.statistics) pairs.push([baseline, row.statistics]);
     });
-    return compare(versions[index + 1]!.attempt, pairs);
+    const next = summaries[index + 1]!;
+    return compare(next.attempt, pairs, summaries[0]!.summary, next.summary);
   });
   return {
     planned_cases: ids.length,
-    versions: columns.map((column, i) => {
-      const complete = column.flatMap(c => c.statistics ? [c.statistics] : []);
-      return { attempt: versions[i]!.attempt, complete_cases: complete.length,
-        scored_trials: column.reduce((n, c) => n + c.scores.length, 0),
-        summary: complete.length === ids.length ? aggregate(complete) : null };
-    }),
+    versions: summaries,
     comparisons,
     ...(review ? { cases: ids.flatMap((case_id, i) => {
       const row = columns.map(c => c[i]!);

@@ -265,6 +265,7 @@ export async function openStack(
     projectRuntime?: import("../src/project/lifecycle.js").LifetimeRuntime;
     proofKeys?: ProofKeyStore;
     experimentDrivers?: Partial<ExperimentDrivers> | null;
+    codexModel?: string;
     experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   } = {},
 ) {

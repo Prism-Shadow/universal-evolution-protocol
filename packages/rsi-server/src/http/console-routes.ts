@@ -182,6 +182,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       features: {
         experiment_stages: deps.experiments.stageAvailability(),
         experiment_algorithms: deps.experiments.listAlgorithms(),
+        external_algorithms: deps.experiments.listExternalAlgorithms(),
         experiment_runtime: deps.experiments.runtimeProfile(),
         verification: { version: 1, diagnostic_policy: deps.experiments.diagnosticPolicy() },
       },
@@ -1596,13 +1597,22 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (canvas && (verification_mode !== "evolve" || !/^[\w.:-]+$/.test(canvas))) {
         fail(400, "invalid_request", "A canvas binding requires an evolution plan.");
       }
+      const external = body.execution === "external";
+      if (external ? (!canvas || verification_mode !== "evolve" || body.teacher_model !== undefined ||
+          typeof body.train_runs_per_case !== "number" || !Number.isInteger(body.train_runs_per_case) ||
+          body.train_runs_per_case < 1 || body.train_runs_per_case > 50) :
+          (body.execution !== undefined || body.train_runs_per_case !== undefined)) {
+        fail(400, "invalid_request", "External RSI requires a canvas and 1–50 repetitions per training case.");
+      }
       if (body.student_model !== undefined || body.teacher_model !== undefined) {
         const runtime = deps.experiments.runtimeProfile();
-        if (!runtime || body.student_model !== runtime.model_id || body.teacher_model !== ("optimizer_model_id" in runtime ? runtime.optimizer_model_id : runtime.model_id)) {
+        if (!runtime || body.student_model !== runtime.model_id ||
+            (!external && body.teacher_model !== ("optimizer_model_id" in runtime ? runtime.optimizer_model_id : runtime.model_id))) {
           fail(409, "runtime_mismatch", "教师或学生模型与当前运行配置不一致，请重新核对。");
         }
       }
       const created = await deps.experiments.createExperiment(auth, {
+        ...(external ? {execution: "external", train_runs_per_case: Number(body.train_runs_per_case)} : {}),
         ...(canvas ? { canvas_id: canvas } : {}),
         ...(canvas && body.target_version !== undefined ? { target_version: requireString(body, "target_version", fail, 192) } : {}),
         ...(canvas && body.benchmark_digest !== undefined ? { benchmark_digest: requireString(body, "benchmark_digest", fail, 64) } : {}),

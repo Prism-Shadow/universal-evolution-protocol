@@ -151,10 +151,9 @@ function sanitizeFeatures(raw: unknown): Record<string, unknown> {
     }
     features.experiment_stages = stages;
   }
-  if (Array.isArray(raw.experiment_algorithms)) {
-    features.experiment_algorithms = raw.experiment_algorithms
-      .filter(isPlainObject)
-      .map((item) => stripSensitiveKeys(item));
+  for (const key of ["experiment_algorithms", "external_algorithms"]) {
+    const list = raw[key];
+    if (Array.isArray(list)) features[key] = list.filter(isPlainObject).map(stripSensitiveKeys);
   }
   if (isPlainObject(raw.experiment_runtime)) {
     features.experiment_runtime = stripSensitiveKeys(raw.experiment_runtime);

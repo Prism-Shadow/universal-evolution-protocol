@@ -67,6 +67,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       now,
       drivers: deps.experimentDrivers,
       algorithms: deps.experimentAlgorithms,
+      codexModel: deps.codexModel,
     });
 
   const app = new Hono();

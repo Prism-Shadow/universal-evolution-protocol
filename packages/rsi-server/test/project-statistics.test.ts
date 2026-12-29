@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExperimentRoundState, SideEvalOutput } from "../src/experiments/engine.js";
 import { runtimeEvidenceIssue, type ProjectPlan } from "../src/project/evaluation.js";
-import { projectStatistics } from "../src/project/statistics.js";
+import { evaluationStatistics, projectStatistics } from "../src/project/statistics.js";
 import { trialRecorder } from "../src/project/trial-ledger.js";
 
 /** Score vectors only. No benchmark prompts or proposed Skill content. */
@@ -32,7 +32,43 @@ function paired(v0: number[][], v1: number[][]) {
   return { plan, round, report };
 }
 
+describe("RFC-0002 evaluation statistics", () => {
+  it("counts each task at most once for pass@k and only when supplied by the evaluator", () => {
+    const scores = [[100, 80, 0, 0], [100, 0, 80, 0]];
+    expect(evaluationStatistics(scores)).not.toHaveProperty("pass@k");
+    expect(evaluationStatistics(scores, [[true, true, false, false], [true, false, true, false]]))
+      .toEqual({ n_attempt: 2, score_by_attempt: [45, 45], score_mean: 45, score_std: 0, pass_rate: 50, "pass@k": 75 });
+  });
+
+  it("retains valid zeros without inventing a sample deviation for one repetition", () => {
+    expect(evaluationStatistics([[0, 0]], [[false, false]]))
+      .toEqual({ n_attempt: 1, score_by_attempt: [0], score_mean: 0, score_std: null, pass_rate: 0, "pass@k": 0 });
+  });
+
+  it("withholds results for empty, incomplete, or invalid repetitions", () => {
+    for (const invalid of [[], [[]], [[100], []], [[100], [NaN]], [[-1]], [[101]]]) {
+      expect(evaluationStatistics(invalid)).toBeNull();
+    }
+    expect(evaluationStatistics([[50]], [])).toBeNull();
+    expect(evaluationStatistics([[50, 100]], [[true]])).toBeNull();
+  });
+});
+
 describe("project statistics", () => {
+  it("uses complete repetition means for score_std, separately from within-task variation", () => {
+    const { plan, report } = paired([[100, 44, 80], [40, 100, 68]], [[0, 100, 50], [100, 0, 50]]);
+    plan.trials!.reverse();
+    const stats = report();
+    expect(stats.versions[0]!.summary).toMatchObject({
+      n_attempt: 3, score_by_attempt: [70, 72, 74], score_mean: 72, score_std: 2,
+    });
+    const comparison = stats.comparisons[0]!;
+    expect(comparison.baseline).toEqual(stats.versions[0]!.summary);
+    expect(comparison.candidate).toMatchObject({
+      score_by_attempt: [50, 50, 50], score_mean: 50, score_std: 0, pooled_stddev: 50,
+    });
+  });
+
   it("requires distinct, matching student, teacher and grader responses for a Demo proof", () => {
     const { plan } = paired([[0, 0]], [[3, 4]]);
     const expected = { model_id: "deepseek-flash", provider: "openai", thinking: "medium" };
@@ -86,9 +122,21 @@ describe("project statistics", () => {
     expect(stats.cases![0]!.versions[1]).toMatchObject({
       scores: [99.996, 100], statistics: { full_rate: 0.5, precise: true },
     });
+    expect(stats.versions[1]!.summary?.score_by_attempt).toEqual([99.996, 100]);
     expect(stats.comparisons[0]).toMatchObject({ full_rate_delta_pp: -50, regressed: 1 });
     expect(round.diagnostic_candidate!.case_scores[0]!.score).toBe(100);
     expect(JSON.stringify({ plan, round })).toBe(before);
+  });
+
+  it("keeps frozen test repetition scores separate from train scores in the public report", () => {
+    const { plan, round } = paired([[0, 0]], [[70, 90]]);
+    const baseline = paired([[20, 80]], [[40, 100]]).round.diagnostic_baseline!;
+    round.holdout_baseline = { ...baseline, case_scores: [{ ...baseline.case_scores[0]!, case_id: "unseen" }] };
+    const report = projectStatistics(plan, round, undefined, 2, false);
+    expect(report.holdout!.versions[0]!.summary).toMatchObject({ score_by_attempt: [20, 80], score_mean: 50 });
+    expect(report.holdout!.versions[1]!.summary).toBeNull();
+    expect(report.holdout!.comparisons[0]!.baseline).toBeNull();
+    expect(report.holdout).not.toHaveProperty("cases");
   });
 
   it("treats shuffled repeats as equal and withholds undispatched holdout IDs", () => {
@@ -120,6 +168,7 @@ describe("project statistics", () => {
     const stats = report();
     expect(stats.versions[1]).toMatchObject({ complete_cases: 1, scored_trials: 3, summary: null });
     expect(stats.comparisons[0]).toMatchObject({ paired_cases: 1, baseline: { mean: 100 }, candidate: { mean: 0 } });
+    expect(stats.comparisons[0]!.baseline).not.toHaveProperty("score_by_attempt");
     expect(stats.cases![1]!.versions[1]).toMatchObject({ source: "ledger", scores: [0], statistics: null });
     plan.partial.candidate = [];
     expect(report().comparisons[0]).toMatchObject({ paired_cases: 0, baseline: null, candidate: null, mean_delta: null });

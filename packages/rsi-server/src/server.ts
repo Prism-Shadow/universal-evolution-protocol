@@ -20,6 +20,7 @@ import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
 import { SKILLOPT_EXPERIMENT_ALGORITHM, UEPOPT_EXPERIMENT_ALGORITHM } from "./experiments/algorithms.js";
 import { RunEventBus } from "./experiments/events.js";
+import { EXTERNAL_CLAIM_TTL_MS } from "./experiments/handoff.js";
 import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
 import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
 import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
@@ -310,10 +311,12 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       opts.localProject || opts.managed || process.env.RSI_MANAGED_STACK === "1",
     );
 
+    const busy = () => experiments!.hasActiveRuns() || repo.hasPendingRuns() ||
+      repo.hasExternalClaimAfter(new Date(clock() - EXTERNAL_CLAIM_TTL_MS).toISOString());
     const project = opts.localProject
       ? new ProjectLifetime(
           opts.localProject,
-          () => experiments!.hasActiveRuns() || repo.hasPendingRuns(),
+          busy,
           runtimeInfo,
           clock,
           { leaseTtlMs, releaseGraceMs, sharedStack: false },
@@ -329,7 +332,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
           name: "",
           idleMs,
         },
-        () => experiments!.hasActiveRuns() || repo.hasPendingRuns(),
+        busy,
         runtimeInfo,
         clock,
         { leaseTtlMs, releaseGraceMs, sharedStack: true },

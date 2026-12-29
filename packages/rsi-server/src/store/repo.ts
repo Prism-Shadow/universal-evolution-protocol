@@ -1127,6 +1127,18 @@ export class RsiRepo {
     return this.get("SELECT 1 FROM rsi_experiment_runs WHERE status IN ('queued','running') LIMIT 1") !== undefined;
   }
 
+  // External executors do not create an internal run. Their claim is on the current round.
+  hasExternalClaimAfter(cutoffIso: string): boolean {
+    return this.get(
+      `SELECT 1 FROM rsi_experiments
+       WHERE status = 'running' AND json_extract(state_json, '$.execution') = 'external'
+         AND json_extract(state_json, '$.handoffs.' || current_round || '.status') = 'claimed'
+         AND json_extract(state_json, '$.handoffs.' || current_round || '.claimed_at') > ?
+       LIMIT 1`,
+      cutoffIso,
+    ) !== undefined;
+  }
+
   /** Runs left queued/running by a previous process; used to recover after a restart. */
   listInterruptedExperimentRuns(): RsiExperimentRunRow[] {
     return this.all(

@@ -12,7 +12,10 @@ import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
 
 it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair_twice", "mean", "mean_boundary", "mean_missing", "observed", "missing", "changed", "mirror", "absent", "policy-change",
   "section", "section_comparison", "section_mismatch", "section_unavailable", "section_standard", "section_range",
+  "external", "external-gepa",
   "verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"])("Skill with %s execution", async (mode) => {
+  const external = mode.startsWith("external");
+  const algorithm = mode === "external-gepa" ? "gepa" : "skillopt";
   const section = mode.startsWith("section");
   const comparison = mode === "comparison" || mode === "section_comparison";
   const meanGate = mode.startsWith("mean");
@@ -21,7 +24,7 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
   let image = "sha256:" + "a".repeat(64);
   const runtime = (session_id: string) => ({session_id, requested_model:"default-model", expected_model:"fixture-exact",
     requested_effort:"medium", observed_model:"fixture-exact", observed_effort:"medium", source:"response.completed", image_id:image} as const);
-  const managed = meanGate || section || ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
+  const managed = external || meanGate || section || ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
   const interrupt = ["paused", "cancelled", "pause_policy"].includes(mode);
   const keys = ProofKeyStore.createEphemeral(() => NOW);
   const source_id = "src-strict";
@@ -104,6 +107,8 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
   };
   const stack = await openStack(() => NOW, {
     proofKeys: keys, adapterClient: client as AdapterClient,
+    ...(mode === "external" ? { codexModel: "default-model" } : {}),
+    ...(external ? { experimentAlgorithms: { [algorithm]: fakeExperimentDrivers() } } : {}),
     experimentDrivers: {
       recheckDemo: () => ({image, model:"default-model", timeoutMs:300000}),
       async checkEvaluation() {},
@@ -219,7 +224,9 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
     });
     expect(imported.status).toBe(201);
     const allocation = {
-      ...(mode === "mean" ? { canvas_id: "canvas1", target_version: digest + ":7" } : {}),
+      ...(mode === "mean" || external ? { canvas_id: "canvas1", target_version: digest + ":7" } : {}),
+      ...(mode === "external" ? { student_model: "default-model" } : {}),
+      ...(external ? { execution: "external", train_runs_per_case: 1, runs_per_case: 3, algorithm } : {}),
       ...(managed ? { verification_mode: comparison ? "comparison" : mode === "observe" ? "observe" : "evolve" } : {}),
       ...(section ? { target_id, operation: mode === "section_mismatch" ? "bind_artifact" : "replace_text" } : {}),
       source_id, benchmark_id, skill_name: binding_id,
@@ -227,6 +234,10 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
       ...(meanGate ? { gate_policy: "holdout_mean_gt_3pp_v1" } : {}),
       eval_environment: mode === "mirror" ? "platform_mirror" : "target_harness",
     };
+    if (mode === "external") {
+      expect((await request("verifications", { ...allocation, student_model: "wrong-model" })).status).toBe(409);
+      expect((await request("verifications", { ...allocation, teacher_model: "default-model" })).status).toBe(400);
+    }
     const create = () => request(managed ? "verifications" : "experiments", allocation);
     const [created, concurrent] = await Promise.all([create(), mode === "mean" ? create() : undefined]);
     if (mode === "section_mismatch") {
@@ -257,15 +268,15 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
       if (meanGate) expect(await plan.clone().json()).toMatchObject({ gate_policy: "holdout_mean_gt_3pp_v1" });
       if (section) expect(await plan.clone().json()).toMatchObject({target:{target_id,version:base},before:"Review the output."});
       const { plan_id, max_trials } = await plan.json() as { plan_id: string; max_trials: number };
-      expect(max_trials).toBe(repair ? 20 : comparison ? 8 : 10);
+      expect(max_trials).toBe(repair ? 20 : comparison || external ? 8 : 10);
       expect((await request(roundPath + "stages/auto/run", {})).status).toBe(409);
       expect((await request(roundPath + "verify", { ...selection, plan_id, max_trials: max_trials + 1 })).status).toBe(409);
       expect(baselineDispatches).toBe(0);
       const confirm = { ...selection, plan_id, max_trials };
       let started: Response;
-      if (mode === "mean" || repair) {
+      if (mode === "mean" || repair || external) {
         const root = roundPath + "handoff";
-        const generated = await request(root, { plan_id, canvas_id: "canvas1" });
+        const generated = await request(root, { plan_id, canvas_id: "canvas1", ...(external ? { execution: "external" } : {}) });
         expect(generated.status, await generated.clone().text()).toBe(200);
         const h = await generated.json() as { handoff_id: string; prompt: string; status: string };
         if (mode === "mean") {
@@ -284,6 +295,83 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
         const call = (action: string, body: unknown = binding) => stack.app.request(`/console/v1/${root}/skill/${action}`, {
           method: "POST", headers: { authorization: `Bearer ${capability}`, "content-type": "application/json" }, body: JSON.stringify(body),
         });
+        if (external) {
+          expect(h.prompt).toContain(`"algorithm":"${algorithm}"`);
+          const cutoff = new Date(NOW.getTime() - 24 * 60 * 60_000).toISOString();
+          expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
+          expect((await call("inputs")).status).toBe(409);
+          expect((await call("claim")).status).toBe(200);
+          expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(true);
+          expect(stack.repo.hasExternalClaimAfter(NOW.toISOString())).toBe(false);
+          expect((await call("start")).status).toBe(403);
+          expect((await call("deploy")).status).toBe(403);
+          const inputs = await (await call("inputs")).json();
+          expect(inputs).toMatchObject({ inputs: { algorithm, before: content, training_case_ids: ["CASE-001-a"],
+            train_runs_per_case: 1, runs_per_case: 3 } });
+          expect(JSON.stringify(inputs)).not.toMatch(/CASE-002-b|Task B/);
+          const upload = async (report: unknown, status = 200) => {
+            const response = await call("report", { ...binding, report });
+            expect(response.status, await response.clone().text()).toBe(status);
+            return response.json();
+          };
+          const trials = (split: "train" | "test", side: "baseline" | "candidate", ...scores: number[]) => ({
+            kind: "trials", split, side, trials: scores.map((score, i) => ({
+              case_id: split === "train" ? "CASE-001-a" : "CASE-002-b", repeat: i + 1, score, passed: score >= 70,
+            })),
+          });
+          const baseline = trials("train", "baseline", 40);
+          expect((await call("report", { ...binding, plan_id: "stale", report: baseline })).status).toBe(409);
+          await upload(trials("test", "baseline", 50), 409);
+          await upload(trials("train", "baseline", 50, 60), 400);
+          const failure = { case_id: "CASE-001-a", repeat: 1, score: null, error_reason: "timeout" };
+          expect(await upload({ ...baseline, trials: [failure] })).toMatchObject({
+            external_report: { trial_progress: { scored: 0, invalid: 1 } },
+          });
+          await upload(baseline);
+          expect(await upload(baseline)).toMatchObject({ external_report: { trial_progress: { scored: 1, planned: 8 } } });
+          await upload(trials("train", "baseline", 90), 409);
+          if (mode === "external-gepa") {
+            expect(await upload({ kind: "freeze", side: "baseline" })).toMatchObject({
+              external_report: { final_side: "baseline", trial_progress: { scored: 1, planned: 7 } },
+            });
+            await upload({ kind: "candidate", text: content + "\nLate change.\n" }, 409);
+            await request(root + "/revoke", binding);
+            expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
+            expect((await call("inputs")).status).toBe(409);
+            return;
+          }
+          await upload({ kind: "candidate", text: content + "\nCheck the assumptions.\n" });
+          await upload(trials("train", "candidate", 60));
+          await upload({ kind: "freeze", side: "candidate" });
+          expect(await (await call("inputs")).json()).toMatchObject({
+            inputs: { test_case_ids: ["CASE-002-b"], final_side: "candidate" },
+          });
+          await upload({ kind: "freeze", side: "baseline" }, 409);
+          const test = trials("test", "baseline", 50, 60, 70);
+          const duplicate = test.trials.map(t => ({...t, trial_id: "one-run"}));
+          await upload({ ...test, trials: duplicate }, 409);
+          await upload({ ...test, trials: [duplicate[0]] });
+          await upload({ ...test, trials: [duplicate[1]] }, 409);
+          Object.assign(test.trials[0]!, { trial_id: "one-run" });
+          test.trials.reverse();
+          await upload(test);
+          await upload({ kind: "complete" }, 409);
+          await upload(trials("test", "candidate", 70, 72, 74));
+          const finished = { status: "completed", verified: false, trial_progress: { scored: 8, planned: 8 },
+            train: { baseline: { score_mean: 40, score_std: null }, candidate: { score_mean: 60 } },
+            test: { baseline: { score_by_attempt: [50, 60, 70], score_mean: 60, score_std: 10 },
+              candidate: { score_mean: 72, score_std: 2, "pass@k": 100 } },
+            mean_delta: 12 };
+          expect(await upload({ kind: "complete" })).toMatchObject({ external_report: finished });
+          expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
+          expect(await (await request(root)).json()).toMatchObject({ external_report: finished });
+          expect(await (await request(roundPath + "report")).json()).toMatchObject({
+            external_report: finished, plan_id, can_apply: false, proof_valid: false,
+          });
+          expect(stack.repo.listRoundRuns(experiment.exp_id, 1)).toHaveLength(0);
+          expect(push).not.toHaveBeenCalled();
+          return;
+        }
         expect((await call("start")).status).toBe(409);
         expect((await call("claim")).status).toBe(200);
         expect((await call("start", { ...binding, candidate: "changed" })).status).toBe(409);
