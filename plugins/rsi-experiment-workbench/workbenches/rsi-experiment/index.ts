@@ -351,13 +351,17 @@ async function bindSavedHandoff(
         (directory ? (st.mode & 0o777) === 0o700 : (st.mode & 0o077) === 0))) &&
       path.relative(file, await realpath(file)) === "";
   };
-  const config_file = path.resolve(configPath);
+  // Resolve the host-provided roots first (e.g. Windows 8.3 TEMP aliases).
+  // Keep the leaf names unexpanded so privatePath still rejects symlinks.
+  const config_file = path.join(await realpath(path.dirname(configPath)), path.basename(configPath));
   if (!await privatePath(config_file)) return "failed";
   const saved = await readSafeJsonFile(config_file);
   if (!isPlainObject(saved) || saved.disconnected || saved.l3_url !== cfg.l3_url ||
       saved.console_token !== cfg.console_token) return "failed";
 
-  const dir = path.resolve(path.dirname(resolveLocalHandoffPath()), "handoff-bindings");
+  const parent = path.resolve(path.dirname(resolveLocalHandoffPath()));
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  const dir = path.join(await realpath(parent), "handoff-bindings");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!await privatePath(dir, true)) return "failed";
   const now = Date.now();

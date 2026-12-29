@@ -62,7 +62,7 @@ test("command options cannot silently carry over to another operation", () => {
 });
 
 test("status never writes or prints credentials and deploy requires an approved candidate", async (t) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "uep-helper-")));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "uep-helper-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const binding = { project_id: "p", agent_id: null, source_id: "s" };
   const token = "fake-private-token";

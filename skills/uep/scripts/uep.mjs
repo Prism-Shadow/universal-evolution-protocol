@@ -101,24 +101,24 @@ function readHandoff(file) {
 // Resolve only this handoff's local binding. A stale pointer must never silently
 // send an authorized request to a different stack.
 function workbenchBinding(file, id) {
-  const dir = resolve(dirname(file), "handoff-bindings");
-  const pointer = join(dir, id + ".json");
+  const parent = resolve(dirname(file));
   const unsafe = "Invalid or expired Workbench binding. Confirm the current instance and handoff.";
-  if (!lstatSync(pointer, { throwIfNoEntry: false })) {
+  if (!lstatSync(join(parent, "handoff-bindings", id + ".json"), { throwIfNoEntry: false })) {
     const l3_url = process.env.PENGUIN_RSI_L3_URL?.trim();
     const console_token = process.env.PENGUIN_RSI_CONSOLE_TOKEN?.trim();
     if (!l3_url && !console_token) return;
     requireValue(l3_url && console_token, unsafe);
     return { l3_url, console_token };
   }
+  const dir = join(realpathSync.native(parent), "handoff-bindings");
   const stat = lstatSync(dir);
-  requireValue(stat.isDirectory() && realpathSync(dir) === dir && (process.platform === "win32" ||
+  requireValue(stat.isDirectory() && realpathSync.native(dir) === dir && (process.platform === "win32" ||
     (stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700)), unsafe);
-  const entry = readHandoff(pointer);
+  const entry = readHandoff(join(dir, id + ".json"));
   requireValue(entry?.version === 1 && typeof entry.expires_at === "string" && Date.parse(entry.expires_at) > Date.now() &&
     typeof entry.config_file === "string" && isAbsolute(entry.config_file) &&
     entry.config_file === join(dirname(entry.config_file), "l3-config.json") &&
-    realpathSync(entry.config_file) === entry.config_file, unsafe);
+    realpathSync.native(entry.config_file) === entry.config_file, unsafe);
   const cfg = readHandoff(entry.config_file);
   requireValue(!cfg?.disconnected && cfg?.l3_url === entry.l3_url, unsafe);
   return cfg;

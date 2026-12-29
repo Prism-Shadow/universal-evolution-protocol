@@ -144,7 +144,7 @@ describe("UEP Workbench L3 bridge", () => {
 
   function savedHandoff() {
     const { dir, main } = makeHandler();
-    const config = path.join(realpathSync(dir), "l3-config.json");
+    const config = path.join(realpathSync.native(dir), "l3-config.json");
     const local = path.join(realpathSync(dir), "server", "workbench-handoff.json");
     mkdirSync(path.dirname(local));
     const saved = { l3_url: "http://127.0.0.1:48391", console_token: "test-saved" };
