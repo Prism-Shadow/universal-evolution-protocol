@@ -35,6 +35,7 @@ import {
 import { CaptureQueue, previewSessionSnapshot } from "../../queue/capture.js";
 import { reconstructPushPayload } from "../../queue/deliver.js";
 import type { QueueStore } from "../../queue/store.js";
+import { codexStudentRuntime } from "./student-runtime.js";
 import type { CodexHooks } from "./hooks.js";
 import type { EvalRunner } from "./eval-runner.js";
 import { normalizeRolloutEntries } from "./normalize.js";
@@ -127,6 +128,16 @@ export class CodexDriver implements HarnessDriver {
       });
     }
     this.capture = options.capture ?? new CaptureQueue(options.db.queue);
+  }
+
+  get harnessVersion() {
+    return this.options.config.harnessVersion;
+  }
+
+  async studentRuntime() {
+    // A separately provisioned execution cell has its own model and flags.
+    if (this.codexCell) return undefined;
+    return codexStudentRuntime(this.scopedRoots.get("global")!.agentsRoot!);
   }
 
   get codexCell() {

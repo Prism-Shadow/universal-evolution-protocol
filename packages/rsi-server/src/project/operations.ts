@@ -12,7 +12,6 @@ import type { RsiSourceRow } from "../store/types.js";
 import { conflict, markdown, projectBundle, projectComplete, projectPlan, trialBudget, type ProjectPlan } from "./evaluation.js";
 import type { ProjectLifetime } from "./lifecycle.js";
 import { overlapsHoldout, taskDigests } from "./checks.js";
-import { MAX_MODEL_RETRIES } from "./recovery.js";
 
 interface Context {
   deps: ConsoleDeps;
@@ -128,7 +127,7 @@ async function prepare(ctx: Context, action: string, body: Body) {
     projectBundle(bundle, candidate);
   }
   const excerpts = await selected(ctx, body.excerpts ?? []);
-  const runs = body.runs_per_case ?? 2;
+  const runs = body.runs_per_case ?? 3;
   if (typeof runs !== "number" || !Number.isInteger(runs) || runs < 2 || runs > 50) invalid();
   const concurrency = parseEvalConcurrency(body.concurrency ?? body.eval_concurrency);
   const name = body.benchmark_id;
@@ -136,11 +135,6 @@ async function prepare(ctx: Context, action: string, body: Body) {
   const bench = name ? await deps.benchmarks.getBenchmarkDetail(auth.projectId, name) : undefined;
   const diagnostic = bench?.split.diagnostic ?? [];
   const holdout = bench?.split.holdout ?? [];
-  const configured = deps.experiments.diagnosticPolicy();
-  const requested = body.diagnostic_policy;
-  if (requested !== undefined && requested !== "observe" && requested !== "auto") invalid();
-  if (requested === "observe" && (candidate || configured === "require_improvement")) invalid();
-  const policy = requested === "observe" ? "observe" : configured;
   const requestedAlgorithm = body.algorithm;
   if (requestedAlgorithm !== undefined && typeof requestedAlgorithm !== "string") invalid();
   const legacyPlan = savedPlan && !savedPlan.algorithm;
@@ -151,35 +145,28 @@ async function prepare(ctx: Context, action: string, body: Body) {
         (requestedAlgorithm !== savedName && requestedAlgorithm !== savedPlan.requestedAlgorithm))) conflict();
   }
   const requestedName = requestedAlgorithm ?? savedPlan?.algorithm;
-  const stages = deps.experiments.stageAvailability();
-  const optimizer = !bench || candidate || action === "draft" || (!stages.auto && requestedName === undefined)
+  const optimizer = !bench || candidate || action === "draft" || !requestedName
     ? undefined : deps.experiments.resolveOptimizer(requestedName);
   if (savedPlan?.algorithm && (!optimizer || optimizer.name !== savedName || optimizer.version !== savedPlan.algorithmVersion)) {
     conflict();
   }
   const split = { diagnostic, holdout };
-  const { max_trials: limit, retry_trials } = trialBudget(split, runs, !candidate);
+  const { max_trials: limit, retry_trials } = trialBudget(split, runs, false);
   const harbor = bench && await deps.benchmarks.readHarborConfig(auth.projectId, bench.benchmark_id);
   const reason = action === "draft" ? "draft_only" : !diagnostic.length || !holdout.length ? "missing_checks"
     : !candidate && bench && overlapsHoldout(bench, excerpts.map(e => e.text)) ? "overlapping_checks"
-    : !candidate && !bench?.allow_uneven_split && Math.abs(diagnostic.length - holdout.length) > 1 ? "comparison_only"
-    : runtime.ready === false || (candidate ? !stages.holdout_eval : !optimizer) ? "missing_runner"
-    : !!harbor !== (runtime.runner === "harbor") ? "runner_mismatch" : null;
+    : !candidate && !bench?.allow_uneven_split && Math.abs(diagnostic.length - holdout.length) > 1 ? "comparison_only" : null;
   const tasks = !reason && harbor && bench ? await taskDigests(harbor, bench.case_ids, bench.cases) : undefined;
-  const selection = legacyPlan ? savedPlan.recovery?.selection ?? "strict" : optimizer?.selection ?? "strict";
-  if (savedPlan?.recovery?.selection && optimizer && optimizer.selection !== savedPlan.recovery.selection) conflict();
   const id = digest([auth.projectId, source.sourceId, query.cwd, query.range, target, excerpts.map(e => e.digest),
     name, bench?.content_sha256, tasks, diagnostic, holdout, runs, runtime, candidate,
-    ...(!candidate ? [policy, limit] : []),
+    ...(!candidate ? [limit] : []),
     ...(!candidate && !legacyPlan && optimizer ? [optimizer.name, optimizer.version] : []),
-    ...(!candidate && selection === "aggregate" ? [selection] : []),
     ...(concurrency !== undefined ? [concurrency] : [])]);
   const refs = excerpts.map(({ session_id, turn, digest: d }) => ({ session_id, turn, digest: d }));
   const plan: ProjectPlan = {
     id, ...(worktreeId ? { worktreeId } : {}), range: query.range,
     ...(concurrency !== undefined ? { concurrency } : {}),
     taskDigests: tasks, benchmarkDigest: bench?.content_sha256 ?? "", split, cwd: query.cwd,
-    recovery: candidate ? undefined : { policy, selection, attempts: [], retries: [] },
     ...(!legacyPlan && optimizer ? {
       algorithm: optimizer.name,
       algorithmVersion: optimizer.version,
@@ -192,18 +179,15 @@ async function prepare(ctx: Context, action: string, body: Body) {
     plan_id: id, mode: reason ? "draft" : candidate ? "comparison" : "evolve",
     algorithm: candidate ? null : legacyPlan ? savedName : optimizer?.name ?? null,
     algorithm_version: candidate || legacyPlan ? null : optimizer?.version ?? null,
-    target, before, candidate, excerpts, runtime, can_start: !reason, reason,
+    target, before, candidate, excerpts, runtime, can_start: false, reason, execution: "external",
     benchmark_id: name, diagnostic: diagnostic.length, holdout: holdout.length,
     runs_per_case: runs, ...(concurrency !== undefined ? { concurrency } : {}),
     max_trials: reason ? 0 : limit, retry_trials: reason ? 0 : retry_trials,
-    diagnostic_policy: plan.recovery?.policy,
-    max_model_retries: !reason && plan.recovery ? MAX_MODEL_RETRIES : 0,
   };
   if (action === "plan" || action === "draft") return preview;
   if (reason || !bench ||
-      (action === "start" ? body.plan_id !== id || body.max_trials !== limit
-        : (body.plan_id !== undefined && body.plan_id !== id) ||
-          (body.max_trials !== undefined && body.max_trials !== limit))) {
+      (body.plan_id !== undefined && body.plan_id !== id) ||
+      (body.max_trials !== undefined && body.max_trials !== limit)) {
     conflict();
   }
   const expId = "exp_p_" + id;
@@ -217,25 +201,7 @@ async function prepare(ctx: Context, action: string, body: Body) {
       ...(concurrency !== undefined ? { concurrency } : {}),
     }, plan);
   }
-  if (action === "save-plan") {
-    return {
-      ...preview,
-      exp_id: expId,
-      status: deps.repo.getExperiment(expId)?.status ?? "created",
-    };
-  }
-  if (!deps.repo.listRoundRuns(expId, 1).length) {
-    const existing = deps.repo.getExperiment(expId);
-    const stored = existing && projectPlan(existing);
-    if (!existing || !stored) conflict();
-    stored.excerpts = excerpts;
-    delete stored.excerptRefs;
-    stored.range = query.range;
-    if (worktreeId) stored.worktreeId = worktreeId;
-    deps.repo.upsertExperiment(existing);
-    await deps.experiments.startStageRun(auth, expId, 1, "auto", "first_start");
-  }
-  return view(ctx, expId);
+  return { ...preview, exp_id: expId, status: deps.repo.getExperiment(expId)?.status ?? "created" };
 }
 
 function current(ctx: Context, id: unknown, requireRun = true) {
@@ -275,13 +241,13 @@ function view(ctx: Context, id: string, review = false) {
     runtime: plan.runtime, mode: plan.comparison ? "comparison" : "evolve",
     algorithm: plan.comparison ? null : plan.algorithm ?? expState.algorithm ?? "default",
     algorithm_version: plan.comparison ? null : plan.algorithmVersion ?? expState.algorithm_version ?? null,
-    status: ctx.deps.experiments.isPausing(id) ? "pausing" : run?.status ?? exp.status,
+    status: run?.status ?? exp.status,
     stage: stage?.stage ?? null, attempt: stage?.attempt ?? null,
     pause_reason: run?.status === "paused" ? events.at(-1)?.data.reason : null,
     result: exp.status, error: run?.error?.code ?? null, max_trials: plan.limit, completed,
     runs_per_case: exp.runsPerCase, ...(plan.concurrency !== undefined ? { concurrency: plan.concurrency } : {}),
     gate, reasons: round.gate_reasons ?? [],
-    ...(!run ? { can_start: true } : {}),
+    ...(!run ? { can_start: false } : {}),
     ...verificationReport(plan, round, archived, exp.runsPerCase, review ? "review" : "scores"),
     blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
     applied, rolled_back: !!plan.rolledBack, can_apply: canApply, can_rollback: canRollback,
@@ -318,7 +284,10 @@ async function serializeOperation<T>(ctx: Context, work: () => Promise<T>): Prom
 export async function projectOperation(ctx: Context, action: string, body: Body): Promise<Body> {
   const normalized = action === "save" || action === "save_plan" ? "save-plan" : action;
   if (normalized === "plan" || normalized === "draft") return prepare(ctx, normalized, body);
-  if (normalized === "save-plan" || normalized === "start") {
+  if (["start", "pause", "resume", "cancel"].includes(normalized)) {
+    throw new ConsoleError(410, "external_execution_required", "RSI execution belongs to the external Agent.");
+  }
+  if (normalized === "save-plan") {
     return serializeOperation(ctx, () => prepare(ctx, normalized, body));
   }
   const isView = normalized === "show" || normalized === "review";
@@ -330,13 +299,7 @@ export async function projectOperation(ctx: Context, action: string, body: Body)
     const { deps, auth, source } = ctx;
     const { exp, plan, round } = current(ctx, body.exp_id, true);
     const id = exp.expId;
-    if (normalized === "pause" || normalized === "resume" || normalized === "cancel") {
-      if (normalized === "resume") {
-        if (digest(ctx.runtime) !== digest(plan.runtime)) conflict();
-        await worktreeOf(ctx, plan.worktreeId);
-      }
-      await deps.experiments.controlProject(auth, id, normalized);
-    } else if (normalized === "apply" || normalized === "rollback") {
+    if (normalized === "apply" || normalized === "rollback") {
       await worktreeOf(ctx, plan.worktreeId);
       const review = view(ctx, id, true);
       if (!review.confirm || review.confirm !== body.confirm) conflict();

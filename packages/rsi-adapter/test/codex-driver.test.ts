@@ -7,15 +7,18 @@
  *   normalizes it, captures a revision and returns the snapshot; a second pull is unchanged.
  * - An unknown session is `session_not_found`; the Skills root is `<codexHome>/skills`.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveConfig } from "../src/config.js";
+import { FULL_VISIBILITY, resolveConfig } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { CodexDriver } from "../src/drivers/codex/driver.js";
 import { createCodexHooks } from "../src/drivers/codex/hooks.js";
 import { createEvalRunner } from "../src/drivers/codex/eval-runner.js";
+import { createAdapterApp } from "../src/http/app.js";
+import { controlCredential } from "../src/http/gate.js";
+import { createSkillEngine } from "../src/skills/engine.js";
 
 const dirs: string[] = [];
 const dbs: AdapterDatabase[] = [];
@@ -100,6 +103,75 @@ function setup(options: { hooks?: boolean; evalRunner?: boolean } = {}) {
 }
 
 describe("codex driver", () => {
+  it("reports only explicit Student defaults of this binding to authenticated discovery", async () => {
+    const { driver, config, db } = setup();
+    const { sourceId, stateDir } = config;
+    const app = createAdapterApp({
+      driver,
+      db,
+      sourceId,
+      engine: createSkillEngine({ db, stateDir, sourceId, harnessType: "codex" }),
+      connectionModes: ["pull"],
+      accessLevel: "white_box",
+      defaultVisibility: FULL_VISIBILITY,
+      tokens: [controlCredential("token-read", ["control:read"])],
+    });
+    const info = async () => {
+      const res = await app.request("/v1/info", { headers: { authorization: "Bearer token-read" } });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const initial = await info();
+    expect(initial).not.toHaveProperty("extensions.student_runtime");
+    expect(initial).not.toHaveProperty("harness_version"); // Historical CLI version is irrelevant.
+    const file = path.join(config.codexHome, "config.toml");
+    writeFileSync(file, [
+      'model = "deepseek-flash" # local default',
+      "model_provider = 'penguin-go'",
+      'model_reasoning_effort = "medium"',
+      'api_key = "private-marker"',
+      "[profiles.other]",
+      'model = "different-model"',
+    ].join("\r\n"));
+    expect((await app.request("/v1/info")).status).toBe(401);
+    const updated = await info();
+    expect(updated).toHaveProperty("extensions.student_runtime", {
+      model_id: "deepseek-flash", provider: "penguin-go", thinking: "medium",
+    });
+    expect(JSON.stringify(updated)).not.toMatch(/private-marker|different-model/);
+    writeFileSync(file, 'model = "another-model"');
+    expect(await info()).toHaveProperty("extensions.student_runtime", { model_id: "another-model" });
+    const cell = new CodexDriver({
+      db,
+      config: { ...config, harnessVersion: "0.180.0" },
+      codexCell: { version: "0.180.0", model: "cell-model" },
+      evalAvailable: false,
+    });
+    expect(cell.harnessVersion).toBe("0.180.0");
+    expect(await cell.studentRuntime()).toBeUndefined();
+  });
+
+  it("leaves ambiguous, indirect or placeholder Student configuration unresolved", async () => {
+    const { driver, config } = setup();
+    const file = path.join(config.codexHome, "config.toml");
+    for (const text of [
+      'model = "external"',
+      'model = "sk-private"',
+      'model = "one"\nmodel = "two"',
+      'model = "one"\nprofile = "other"',
+      '[profiles.other]\nmodel = "other"',
+      'note = """\nmodel = "comment"\n"""',
+      'model = "one"\nmodel_reasoning_effort = "$ENV"',
+      'model = "one"\n#' + "a".repeat(64 * 1024),
+    ]) {
+      writeFileSync(file, text);
+      expect(await driver.studentRuntime()).toBeUndefined();
+    }
+    writeFileSync(file, 'model = "one"');
+    linkSync(file, path.join(config.codexHome, "other.toml"));
+    expect(await driver.studentRuntime()).toBeUndefined();
+  });
+
   it("reports only the capabilities it wires", () => {
     const plain = setup().driver.capabilities();
     expect(plain.traces).toEqual({ list: true, pull: true, push: true, source_replay: true });

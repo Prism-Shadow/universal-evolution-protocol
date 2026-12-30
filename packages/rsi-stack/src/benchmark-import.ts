@@ -306,6 +306,22 @@ async function findHarborTaskDirs(searchRoot: string, realRoot: string): Promise
   return dirs;
 }
 
+async function harborRubric(taskDir: string): Promise<string | undefined> {
+  const realTask = await realpath(taskDir);
+  const direct = path.join(taskDir, "rubric.md");
+  const nested = path.join(taskDir, "rubric", "README.md");
+  const hasDirect = await assertSafeNoSymlinkContained(realTask, direct, "file");
+  const hasNested = await assertSafeNoSymlinkContained(realTask, path.dirname(nested), "dir") &&
+    await assertSafeNoSymlinkContained(realTask, nested, "file");
+  if (!hasDirect && !hasNested) return;
+  if (hasDirect && hasNested) throw new BenchmarkError(400, "invalid_request", "Provide only one Harbor rubric.");
+  const bytes = await readFile(hasDirect ? direct : nested);
+  if (!isUtf8(bytes) || bytes.includes(0) || !bytes.toString("utf8").trim()) {
+    throw new BenchmarkError(400, "invalid_request", "Harbor rubric must be non-empty UTF-8 text.");
+  }
+  return bytes.toString("utf8").replace(/^\uFEFF/, "");
+}
+
 export async function collectHarborBenchmark(
   dirPath: string,
   opts: Pick<BenchmarkImportOptions, "benchmark_id" | "tasks" | "runs"> = {},
@@ -371,6 +387,7 @@ export async function collectHarborBenchmark(
       ...(split !== undefined ? { split } : {}),
       ...(digest !== undefined ? { digest } : {}),
       instruction,
+      rubric: await harborRubric(taskDir),
       task_toml: taskToml,
     });
   }

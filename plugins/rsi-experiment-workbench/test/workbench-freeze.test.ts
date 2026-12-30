@@ -27,7 +27,8 @@ it('locks both UI trees, including generated copies on a clean checkout', () => 
     for (const name of readdirSync(root)) {
       if (prefix === 'ui' && ['uep.js', 'uep.css'].includes(name)) continue;
       if (prefix === "ui" && ["desktop.js", "desktop.css"].includes(name)) {
-        expect(readFileSync(new URL(name, root))).toEqual(readFileSync(new URL("../../../packages/rsi-workbench/dist/" + name, import.meta.url)));
+        const expected = readFileSync(new URL("../../../packages/rsi-workbench/dist/" + name, import.meta.url));
+        expect(readFileSync(new URL(name, root)).equals(expected), name).toBe(true);
         continue;
       }
       actual[`${prefix}/${name}`] = createHash('sha256').update(readFileSync(new URL(name, root))).digest('hex');

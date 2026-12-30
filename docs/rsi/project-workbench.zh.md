@@ -18,6 +18,8 @@ uep-rsi open --choose --concurrency 2
 
 启动链接有效期 90 秒，只能兑换一次。浏览器会话最长有效一小时。过期后重新打开，不要将链接粘贴到日志或工单。直接访问端口不会获得授权。切换到远程服务不会转发本机目录授权。
 
+第五步的公开题包导入和服务端暂存规则见 [GitHub Release 题库导入](benchmark-release.zh.md)。
+
 ## 从仓库打开项目
 
 准备 Node.js 24 和支持 `project` 命令的 UEP Runtime。开发版可从本仓库构建。将 [UEP Skill](../../skills/uep/) 整个目录安装到发起方的技能目录。若单独复制了 Skill，可通过 `UEP_RSI_BIN` 指向受信任的绝对 `dist/bin.js` 路径。单独的 Markdown 不包含运行时。
@@ -65,7 +67,7 @@ Teacher 将接收诊断所需的训练记录和 Skill 内容，请先确认允�
 
 ## 题集和复验
 
-在同一目录执行 `node "$helper" project import --dir /absolute/path/to/suite`。可使用官方格式题集或受信任的 Harbor 任务目录。只导入你有权运行的评测，检查验证脚本及环境。项目模式沿用[现有的运行器配置](cli.md)。请在第一次打开项目前配置，切换配置时可先停掉已空闲的项目实例。隔离 Harbor 使用 `RSI_EXPERIMENT_ENV_FILE` 和 `RSI_EXPERIMENT_MODEL`。不要将密钥放进指令、仓库或浏览器。只浏览和准备草案时不需要模型。内置项目执行器要求隔离 Harbor 或能核对 Codex 版本、模型和镜像的 Codex CLI。单配 HTTP 评分模型无法确认实际答题模型，项目看板会保留草案入口。
+在同一目录执行 `node "$helper" project import --dir /absolute/path/to/suite`。可使用官方格式题集或受信任的 Harbor 任务目录。本地 Harbor 引用需要在启动服务前设置 [`RSI_HARBOR_ROOTS`](cli.md#harbor-subsets)，例如 `export RSI_HARBOR_ROOTS=/absolute/path/to/suite`。只导入你有权运行的评测，检查验证脚本及环境。项目模式沿用[现有的运行器配置](cli.md)。请在第一次打开项目前配置，切换配置时可先停掉已空闲的项目实例。隔离 Harbor 使用 `RSI_EXPERIMENT_ENV_FILE` 和 `RSI_EXPERIMENT_MODEL`。不要将密钥放进指令、仓库或浏览器。只浏览和准备草案时不需要模型。内置项目执行器要求隔离 Harbor 或能核对 Codex 版本、模型和镜像的 Codex CLI。单配 HTTP 评分模型无法确认实际答题模型，项目看板会保留草案入口。
 
 - **演化** 使用规模相近的训练集与测试集，允许相差一道题。允许合并同类问题。有问题簇时至少提交一条有效修复说明，每条须引用真实问题簇并说明修改与预期行为。SkillOpt 要求训练集均分提高，允许个别题退步并展示明细。UEPOpt 采用严格筛选，逐题不能退步，已定位的未满分题中至少一道要涨分。测试集仍独立验收。已知测试集题目与训练集题目或选段完全重复时会阻止演化。句意相同的改写、分叉会话等需要题集作者检查。
 - **自动纠错** 首版回测未通过时，沿用原版成绩，把首版改动、归因和逐题诊断反馈交给模型，重新归类并改写一次。只重测第二版的训练集题目。两版都未通过时，日常模式保留原版并说明原因。测试集题目只在选定候选后测一次，成绩不会反馈给改写模型。

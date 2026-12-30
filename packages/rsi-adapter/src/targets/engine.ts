@@ -17,18 +17,19 @@ import {
   canonicalize,
   computeLoopAssetSha256,
   computePromptAssetSha256,
+  distinctProofKeys,
   extractMarkdownSections,
   extractTargetValue,
   normalizeTextLf,
   RsiError,
   TARGETS_EXTENSION_LIMITS,
+  verifyManualApproval,
   verifyPublishGrant,
   verifyTargetProof,
   type BindingVersion,
   type CandidateBinding,
   type EvalSubject,
   type ProofPublicKeyInput,
-  type ProofRef,
   type PublishGrant,
   type RsiErrorPhase,
   type TargetAsset,
@@ -40,6 +41,7 @@ import {
   type TargetsExtensionInfo,
   type TargetsListResponse,
   type TargetsPullResponse,
+  type TargetsPushRequest,
   type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import type { AdapterDatabase } from "../db.js";
@@ -522,6 +524,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   const requireSignature = options.strictWrites ? true : options.requireProofSignature;
   const requireGrant = options.strictWrites || (options.requirePublishGrant ??
     Object.keys(options.trustedPublisherKeys ?? {}).length > 0);
+  const manualKeys = Object.values(options.trustedVerifierKeys ?? {}).some(verifier =>
+    Object.values(options.trustedPublisherKeys ?? {}).some(publisher => distinctProofKeys(verifier, publisher)));
   function checkAgent(agentId: string, phase: RsiErrorPhase): void {
     if (options.strictWrites && options.defaultAgentId !== undefined && agentId !== options.defaultAgentId) {
       throw new RsiError("target_write_denied", "This agent is outside the source binding.", { phase });
@@ -747,7 +751,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         version: "1",
         kinds: driver.project ? ["skill"] : driver.supportsAgentsFile && driver.resolveTargetRoots ? ["skill", "prompt", "loop", "context_memory"] : ["skill", "prompt", "loop"],
         ...(options.strictWrites ? { strict_writes: true } : {}),
-        proof_formats: ["target-proof/1"],
+        proof_formats: manualKeys && capabilitiesFor(driver, options).publish
+          ? ["target-proof/1", "manual-skill/1"] : ["target-proof/1"],
         eval_bindings: {
           baseline: driver.capabilities().eval.run,
           candidate: driver.capabilities().eval.run,
@@ -922,7 +927,12 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       if (record.verification === undefined) {
         throw new RsiError("invalid_request", "verification is required.", { phase });
       }
-      const verification = record.verification as ProofRef;
+      const verification = record.verification as TargetsPushRequest["verification"];
+      const manual = verification?.format === "manual-skill/1";
+      if (manual && (!manualKeys || candidate.change.operation !==
+          (candidate.target_id.includes("#") ? "replace_text" : "bind_artifact"))) {
+        throw new RsiError("target_write_denied", "Manual Skill publication is unavailable for this binding.", { phase });
+      }
       const grantRef = record.grant_ref as PublishGrant | undefined;
 
       const payload = { action: "push", agent_id: agentId, scope, candidate };
@@ -941,8 +951,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         if (cached !== null) return cached;
 
         const checkAuthorization = () => {
-          // Verify TargetProof (ProofRef)
-          const proofVerdict = verifyTargetProof(verification, {
+          const context = {
             source_id: sourceId,
             agent_id: agentId,
             target_id: candidate.target_id,
@@ -957,7 +966,10 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               ? { require_signature: requireSignature }
               : {}),
             now: now(),
-          });
+          };
+          const proofVerdict = manual
+            ? verifyManualApproval(verification, { ...context, request_id: requestId })
+            : verifyTargetProof(verification, context);
           if (!proofVerdict.ok) {
             throw new RsiError(proofVerdict.code, "Target verification proof is invalid.", {
               phase,
@@ -970,7 +982,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           }
 
           // Verify PublishGrant when provided or required
-          if (requireGrant || grantRef !== undefined) {
+          if (manual || requireGrant || grantRef !== undefined) {
             if (grantRef === undefined) {
               throw new RsiError(
                 "verification_gate_failed",
@@ -989,9 +1001,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
               ...(options.trustedPublisherKeys !== undefined
                 ? { trusted_keys: options.trustedPublisherKeys }
                 : {}),
-              ...(requireSignature !== undefined
-                ? { require_signature: requireSignature }
-                : {}),
+              require_signature: manual ? true : requireSignature,
               now: now(),
             });
             if (!grantVerdict.ok) {
@@ -1002,6 +1012,12 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
                   detail_reason: grantVerdict.detail_reason,
                 },
               });
+            }
+            if ("approval" in proofVerdict && !distinctProofKeys(
+              options.trustedVerifierKeys![proofVerdict.approval.signature.key_id]!,
+              options.trustedPublisherKeys![grantVerdict.grant.signature.key_id]!,
+            )) {
+              throw new RsiError("verification_gate_failed", "Manual approval and publication require independent keys.", { phase });
             }
             const consumed = db.targets.getConsumedGrant(sourceId, grantRef.grant_id);
             if (consumed !== null) {

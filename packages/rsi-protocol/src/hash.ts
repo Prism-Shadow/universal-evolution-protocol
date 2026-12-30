@@ -8,6 +8,7 @@ import type { AmspRecord } from "@prismshadow/amsp/records";
 import { canonicalize } from "./jcs.js";
 import type {
   ChildRef,
+  ManualApprovalPayload,
   ProofMetrics,
   PublishGrant,
   SkillBundleRawFile,
@@ -201,6 +202,11 @@ export function computeTargetEvidenceSha256(entries: readonly TargetEvidenceEntr
 /** `hex(SHA-256("rsi-target-proof-v1\0" || JCS(proof)))`. */
 export function computeTargetProofSha256(proof: TargetProofPayload): string {
   return sha256Hex("rsi-target-proof-v1\0", canonicalize(proof));
+}
+
+/** A user decision cannot be used as a signed evaluation result or publication grant. */
+export function computeManualApprovalSha256(approval: ManualApprovalPayload): string {
+  return sha256Hex("rsi-manual-skill-v1\0", canonicalize(approval));
 }
 
 /** `hex(SHA-256("rsi-publish-grant-v1\0" || JCS(grant without signature)))`. */

@@ -2,9 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { computeBenchmarkContentSha256 } from "@prismshadow/rsi-protocol";
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { ReleaseImports } from "./release-import.js";
 import { convertExplicitGroups, inspectWorkbenchSource } from "./workbench-source.js";
 import {
   convertPr48BenchmarkToOfficial,
@@ -91,6 +92,16 @@ export type BenchmarkImportPayload =
   | OfficialBenchmarkImportPayload
   | Pr48BenchmarkImportPayload
   | HarborRefBenchmarkImportPayload;
+
+interface PreparedBenchmark {
+  benchmarkId: string;
+  format: BenchmarkImportPayload["format"];
+  files: DecodedBenchmarkFile[];
+  explicitGroups: boolean;
+  split?: Pick<BenchmarkSplit, "diagnostic" | "holdout">;
+  harborConfig?: HarborBenchmarkConfig;
+  releaseFolder?: string;
+}
 
 const SPLIT_FILE = "split.json";
 const EXPERIMENTS_SIDECAR_DIR = "experiments";
@@ -185,8 +196,49 @@ function validateSplit(
   return { diagnostic: [...diagSet].sort(), holdout: [...holdSet].sort() };
 }
 
+// Pin operator-selected directories at startup. A Console request cannot add a root.
+function localHarborRoots() {
+  const roots = new Map<string, string>();
+  for (const entry of (process.env.RSI_HARBOR_ROOTS ?? "").split(path.delimiter)) {
+    if (!path.isAbsolute(entry)) continue;
+    try {
+      const root = path.resolve(entry);
+      const real = fs.realpathSync.native(root);
+      if (real !== path.parse(real).root && fs.statSync(real).isDirectory()) roots.set(root, real);
+    } catch { /* Unavailable roots grant no access. */ }
+  }
+  return roots;
+}
+
+async function checkHarborPaths(config: HarborBenchmarkConfig, roots: ReadonlyMap<string, string>) {
+  const denied = new BenchmarkError(403, "harbor_root_not_allowed",
+    "Use a trusted local Harbor dataset configured in RSI_HARBOR_ROOTS on the server.");
+  const checkDirectory = async (dir: string, expected: string) => {
+    const actual = await realpath(dir).catch(() => null);
+    if (!actual || path.relative(expected, actual) !== "" || !(await stat(actual).catch(() => null))?.isDirectory()) {
+      throw denied;
+    }
+  };
+  for (const [root, real] of roots) {
+    const rel = path.relative(root, config.source_dir);
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) continue;
+    const source = path.join(real, rel);
+    await checkDirectory(config.source_dir, source);
+    for (const task of Object.values(config.tasks)) {
+      // The payload and sidecar parsers already require lexical containment.
+      const subdir = path.relative(config.source_dir, task.task_dir);
+      if (!subdir) throw denied;
+      await checkDirectory(task.task_dir, path.join(source, subdir));
+    }
+    return;
+  }
+  throw denied;
+}
+
 export class BenchmarkStore {
   private readonly rootDir: string;
+  private readonly harborRoots = localHarborRoots();
+  private readonly releases = new ReleaseImports();
   private readonly scoreboardWrites = new Map<string, Promise<void>>();
 
   constructor(
@@ -263,6 +315,21 @@ export class BenchmarkStore {
     return {preview,payload};
   }
 
+  async importRelease(projectId: string, tokenId: string, body: Record<string,unknown>, nowIso: string,
+    isReferenced: (projectId: string, benchmarkId: string) => boolean) {
+    const result = await this.releases.request(this.projectDir(projectId),JSON.stringify([projectId,tokenId]),body);
+    if (result.status !== 201) return result;
+    const { converted, folder } = result.ready;
+    try {
+      const benchmark = await this.saveBenchmark(projectId, nowIso, isReferenced, {
+        ...converted, format: "harbor_ref", explicitGroups: true, releaseFolder: folder,
+      });
+      return {status:201,benchmark} as const;
+    } finally {
+      await result.cleanup();
+    }
+  }
+
   async importBenchmark(
     projectId: string,
     payload: unknown,
@@ -299,6 +366,7 @@ export class BenchmarkStore {
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
       harborConfig = converted.harborConfig;
+      await checkHarborPaths(harborConfig, this.harborRoots);
       explicitSplit = converted.split;
     } else if (obj.format === "official") {
       const rawId = typeof obj.benchmark_id === "string" ? obj.benchmark_id.trim() : "";
@@ -353,6 +421,16 @@ export class BenchmarkStore {
       );
     }
 
+    return this.saveBenchmark(projectId, nowIso, isReferenced, {
+      benchmarkId, format: obj.format, files: decodedFiles, explicitGroups, split: explicitSplit, harborConfig,
+    });
+  }
+
+  private async saveBenchmark(
+    projectId: string, nowIso: string, isReferenced: (projectId: string, benchmarkId: string) => boolean,
+    prepared: PreparedBenchmark,
+  ): Promise<BenchmarkSummary> {
+    const { benchmarkId, format, files: decodedFiles, explicitGroups, split: explicitSplit, harborConfig, releaseFolder } = prepared;
     const seenDecoded = new Set<string>();
     for (const file of decodedFiles) {
       if (seenDecoded.has(file.rel_path)) {
@@ -395,12 +473,12 @@ export class BenchmarkStore {
       await mkdir(sidecarDir, { recursive: true });
       await writeFile(
         path.join(sidecarDir, "import.json"),
-        JSON.stringify({ imported_at: nowIso, format: obj.format }),
+        JSON.stringify({ imported_at: nowIso, format }),
         "utf8",
       );
       const initialSplit =
         explicitSplit !== undefined
-          ? { ...validateSplit(explicitSplit, caseIds, explicitGroups || (obj.format === "harbor_ref" && this.acceptUnevenHarborImport)), updated_at: nowIso }
+          ? { ...validateSplit(explicitSplit, caseIds, explicitGroups || (format === "harbor_ref" && this.acceptUnevenHarborImport)), updated_at: nowIso }
           : defaultSplit(caseIds, nowIso);
       await writeFile(
         path.join(sidecarDir, SPLIT_FILE),
@@ -419,7 +497,9 @@ export class BenchmarkStore {
       if (fs.existsSync(targetDir)) {
         if (explicitGroups) {
           const prior = await this.getBenchmarkSummary(projectId, benchmarkId);
-          if (prior.content_sha256 === await hashBenchmarkDirectory(stageDir) &&
+          if ((!releaseFolder || (fs.existsSync(path.join(targetDir, RSI_SIDECAR_DIR, "release")) &&
+              fs.existsSync(path.join(targetDir, RSI_SIDECAR_DIR, HARBOR_SIDECAR_FILE)))) &&
+              prior.content_sha256 === await hashBenchmarkDirectory(stageDir) &&
               prior.split.diagnostic.join() === initialSplit.diagnostic.join() && prior.split.holdout.join() === initialSplit.holdout.join()) {
             await rm(stageDir, { recursive: true });
             return prior;
@@ -434,6 +514,7 @@ export class BenchmarkStore {
         }
         await rm(targetDir, { recursive: true, force: true });
       }
+      if (releaseFolder) await rename(releaseFolder, path.join(sidecarDir,"release"));
       await rename(stageDir, targetDir);
     } catch (err) {
       await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
@@ -678,7 +759,13 @@ export class BenchmarkStore {
     );
     if (!fs.existsSync(file)) return null;
     const raw = JSON.parse(await readFile(file, "utf8")) as unknown;
-    return validateHarborBenchmarkConfig(raw);
+    const config = validateHarborBenchmarkConfig(raw);
+    const sidecar = path.dirname(file);
+    // Only this benchmark's server-managed Release can use its private staging path.
+    const roots = config.source_dir === path.join(sidecar, "release")
+      ? new Map([[sidecar, await realpath(sidecar)]]) : this.harborRoots;
+    await checkHarborPaths(config, roots);
+    return config;
   }
 
   private async readOrInitSplit(

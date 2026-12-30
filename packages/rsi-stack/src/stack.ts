@@ -9,7 +9,7 @@ import { loadAdapterBindingsFile, locateProject, projectServiceProof } from "@pr
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { harborProfileRevision, restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
+import { restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
 import {
   assertImplementedDriver,
   driverSettingOptions,
@@ -413,24 +413,14 @@ function readAdapterLockPid(text: string): number | null {
 }
 
 type ExpectedServiceHealth =
-  | { service: "rsi-server"; codexModel?: string; harborRevision?: string | null; diagnosticPolicy?: string }
+  | { service: "rsi-server"; codexModel?: string; diagnosticPolicy?: string }
   | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
 
 function expectedServer(env: NodeJS.ProcessEnv): ExpectedServiceHealth {
-  if (env.RSI_OPTIMIZER_ENV_FILE && !env.RSI_EXPERIMENT_ENV_FILE) {
-    throw new Error("RSI_OPTIMIZER_ENV_FILE requires RSI_EXPERIMENT_ENV_FILE.");
-  }
-  const model = env.RSI_EXPERIMENT_MODEL;
-  const configured = model || env.RSI_EXPERIMENT_MODEL_DRIVER || env.RSI_EXPERIMENT_MODEL_URL ||
-    env.RSI_EXPERIMENT_DRIVERS_MODULE;
   return {
     service: "rsi-server",
     diagnosticPolicy: env.RSI_DIAGNOSTIC_POLICY,
-    codexModel: env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" ? model : undefined,
-    harborRevision: env.RSI_EXPERIMENT_ENV_FILE
-      ? harborProfileRevision(env.RSI_EXPERIMENT_ENV_FILE, model ?? "", env.RSI_HARBOR_CODEX_VERSION || undefined,
-          env.RSI_OPTIMIZER_ENV_FILE)
-      : configured ? null : undefined,
+    codexModel: env.RSI_EXPERIMENT_MODEL,
   };
 }
 
@@ -457,7 +447,6 @@ async function readServiceHealth(
       harness_type?: string;
       project_instance?: string;
       codex_model?: string;
-      harbor_profile_revision?: string;
       diagnostic_policy?: string;
     };
     if (body.ok !== true) return { state: "down" };
@@ -466,8 +455,6 @@ async function readServiceHealth(
     if (body.service !== expected.service || body.protocol_version !== "v1") return wrongService;
     if (expected.service === "rsi-server") {
       if (expected.codexModel && body.codex_model !== expected.codexModel) return wrongService;
-      if (expected.harborRevision !== undefined &&
-          (body.harbor_profile_revision ?? null) !== expected.harborRevision) return wrongService;
       if (expected.diagnosticPolicy &&
           (body.diagnostic_policy ?? "auto") !== expected.diagnosticPolicy) return wrongService;
     }
@@ -546,23 +533,13 @@ async function ensureL3Running(
   l3DataDir: string,
   fx: RsiStackEffects,
   watchParentPid?: number,
-  expectedEnv: NodeJS.ProcessEnv = fx.env,
 ): Promise<{
   ok: boolean;
   status: "already_running" | "started" | "not_started";
   detail?: string;
 }> {
   const healthUrl = `${l3Url}/healthz`;
-  let expected: ExpectedServiceHealth;
-  try {
-    expected = expectedServer(expectedEnv);
-  } catch (err) {
-    return {
-      ok: false,
-      status: "not_started",
-      detail: err instanceof Error ? err.message : String(err),
-    };
-  }
+  const expected = expectedServer(fx.env);
   const lockPath = path.join(l3DataDir, "server.lock");
   const lockText = await fx.readTextFile(lockPath);
   const lock = lockText === null ? null : parseServerLock(lockText);
@@ -1362,15 +1339,11 @@ async function verifyConsoleSession(
       Array.isArray(body.scopes) && body.scopes.includes("experiment:read")
     ) {
       const scopes = body.scopes.filter((s): s is string => typeof s === "string");
-      const features = body.features as
-        | { experiment_stages?: { diagnose_eval?: boolean } }
-        | undefined;
       return {
         consoleToken,
         scopes,
         proofKeys: Array.isArray(body.proof_keys) ? body.proof_keys : [],
         publisherKeys: Array.isArray(body.publisher_keys) ? body.publisher_keys : [],
-        stagesDisabled: features?.experiment_stages?.diagnose_eval === false,
       };
     }
   } catch {
@@ -1426,99 +1399,6 @@ async function mintConsoleSession(
     }),
   });
   return verifyConsoleSession(fx, opts, await issuedToken(res, "console"));
-}
-
-const SUPPORTED_EXPERIMENT_CLIENT_TYPES = new Set([
-  "openai-chat",
-  "openai-chat-vllm-adapter",
-  "zai-official",
-  "moonshot-official",
-  "mmsp",
-]);
-
-function parseTomlStringField(block: string, key: string): string | undefined {
-  const re = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]+)"`, "m");
-  return re.exec(block)?.[1]?.trim() || undefined;
-}
-
-export function parsePenguinProjectExperimentModel(
-  tomlText: string,
-): { url: string; model: string; apiKey: string } | null {
-  const defaultBlock = /^\s*default_model\s*=\s*\{([^}]+)\}/m.exec(tomlText)?.[1] ?? "";
-  const defaultProvider = /provider\s*=\s*"([^"]+)"/.exec(defaultBlock)?.[1]?.trim();
-  const defaultModelId = /model_id\s*=\s*"([^"]+)"/.exec(defaultBlock)?.[1]?.trim();
-
-  const providers = new Map<string, { baseUrl: string; apiKey: string; clientType: string }>();
-  const sections = tomlText.split(/^\s*(?=\[)/m);
-  for (const section of sections) {
-    const header = /^\s*\[providers\.([^\].\s]+)\]\s*$/m.exec(section);
-    if (!header?.[1]) continue;
-    const baseUrl = parseTomlStringField(section, "base_url");
-    const apiKey = parseTomlStringField(section, "api_key");
-    const clientType = parseTomlStringField(section, "client_type") ?? "openai-chat";
-    if (baseUrl && apiKey && SUPPORTED_EXPERIMENT_CLIENT_TYPES.has(clientType)) {
-      providers.set(header[1].trim(), { baseUrl, apiKey, clientType });
-    }
-  }
-  if (providers.size === 0) return null;
-
-  const normalizeProviderModel = (
-    p: { baseUrl: string; apiKey: string; clientType: string },
-    modelId: string,
-  ): { url: string; model: string; apiKey: string } => {
-    if (p.clientType === "mmsp" && p.baseUrl.includes("go.penguin.ooo")) {
-      return {
-        url: "https://go.penguin.ooo/api/openai",
-        model: "deepseek-flash",
-        apiKey: p.apiKey,
-      };
-    }
-    return {
-      url: p.clientType === "mmsp" ? `${p.baseUrl.replace(/\/+$/, "")}/stream` : p.baseUrl,
-      model: modelId,
-      apiKey: p.apiKey,
-    };
-  };
-
-  if (defaultProvider && defaultModelId) {
-    const p = providers.get(defaultProvider);
-    if (p) return normalizeProviderModel(p, defaultModelId);
-  }
-
-  for (const section of sections) {
-    if (!/^\s*\[\[models\]\]\s*$/m.test(section)) continue;
-    const prov = parseTomlStringField(section, "provider");
-    const modelId = parseTomlStringField(section, "model_id");
-    const modelClientType = parseTomlStringField(section, "client_type");
-    if (!prov || !modelId) continue;
-    const p = providers.get(prov);
-    if (!p) continue;
-    const effectiveType = modelClientType ?? p.clientType;
-    if (!SUPPORTED_EXPERIMENT_CLIENT_TYPES.has(effectiveType)) continue;
-    const baseUrl = parseTomlStringField(section, "base_url") ?? p.baseUrl;
-    return normalizeProviderModel({ baseUrl, apiKey: p.apiKey, clientType: effectiveType }, modelId);
-  }
-  return null;
-}
-
-async function resolveProjectExperimentModel(
-  projectId: string,
-  fx: RsiStackEffects,
-): Promise<{ url: string; model: string; apiKey: string } | null> {
-  const candidates = [
-    fx.env.PENGUIN_HOME?.trim()
-      ? path.join(fx.env.PENGUIN_HOME.trim(), "projects", projectId, ".project_config.toml")
-      : null,
-    path.join(fx.homedir(), ".penguin", "data", "projects", projectId, ".project_config.toml"),
-    path.join(fx.homedir(), ".penguin", "dev-data", "projects", projectId, ".project_config.toml"),
-  ].filter((c): c is string => Boolean(c));
-  for (const filePath of candidates) {
-    const text = await fx.readTextFile(filePath).catch(() => null);
-    if (!text) continue;
-    const parsed = parsePenguinProjectExperimentModel(text);
-    if (parsed) return parsed;
-  }
-  return null;
 }
 
 async function prepareHandoff(
@@ -1653,10 +1533,13 @@ function resolveUpOptions(
 
 type StackOptions = ReturnType<typeof resolveUpOptions>;
 
-function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions): boolean {
+function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions, mode: "control" | "status" = "control"): boolean {
+  // The adapter serves default_agent for an omitted agent. Console scope and ownership stay exact.
+  const sameAgent = creds.agent_id === opts.agentId || (mode === "status" && creds.agent_id !== undefined &&
+    (creds.agent_id ?? "default_agent") === (opts.agentId ?? "default_agent"));
   return creds.source_id === opts.sourceId &&
     creds.project_id === opts.projectId &&
-    creds.agent_id === opts.agentId &&
+    sameAgent &&
     creds.driver === opts.driver &&
     creds.l2_url === opts.l2Url &&
     creds.l3_url === opts.l3Url &&
@@ -1664,7 +1547,7 @@ function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions): boo
     (creds.codex_home === undefined || creds.codex_home === opts.codexHome);
 }
 
-async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
+async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions, mode: "control" | "status" = "control") {
   const [serverText, adapterText, creds, { state: health, version }] = await Promise.all([
     fx.readTextFile(path.join(opts.l3DataDir, "server.lock")),
     fx.readTextFile(path.join(opts.l2StateDir, "adapter.lock")),
@@ -1674,7 +1557,7 @@ async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
   const server = parseServerLock(serverText ?? "");
   const pid = readAdapterLockPid(adapterText ?? "");
   const liveLock = pid !== null && fx.isPidAlive(pid);
-  const saved = creds !== null && matchesSavedBinding(creds, opts);
+  const saved = creds !== null && matchesSavedBinding(creds, opts, mode);
   // Legacy credentials cannot establish ownership on an idle or incorrect port.
   const serverConflict = server !== null && fx.isPidAlive(server.pid) && server.port !== opts.l3Port;
   const wrongParent = !!fx.env.RSI_LOCAL_PROJECT_ID && (health === "healthy" || liveLock) &&
@@ -1751,15 +1634,19 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     };
   }
 
-  const env = effects.env;
-  let serverEnv: NodeJS.ProcessEnv =
-    env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" && !env.RSI_EXPERIMENT_CODEX_HOME
-      ? { ...env, RSI_EXPERIMENT_CODEX_HOME: resolved.codexHome }
-      : { ...env };
-  if (serverEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
-    serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
-  }
+  const serverEnv = { ...effects.env };
+  // Only the external executor owns the model credentials and execution environment.
+  for (const key of [
+    "RSI_EXPERIMENT_ENV_FILE", "RSI_OPTIMIZER_ENV_FILE", "RSI_EXPERIMENT_MODEL_API_KEY",
+    "RSI_EXPERIMENT_MODEL_URL", "RSI_EXPERIMENT_DRIVERS_MODULE", "RSI_EXPERIMENT_CODEX_HOME",
+    "RSI_EXPERIMENT_EVAL_IMAGE", "RSI_ALLOW_HOST_CODEX_EVAL", "RSI_EXPERIMENT_MODEL_DRIVER",
+  ]) delete serverEnv[key];
   if (options.panelOnly && resolved.driver === "codex" && options.codexHome) {
+    // The panel launches a second CLI on explicit Connect. Preserve only the demo Student's Docker settings.
+    if (effects.env.RSI_CODEX_DEMO === "1" && effects.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli") {
+      serverEnv.RSI_EXPERIMENT_MODEL_DRIVER = "codex-cli";
+      serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "false";
+    }
     serverEnv.RSI_PANEL_CODEX = JSON.stringify({
       cli: fileURLToPath(new URL("./bin.js", import.meta.url)),
       source_id: resolved.sourceId, project_id: resolved.projectId, agent_id: resolved.agentId,
@@ -1770,31 +1657,13 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
   if (resolved.managed) {
     serverEnv.RSI_MANAGED_STACK = "1";
   }
-  if (
-    !options.panelOnly && !serverEnv.RSI_EXPERIMENT_ENV_FILE &&
-    !serverEnv.RSI_EXPERIMENT_MODEL &&
-    !serverEnv.RSI_EXPERIMENT_MODEL_URL &&
-    !serverEnv.RSI_EXPERIMENT_DRIVERS_MODULE &&
-    serverEnv.RSI_EXPERIMENT_MODEL_DRIVER !== "codex-cli"
-  ) {
-    const autoModel = await resolveProjectExperimentModel(resolved.projectId, effects);
-    if (autoModel) {
-      serverEnv = {
-        ...serverEnv,
-        RSI_EXPERIMENT_MODEL_URL: autoModel.url,
-        RSI_EXPERIMENT_MODEL: autoModel.model,
-        RSI_EXPERIMENT_MODEL_API_KEY: autoModel.apiKey,
-      };
-    }
-  }
   const serverEffects = { ...effects, env: serverEnv };
-  let l3 = await ensureL3Running(
+  const l3 = await ensureL3Running(
     l3Url,
     resolved.l3Port,
     resolved.l3DataDir,
     serverEffects,
     resolved.watchParentPid,
-    effects.env,
   );
   if (!l3.ok) {
     return {
@@ -1824,7 +1693,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     resolved.watchParentPid = serverLock.pid;
   }
 
-  let adminToken =
+  const adminToken =
     effects.env.RSI_ADMIN_TOKEN?.trim() ||
     (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
     "";
@@ -1860,7 +1729,7 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
       }
     }
     const handoffText = await effects.readTextFile(resolved.handoffFile);
-    let existing = await existingConsoleSession(effects, resolved, handoffText);
+    const existing = await existingConsoleSession(effects, resolved, handoffText);
     const needsProjectScopes =
       Boolean(resolved.cwd) &&
       existing !== null &&
@@ -1879,43 +1748,10 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
       return { ...base, ok: true, l3: { status: l3.status, healthy: true }, l2: { status: "not_started", healthy: false } };
     }
     tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
-    let session =
+    const session =
       existing !== null && !needsProjectScopes
         ? existing
         : await mintConsoleSession(effects, resolved, adminToken);
-    if (
-      !resolved.managed && l3.status === "already_running" &&
-      session.stagesDisabled &&
-      Boolean(serverEnv.RSI_EXPERIMENT_MODEL)
-    ) {
-      const stopped = await stopByLockPid(path.join(resolved.l3DataDir, "server.lock"), effects);
-      if (stopped) {
-        const restarted = await ensureL3Running(
-          l3Url,
-          resolved.l3Port,
-          resolved.l3DataDir,
-          serverEffects,
-          options.watchParentPid,
-          effects.env,
-        );
-        if (restarted.ok) {
-          l3 = restarted;
-          const newLock = parseServerLock(
-            (await effects.readTextFile(path.join(resolved.l3DataDir, "server.lock"))) ?? "",
-          );
-          if (newLock && newLock.port === resolved.l3Port && effects.isPidAlive(newLock.pid)) {
-            resolved.watchParentPid = newLock.pid;
-          }
-          adminToken =
-            effects.env.RSI_ADMIN_TOKEN?.trim() ||
-            (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
-            adminToken;
-          existing = await existingConsoleSession(effects, resolved, handoffText);
-          tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
-          session = existing ?? await mintConsoleSession(effects, resolved, adminToken);
-        }
-      }
-    }
     prepared = await prepareHandoff(effects, resolved, session);
     if (resolved.managed && !effects.env.RSI_LOCAL_PROJECT_ID && !effects.env.RSI_PANEL_CODEX && effects.env.RSI_CODEX_DEMO !== "1") {
       const globalResult = await registerGlobalBindings(
@@ -2044,14 +1880,9 @@ export async function rsiStatus(
 ): Promise<RsiStatusResult> {
   const resolved = resolveUpOptions(options, fx);
   const { l3Url, l2Url } = resolved;
-  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid, version: l2Version } = await inspectAdapter(fx, resolved);
-  let expected: ExpectedServiceHealth | null = null;
-  try {
-    expected = expectedServer(fx.env);
-  } catch {
-    expected = null;
-  }
-  const l3Health = !serverConflict && (!fx.env.RSI_LOCAL_PROJECT_ID || (l3Lock !== null && fx.isPidAlive(l3Lock.pid))) && expected !== null
+  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid, version: l2Version } = await inspectAdapter(fx, resolved, "status");
+  const expected = expectedServer(fx.env);
+  const l3Health = !serverConflict && (!fx.env.RSI_LOCAL_PROJECT_ID || (l3Lock !== null && fx.isPidAlive(l3Lock.pid)))
     ? await readServiceHealth(`${l3Url}/healthz`, expected, fx) : undefined;
   const l3Healthy = l3Health?.state === "healthy";
 

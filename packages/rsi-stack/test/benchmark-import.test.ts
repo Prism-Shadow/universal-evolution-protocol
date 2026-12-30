@@ -164,6 +164,10 @@ describe("importBenchmarkDir", () => {
         fs.writeFileSync(path.join(tDir, "environment", "database.sqlite.gz"), "BIG_BLOB", "utf8");
       }
 
+      const sql = path.join(dir, "tasks", "sql");
+      fs.writeFileSync(path.join(sql, "sql-1", "rubric.md"), "Check all rows.\n");
+      fs.mkdirSync(path.join(sql, "sql-2", "rubric"));
+      fs.writeFileSync(path.join(sql, "sql-2", "rubric", "README.md"), "Check order.");
       const payload = await collectHarborBenchmark(dir, {
         benchmark_id: "office-sql-mini",
         tasks: "sql-1,sql-2",
@@ -174,6 +178,7 @@ describe("importBenchmarkDir", () => {
       expect(payload.tasks.map((t) => t.task_id)).toEqual(["sql-1", "sql-2"]);
       expect(payload.tasks[0]?.split).toBe("train");
       expect(payload.tasks[1]?.split).toBe("test");
+      expect(payload.tasks.map(t => t.rubric)).toEqual(["Check all rows.\n", "Check order."]);
       const serialized = JSON.stringify(payload);
       expect(serialized).not.toContain("SECRET_SOLUTION");
       expect(serialized).not.toContain("SECRET_TEST");
