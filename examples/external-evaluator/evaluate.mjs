@@ -97,7 +97,10 @@ export async function evaluate(mode, {directory, load, prepare, report}) {
       active = true;
     }
     if (mode === "status" && !active) lock.exec("ROLLBACK");
-    db.exec("PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS checkpoints (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    // Keep every transition durable without creating a rollback journal for each
+    // answer and grade. Status readers may run while a checkpoint is committed.
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
+    db.exec("CREATE TABLE IF NOT EXISTS checkpoints (id TEXT PRIMARY KEY, value TEXT NOT NULL)");
     const get = db.prepare("SELECT value FROM checkpoints WHERE id = ?");
     const put = db.prepare("INSERT OR REPLACE INTO checkpoints VALUES (?, ?)");
     const save = s => put.run(s.trial_id, JSON.stringify(s));

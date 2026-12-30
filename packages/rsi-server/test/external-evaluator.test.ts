@@ -76,7 +76,7 @@ it("runs 90+90 training and 150+150 held-out attempts, regrading the original ou
   report({kind:"complete"});
   expect(answers.size).toBe(480);
   expect(view()).toMatchObject({status:"completed",verified:false,mean_delta:10,trial_progress:{scored:480}});
-});
+},90_000); // 1,440+ durable SQLite commits on the Windows runner.
 
 it("caps active jobs, survives lost receipts, and stops when authorization disappears", async () => {
   const {driver,report,batch,answers} = fixture();
