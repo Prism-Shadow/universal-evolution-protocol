@@ -220,6 +220,9 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
     "- 并发上限　30",
   ]);
   expect(prompt).toContain("仅用训练数据");
+  expect(prompt).toContain("在当前会话持续组织训练");
+  expect(prompt).toContain("每题重复次数与优化轮数分开计算");
+  expect(prompt).toContain("完成规定的全部迭代");
   expect(prompt).toContain("本地评测入口");
   expect(prompt).toContain("先读取当前对话实际使用的模型和思考等级，按原值指定");
   expect(prompt).toMatch(/冻结最终版本后.*相同条件.*原版和冻结版.*完整测试集/);
