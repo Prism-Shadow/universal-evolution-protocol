@@ -13,6 +13,7 @@ import type { EvalSubject } from "@prismshadow/rsi-protocol";
 import { CodexAppServerClient } from "./app-server.js";
 import { CodexDriver } from "./driver.js";
 import { createEvalRunner, type EvalRunner } from "./eval-runner.js";
+import { probeCodexVersion } from "./executable.js";
 import {
   dockerBackend,
   inspectIsolation,
@@ -135,8 +136,9 @@ export function createCodexStack(
       ? { resolveSubjectContext: options.resolveSubjectContext }
       : {}),
   });
+  const harnessVersion = config.harnessVersion ?? matched?.runtime.version ?? probeCodexVersion(config.codexHome);
   const driver = new CodexDriver({
-    config,
+    config: { ...config, harnessVersion },
     db,
     hooks,
     evalRunner,

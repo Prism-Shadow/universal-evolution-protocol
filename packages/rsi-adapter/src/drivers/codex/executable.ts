@@ -173,6 +173,27 @@ export function resolveCodexCommand(
   return { command: comspec, argsPrefix: ["/d", "/c", candidate], batch: true };
 }
 
+/** Probe the bound CLI once at startup. A missing CLI must not block Skill or trace access. */
+export function probeCodexVersion(codexHome: string): string | undefined {
+  try {
+    const plan = resolveCodexCommand(findCodexExecutable(undefined));
+    const result = spawnSync(plan.command, [...plan.argsPrefix, "--version"], {
+      env: { ...process.env, CODEX_HOME: codexHome },
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 2500,
+      killSignal: "SIGKILL",
+      maxBuffer: 4096,
+    });
+    if (!result.error && result.status === 0) {
+      return /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(result.stdout.trim())?.[1];
+    }
+  } catch {
+    // Unavailable or unresolvable executable. Leave the version unknown.
+  }
+}
+
 /** Spawns the plan with three pipes: the app-server client needs all three streams. */
 export function spawnCodex(
   plan: CodexExecutablePlan,

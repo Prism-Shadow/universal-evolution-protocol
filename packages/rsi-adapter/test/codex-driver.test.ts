@@ -10,10 +10,11 @@
 import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FULL_VISIBILITY, resolveConfig } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { CodexDriver } from "../src/drivers/codex/driver.js";
+import { createCodexStack } from "../src/drivers/codex/setup.js";
 import { createCodexHooks } from "../src/drivers/codex/hooks.js";
 import { createEvalRunner } from "../src/drivers/codex/eval-runner.js";
 import { createAdapterApp } from "../src/http/app.js";
@@ -24,6 +25,7 @@ const dirs: string[] = [];
 const dbs: AdapterDatabase[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const db of dbs.splice(0)) db.close();
   for (const dir of dirs.splice(0)) {
     try {
@@ -103,6 +105,33 @@ function setup(options: { hooks?: boolean; evalRunner?: boolean } = {}) {
 }
 
 describe("codex driver", () => {
+  it("discovers the bound CLI once and preserves explicit versions when discovery fails", () => {
+    const { config, db } = setup();
+    const start = (harnessVersion?: string) => createCodexStack({ ...config, harnessVersion }, db, {
+      isolation: { docker: false, bubblewrap: false, backend: null },
+    }).driver;
+    const win = process.platform === "win32";
+    const bin = path.join(config.codexHome, win ? "codex.cmd" : "codex");
+    const script = win ? path.join(config.codexHome, "node_modules/@openai/codex/bin/codex.js") : bin;
+    mkdirSync(path.dirname(script), { recursive: true });
+    if (win) writeFileSync(bin, "@exit /b 1\r\n");
+    writeFileSync(script, [
+      "#!/usr/bin/env node",
+      'if (process.argv.slice(2).join(" ") !== "--version") process.exit(1);',
+      'if (process.env.CODEX_HOME !== ' + JSON.stringify(config.codexHome) + ') process.exit(1);',
+      'console.log("codex-cli 0.180.0");',
+    ].join("\n"), { mode: 0o700 });
+    vi.stubEnv("CODEX_BIN", bin);
+    const driver = start();
+    expect(driver.harnessVersion).toBe("0.180.0");
+    expect(start("0.179.0").harnessVersion).toBe("0.179.0");
+    writeFileSync(script, '#!/usr/bin/env node\nconsole.log("other-cli 0.180.0");');
+    expect(driver.harnessVersion).toBe("0.180.0");
+    expect(start().harnessVersion).toBeUndefined();
+    vi.stubEnv("CODEX_BIN", bin + ".missing");
+    expect(start().harnessVersion).toBeUndefined();
+  });
+
   it("reports only explicit Student defaults of this binding to authenticated discovery", async () => {
     const { driver, config, db } = setup();
     const { sourceId, stateDir } = config;
