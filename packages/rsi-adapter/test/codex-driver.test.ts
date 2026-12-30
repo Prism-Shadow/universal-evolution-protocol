@@ -7,7 +7,7 @@
  *   normalizes it, captures a revision and returns the snapshot; a second pull is unchanged.
  * - An unknown session is `session_not_found`; the Skills root is `<codexHome>/skills`.
  */
-import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -182,6 +182,44 @@ describe("codex driver", () => {
     expect(wired.hooks).toEqual({ install: true, events: ["Stop", "SessionEnd"] });
     // The runner exists but no isolation backend was probed.
     expect(wired.eval.run).toBe(false);
+  });
+
+  it.each([true, false])("advertises mixed Codex preview only without background capture (capture=%s)", async (backgroundCapture) => {
+    const { config, db } = setup();
+    const { sourceId, stateDir, projectId, connectionModes } = config;
+    const driver = new CodexDriver({ db, config: { ...config, backgroundCapture }, evalAvailable: false });
+    const app = createAdapterApp({
+      driver, db, sourceId, projectId, connectionModes,
+      engine: createSkillEngine({ db, stateDir, sourceId, harnessType: "codex" }),
+      accessLevel: "white_box", defaultVisibility: FULL_VISIBILITY,
+      tokens: [controlCredential("token-read", ["control:read"])],
+    });
+    const get = async (route: string) =>
+      (await app.request(route, { headers: { authorization: "Bearer token-read" } })).json();
+    const info = await get("/v1/info");
+    expect(info).toMatchObject({ connection_modes: ["push", "pull"], extensions: { binding: { project_id: projectId } } });
+    if (backgroundCapture) {
+      expect(info).not.toHaveProperty("extensions.workbench_preview");
+      return;
+    }
+    expect(info).toHaveProperty("extensions.workbench_preview", true);
+    expect((await app.request("/v1/traces")).status).toBe(401);
+    const list = await get("/v1/traces");
+    expect(list).toMatchObject({ sessions: [{ source_id: sourceId, session_id: "sess-1" }] });
+    expect(JSON.stringify(list)).not.toContain("hello");
+    expect(await get("/v1/traces/sess-1?preview=1")).toHaveProperty("snapshot.records");
+    expect(db.queue.getSession(sourceId, "sess-1")).toBeNull();
+  });
+
+  it("does not list linked transcripts or follow a sessions directory into another Codex home", async () => {
+    const { driver, config } = setup();
+    const sessions = path.join(config.codexHome, "sessions");
+    const other = path.join(setup().config.codexHome, "sessions");
+    linkSync(path.join(sessions, "2026/12/02/rollout-s1.jsonl"), path.join(config.codexHome, "copy"));
+    expect((await driver.listTraces({})).sessions).toEqual([]);
+    renameSync(sessions, sessions + "-saved");
+    symlinkSync(other, sessions, "junction");
+    expect((await driver.listTraces({})).sessions).toEqual([]);
   });
 
   it("lists and pulls a session from its rollout", async () => {

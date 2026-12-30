@@ -27,6 +27,7 @@ import {
   normalizeTitle,
   previewSession,
   pullValidatedPreview,
+  sessionScan,
   supportsPreview,
   type PreviewRef,
 } from "../client/live-sessions.js";
@@ -943,8 +944,15 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       fail(400, "invalid_request", "Stored sessions require stored=1 and source_id.");
     }
     const live = sourceId && !stored ? repo.getSource(sourceId) : null;
-    if (!deps.project && live && await supportsPreview(deps.adapterClient, live)) {
-      return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
+    if (!deps.project && live) {
+      try {
+        if (await supportsPreview(deps.adapterClient, live)) {
+          return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
+        }
+      } catch (err) {
+        if (err instanceof ConsoleError || err instanceof RsiError || err instanceof SsrfError) throw err;
+        fail(502, "source_unavailable", "Cannot scan sessions on the selected source.");
+      }
     }
     const page = repo.listSessions({
       projectId: auth.projectId,
@@ -954,9 +962,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       offset,
     });
     const sessions = page.items.map(sessionView);
+    const pagination = { mode: "stored", total: page.total, limit, offset, has_more: offset + sessions.length < page.total };
     if (stored) {
       // The picker only needs display metadata and a stable snapshot reference.
-      return c.json({ total: page.total, limit, offset, sessions: sessions.map(({
+      return c.json({ ...pagination, sessions: sessions.map(({
         source_id, session_id, stored_revision, content_sha256, metadata_sha256,
         title, started_at, updated_at, workspace_name, status,
       }) => ({
@@ -964,7 +973,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         title, started_at, updated_at, workspace_name, status,
       })) });
     }
-    return c.json({ sessions, total: page.total, limit, offset });
+    return c.json({ ...pagination, sessions });
   });
 
   app.post(
@@ -1156,6 +1165,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       for (const sessionId of sessionIds) {
         try {
           if (live) {
+            const before = repo.getSession(source.sourceId, sessionId)?.storedRevision;
             const snapshot = await pullValidatedPreview(deps.adapterClient, source, sessionId);
             const nextTitle = normalizeTitle(snapshot.title) ?? null;
             const nextActiveSkills = snapshot.active_skills ?? null;
@@ -1182,6 +1192,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
                 : existing;
               sessions.push(sessionView(refreshed ?? existing));
             } else {
+              if (existing?.storedRevision !== before) {
+                throw new ConsoleError(409, "session_changed", "Session changed during preview. Review it again.");
+              }
               const revision = (existing?.storedRevision ?? 0) + 1;
               const snapshotPayload: Record<string, unknown> = {
                 ...snapshot,
@@ -1192,12 +1205,16 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               await deps.ingest.ingestPush(source, {
                 protocol_version: "v1",
                 mode: "snapshot",
+                strict: true,
                 source_id: source.sourceId,
                 snapshot: snapshotPayload,
               });
               const stored = repo.getSession(source.sourceId, sessionId);
               if (stored === null) {
                 throw new ConsoleError(500, "internal", "Materialized session could not be loaded.");
+              }
+              if (stored.contentSha256 !== snapshot.content_sha256 || stored.metadataSha256 !== snapshot.metadata_sha256) {
+                throw new ConsoleError(409, "session_changed", "Session changed during save. Review it again.");
               }
               sessions.push(sessionView(stored));
             }
@@ -1321,7 +1338,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ) {
           return c.json({
             ...preview,
-            session: { ...preview.session, stored_revision: stored.storedRevision },
+            session: { ...preview.session, stored_revision: stored.storedRevision,
+              content_sha256: stored.contentSha256, metadata_sha256: stored.metadataSha256 },
           });
         }
         return c.json(preview);
@@ -1961,6 +1979,7 @@ async function checkSourceHealth(
     return {
       ok: true,
       mode: "push" as const,
+      session_scan: { live: false, reason: "pull_unavailable" },
       last_synced_at: latest?.updatedAt ?? null,
       sync_state: latest?.syncState ?? null,
     };
@@ -1969,6 +1988,7 @@ async function checkSourceHealth(
     return {
       ok: false,
       mode: "pull" as const,
+      session_scan: { live: false, reason: "source_unavailable" },
       error: {
         code: "source_unavailable",
         message: "Source is configured for pull but has no endpoint_url.",
@@ -1981,12 +2001,12 @@ async function checkSourceHealth(
   } catch (err) {
     return healthError("pull", err);
   }
-  return { ok: true, mode: "pull" as const, info };
+  return { ok: true, mode: "pull" as const, info, session_scan: sessionScan(source, info) };
 }
 
 function healthError(mode: "pull", err: unknown) {
   const code =
     err instanceof RsiError || err instanceof SsrfError ? err.code : "source_unavailable";
   const message = err instanceof Error ? err.message : String(err);
-  return { ok: false, mode, error: { code, message } };
+  return { ok: false, mode, error: { code, message }, session_scan: { live: false, reason: code } };
 }

@@ -1,4 +1,4 @@
-import { computeSessionContentSha256, computeSessionMetadataSha256 } from '@prismshadow/rsi-protocol';
+import { computeSessionContentSha256, computeSessionMetadataSha256, type HarnessInfo } from '@prismshadow/rsi-protocol';
 import type { RsiSourceRow } from '../store/types.js';
 import { ConsoleError } from '../http/console-auth.js';
 import { getBoundAdapterInfo, type AdapterClient } from './adapter-client.js';
@@ -6,12 +6,33 @@ import { getBoundAdapterInfo, type AdapterClient } from './adapter-client.js';
 // A push-only source has a durable revision. A live source must revalidate its preview digest.
 export interface PreviewRef { session_id: string; digest: string; stored_revision?: number }
 
+function scanRestriction(source: RsiSourceRow) {
+  if (!source.connectionModes.includes('pull')) return 'pull_unavailable';
+  if (!source.controlTokenEnc || !source.endpointUrl ||
+      !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(source.endpointUrl)) return 'local_binding_required';
+  if (source.connectionModes.includes('push') && source.harnessType !== 'codex') return 'preview_unavailable';
+}
+
+// Use the same authenticated discovery result for health and the session picker.
+export function sessionScan(source: RsiSourceRow, info: HarnessInfo) {
+  const reason = scanRestriction(source);
+  if (reason) return { live: false, reason };
+  const ext = info.extensions;
+  if (!ext || !('workbench_preview' in ext) || ext.workbench_preview !== true) {
+    return { live: false, reason: 'preview_unavailable' };
+  }
+  // getBoundAdapterInfo validates the binding when present. Require it for mixed sources.
+  if (source.connectionModes.includes('push') && (!ext.binding || info.harness_type !== 'codex' ||
+      !info.connection_modes?.includes('push') || !info.connection_modes.includes('pull') ||
+      !info.capabilities?.traces?.list || !info.capabilities.traces.pull)) {
+    return { live: false, reason: 'mixed_binding_required' };
+  }
+  return { live: true };
+}
+
 export async function supportsPreview(client: AdapterClient, source: RsiSourceRow) {
-  if (source.connectionModes.length !== 1 || !source.connectionModes.includes('pull') || !source.endpointUrl ||
-      !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(source.endpointUrl) || !source.controlTokenEnc) return false;
-  const info = await getBoundAdapterInfo(client, source);
-  const extensions = info.extensions as Record<string, unknown> | undefined;
-  return extensions?.workbench_preview === true;
+  if (scanRestriction(source)) return false;
+  return sessionScan(source, await getBoundAdapterInfo(client, source)).live;
 }
 
 export async function listLiveSessions(client: AdapterClient, source: RsiSourceRow, limit: number, offset: number) {
@@ -37,7 +58,8 @@ export async function listLiveSessions(client: AdapterClient, source: RsiSourceR
       on_demand: true };
   });
   const has_more = items.length > limit || (next ?? first).has_more;
-  return { sessions, limit, offset, has_more, total: offset + sessions.length + Number(has_more) };
+  const exact = !has_more && (offset === 0 || sessions.length > 0);
+  return { mode: 'live', sessions, limit, offset, has_more, ...(exact ? { total: offset + sessions.length } : {}) };
 }
 
 function workspaceLabel(raw: unknown): string | undefined {

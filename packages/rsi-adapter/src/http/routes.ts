@@ -463,12 +463,16 @@ async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
   const { driver } = options;
   const student = await driver.studentRuntime?.();
   const capabilities = capabilitiesForSource(driver, options.targets);
-  // Managed pull-only global bindings have no background capture. Permit
-  // the same read-only, on-demand trace preview as worktree bindings.
-  const workbenchPreview =
-    options.managed === true &&
+  // Retain an existing Codex push binding when switching to on-demand capture.
+  // The background queue must not assign revisions alongside the workbench.
+  const mixedCodex = driver.harnessType === "codex" && !driver.project && !!options.projectId &&
+    options.connectionModes.includes("push") && options.connectionModes.includes("pull") &&
+    driver.backgroundDiscovery === false && capabilities.traces.list;
+  const managedPreview = options.managed === true &&
     (!!driver.project || (options.connectionModes.length === 1 && options.connectionModes[0] === "pull" &&
-      driver.backgroundDiscovery === false)) &&
+      driver.backgroundDiscovery === false));
+  const workbenchPreview =
+    (managedPreview || mixedCodex) &&
     driver.supportsPreviewPull === true &&
     capabilities.traces.pull === true;
   return {
