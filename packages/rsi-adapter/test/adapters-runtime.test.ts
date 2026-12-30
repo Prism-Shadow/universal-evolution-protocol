@@ -173,9 +173,13 @@ model_id = "penguin-1"
       visibility: FULL_VISIBILITY,
       harnessVersion: "1.19.6",
     });
-    const pulled = await driver.pullTrace({ session_id: "ses_v1", preview: true }, () => 1);
-    const output = pulled.snapshot.records.find((record) => record.type === "model_msg" && (record.payload as { type?: string }).type === "tool_call_output");
-    expect((output?.payload as { status?: string }).status).toBe("fatal");
+    try {
+      const pulled = await driver.pullTrace({ session_id: "ses_v1", preview: true }, () => 1);
+      const output = pulled.snapshot.records.find((record) => record.type === "model_msg" && (record.payload as { type?: string }).type === "tool_call_output");
+      expect((output?.payload as { status?: string }).status).toBe("fatal");
+    } finally {
+      driver.close();
+    }
   });
 
   it("reads leftover OpenCode JSON sessions when SQLite is absent", () => {

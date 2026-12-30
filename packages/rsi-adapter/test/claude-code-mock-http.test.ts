@@ -72,7 +72,7 @@ describe("Claude Code mock HTTP pull", () => {
     const configDir = path.join(root, "claude");
     const stateDir = path.join(root, "state");
     const project = claudeProjectDirName(WORKSPACE);
-    expect(project).toBe("-tmp-mock-work");
+    expect(project).toBe(path.resolve(WORKSPACE).replace(/[^A-Za-z0-9]/g, "-"));
     const projectDir = path.join(configDir, "projects", project!);
     const skillDir = path.join(configDir, "skills", "mock-skill");
     await mkdir(projectDir, { recursive: true });

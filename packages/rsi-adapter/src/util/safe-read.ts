@@ -22,7 +22,11 @@ export async function safeReadTextFile(
   try {
     if (options.root !== undefined) {
       const resolvedRoot = path.resolve(options.root);
-      if ((await realpath(resolvedRoot)) !== resolvedRoot) return undefined;
+      const rootStat = await lstat(resolvedRoot);
+      // Reject a symlink root. Do not require realpath === resolve: Windows 8.3
+      // temp paths expand under realpath without being a symlink.
+      if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return undefined;
+      await realpath(resolvedRoot);
     }
     const name = path.resolve(filePath);
     const entry = await lstat(name);
