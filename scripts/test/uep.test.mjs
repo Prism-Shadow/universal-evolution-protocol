@@ -344,6 +344,10 @@ test("status never writes or prints credentials and deploy requires an approved 
     Object.assign(extraInputs,{reproduction,preflight,harness_version:"0.180.0",test_candidate_ids:[token]});
     assert.equal((await invoke("status")).status,"claimed");
     assert.equal(sessions.at(-1),"Bearer "+token+"-saved");
+    const standard = join(dir,"workbench-handoff.json");
+    save(standard,{...binding,version:1,driver:"codex",l3_url:oldUrl,console_token:token});
+    assert.equal((await invoke("status","--handoff-file",standard)).status,"claimed");
+    assert.equal(sessions.at(-1),"Bearer "+token+"-saved");
     const registry = join(dir,"uep-evaluators.json");
     const path = join(dir,"evaluator");
     const contents = "#!/bin/sh\nexit 1\n";
@@ -387,6 +391,7 @@ test("status never writes or prints credentials and deploy requires an approved 
       e.code === 1 && !(e.stdout+e.stderr).includes(token));
     save(pointer,{...target,expires_at:new Date(0).toISOString()});
     await reject();
+    await assert.rejects(() => invoke("status","--handoff-file",standard), /Invalid or expired Workbench binding/);
     assert.equal((await invoke("status","--handoff-file",handoff)).status,"claimed");
     assert.equal(sessions.at(-1),"Bearer "+token);
     save(pointer,{...target,l3_url:oldUrl});

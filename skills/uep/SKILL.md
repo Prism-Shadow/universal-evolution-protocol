@@ -21,7 +21,9 @@ When the short Workbench prompt lists `实验编号` under `实验参数`, take 
 
 ### Connect to the authorized Workbench
 
-Run from the user's working directory on the **Workbench host and account**, including when it forwards to a remote evaluation host. Resolve `helper` to the absolute path of the trusted installed UEP Skill’s `scripts/uep.mjs` next to this `SKILL.md`. Use Node 24+. Set `HANDOFF_ID` to the 32-character hexadecimal value next to `实验编号` (the API's `handoff_id`). The helper resolves the experiment, round and plan from the bound service. For a saved Penguin instance the bridge records a private per-ID pointer next to the local handoff. Use the same environment as the Workbench. An explicit file takes priority. For a non-default instance, use its existing `PENGUIN_RSI_HANDOFF_FILE` or append `--handoff-file /absolute/path/to/workbench-handoff.json` to each command. The private file must belong to the current user and be owner-only. Never print it, copy it into another Harness or pass secrets in the prompt.
+Run from the user's working directory on the **Workbench host and account**, including when it forwards to a remote evaluation host. Resolve `helper` to the absolute path of the trusted installed UEP Skill’s `scripts/uep.mjs` next to this `SKILL.md`. Use Node 24+. Set `HANDOFF_ID` to the 32-character hexadecimal value next to `实验编号` (the API's `handoff_id`). The helper resolves the experiment, round and plan from the bound service.
+
+In Penguin, run `status` in the Workbench environment without overriding `PENGUIN_RSI_HANDOFF_FILE`. If a non-default instance requires `--handoff-file /absolute/path/to/workbench-handoff.json`, use it consistently. The helper prioritizes the saved binding for this experiment ID in that directory. Stop on an invalid binding. Never inspect or copy private handoff files or pass secrets in the prompt.
 
 ```sh
 node "$helper" handoff HANDOFF_ID --action ACTION

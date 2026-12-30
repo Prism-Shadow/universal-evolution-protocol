@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -112,10 +112,13 @@ function readHandoff(file) {
 
 // Resolve only this handoff's local binding. A stale pointer must never silently
 // send an authorized request to a different stack.
-function workbenchBinding(file, id) {
+function workbenchBinding(file, id, explicit) {
+  // The standard Penguin file locates the instance even when supplied explicitly.
+  if (explicit && basename(file) !== "workbench-handoff.json") return;
   const parent = resolve(dirname(file));
   const unsafe = "Invalid or expired Workbench binding. Confirm the current instance and handoff.";
   if (!lstatSync(join(parent, "handoff-bindings", id + ".json"), { throwIfNoEntry: false })) {
+    if (explicit) return;
     const l3_url = process.env.PENGUIN_RSI_L3_URL?.trim();
     const console_token = process.env.PENGUIN_RSI_CONSOLE_TOKEN?.trim();
     if (!l3_url && !console_token) return;
@@ -428,10 +431,11 @@ async function main() {
     return { ok: true, source_id: id, endpoint_url: arg, driver, handoff_file: handoffOut, credentials_file: credsOut };
   }
 
-  const defaultFile = process.env.PENGUIN_RSI_HANDOFF_FILE?.trim() || join(home, "workbench-handoff.json");
-  const local = action === "handoff" && /^[a-f0-9]{32}$/.test(id) && !values["handoff-file"]
-    ? workbenchBinding(defaultFile, id) : undefined;
-  const h = local ?? readHandoff(values["handoff-file"] ?? defaultFile);
+  const explicitFile = values["handoff-file"];
+  const file = explicitFile ?? (process.env.PENGUIN_RSI_HANDOFF_FILE?.trim() || join(home, "workbench-handoff.json"));
+  const local = action === "handoff" && /^[a-f0-9]{32}$/.test(id)
+    ? workbenchBinding(file, id, !!explicitFile) : undefined;
+  const h = local ?? readHandoff(file);
   requireValue(typeof h?.l3_url === "string" && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(h.l3_url) &&
     typeof h.console_token === "string" && h.console_token.trim() && (local || (h.version === 1 &&
     [h.project_id, h.source_id, h.driver].every((s) => typeof s === "string" && s.trim()) &&
@@ -527,7 +531,7 @@ async function main() {
       const inputs = Object.fromEntries(keys.map(key => [key,result.inputs[key]]));
       if (body.evaluation) inputs.evaluation = evaluationInputs(result.inputs, body.evaluation);
       return { exp_id, round, ...(body.evaluation && {plan_id}), inputs,
-        local_evaluator: body.evaluation ? undefined : localEvaluator(values["handoff-file"] ?? defaultFile, session.project_id, inputs),
+        local_evaluator: body.evaluation ? undefined : localEvaluator(file, session.project_id, inputs),
         local_algorithm:localAlgorithm(result.inputs.reproduction?.implementation_sha256) };
     }
     return externalReceipt(result);
