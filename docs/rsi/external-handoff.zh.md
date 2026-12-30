@@ -35,6 +35,8 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 | `POST /handoff/skill/inputs` | 取基线文本、配置与训练题 ID。已选作训练证据的会话通过 `seed_evidence` 提供固定引用、记录数及最近 20 次工具调用的统计，不发送对话原文或工具输出。冻结后再取测试题 ID。 |
 | `POST /handoff/skill/report` | 每次在 `report` 字段提交一个下表中的对象。CLI 使用 `--action report --report-file PATH`，文件只写该对象。 |
 
+批量派题时，在 `inputs` 请求中附加 `"evaluation":{"split":"train","side":"candidate","candidate_id":"V2"}`。通过预检、阶段和版本校验后，`inputs.evaluation` 返回该组的 `skill_text`、`case_ids`、`repetitions` 及 `recorded[]`（题号、重复序号、可选试次 ID、是否已计分）。省略 `evaluation` 时返回原有输入。查询不会启动任务。由[外部批量评测工具](../../examples/external-evaluator/README.md)控制并发、调用执行器与评分器并统一登记 `trials`。工作台继续展示登记进度。
+
 | 顺序 | 对象示例 |
 | --- | --- |
 | 原版训练 | `{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"A","repeat":1,"score":81,"passed":true}]}` |

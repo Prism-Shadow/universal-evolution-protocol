@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Hono, MiddlewareHandler } from "hono";
 import { readiness } from "../experiments/reproduction.js";
-import { externalReport, testCandidateIds } from "../experiments/external.js";
+import { evaluationInputs, externalReport, testCandidateIds } from "../experiments/external.js";
 import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type Handoff } from "../experiments/handoff.js";
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
@@ -77,23 +77,32 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     if (!supplied || !/^[a-f0-9]{64}$/.test(supplied) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(capability(h)))) {
       fail(403, "permission_denied", "交接身份未核实。");
     }
+    const input = await readJsonObject(c, fail);
+    // Read slots and the freeze decision from one snapshot after the request body arrives.
+    const row = action === "inputs" ? repo.getExperiment(id) : null;
+    if (action === "inputs") {
+      const current = row && handoffFor(row, round);
+      if (!current || current.handoff_id !== h.handoff_id) fail(409, "handoff_inactive", "交接已失效。");
+      h = current;
+    }
     requireActive(h, now());
     const token = repo.getToken(h.owner);
     if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= now().getTime()) ||
         !token.scopes.includes("experiment:run")) fail(403, "permission_denied", "授权已失效。");
-    const input = await readJsonObject(c, fail);
     if (input.handoff_id !== h.handoff_id || input.plan_id !== h.plan_id ||
         Object.keys(input).some(k => k !== "handoff_id" && k !== "plan_id" &&
-          !(h.external && action === "report" && k === "report"))) fail(409, "plan_mismatch", "只能操作已确认的计划。");
+          !(h.external && action === "report" && k === "report") &&
+          !(h.external && action === "inputs" && k === "evaluation"))) fail(409, "plan_mismatch", "只能操作已确认的计划。");
     const executor = `skill:${h.handoff_id}`;
     const auth = { token, projectId: token.projectId, agentId: token.agentId ?? null, actor: executor, scopes: ["experiment:observe"] };
     if (h.external && (action === "inputs" || action === "report")) {
       if (h.status !== "claimed" || h.executor !== executor) fail(409, "claim_required", "请先领取交接。");
       const binding = { exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id };
       c.header("Cache-Control", "no-store");
-      if (action === "inputs") {
-        const split = repo.getExperiment(id)!.state.split as { diagnostic:string[]; holdout:string[] };
+      if (action === "inputs" && row) {
+        const split = row.state.split as { diagnostic:string[]; holdout:string[] };
         return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before,
+          ...(input.evaluation !== undefined ? { evaluation: evaluationInputs(row, h.external, input.evaluation) } : {}),
           preflight: readiness(h.external.inputs.student, true, h.external.preflight), training_case_ids:split.diagnostic,
           ...(h.external.final_side ? {test_case_ids:split.holdout,test_candidate_ids:testCandidateIds(h.external), final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
       }

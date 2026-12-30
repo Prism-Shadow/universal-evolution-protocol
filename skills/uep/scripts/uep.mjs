@@ -147,6 +147,25 @@ function readExternalReport(file) {
   throw new Error("Expected a regular JSON report file of at most 1 MiB with a supported kind.");
 }
 
+function evaluationInputs(inputs, query) {
+  const item = inputs.evaluation;
+  const training = query.split === "train";
+  const ids = training ? inputs.training_case_ids : inputs.test_case_ids;
+  requireValue(item?.split === query.split && item.side === query.side && item.candidate_id === query.candidate_id &&
+    (training || ["baseline","candidate"].includes(inputs.final_side)) &&
+    typeof item.skill_text === "string" && Array.isArray(item.recorded) &&
+    Array.isArray(ids) && JSON.stringify(item.case_ids) === JSON.stringify(ids) &&
+    Number.isSafeInteger(item.repetitions) && item.repetitions === (training ? inputs.train_runs_per_case : inputs.runs_per_case),
+    "Missing or mismatched evaluation inputs.");
+  const { split, side, candidate_id, skill_text, case_ids, repetitions } = item;
+  const recorded = item.recorded.map(({case_id,repeat,trial_id,scored}) => {
+    requireValue(typeof case_id === "string" && Number.isSafeInteger(repeat) && typeof scored === "boolean" &&
+      (trial_id === undefined || typeof trial_id === "string"), "Invalid trial receipt.");
+    return {case_id,repeat,trial_id,scored};
+  });
+  return { split, side, candidate_id, skill_text, case_ids, repetitions, recorded };
+}
+
 function externalReceipt(result) {
   const { exp_id, round, status, execution = "external", external_report: report } = result;
   const fields = { exp_id, round, status, execution };
@@ -429,7 +448,11 @@ async function main() {
     }
     requireValue(item.handoff_skill?.source === "skills/uep" && item.handoff_skill.version === "1" &&
       item.handoff_skill.digest === hash.digest("hex"), "Install the trusted Skill matching this handoff.");
-    const body = op === "report" ? { ...binding, report: readExternalReport(values["report-file"]) } : binding;
+    const body = { ...binding };
+    if (op === "report") body.report = readExternalReport(values["report-file"]);
+    if (op === "inputs" && values.split) {
+      body.evaluation = { split: values.split, side: values.side, candidate_id: values["candidate-id"] };
+    }
     const access = await request(root+"/access",binding);
     check(access);
     requireValue(/^[a-f0-9]{64}$/.test(access.capability), "Expected scoped handoff access.");
@@ -442,7 +465,9 @@ async function main() {
         "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","estimated_trials","dynamic_trials",
         "reproduction","harness_version","preflight","benchmark_release","provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
       if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids","test_candidate_ids");
-      return { exp_id, round, inputs:Object.fromEntries(keys.map(key => [key,result.inputs[key]])),
+      const inputs = Object.fromEntries(keys.map(key => [key,result.inputs[key]]));
+      if (body.evaluation) inputs.evaluation = evaluationInputs(result.inputs, body.evaluation);
+      return { exp_id, round, ...(body.evaluation && {plan_id}), inputs,
         local_algorithm:localAlgorithm(result.inputs.reproduction?.implementation_sha256) };
     }
     return externalReceipt(result);

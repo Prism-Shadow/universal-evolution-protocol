@@ -69,6 +69,14 @@ Evaluate V0 on the training set first. Iterate on copies, re-evaluate and select
 
 Use the Harbor task definition and runner for Harbor tasks. For Adapter execution first verify separate `eval:run` authorization and isolation support. Send `POST /v1/evaluations` with `case_id`, rendered `prompt`, only this case’s `workspace_files` and exactly one of `candidate_skills` (versioned bundle) or `subject` (scoped binding). Use driver-supported injection. Never assume `developer_instructions` support. Use synchronous results directly. Poll `GET /v1/evaluations/{job_id}` only on HTTP 202 with a job ID. Grade independently.
 
+For batch evaluation, use the repository tool on a separately provisioned, trusted execution host. If the tool, runner or grader is missing, stop and report what needs configuring.
+
+```console
+node examples/external-evaluator/evaluate.mjs run|status|regrade HANDOFF_ID train|test baseline|candidate [CANDIDATE_ID]
+```
+
+The tool requests the approved version and recorded trials through `handoff HANDOFF_ID --action inputs --split train|test --side baseline|candidate [--candidate-id ID]`. Specify the registered ID for each candidate. Omit it for V0, including a retained V0 tested as the candidate. Only the tool submits `trials` for its batches. Repeat the same `run` after interruption. Use `regrade` on unchanged saved outputs with missing scores. Check `status` for progress and redacted training evidence. Share only the retained parent's training evidence with the Teacher. Never share full inputs, credentials or test data.
+
 **Evidence.** Check `candidate_hashes` against the bundle or `actual_binding` against the pinned target version. Inspect `target_evidence` for binding and invocation events. In `runtime_evidence`, use `observed_model` and `observed_effort`. Never substitute requested values. Stop on a wrong version or runtime. Record `trials[].evidence` from the executor.
 
 - Set `skill_access` to `mounted` for a verified mount, `read` only with a successful read of that version in the attempt’s redacted trace, otherwise `unconfirmed`. File presence or a command string alone cannot prove reading. Even a read cannot prove compliance.

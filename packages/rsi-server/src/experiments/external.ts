@@ -190,6 +190,43 @@ export function testCandidateIds(data: ExternalRecord): string[] {
   return [...(data.intermediate_test_ids ?? []),data.final_candidate_id];
 }
 
+// Resolve the same version and ledger group for both dispatch inputs and trial reports.
+function trialArm(data: ExternalRecord, body: Record<string, unknown>, requireId: boolean) {
+  const { split, side, candidate_id } = body;
+  if ((split !== "train" && split !== "test") || (side !== "baseline" && side !== "candidate")) invalid();
+  if ((split === "test") !== !!data.final_side) conflict();
+  let group: Group;
+  let candidate: Candidate | undefined;
+  if (side === "baseline" || (split === "test" && data.final_side === "baseline")) {
+    if (candidate_id !== undefined) invalid();
+    // Retaining V0 still requires two independent test arms.
+    group = split === "train" ? "train_baseline" : `test_${side}`;
+  } else {
+    if (requireId && candidate_id === undefined) invalid();
+    candidate = candidateFor(data, split === "test" && candidate_id === undefined ? data.final_candidate_id : candidate_id);
+    const id = candidate.candidate_id;
+    if (split === "train") group = `train_candidate:${id}`;
+    else if (id === data.final_candidate_id) group = "test_candidate";
+    else if (data.intermediate_test_ids?.includes(id)) group = `test_candidate:${id}`;
+    else conflict("此版本未列入冻结后的测试计划。");
+  }
+  return { split, side, group, candidate, text: candidate?.text ?? data.before } as const;
+}
+
+export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: unknown) {
+  const body = object(value);
+  fields(body, ["split", "side", "candidate_id"]);
+  if (data.completed) conflict();
+  if (strictPlan(data) && !data.preflight?.matched) conflict("请先完成复现条件预检。");
+  const { split, side, group, candidate, text } = trialArm(data, body, true);
+  const { ids, count } = cases(row, split);
+  const recorded = Object.values(data.trials[group] ?? {}).map(({ case_id, repeat, trial_id, score }) => ({
+    case_id, repeat, ...(trial_id ? { trial_id } : {}), scored: score !== null,
+  }));
+  return { split, side, ...(candidate ? { candidate_id: candidate.candidate_id } : {}),
+    skill_text: text, case_ids: ids, repetitions: count, recorded };
+}
+
 /** Validate a whole batch before the caller persists the experiment. Identical retries are harmless. */
 export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown) {
   const body = object(value);
@@ -272,21 +309,9 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
     return;
   }
   fields(body, ["kind","split","side","candidate_id","trials"]);
-  const {split,side,trials} = body;
-  if (body.kind !== "trials" || (split !== "train" && split !== "test") ||
-      (side !== "baseline" && side !== "candidate") || !Array.isArray(trials) || !trials.length || trials.length > 1000) invalid();
-  if ((split === "test") !== !!data.final_side) conflict();
-  if (side === "baseline" && body.candidate_id !== undefined) invalid();
-  if (strict && side === "candidate" && body.candidate_id === undefined &&
-      (split === "train" || data.final_side === "candidate")) invalid();
-  let group: Group;
-  if (split === "train") {
-    group = side === "baseline" ? "train_baseline" : `train_candidate:${candidateFor(data, body.candidate_id).candidate_id}`;
-  } else if (body.candidate_id !== undefined && body.candidate_id !== data.final_candidate_id) {
-    const id = candidateId(body.candidate_id);
-    if (!data.intermediate_test_ids?.includes(id)) conflict("此版本未列入冻结后的测试计划。");
-    group = `test_candidate:${id}`;
-  } else group = `test_${side}`;
+  const { trials } = body;
+  if (body.kind !== "trials" || !Array.isArray(trials) || !trials.length || trials.length > 1000) invalid();
+  const { split, group, text } = trialArm(data, body, !!strict);
   const {ids,count} = cases(row,split);
   const allowed = new Set(ids);
   const entries = {...data.trials[group]};
@@ -295,8 +320,6 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   for (const value of trials) {
     const next = trial(value,allowed,count);
     if (next.evidence && !textDigest) {
-      const text = side === "baseline" || (split === "test" && data.final_side === "baseline")
-        ? data.before : candidateFor(data,body.candidate_id ?? data.final_candidate_id).text;
       textDigest = createHash("sha256").update(text).digest("hex");
     }
     checkEvidence(next,data.inputs,textDigest,strict?.required_skill_access);

@@ -38,6 +38,23 @@ test("help needs no stack and lists only read-only commands as such", () => {
   }
 });
 
+test("handoff evaluation selectors apply only to a complete inputs request", () => {
+  const args = ["handoff", "1".repeat(32), "--action"];
+  const inputs = [...args, "inputs"];
+  const target = ["--split", "train", "--side", "candidate"];
+  assert.equal(parseCommand([...inputs, ...target, "--candidate-id", "V2"]).values["candidate-id"], "V2");
+  assert.equal(parseCommand([...inputs, "--split=test", "--side=baseline"]).values.side, "baseline");
+  for (const flags of [["--split", "train"], ["--side", "candidate"], ["--candidate-id", "V2"]]) {
+    assert.throws(() => parseCommand([...inputs, ...flags]), /--split and --side/);
+  }
+  for (const op of ["claim", "recheck", "status", "report"]) {
+    const report = op === "report" ? ["--report-file", "batch.json"] : [];
+    assert.throws(() => parseCommand([...args, op, ...report, ...target]), /--action inputs/);
+  }
+  assert.throws(() => parseCommand([...inputs, "--split=test", "--side=baseline", "--candidate-id=V2"]), /--candidate-id/);
+  assert.throws(() => parseCommand([...inputs, ...target, "--candidate-id=bad/path"]), /--candidate-id/);
+});
+
 test("command options cannot silently carry over to another operation", () => {
   for (const key of ["driver", "credentials-file"]) {
     assert.throws(() => parseCommand([...create, "--" + key, "custom"]), /Unexpected/);
@@ -212,6 +229,19 @@ test("status never writes or prints credentials and deploy requires an approved 
       provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,seed_evidence:[{session_id:"chosen",record_count:2}],
       train_runs_per_case:1,runs_per_case:3});
     assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id});
+    const query = {split:"train",side:"candidate",candidate_id:"V2"};
+    const trial = {case_id:"t1",repeat:1,trial_id:"t0",scored:true};
+    const evaluation = {...query,skill_text:"candidate text",case_ids:["t1"],repetitions:1,recorded:[trial]};
+    extraInputs.evaluation = {...evaluation, private:token, recorded:[{...trial,trace_filepath:token}]};
+    const plain = await call("inputs");
+    assert.equal(plain.plan_id,undefined);
+    assert.equal(plain.inputs.evaluation,undefined);
+    const batch = await call("inputs","--split=train","--side=candidate","--candidate-id=V2");
+    assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id,evaluation:query});
+    assert.equal(batch.plan_id,plan_id);
+    assert.deepEqual(batch.inputs.evaluation,evaluation);
+    await assert.rejects(() => call("inputs","--split=train","--side=baseline"),/mismatched evaluation/);
+    delete extraInputs.evaluation;
     const previous = writes.length;
     for (const value of [token, "[]", JSON.stringify({kind:"deploy"}), " ".repeat(1024*1024+1)]) {
       writeFileSync(file,value);

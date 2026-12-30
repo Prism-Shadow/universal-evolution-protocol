@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { externalReport, recordExternal, testCandidateIds, type ExternalRecord } from "../src/experiments/external.js";
+import { evaluationInputs, externalReport, recordExternal, testCandidateIds, type ExternalRecord } from "../src/experiments/external.js";
 import { externalPrompt } from "../src/experiments/external-prompt.js";
 import { parseReproduction } from "../src/experiments/reproduction.js";
 
@@ -15,6 +15,7 @@ function fixture(test_versions = "accepted") {
   };
   return {
     data,
+    inputs:(value:unknown) => evaluationInputs(row,data,value),
     send:(body:unknown) => recordExternal(row,data,body),
     view:(review=false) => externalReport(row,data,review),
   };
@@ -31,6 +32,57 @@ function batch(id:string,score:number,phase:"train"|"test"="train") {
       return {case_id,repeat:i+1,score,trial_id,trace_filepath:"traces/"+trial_id};
     }))};
 }
+
+it("returns only the requested approved Skill, cases and recorded slots after preflight", () => {
+  const {data,inputs,send} = fixture();
+  const baseline = {split:"train", side:"baseline"};
+  delete data.preflight;
+  expect(() => inputs(baseline)).toThrow(/预检/);
+  data.preflight = {matched:true};
+  for (const invalid of [null, [], {}, {...baseline,split:"unknown"}, {...baseline,side:"other"},
+    {...baseline,candidate_id:"V1"}, {...baseline,skill_text:"override"}, {...baseline,repetitions:2},
+    {...baseline,case_ids:["private"]}, {...baseline,split:"test"}]) {
+    expect(() => inputs(invalid)).toThrow();
+  }
+  const v0 = batch("V0",0);
+  send({...v0,trials:[v0.trials[0],{...v0.trials[1],score:null,error_reason:"private"}]});
+  expect(inputs(baseline)).toEqual({...baseline, skill_text:"original", case_ids:split.diagnostic, repetitions:1,
+    recorded:[{case_id:"train0",repeat:1,trial_id:"V0-train0-0",scored:true},
+      {case_id:"train1",repeat:1,trial_id:"V0-train1-0",scored:false}]});
+  send(v0);
+  const candidate = {split:"train",...arm("V1")};
+  expect(() => inputs(candidate)).toThrow();
+  send(propose("V1","V0"));
+  expect(inputs(candidate)).toEqual({...candidate,skill_text:"skill-V1",case_ids:split.diagnostic,repetitions:1,recorded:[]});
+  send(batch("V1",10));
+  send(freeze("V1"));
+  expect(() => inputs(candidate)).toThrow();
+  expect(() => inputs(baseline)).toThrow();
+  const selected = {...candidate,split:"test"};
+  expect(() => inputs({split:"test",side:"candidate"})).toThrow();
+  expect(inputs(selected)).toEqual({...selected,skill_text:"skill-V1",case_ids:split.holdout,repetitions:3,recorded:[]});
+  send(batch("V0",10,"test"));
+  send(batch("V1",20,"test"));
+  expect(inputs(selected).recorded).toHaveLength(150);
+  send({kind:"complete"});
+  expect(() => inputs(selected)).toThrow();
+});
+
+it("requires explicit version IDs for new input queries while keeping ordinary trial reports compatible", () => {
+  const {data,inputs,send} = fixture();
+  data.inputs = {};
+  send({kind:"candidate",text:"only candidate"});
+  expect(() => inputs({split:"train",side:"candidate"})).toThrow();
+  send({kind:"trials",split:"train",side:"candidate",trials:[{case_id:"train0",repeat:1,score:50}]});
+  expect(inputs({split:"train",...arm("V1")}).recorded).toEqual([{case_id:"train0",repeat:1,scored:true}]);
+  send(freeze("V0"));
+  send(batch("V0",60,"test"));
+  expect(inputs({split:"test",side:"baseline"}).recorded).toHaveLength(150);
+  expect(inputs({split:"test",side:"candidate"})).toEqual({
+    split:"test",side:"candidate",skill_text:"original",case_ids:split.holdout,repetitions:3,recorded:[],
+  });
+  expect(() => inputs({split:"test",...arm("V1")})).toThrow();
+});
 
 it("accepts observed thinking for an ordinary plan with no declared effort", () => {
   const { data, send } = fixture();
@@ -75,7 +127,7 @@ it("retains V1 on a regression without silently changing the Agent's freeze requ
 });
 
 it.each([["accepted",540],["final",390]] as const)("checks the frozen test matrix for %s", (policy,total) => {
-  const {data,send,view} = fixture(policy);
+  const {data,send,view,inputs} = fixture(policy);
   send(batch("V0",60));
   send(propose("V1","V0"));
   send(batch("V1",70));
@@ -90,12 +142,15 @@ it.each([["accepted",540],["final",390]] as const)("checks the frozen test matri
   send(batch("V0",45,"test"));
   send(batch("V2",65,"test"));
   const mid = batch("V1",95,"test");
+  const intermediate = () => inputs({split:"test",...arm("V1")});
   if (policy === "accepted") {
+    expect(intermediate()).toMatchObject({skill_text:"skill-V1",recorded:[]});
     expect(() => send({kind:"complete"})).toThrow();
     send(mid);
     send(mid);
     expect(() => send(batch("V1",90,"test"))).toThrow();
   } else {
+    expect(intermediate).toThrow();
     expect(() => send(mid)).toThrow();
   }
   expect(view(true).test).toEqual({});

@@ -39,7 +39,7 @@ const adapter:Partial<AdapterClient> = {
   },
 };
 
-// Only the API and the shipped Skill CLI are real. Processes below use fixed mock logic,
+// The API, Skill CLI and external batch CLI are real. Processes below use fixed mock logic,
 // separate working directories and no inherited credentials. This is not an OS sandbox.
 it("runs a private external handoff through the shipped UEP Skill, including recovery", async () => {
   const stack = await openStack(() => NOW,{adapterClient:adapter as AdapterClient});
@@ -95,12 +95,14 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     const local = join(dir,"local.json"), algorithmDir = join(dir,"algorithm");
     await writeFile(local,JSON.stringify({version:1,l3_url:"http://127.0.0.1:"+address.port,console_token:secret,
       project_id:"p1",source_id,agent_id:null,driver:"codex"}),{mode:0o600});
-    async function cli(action:string, file?:string) {
-      const args = [join(skill,"scripts/uep.mjs"),"handoff",handoff_id,"--action",action,"--handoff-file",local];
+    async function cli(action:string, file?:string, ...options:string[]) {
+      const args = [join(skill,"scripts/uep.mjs"),"handoff",handoff_id,"--action",action,"--handoff-file",local,...options];
       if (file) args.push("--report-file",file);
       const {stdout} = await run(process.execPath,args,{cwd:dir,env:{UEP_ALGORITHM_DIR:algorithmDir}});
       return JSON.parse(stdout);
     }
+    const evaluation = (split:string, candidate?:string) => cli("inputs",undefined,"--split",split,"--side",
+      ...(candidate ? ["candidate","--candidate-id",candidate] : ["baseline"]));
     const report = async (body:unknown,file = join(dir,"report.json")) => {
       await writeFile(file,JSON.stringify(body),{mode:0o600});
       return (await cli("report",file)).external_report;
@@ -118,6 +120,7 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     expect(hidden.status).toBe(403);
     expect(await hidden.json()).toMatchObject({error:{code:"holdout_locked"}});
     expect((await cli("inputs")).local_algorithm.status).toBe("unavailable");
+    await expect(evaluation("train")).rejects.toThrow(/HTTP 409/);
     expect(await report({kind:"preflight",failed_checks:["algorithm"]})).toMatchObject({
       preflight:{ready:false,checks:{algorithm:"failed"}}});
     await expect(report({kind:"candidate",candidate_id:"V1",parent_id:"V0",text:"early"})).rejects.toThrow(/409/);
@@ -139,6 +142,11 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
       }};
     expect(observed).toEqual(inputs.reproduction);
     expect((await report({kind:"preflight",observed,executor_ready:true,grader_ready:true})).preflight.ready).toBe(true);
+    await expect(evaluation("test")).rejects.toThrow(/HTTP 409/);
+    await expect(evaluation("train","V1")).rejects.toThrow(/HTTP 409/);
+    expect(await evaluation("train")).toMatchObject({plan_id,inputs:{evaluation:{
+      split:"train",side:"baseline",skill_text:content,case_ids:[train],repetitions:1,recorded:[],
+    }}});
 
     const instructions = await readFile(join(skill,"SKILL.md"),"utf8");
     const [teacher,student] = Array.from(instructions.matchAll(/```text\n([\s\S]*?)\n```/g),m=>m[1]!);
@@ -181,6 +189,9 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     await report(baseline,ledger); // Simulate losing the receipt. Reconcile and resend without answering again.
     expect((await cli("recheck")).external_report.trial_progress.scored).toBe(1);
     expect((await cli("report",ledger)).external_report.trial_progress.scored).toBe(1);
+    expect((await evaluation("train")).inputs.evaluation.recorded).toEqual([
+      {case_id:train,repeat:1,trial_id:base.trial_id,scored:true},
+    ]);
 
     // One fresh Teacher context. Only the parent's sanitized training feedback crosses this boundary.
     const trace = JSON.parse(await readFile(join(dir,base.trace_filepath),"utf8"));
@@ -206,21 +217,64 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     expect((await cli("inputs")).inputs).not.toHaveProperty("test_case_ids");
     expect(proposal.score).toBeGreaterThan(base.score);
     await report({kind:"freeze",...arm});
+    await expect(evaluation("train")).rejects.toThrow(/HTTP 409/);
+    await expect(evaluation("test","V2")).rejects.toThrow(/HTTP 409/);
     expect((await request(testPath)).case.statement.trim()).toBe("bravo");
     expect((await request(bank)).benchmark.cases).toHaveLength(2);
     const frozen = (await cli("inputs")).inputs;
     expect(frozen).toMatchObject({test_case_ids:[test],test_candidate_ids:["V1"]});
-    for (const version of [{side:"baseline"},arm]) {
-      const trials = [];
-      for (let i=1;i<=frozen.runs_per_case;i++) {
-        trials.push(await answer(frozen.test_case_ids[0],i,version.side === "baseline" ? inputs.before : text));
+    // Only the trusted executor sees the test fixture, private artifact and grading rule.
+    const module = join(dir,"mock.mjs"), calls = join(dir,"answers.log");
+    await writeFile(module,`
+      import assert from "node:assert/strict";
+      import { createHash } from "node:crypto";
+      import { appendFileSync } from "node:fs";
+      export async function prepare(plan) {
+        assert.deepEqual(plan.reproduction,${JSON.stringify(observed)});
+        assert.equal(plan.preflight.ready,true);
+        assert.deepEqual(plan.evaluation.case_ids,["CASE-002-b"]);
+        assert.equal(plan.evaluation.repetitions,2);
+        return {
+          identity:"mock-executor-and-grader-v1",
+          async answer({case_id,repeat,trial_id,skill_text}) {
+            assert.equal(case_id,"CASE-002-b");
+            assert.ok([1,2].includes(repeat) && trial_id);
+            assert.equal(skill_text,plan.evaluation.skill_text);
+            appendFileSync(${JSON.stringify(calls)},trial_id+"\\n");
+            const artifact = skill_text.includes("UPPERCASE") ? "BRAVO" : "bravo";
+            return {artifact,duration_ms:10,n_input_tokens:10,n_cache_tokens:0,n_output_tokens:1,cost:0,
+              evidence:{skill_access:"read",skill_text_sha256:createHash("sha256").update(skill_text).digest("hex"),
+                instruction_sha256:"${sha(student)}",model_id:"mock-student",thinking:"medium",harness_version:"1.0"}};
+          },
+          async grade({artifact}) {
+            assert.ok(artifact === "BRAVO" || artifact === "bravo");
+            const passed = artifact === "BRAVO";
+            return {score:passed ? 100 : 0,passed};
+          },
+        };
       }
-      expect(await report({kind:"trials",split:"test",...version,trials})).not.toHaveProperty("test");
+    `);
+    async function batch(action:string, ...version:string[]) {
+      const script = join(import.meta.dirname,"../../../examples/external-evaluator/evaluate.mjs");
+      const {stdout,stderr} = await run(process.execPath,[script,action,handoff_id,"test",...version],{
+        cwd:dir,env:{UEP_HANDOFF_FILE:local,UEP_ALGORITHM_DIR:algorithmDir,
+          UEP_EVALUATION_DIR:join(dir,"queue"),UEP_EVALUATOR_MODULE:module},
+      });
+      expect(stdout+stderr).not.toContain(secret);
+      expect(stdout+stderr).not.toMatch(/bravo|CASE-002-b|UPPERCASE|"score"|artifact|trace_filepath/i);
+      expect(JSON.parse(stdout)).toMatchObject({total:2,queued:0,running:0,answered:2,graded:2,missing:0,reported:2});
     }
+    await batch("run","baseline");
+    await batch("run","baseline"); // A repeated request must not dispatch either completed repeat.
+    await batch("run","candidate","V1");
+    await batch("status","candidate","V1");
+    expect((await cli("recheck")).external_report).not.toHaveProperty("test");
+    const dispatched = (await readFile(calls,"utf8")).trim().split("\n");
+    expect(new Set(dispatched).size).toBe(4);
     const expected = {status:"completed",verified:false,final_candidate_id:"V1",mean_delta:100,
       trial_progress:{scored:6,planned:6,invalid:0},skill_access:{read:6,mounted:0,unconfirmed:0},
       test:{baseline:{score_by_attempt:[0,0]},candidate:{score_by_attempt:[100,100]}}};
-    expect(attempts).toBe(6);
+    expect(attempts + dispatched.length).toBe(6);
     expect(await report({kind:"complete"})).toMatchObject(expected);
     expect((await cli("recheck")).external_report).toMatchObject(expected);
     expect(await request(root+"report")).toMatchObject({external_report:{...expected,before:content,candidate:text},
