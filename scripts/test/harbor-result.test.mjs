@@ -10,7 +10,7 @@ const save = (file, value) => writeFileSync(file, JSON.stringify(value));
 const sha = text => createHash("sha256").update(text).digest("hex");
 
 function fixture(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(),"uep-harbor-")));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(),"uep-harbor-")));
   t.after(() => rmSync(root, {recursive:true,force:true}));
   const jobDir = join(root,"job"), taskDir = join(root,"task"), trial = join(jobDir,"one");
   const agent = join(trial,"agent"), sessions = join(agent,"sessions"), verifier = join(trial,"verifier");

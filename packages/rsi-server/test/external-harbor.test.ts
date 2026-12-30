@@ -16,7 +16,7 @@ const sha = (text:string) => createHash("sha256").update(text).digest("hex");
 const save = (path:string,value:unknown) => writeFileSync(path,JSON.stringify(value),{mode:0o600});
 
 async function fixture() {
-  const temp = realpathSync(mkdtempSync(join(tmpdir(),"uep-native-")));
+  const temp = realpathSync.native(mkdtempSync(join(tmpdir(),"uep-native-")));
   onTestFinished(() => {vi.unstubAllEnvs(); rmSync(temp,{recursive:true,force:true});});
   const root = join(temp,"benchmark"), directory = join(temp,"workers");
   mkdirSync(directory,{mode:0o700});

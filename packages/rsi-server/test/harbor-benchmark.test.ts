@@ -10,7 +10,7 @@ import { BenchmarkStore } from "../src/benchmarks/store.js";
 const {bindBenchmark,fingerprint} = await import(new URL("../../../examples/external-evaluator/harbor-benchmark.mjs",import.meta.url).href);
 
 function tempDir() {
-  const top = realpathSync(mkdtempSync(join(tmpdir(),"harbor-bind-")));
+  const top = realpathSync.native(mkdtempSync(join(tmpdir(),"harbor-bind-")));
   onTestFinished(() => {
     vi.unstubAllEnvs();
     rmSync(top,{recursive:true,force:true});
