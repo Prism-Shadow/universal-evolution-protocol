@@ -41,7 +41,9 @@ export function externalPrompt(plan: {
     ...(plan.seed_evidence?.length ? [`- 历史训练证据　${plan.seed_evidence.length} 条摘要，${plan.reproduction ? "不传入独立优化会话" : "仅供优化时参考"}`] : []),
     "",
     "实验要求",
-    ...(plan.reproduction ? ["- 按实验编号核对适配参数并上报预检。匹配后，每次更新用独立优化会话。"] : []),
+    plan.reproduction
+      ? "- 按实验编号核对适配参数并上报预检。匹配后，每次更新用独立优化会话。"
+      : "- 优化 Agent 使用当前对话的模型和思考等级，委派独立优化会话时保持一致。",
     "- 读取并遵循所选 RSI 算法，仅用训练数据优化目标 Skill。",
     plan.reproduction?.test_versions === "accepted"
       ? "- 冻结选版后，在相同条件下评测原版及所有约定版本的完整测试集。"

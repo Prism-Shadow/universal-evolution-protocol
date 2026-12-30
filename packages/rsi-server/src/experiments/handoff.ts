@@ -9,7 +9,7 @@ import type { prepareVerification } from "./verification.js";
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "000199f6180c62cb09ff2ef32295c53c214e47830b03e4f115bd17ff69e1ba0b",
+  digest: "d076949b045e03e3da25d741bcf392e786d3bee7c686feb6447839de1596438b",
 } as const;
 
 export interface Handoff {
