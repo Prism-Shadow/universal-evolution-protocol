@@ -26,6 +26,18 @@ const ROOT = path.resolve(process.cwd(), "../..");
 const SERVER_BIN = path.resolve(process.cwd(), "dist", "bin.js");
 const ADAPTER_BIN = path.resolve(ROOT, "packages", "rsi-adapter", "dist", "bin.js");
 
+// Child servers are short-lived and may reuse loopback ports. Keep test
+// requests independent, especially writes that cannot be retried safely.
+async function requestLocal(url: string, options?: Parameters<typeof fetch>[1]) {
+  const headers = new Headers(options?.headers);
+  headers.set("connection", "close");
+  try {
+    return await fetch(url, { ...options, headers });
+  } catch (cause) {
+    throw new Error(`Loopback request failed: ${options?.method ?? "GET"} ${new URL(url).pathname}`, { cause });
+  }
+}
+
 function build(filter: string): void {
   execSync(`pnpm --filter ${filter} build`, {
     cwd: ROOT,
@@ -60,7 +72,7 @@ async function waitForSession(
 ): Promise<void> {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const res = await fetch(`${l3Url}/console/v1/sessions?source_id=${sourceId}`, {
+    const res = await requestLocal(`${l3Url}/console/v1/sessions?source_id=${sourceId}`, {
       headers: { authorization: `Bearer ${consoleToken}` },
     });
     if (res.status === 200) {
@@ -148,12 +160,12 @@ describe("real-process adapter → server delivery", () => {
     expect(existsSync(path.join(serverData, "admin-token"))).toBe(true);
     expect(existsSync(path.join(serverData, "server.lock"))).toBe(true);
     const adminToken = readFileSync(path.join(serverData, "admin-token"), "utf8").trim();
-    const health = await fetch(`${l3Url}/healthz`);
+    const health = await requestLocal(`${l3Url}/healthz`);
     expect(health.status).toBe(200);
     expect(await health.json()).toMatchObject({ ok: true });
 
     const admin = async (pathName: string, body: unknown) => {
-      const res = await fetch(`${l3Url}${pathName}`, {
+      const res = await requestLocal(`${l3Url}${pathName}`, {
         method: "POST",
         headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -238,7 +250,7 @@ describe("real-process adapter → server delivery", () => {
     );
 
     await waitForSession(l3Url, consoleToken, "src-e2e", "sess-1");
-    const detail = await fetch(`${l3Url}/console/v1/sessions/src-e2e/sess-1`, {
+    const detail = await requestLocal(`${l3Url}/console/v1/sessions/src-e2e/sess-1`, {
       headers: { authorization: `Bearer ${consoleToken}` },
     });
     expect(detail.status).toBe(200);
@@ -293,7 +305,7 @@ describe("real-process adapter → server delivery", () => {
     const adminToken = readFileSync(path.join(serverData, "admin-token"), "utf8").trim();
 
     const adminJson = async (pathName: string, method: "GET" | "POST", body?: unknown) => {
-      const res = await fetch(`${l3Url}${pathName}`, {
+      const res = await requestLocal(`${l3Url}${pathName}`, {
         method,
         headers: {
           authorization: `Bearer ${adminToken}`,
@@ -479,7 +491,7 @@ describe("real-process adapter → server delivery", () => {
         },
       };
 
-      const evalRes1 = await fetch(`${adapter.url}/v1/evaluations`, {
+      const evalRes1 = await requestLocal(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -498,7 +510,7 @@ describe("real-process adapter → server delivery", () => {
       ]);
 
       // Idempotent replay with same run_id + identical request returns cached result without re-running the adapter cell
-      const evalRes2 = await fetch(`${adapter.url}/v1/evaluations`, {
+      const evalRes2 = await requestLocal(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -512,7 +524,7 @@ describe("real-process adapter → server delivery", () => {
       expect(evalCommandInvocations).toBe(1);
 
       // Conflicting payload with same run_id returns 409 request_id_conflict
-      const evalResConflict = await fetch(`${adapter.url}/v1/evaluations`, {
+      const evalResConflict = await requestLocal(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -638,7 +650,7 @@ describe("real-process adapter → server delivery", () => {
       // separate write to the pinned Skill, even with another equally privileged token.
       const candidate = originalSkill + "\nCheck the result.\n";
       const candidate_hash = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(candidate) }]);
-      const api = (token: string, route: string, body?: unknown) => fetch(`${l3Url}/console/v1${route}`, {
+      const api = (token: string, route: string, body?: unknown) => requestLocal(`${l3Url}/console/v1${route}`, {
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
       });
