@@ -127,6 +127,7 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
     "- 并发上限　30",
   ]);
   expect(prompt).toContain("仅用训练数据");
+  expect(prompt).toContain("先读取当前对话实际使用的模型和思考等级，按原值指定");
   expect(prompt).toMatch(/冻结最终版本后.*相同条件.*原版和冻结版.*完整测试集/);
   expect(prompt).toContain("未经用户确认不得写回");
   expect(prompt).not.toMatch(/Teacher|执行步骤|^\d+\. |handoff_id|exp_id|plan_id|round|--action start|private-data|undefined/m);

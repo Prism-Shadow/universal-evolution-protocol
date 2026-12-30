@@ -93,20 +93,32 @@ function readSkill(steps, name, text) {
     const cmd = call.arguments?.cmd ?? call.arguments?.command ?? call.arguments;
     if (typeof cmd !== "string" || !present(call.tool_call_id) ||
         !["exec_command", "shell_command", "shell"].includes(call.function_name)) return false;
-    const target = cmd.trim().replace(/^cat[ \t]+(?:--[ \t]+)?/, "");
-    if (target === cmd.trim() || ![path, "'" + path + "'", '"' + path + '"'].includes(target)) return false;
+    const [first, ...rest] = cmd.trim().split(/[ \t]+&&[ \t]+/);
+    const target = first.replace(/^cat[ \t]+(?:--[ \t]+)?/, "");
+    if (target === first || ![path, "'" + path + "'", '"' + path + '"'].includes(target)) return false;
+    // Only simple AND lists with an unredirected, exact cat as the first command.
+    if (rest.some(part => !/^[\w./-]+(?:[ \t]+[^;&|<>\r\n`$]*)?$/.test(part))) return false;
     return step.observation?.results?.some(item => {
       if (item.source_call_id !== call.tool_call_id || item.is_error || item.error || !present(item.content)) return false;
       // Harbor puts metadata on the step or, for bundled calls, under this exact call ID.
       const details = step.extra?.tool_call_details?.[call.tool_call_id];
       const code = item.exit_code ?? details?.metadata?.exit_code ?? step.extra?.tool_metadata?.exit_code;
       const status = item.status ?? details?.status ?? step.extra?.status;
-      if (code != null && code !== 0) return false;
       if (status != null && !["completed","ok","success"].includes(status)) return false;
       const boundary = /\r?\nOutput:\r?\n/.exec(item.content);
-      const wrapped = boundary && /^Process exited with code 0\r?$/m.test(item.content.slice(0, boundary.index));
-      if (!wrapped && code !== 0 && !status) return false;
-      const value = wrapped ? item.content.slice(boundary.index + boundary[0].length) : item.content;
+      const header = boundary && /^Process exited with code (-?\d+)\r?$/m.exec(item.content.slice(0, boundary.index));
+      if (header && code != null && code !== Number(header[1])) return false;
+      const exit = header ? Number(header[1]) : code;
+      const value = header ? item.content.slice(boundary.index + boundary[0].length) : item.content;
+      if (rest.length) {
+        // A later missing executable (127) does not undo an already completed read.
+        // Require all bytes of the mounted file at the output boundary, never a substring.
+        if (!text.endsWith("\n") || !value.startsWith(text) || !present(text)) return false;
+        if (exit === 0) return true;
+        const missing = /(?:^|: )([\w./-]+): command not found\s*$/.exec(value.slice(text.length));
+        return exit === 127 && !!missing && rest.some(part => part.split(/[ \t]/,1)[0] === missing[1]);
+      }
+      if (exit !== 0 && (exit != null || !status)) return false;
       return value.replace(/\r?\n$/, "") === text.replace(/\r?\n$/, "");
     });
   }));

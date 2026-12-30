@@ -836,12 +836,28 @@ async function forwardL3(
   consolePath: string,
   opts: { query?: Record<string, string>; body?: unknown; timeoutMs?: number } = {},
 ): Promise<WorkbenchResponse> {
-  try {
-    const res = await callL3Json(cfg, method, consolePath, opts);
-    return { status: res.status, body: res.payload };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return errorResponse(502, "l3_unreachable", `L3 RSI Server request failed: ${msg}`);
+  const poll = method === "GET" && /^\/experiments\/[^/]+\/rounds\/\d+\/handoff$/.test(consolePath);
+  for (let attempt = 1; ; attempt++) {
+    const started = Date.now();
+    try {
+      const res = await callL3Json(cfg, method, consolePath, attempt === 1 ? opts : { ...opts, timeoutMs: 5_000 });
+      if (poll && res.status === 502) {
+        console.warn("UEP handoff GET upstream_502", attempt, Date.now() - started, "ms");
+      }
+      if (!poll || res.status !== 502 || attempt === 2) return { status: res.status, body: res.payload };
+    } catch (err) {
+      if (!poll) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return errorResponse(502, "l3_unreachable", `L3 RSI Server request failed: ${msg}`);
+      }
+      const cause = err instanceof Error ? err.cause : undefined;
+      const code = isPlainObject(cause) && typeof cause.code === "string" ? cause.code : "";
+      const transient = ["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"].includes(code);
+      console.warn("UEP handoff GET", transient ? code : "transport_error", attempt, Date.now() - started, "ms");
+      if (!transient || attempt === 2) return errorResponse(502, "l3_unreachable", "UEP handoff status unavailable.");
+    }
+    // Replay only a transient read failure. Never repeat authorization or a report.
+    await new Promise(resolve => setTimeout(resolve, 150));
   }
 }
 

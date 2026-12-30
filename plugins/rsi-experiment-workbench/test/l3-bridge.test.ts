@@ -165,6 +165,23 @@ describe("UEP Workbench L3 bridge", () => {
     return { config, local, saved, fallback, bindings, pointer, receipt, route, main, post };
   }
 
+  it("retries a transient handoff GET once, without replaying mutations or authorization errors", async () => {
+    const { main, route, post, receipt } = savedHandoff();
+    const poll = () => main.handle(req({path:route}));
+    const reset = new TypeError("private endpoint", {cause:Object.assign(new Error(),{code:"ECONNRESET"})});
+    const fetch = vi.fn().mockRejectedValueOnce(reset).mockResolvedValueOnce(Response.json(receipt))
+      .mockResolvedValueOnce(Response.json({}, {status:502})).mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce(Response.json({}, {status:403})).mockRejectedValueOnce(reset);
+    vi.stubGlobal("fetch",fetch);
+    expect(await poll()).toMatchObject({status:200,body:receipt});
+    const failure = await poll();
+    expect(failure.status).toBe(502);
+    expect(JSON.stringify(failure.body)).not.toContain("private");
+    expect((await poll()).status).toBe(403);
+    expect((await post()).status).toBe(502);
+    expect(fetch.mock.calls.map(([,options]) => options.method)).toEqual(["GET","GET","GET","GET","GET","POST"]);
+  });
+
   it("binds a saved loopback handoff to its private config through authorization and revocation", async () => {
     const { config, local, saved, fallback, bindings, pointer, receipt, post } = savedHandoff();
     const start = Date.now();

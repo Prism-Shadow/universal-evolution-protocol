@@ -9,6 +9,7 @@ export const commands = {
   show: command(["EXP_ID"], {}, true),
   panel: { args: [], options: { "codex-home": "DIR" }, readOnly: false },
   "preview-bench": command(["GITHUB_URL"], {}, true),
+  "penguin-teacher": { args: [], options: {}, readOnly: true },
   handoff: command(["HANDOFF_ID"], {
     action:["status","claim","inputs","report","recheck"], "report-file":"PATH",
     split:["train","test"], side:["baseline","candidate"], "candidate-id":"ID" }),

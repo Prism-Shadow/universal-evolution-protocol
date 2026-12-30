@@ -171,8 +171,15 @@ function externalReceipt(result) {
   const fields = { exp_id, round, status, execution };
   if (!report) return fields;
   const { stage, trial_progress, final_side, final_candidate_id, verified } = report;
-  const summary = stats => stats && Object.fromEntries(["score_by_attempt", "score_mean", "score_std", "n_attempt", "pass_rate", "pass@k"]
-    .map(key => [key, stats[key]]));
+  const metrics = ["duration_ms", "n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost"];
+  const summary = stats => stats && ({
+    ...Object.fromEntries(["score_by_attempt", "score_mean", "score_std", "n_attempt", "pass_rate", "pass@k"]
+      .map(key => [key, stats[key]])),
+    ...(Array.isArray(stats.usage_by_attempt) && {
+      usage_by_attempt: stats.usage_by_attempt.map(run => Object.fromEntries(metrics.map(key =>
+        [key, Number.isFinite(run?.[key]) && run[key] >= 0 ? run[key] : null]))),
+    }),
+  });
   const scores = pair => pair && ({ baseline: summary(pair.baseline), candidate: summary(pair.candidate) });
   const { improved, regressed, unchanged, mean_delta } = report;
   return { ...fields, external_report: {
@@ -276,11 +283,28 @@ function projectCommand(args) {
   process.exitCode = result.status ?? 1;
 }
 
+// Filter the local Penguin session list before any output reaches the coordinator.
+function penguinTeacher() {
+  const id = process.env.PENGUIN_SESSION_ID;
+  requireValue(id?.trim() && !process.stdin.isTTY, "Pipe Penguin session metadata from the receiving chat.");
+  let rows;
+  try { rows = JSON.parse(readFileSync(0, "utf8")); }
+  catch { throw new Error("Invalid Penguin session metadata."); }
+  const matches = Array.isArray(rows) ? rows.filter(row => row?.sessionId === id) : [];
+  requireValue(matches.length === 1, "Could not identify the receiving Penguin session.");
+  const { provider, modelId, thinkingLevel } = matches[0];
+  requireValue([provider, modelId].every(s => typeof s === "string" && /^[\w][\w.:/-]{0,159}$/.test(s) &&
+    !/^(external|default|unknown|auto)$/i.test(s)) && ["low","medium","high","xhigh","max"].includes(thinkingLevel),
+    "Could not confirm the optimization model and thinking level.");
+  return { provider, model_id: modelId, thinking_level: thinkingLevel };
+}
+
 async function main() {
   const { commands, parseCommand } = await import("./commands.mjs");
   if (process.argv.length === 3 && process.argv[2] === "--help") return commands;
   const { positionals, values } = parseCommand(process.argv.slice(2));
   const [action, id, arg, benchmark] = positionals;
+  if (action === "penguin-teacher") return penguinTeacher();
   if (action === "panel") {
     const dir = values["codex-home"];
     requireValue(dir === undefined || isAbsolute(dir), "Use an absolute Codex home.");

@@ -17,7 +17,7 @@ const bind = ["bind-source", "source", "http://127.0.0.1:7337"];
 test("help needs no stack and lists only read-only commands as such", () => {
   const help = JSON.parse(execFileSync(process.execPath, [script, "--help"], { encoding: "utf8" }));
   assert.deepEqual(help, commands);
-  assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show", "preview-bench", "plan", "report"]);
+  assert.deepEqual(Object.keys(help).filter((name) => help[name].readOnly), ["list", "show", "preview-bench", "penguin-teacher", "plan", "report"]);
   assert.equal(help.panel.readOnly, false);
   assert.equal(help.handoff.readOnly, false);
   assert.deepEqual(help.handoff.args, ["HANDOFF_ID"]);
@@ -35,6 +35,19 @@ test("help needs no stack and lists only read-only commands as such", () => {
   }
   for (const name of ["import-session", "import-bench", "bind-source", "create", "deploy"]) {
     assert.equal(help[name].readOnly, false, name);
+  }
+});
+
+test("Penguin binds only the receiving session and preserves exact optimization settings", () => {
+  const row = {sessionId:"parent", provider:"openai", modelId:"astra", thinkingLevel:"xhigh", title:"private"};
+  const read = input => execFileSync(process.execPath, [script,"penguin-teacher"], {
+    input, encoding:"utf8", stdio:"pipe", env:{...process.env,PENGUIN_SESSION_ID:"parent"},
+  });
+  assert.deepEqual(JSON.parse(read(JSON.stringify([{...row,sessionId:"other",thinkingLevel:"high"},row]))),
+    {provider:"openai",model_id:"astra",thinking_level:"xhigh"});
+  for (const input of ["private", "[]", ...[[row,row],[{...row,provider:""}],[{...row,modelId:"external"}],
+    [{...row,thinkingLevel:null}]].map(rows => JSON.stringify(rows))]) {
+    assert.throws(() => read(input), e => !e.stdout && !e.stderr.includes("private"));
   }
 });
 
@@ -251,13 +264,16 @@ test("status never writes or prints credentials and deploy requires an approved 
     const report = {kind:"trials",split:"train",side:"baseline",trials:[{case_id:"t1",repeat:1,score:83}]};
     writeFileSync(file,JSON.stringify(report));
     task.external_report = {stage:"train",status:"running",trial_progress:{scored:1,planned:8,invalid:2},
-      train:{baseline:{score_mean:83,score_std:null,n_attempt:1,raw:token}},
+      train:{baseline:{score_mean:83,score_std:null,n_attempt:1,raw:token,
+        usage_by_attempt:[{n_input_tokens:32,n_output_tokens:10,cost:token,private:token,duration_ms:123}]}},
       test:{baseline:{score_mean:71}},before:token,candidate:token,verified:false};
     const receipt = await submit();
     assert.equal(writes.at(-1)[1],root+"/skill/report");
     assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id,report});
     assert.deepEqual(receipt.external_report.trial_progress,{scored:1,planned:8,invalid:2});
     assert.equal(receipt.external_report.train.baseline.score_mean,83);
+    assert.deepEqual(receipt.external_report.train.baseline.usage_by_attempt,
+      [{duration_ms:123,n_input_tokens:32,n_output_tokens:10,n_cache_tokens:null,cost:null}]);
     assert.equal(receipt.external_report.test,undefined);
     assert.deepEqual(await call("recheck"),receipt);
     Object.assign(task.external_report, {

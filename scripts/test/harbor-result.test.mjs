@@ -91,6 +91,32 @@ test("Harbor requires the requested Skill, a matching call and a successful full
   },"read");
 });
 
+test("a leading cat can succeed before a later command fails, without accepting unrelated output", async t => {
+  const {input,trajectory,trajectoryPath,step} = fixture(t);
+  const cat = step.tool_calls[0].arguments.cmd;
+  const chain = cat + " && printf '---' && ls -l && file work";
+  const read = async (cmd, output, exit = 127, call = "c") => {
+    const content = "Chunk ID: abc\nProcess exited with code " + exit + "\nOriginal token count: 22\nOutput:\n" + output;
+    step.tool_calls[0].arguments.cmd = cmd;
+    step.observation.results = [{source_call_id:call,content}];
+    step.extra = {tool_call_details:{c:{status:"completed"}}};
+    save(trajectoryPath,trajectory);
+    return (await readAttempt({...input,training:false})).evidence.skill_access;
+  };
+  const output = input.skillText + "---\nwork\nbash: line 1: file: command not found\n";
+  assert.equal(await read(chain,output),"read");
+  assert.equal(await read(chain,input.skillText+"extra",0),"read");
+  for (const cmd of [cat, "pwd && "+chain, cat+" | head", cat+" && echo x || file", cat+" && ls",
+    chain.replace("/review/","/other/"), cat+" > out && file"]) {
+    assert.equal(await read(cmd,output),"unconfirmed");
+  }
+  assert.equal(await read(chain,"x"+output),"unconfirmed");
+  assert.equal(await read(chain,output.slice(1)),"unconfirmed");
+  assert.equal(await read(chain,output,127,"other"),"unconfirmed");
+  assert.equal(await read(chain,output,1),"unconfirmed");
+  assert.equal(await read(cat,input.skillText,127),"unconfirmed");
+});
+
 test("every native rollout must confirm the same model, effort, provider and CLI", async t => {
   const {input,session,turn,rollout} = fixture(t);
   for (const field of ["model","provider","version","thinking"]) {

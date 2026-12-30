@@ -293,7 +293,8 @@ it.each(["recovery","terminal failure"])("runs a private external handoff throug
     expect(new Set(dispatched).size).toBe(4);
     const expected = {status:"completed",verified:false,final_candidate_id:"V1",mean_delta:100,
       trial_progress:{scored:6,planned:6,invalid:0},skill_access:{read:6,mounted:0,unconfirmed:0},
-      test:{baseline:{score_by_attempt:[0,0]},candidate:{score_by_attempt:[100,100]}}};
+      test:{baseline:{score_by_attempt:[0,0]},candidate:{score_by_attempt:[100,100],
+        usage_by_attempt:[1,2].map(()=>({duration_ms:10,n_input_tokens:10,n_cache_tokens:0,n_output_tokens:1,cost:0}))}}};
     expect(attempts + dispatched.length).toBe(6);
     expect(await report({kind:"complete"})).toMatchObject(expected);
     expect((await cli("recheck")).external_report).toMatchObject(expected);
