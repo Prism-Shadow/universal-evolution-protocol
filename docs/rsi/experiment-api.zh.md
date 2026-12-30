@@ -81,10 +81,11 @@ Agent 按版本在本地 `report.md` 记录配置、训练观察、修改依据�
 | 上报方 | `report` 示例 | 含义 |
 | --- | --- | --- |
 | 协调 Agent | `{"kind":"progress","phase":"preparing"}` | 首次领取后开始检查环境，可早于严格预检 |
+| 协调 Agent | `{"kind":"preflight","failed_checks":["executor"]}` | 普通和严格模式在首次派题前均可上报。返回 `activity.phase=blocked` 和 `preflight.checks.executor=failed`。交接保持已领取，计分不变 |
 | 批量评测器 | `{"kind":"progress","phase":"dispatching","split":"train","side":"baseline","batch_size":2}` | 该组首次派发新作答前上报，候选需按 `inputs` 附带对应 ID。数量不能超过并发和未登记数 |
 | 协调 Agent | `{"kind":"progress","phase":"optimizing"}` | 原版训练计分齐全后，冻结前，开始委派优化 |
 
-收到成绩、登记新候选或冻结版本后以新状态为准。计分进度只来自 `trials`。这些通知无需上报题目、轨迹或测试反馈。
+阻塞项限于 `student_model`、`teacher`、`algorithm`、`benchmark`、`executor`、`grader`。恢复时上报 `preparing`，重新检查。严格模式仍须通过原有的完整预检。收到成绩、登记新候选或冻结版本后以新状态为准。已计分数只来自 `trials`。
 
 以阶段为主，计分比例为辅。数据集、评测侧、版本、题号和重复序号共同确定一次计分。原版和候选即便内容相同也分开计。相同位置的重传或复评不重复计入。缺分时保留为待处理。
 
@@ -98,7 +99,9 @@ Agent 按版本在本地 `report.md` 记录配置、训练观察、修改依据�
 
 当前 `trial_progress` 提供 `scored`、`planned` 和 `invalid`。冻结前 `planned` 可随候选和训练记录变化。冻结后按已确定的训练量与测试版本计算。计分百分比取 `floor(100 × scored / planned)`，分母未知或为零时仅显示阶段。若画布使用“实验进度”作为标题，收到完成回执前最多显示 99%。
 
-四题示例中，原版与 V1 各训练 2 题、每题 1 遍，共 4 次。冻结后两版各测试 2 题、每题 2 遍，共 8 次。合计 12 次，并发 2 不改变分母。若额外完整评测一个训练候选，最终只测试原版与冻结版，则合计 14 次。
+普通模式下，候选训练首次派发或收到首条成绩时，按该版本完整训练量计入分母。四题示例中，起始 10 次包括原版训练 2 次和两组测试各 4 次。V1 开始训练时增加 2 次，共 12 次。重复派发通知不增加分母。严格模式按已登记的候选计算。
+
+冻结原版时，`final_side=baseline`，测试分组 `candidate` 表示独立复测原版。此时差值表示复测波动。授权审阅通过 `before` 和 `candidates[].text` 比对历史版本，顶层 `candidate` 缺省。审阅不授予写回权限。
 
 ## 七步调用流程
 

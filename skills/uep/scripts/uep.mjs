@@ -136,6 +136,29 @@ function workbenchBinding(file, id) {
   return cfg;
 }
 
+// Local operator metadata only. Never accept a command from a plan or execute it here.
+function localEvaluator(file, project, inputs) {
+  const registry = join(dirname(file), "uep-evaluators.json");
+  if (!lstatSync(registry, {throwIfNoEntry:false})) return;
+  const unavailable = {status:"unavailable"};
+  try {
+    const entries = readHandoff(registry);
+    const matches = entries.filter(e => e.project_id === project && e.source_id === inputs.source_id &&
+      e.benchmark_id === inputs.benchmark_id);
+    if (!matches.length) return;
+    const [entry] = matches;
+    if (matches.length !== 1 || !/^[a-f0-9]{64}$/.test(inputs.benchmark_digest) ||
+        entry.benchmark_digest !== inputs.benchmark_digest) return unavailable;
+    const path = entry.path;
+    if (!isAbsolute(path) || /[\x00-\x1f\x7f]/.test(path) || realpathSync.native(path) !== path) return unavailable;
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (process.platform !== "win32" &&
+        ((stat.uid !== process.getuid() && stat.uid !== 0) || (stat.mode & 0o022) || !(stat.mode & 0o111)))) return unavailable;
+    if (createHash("sha256").update(readFileSync(path)).digest("hex") !== entry.sha256) return unavailable;
+    return {status:"matched", path};
+  } catch { return unavailable; }
+}
+
 function readExternalReport(file) {
   try {
     const stat = lstatSync(file);
@@ -504,6 +527,7 @@ async function main() {
       const inputs = Object.fromEntries(keys.map(key => [key,result.inputs[key]]));
       if (body.evaluation) inputs.evaluation = evaluationInputs(result.inputs, body.evaluation);
       return { exp_id, round, ...(body.evaluation && {plan_id}), inputs,
+        local_evaluator: body.evaluation ? undefined : localEvaluator(values["handoff-file"] ?? defaultFile, session.project_id, inputs),
         local_algorithm:localAlgorithm(result.inputs.reproduction?.implementation_sha256) };
     }
     return externalReceipt(result);

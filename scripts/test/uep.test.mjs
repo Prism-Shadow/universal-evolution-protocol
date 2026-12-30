@@ -344,6 +344,27 @@ test("status never writes or prints credentials and deploy requires an approved 
     Object.assign(extraInputs,{reproduction,preflight,harness_version:"0.180.0",test_candidate_ids:[token]});
     assert.equal((await invoke("status")).status,"claimed");
     assert.equal(sessions.at(-1),"Bearer "+token+"-saved");
+    const registry = join(dir,"uep-evaluators.json");
+    const path = join(dir,"evaluator");
+    const contents = "#!/bin/sh\nexit 1\n";
+    writeFileSync(path,contents,{mode:0o700});
+    const entry = {project_id:"p",source_id:"s",benchmark_id:"mini",benchmark_digest:"1".repeat(64),
+      path,sha256:createHash("sha256").update(contents).digest("hex")};
+    Object.assign(extraInputs,{source_id:"s",benchmark_id:"mini",benchmark_digest:entry.benchmark_digest,
+      local_evaluator:{path:"/untrusted"}});
+    assert.equal((await invoke("inputs")).local_evaluator,undefined);
+    save(registry,[entry]);
+    assert.deepEqual((await invoke("inputs")).local_evaluator,{status:"matched",path});
+    save(registry,[{...entry,project_id:"another"}]);
+    assert.equal((await invoke("inputs")).local_evaluator,undefined);
+    for (const entries of [[entry,entry],[{...entry,benchmark_digest:"0".repeat(64)}],[{...entry,path:"relative"}]]) {
+      save(registry,entries);
+      assert.deepEqual((await invoke("inputs")).local_evaluator,{status:"unavailable"});
+    }
+    save(registry,[entry]);
+    writeFileSync(path,contents+"# changed");
+    assert.deepEqual((await invoke("inputs")).local_evaluator,{status:"unavailable"});
+    rmSync(registry);
     const {inputs, local_algorithm} = await invoke("inputs");
     assert.equal(local_algorithm.status,"mismatch");
     assert.match(local_algorithm.implementation_sha256,/^[a-f0-9]{64}$/);

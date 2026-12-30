@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { externalPrompt } from "../src/experiments/external-prompt.js";
-import { externalReport, recordExternal, type ExternalRecord } from "../src/experiments/external.js";
+import { evaluationInputs, externalReport, recordExternal, type ExternalRecord } from "../src/experiments/external.js";
 
 function fixture() {
   const row = {
@@ -10,6 +10,7 @@ function fixture() {
   const ledger: ExternalRecord = { before: "original", inputs: {}, trials: {} };
   return {
     send: (report: unknown) => recordExternal(row, ledger, report),
+    inputs: () => evaluationInputs(row, ledger, {split:"train",side:"baseline"}),
     view: (review = false) => externalReport(row, ledger, review),
   };
 }
@@ -105,6 +106,47 @@ it("reports bounded activity before scoring, without accepting scores, percentag
   expect(view()).toMatchObject({activity:{split:"test"},test:{}});
 });
 
+it("reports a recoverable preflight block without approving a strict recipe or overwriting started work", () => {
+  const {send,view,inputs} = fixture();
+  const fail = {kind:"preflight",failed_checks:["executor"]};
+  const start = {kind:"progress",phase:"dispatching",split:"train",side:"baseline",batch_size:1};
+  expect(()=>send({...fail,failed_checks:["raw error"]})).toThrow();
+  expect(()=>send({...fail,log:"secret"})).toThrow();
+  send(fail);
+  expect(view()).toMatchObject({status:"running",activity:{phase:"blocked",at:expect.any(String)},
+    preflight:{ready:false,checks:{executor:"failed"}},trial_progress:{scored:0,invalid:0}});
+  expect(inputs).toThrow(/预检/);
+  expect(()=>send(start)).toThrow(/预检/);
+  expect(()=>send({kind:"freeze",side:"baseline"})).toThrow(/预检/);
+  send({kind:"progress",phase:"preparing"});
+  expect(view()).toMatchObject({activity:{phase:"preparing"},preflight:{ready:false,checks:{executor:"unknown"}}});
+  expect(inputs().recorded).toEqual([]);
+  send(start);
+  expect(()=>send(fail)).toThrow();
+  expect(view().activity?.phase).toBe("dispatching");
+});
+
+it("counts a whole candidate training arm on dispatch, even after partial grades and duplicate dispatches", () => {
+  const row = {state:{split:{diagnostic:["a","b"],holdout:["c","d"]},train_runs_per_case:1},runsPerCase:2,status:"running"};
+  const ledger: ExternalRecord = {before:"base", inputs:{concurrency:2}, trials:{}};
+  const send = (body:unknown)=>recordExternal(row,ledger,body);
+  const progress = ()=>externalReport(row,ledger).trial_progress;
+  const a = {case_id:"a",repeat:1,score:50}, b = {...a,case_id:"b"};
+  send({kind:"trials",split:"train",side:"baseline",trials:[a,b]});
+  send({kind:"candidate",candidate_id:"V1",text:"one"});
+  expect(progress()).toMatchObject({scored:2,planned:10});
+  const arm = {split:"train",side:"candidate",candidate_id:"V1"};
+  const dispatch = {kind:"progress",phase:"dispatching",batch_size:2,...arm};
+  send(dispatch);
+  send(dispatch);
+  expect(progress()).toMatchObject({scored:2,planned:12});
+  send({kind:"trials",...arm,trials:[a]});
+  expect(progress()).toMatchObject({scored:3,planned:12});
+  send({kind:"trials",...arm,trials:[b]});
+  send({kind:"freeze",side:"baseline"});
+  expect(progress()).toMatchObject({scored:4,planned:12});
+});
+
 it("validates optional completion details, keeps missing usage distinct from zero and seals the first receipt", () => {
   const {send, view} = fixture();
   const teacher = {model_id:"teacher",thinking:"xhigh",cost:0,n_input_tokens:60,n_cache_tokens:20};
@@ -147,6 +189,9 @@ it("permits retaining the baseline and keeps its two independent test arms separ
   send({kind:"candidate", candidate_id:"V1", text:"discarded"});
   send({kind:"freeze", side:"baseline"});
   expect(view(true)).not.toHaveProperty("candidate");
+  expect(view(true)).toMatchObject({before:"original",candidates:[{candidate_id:"V1",text:"discarded"}]});
+  expect(view()).not.toHaveProperty("before");
+  expect(view().candidates[0]).not.toHaveProperty("text");
   const trials = [{case_id:"b", repeat:1, score:80, trial_id:"one-run"}];
   send({...test("baseline"), trials});
   expect(() => send({...test("candidate"), trials})).toThrow();
@@ -175,6 +220,7 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
     "- 并发上限　30",
   ]);
   expect(prompt).toContain("仅用训练数据");
+  expect(prompt).toContain("本地评测入口");
   expect(prompt).toContain("先读取当前对话实际使用的模型和思考等级，按原值指定");
   expect(prompt).toMatch(/冻结最终版本后.*相同条件.*原版和冻结版.*完整测试集/);
   expect(prompt).toContain("未经用户确认不得写回");

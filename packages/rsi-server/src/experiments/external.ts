@@ -39,7 +39,7 @@ export interface ExternalRecord {
   completed_at?: string;
   teacher?: Teacher;
   summary?: string;
-  activity?: {at:string} & ({phase:"preparing"|"optimizing"} |
+  activity?: {at:string} & ({phase:"preparing"|"optimizing"|"blocked"} |
     {phase:"dispatching"; split:Split; side:Side; candidate_id?:string; batch_size:number});
   completed?: boolean;
 }
@@ -253,7 +253,7 @@ export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: un
   const body = object(value);
   fields(body, ["split", "side", "candidate_id"]);
   if (data.completed) conflict();
-  if (strictPlan(data) && !data.preflight?.matched) conflict("请先完成复现条件预检。");
+  if (data.preflight?.matched === false || (strictPlan(data) && !data.preflight?.matched)) conflict("请先完成执行环境预检。");
   const { split, side, group, candidate, text } = trialArm(data, body, true);
   const { ids, count } = cases(row, split);
   const recorded = Object.values(data.trials[group] ?? {}).map(({ case_id, repeat, trial_id, score }) => ({
@@ -270,18 +270,20 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   if (body.kind === "progress" && body.phase === "preparing") {
     fields(body, ["kind","phase"]);
     if (data.completed || data.final_side || data.preflight?.matched || data.candidates?.length || Object.keys(data.trials).length) conflict();
+    // A retry clears the previous failure, but never attests a strict recipe.
+    delete data.preflight;
     data.activity = {phase:"preparing",at:now.toISOString()};
     return;
   }
   if (body.kind === "preflight") {
     if (body.failed_checks !== undefined) {
       fields(body, ["kind", "failed_checks"]);
-      if (!strict || data.preflight?.matched || data.completed) conflict();
+      if (data.preflight?.matched || data.completed || data.final_side || data.candidates?.length || Object.keys(data.trials).length) conflict();
       const failed = body.failed_checks;
       if (!Array.isArray(failed) || !failed.length || failed.length > executionChecks.length ||
           failed.some(key => !executionChecks.includes(key))) invalid();
       data.preflight = {matched:false, failed_checks:[...new Set(failed)]};
-      delete data.activity;
+      data.activity = {phase:"blocked",at:now.toISOString()};
       return;
     }
     fields(body, ["kind", "observed", "executor_ready", "grader_ready"]);
@@ -294,7 +296,7 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
     delete data.activity;
     return;
   }
-  if (strict && !data.preflight?.matched) conflict("请先完成复现条件预检。");
+  if (data.preflight?.matched === false || (strict && !data.preflight?.matched)) conflict("请先完成执行环境预检。");
   if (body.kind === "complete") {
     const {teacher,summary} = completion(body,strict);
     if (data.completed) {
@@ -326,6 +328,8 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
       const {split,side,candidate,group} = trialArm(data,body,true);
       const {ids,count} = cases(row,split);
       if (n > ids.length * count - Object.keys(data.trials[group] ?? {}).length) conflict();
+      // Mark the dispatched arm once, before its first grade arrives.
+      if (split === "train") data.trials[group] ??= {};
       data.activity = {phase:"dispatching",at,split,side,batch_size:n,...(candidate && {candidate_id:candidate.candidate_id})};
     }
     return;
@@ -462,8 +466,9 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
   // Count only registered updates and admitted test arms, not unused update budget.
   const strict = strictPlan(data);
   const decisions = strict && selection(row,data);
-  const plannedTraining = strict ? (1+(data.candidates?.length ?? 0)) * train.ids.length * train.count
-    : data.final_side ? training : Math.max(training, train.ids.length * train.count);
+  const updates = strict ? (data.candidates?.length ?? 0)
+    : Object.keys(data.trials).filter(group => group.startsWith("train_candidate:")).length;
+  const plannedTraining = !strict && data.final_side ? training : (1 + updates) * train.ids.length * train.count;
   const extraTests = strict?.test_versions === "accepted" ? Math.max(0,(decisions?.accepted.length ?? 0)-1) : 0;
   const planned = plannedTraining + (2+extraTests) * test.ids.length * test.count;
   const baseline = data.completed && summarize(row,data,"test_baseline");
@@ -513,6 +518,7 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
       mean_delta:candidate.score_mean-baseline.score_mean, improved:changes.filter(d=>d>0).length,
       regressed:changes.filter(d=>d<0).length, unchanged:changes.filter(d=>!d).length,
     } : {}),
-    ...(review && visible ? {before:data.before,candidate:visible.text} : {}),
+    ...(review && candidates.length ? {before:data.before} : {}),
+    ...(review && visible ? {candidate:visible.text} : {}),
   };
 }

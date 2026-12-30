@@ -6,6 +6,20 @@
 
 **唯一执行方是外部 Agent。** L3 不加载模型、执行算法、调度任务或决定候选版本。工作台负责生成交接 Prompt，用户将其交给自己的 Agent。旧的内部启动、分阶段执行、恢复命令均已移除。旧记录可以查阅，尚未执行的旧计划需要重新创建交接。
 
+## 绑定本地评测入口
+
+工作台与执行机分离时，可在工作台主机的 `workbench-handoff.json` 同目录配置仅当前用户可读写的 `uep-evaluators.json`。自定义交接文件时使用该文件的目录。每个项目、来源和题库只配置一个入口。
+
+```json
+[{
+  "project_id": "my-project", "source_id": "codex-local", "benchmark_id": "suite",
+  "benchmark_digest": "<题库内容 SHA-256>", "path": "/opt/uep/evaluator",
+  "sha256": "<入口文件 SHA-256>"
+}]
+```
+
+入口文件由部署方提供，使用绝对路径，支持 `help`。领取后，UEP Skill 的 `inputs` 命令在本机校验路径和摘要，返回顶层 `local_evaluator`。匹配时返回 `status=matched` 和 `path`，配置冲突或摘要不一致时返回 `status=unavailable` 并停止派题。未配置匹配项时沿用原流程。入口路径不进入 Prompt 或服务端 API。
+
 ## 创建交接
 
 如需固定模型、算法实现、执行环境和选版规则，参见[第六步复现联调](./reproduction.zh.md)。普通模式可省略 `reproduction`。

@@ -41,6 +41,7 @@ export function externalPrompt(plan: {
     ...(plan.seed_evidence?.length ? [`- 历史训练证据　${plan.seed_evidence.length} 条摘要，${plan.reproduction ? "不传入独立优化会话" : "仅供优化时参考"}`] : []),
     "",
     "实验要求",
+    "- 通过 UEP Skill 核对授权和本地评测入口，按预检重试规则执行，遇阻时上报。",
     plan.reproduction
       ? "- 按实验编号核对适配参数并上报预检。匹配后，每次更新用独立优化会话。"
       : "- 委派优化前，先读取当前对话实际使用的模型和思考等级，按原值指定并核对独立会话。",
