@@ -71,6 +71,7 @@ export interface CaptureSessionInput {
   rolloutPath: string;
   fileIdentity: string | null;
   byteOffset: number;
+  headPrefixSha256?: string | null;
   records: readonly AmspRecord[];
   runId?: string | null;
   captureState?: string;
@@ -422,6 +423,7 @@ export class CaptureQueue {
           rolloutPath: input.rolloutPath,
           fileIdentity: input.fileIdentity,
           byteOffset: input.byteOffset,
+          headPrefixSha256: input.headPrefixSha256 ?? existing?.headPrefixSha256 ?? null,
           currentGeneration: targetGeneration,
           lastRevision: chunk.revision,
           lastAckedRevision: existing?.lastAckedRevision ?? 0,

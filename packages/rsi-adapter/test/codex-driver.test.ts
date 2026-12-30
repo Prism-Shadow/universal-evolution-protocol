@@ -148,7 +148,7 @@ describe("codex driver", () => {
       evalAvailable: false,
     });
     expect(cell.harnessVersion).toBe("0.180.0");
-    expect(await cell.studentRuntime()).toBeUndefined();
+    expect(await cell.studentRuntime()).toEqual({ model_id: "another-model" });
   });
 
   it("leaves ambiguous, indirect or placeholder Student configuration unresolved", async () => {

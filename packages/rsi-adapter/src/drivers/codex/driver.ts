@@ -39,6 +39,7 @@ import { codexStudentRuntime } from "./student-runtime.js";
 import type { CodexHooks } from "./hooks.js";
 import type { EvalRunner } from "./eval-runner.js";
 import { normalizeRolloutEntries } from "./normalize.js";
+import { probeCodexCliVersion } from "./executable.js";
 import {
   discoverRolloutFiles,
   listDiscoveredRollouts,
@@ -65,6 +66,7 @@ export class CodexDriver implements HarnessDriver {
   readonly backgroundDiscovery: boolean;
   private readonly capture: CaptureQueue;
   readonly project?: CodexProject;
+  private probedHarnessVersion?: string;
 
   readonly supportsAgentsFile = true;
   private readonly scopedRoots = new Map<string, TargetRoots>();
@@ -131,12 +133,20 @@ export class CodexDriver implements HarnessDriver {
   }
 
   get harnessVersion() {
-    return this.options.config.harnessVersion;
+    if (this.options.config.harnessVersion !== undefined) return this.options.config.harnessVersion;
+    if (this.probedHarnessVersion !== undefined) return this.probedHarnessVersion;
+    return undefined;
+  }
+
+  async ensureHarnessVersion(): Promise<string | undefined> {
+    if (this.options.config.harnessVersion !== undefined) return this.options.config.harnessVersion;
+    if (this.probedHarnessVersion !== undefined) return this.probedHarnessVersion;
+    const probed = await probeCodexCliVersion();
+    this.probedHarnessVersion = probed?.version;
+    return this.probedHarnessVersion;
   }
 
   async studentRuntime() {
-    // A separately provisioned execution cell has its own model and flags.
-    if (this.codexCell) return undefined;
     return codexStudentRuntime(this.scopedRoots.get("global")!.agentsRoot!);
   }
 
@@ -244,14 +254,23 @@ export class CodexDriver implements HarnessDriver {
         if (
           state !== null &&
           state.size === existing.byteOffset &&
-          state.identity === existing.fileIdentity
+          state.identity === existing.fileIdentity &&
+          existing.headPrefixSha256 !== null &&
+          existing.headPrefixSha256 !== undefined
         ) {
-          const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
-          if (snapshot !== null) {
-            const latestTitle = (await resolveCodexTitles(config.codexHome, [req.session_id])).get(
-              req.session_id,
-            );
-            if ((snapshot.title ?? undefined) === latestTitle) return { snapshot };
+          const current = await readRolloutIncremental(existing.rolloutPath, {
+            byteOffset: existing.byteOffset,
+            fileIdentity: existing.fileIdentity,
+            headPrefixSha256: existing.headPrefixSha256,
+          });
+          if (!current.reset && current.byteOffset === existing.byteOffset) {
+            const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
+            if (snapshot !== null) {
+              const latestTitle = (await resolveCodexTitles(config.codexHome, [req.session_id])).get(
+                req.session_id,
+              );
+              if ((snapshot.title ?? undefined) === latestTitle) return { snapshot };
+            }
           }
         }
       }
@@ -289,9 +308,19 @@ export class CodexDriver implements HarnessDriver {
       sourceId: config.sourceId,
     });
     const visibility = { ...normalized.visibility };
+    const gaps = [...normalized.gaps];
+    if (read.droppedLines > 0 || read.tornTail) {
+      visibility.raw_log = visibility.raw_log === "available" ? "partial" : visibility.raw_log;
+      gaps.push({
+        domain: "raw_log",
+        reason: read.tornTail ? "truncated" : "unreported",
+        detail: { note: `dropped_lines=${read.droppedLines};torn_tail=${read.tornTail}` },
+      });
+    }
     for (const domain of Object.keys(visibility) as (keyof typeof visibility)[]) {
       if (config.visibility[domain] !== "available") visibility[domain] = config.visibility[domain];
     }
+    const integrity = { dropped_lines: read.droppedLines, torn_tail: read.tornTail };
 
     if (isPreview) {
       const snapshot = previewSessionSnapshot({
@@ -308,7 +337,8 @@ export class CodexDriver implements HarnessDriver {
         updatedAt: rollout.updatedAt,
         status: "unknown",
         visibility,
-        gaps: normalized.gaps,
+        gaps,
+        integrity,
         ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
         ...(normalized.skillEvidence !== undefined
           ? { skillEvidence: normalized.skillEvidence }
@@ -336,7 +366,8 @@ export class CodexDriver implements HarnessDriver {
       updatedAt: rollout.updatedAt,
       status: "unknown",
       visibility,
-      gaps: normalized.gaps,
+      gaps,
+      integrity,
       ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
       ...(normalized.skillEvidence !== undefined
         ? { skillEvidence: normalized.skillEvidence }
@@ -347,6 +378,7 @@ export class CodexDriver implements HarnessDriver {
       byteOffset: read.byteOffset,
       records: normalized.records,
       captureState: "active",
+      headPrefixSha256: read.headPrefixSha256,
     });
     if (result.status === "quota_halted") {
       throw new RsiError(

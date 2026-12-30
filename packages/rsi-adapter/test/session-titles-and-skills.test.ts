@@ -517,6 +517,7 @@ describe("session titles and skill evidence", () => {
         mtimeMs: info.mtimeMs,
         size: info.size,
         identity: `${info.dev}:${info.ino}`,
+        kind: "main",
       });
       expect(head).not.toBeNull();
       expect(head?.workspace).toBe("/tmp/proj");

@@ -461,7 +461,19 @@ export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEng
 
 async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
   const { driver } = options;
-  const student = await driver.studentRuntime?.();
+  let student: NonNullable<HarnessInfo["extensions"]>["student_runtime"];
+  try {
+    student = await driver.studentRuntime?.();
+  } catch {
+    student = undefined;
+  }
+  if ("ensureHarnessVersion" in driver && typeof (driver as { ensureHarnessVersion?: unknown }).ensureHarnessVersion === "function") {
+    try {
+      await (driver as { ensureHarnessVersion: () => Promise<string | undefined> }).ensureHarnessVersion();
+    } catch {
+      // Discovery must not fail because a CLI probe timed out.
+    }
+  }
   const capabilities = capabilitiesForSource(driver, options.targets);
   // Managed pull-only global bindings have no background capture. Permit
   // the same read-only, on-demand trace preview as worktree bindings.
@@ -487,6 +499,19 @@ async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
       ...(workbenchPreview ? { workbench_preview: true } : {}),
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
       ...(student ? { student_runtime: student } : {}),
+      student_runtime_status: student ? "configured" : "unresolved",
+      ...(!student || driver.harnessVersion === undefined
+        ? {
+            runtime_gaps: [
+              ...(!student
+                ? [{ field: "student_runtime" as const, reason: "unreported" as const }]
+                : []),
+              ...(driver.harnessVersion === undefined
+                ? [{ field: "harness_version" as const, reason: "unreported" as const }]
+                : []),
+            ],
+          }
+        : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined
         ? { binding: { project_id: options.projectId, agent_id: options.agentId ?? null } }

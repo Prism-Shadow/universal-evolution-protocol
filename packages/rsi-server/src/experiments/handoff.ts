@@ -9,7 +9,7 @@ import type { prepareVerification } from "./verification.js";
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "000199f6180c62cb09ff2ef32295c53c214e47830b03e4f115bd17ff69e1ba0b",
+  digest: "a80bb58f4825db9b6d91ece516e81de5aa60d4ae64af22139ef8e6f58ac10b65",
 } as const;
 
 export interface Handoff {
@@ -76,7 +76,7 @@ export function requireActive(item: Handoff, now: Date) {
 export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<typeof prepareVerification>>["preview"],
   canvas: string, owner: string, now: Date, harness: string,
   evidence: { session_id: string; digest: string; stored_revision?: number; record_count: number;
-    recent_tool_calls: number; recent_tool_errors: number }[] = []) {
+    recent_tool_calls?: number; recent_tool_errors?: number; gaps?: Array<{ domain: string; reason: string }> }[] = []) {
   if (preview.execution !== "external" || preview.mode !== "evolve" || !preview.train_runs_per_case ||
       row.evalEnvironment !== "target_harness" || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(canvas)) {
     throw new ConsoleError(409, "unsupported_capability", "请选择外部 Agent、优化目标和独立测试集。");

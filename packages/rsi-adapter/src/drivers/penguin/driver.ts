@@ -42,6 +42,7 @@ import {
   readJsonlShard,
 } from "./reader.js";
 import { lookupSessionStatus } from "./status-overlay.js";
+import { penguinHarnessVersion, penguinStudentRuntime } from "./student-runtime.js";
 
 const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -82,6 +83,7 @@ export interface PenguinDriverOptions {
   serverUrl?: string;
   /** Defaults to on when `serverUrl` is set. */
   statusOverlay?: boolean;
+  backgroundCapture?: boolean;
   statusTimeoutMs?: number;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   evalRunner?: EvalRunner;
@@ -94,7 +96,8 @@ type Obj = Record<string, unknown>;
 export class PenguinDriver implements HarnessDriver {
   readonly harnessType = "penguin" as const;
   readonly supportsPreviewPull = true;
-  readonly harnessVersion?: string;
+  readonly backgroundDiscovery: boolean;
+  harnessVersion?: string;
   private web: DatabaseSync | null = null;
   private readonly overlay: boolean;
 
@@ -106,7 +109,25 @@ export class PenguinDriver implements HarnessDriver {
       throw new Error(`agentId ${JSON.stringify(options.agentId)} is not a valid id.`);
     }
     this.harnessVersion = options.harnessVersion;
+    this.backgroundDiscovery = options.backgroundCapture !== false;
     this.overlay = options.statusOverlay ?? options.serverUrl !== undefined;
+  }
+
+  async ensureHarnessVersion() {
+    if (this.harnessVersion !== undefined) return this.harnessVersion;
+    this.harnessVersion = await penguinHarnessVersion({
+      penguinDataDir: this.options.penguinDataDir,
+      ...(this.options.serverUrl !== undefined ? { serverUrl: this.options.serverUrl } : {}),
+    });
+    return this.harnessVersion;
+  }
+
+  async studentRuntime() {
+    return penguinStudentRuntime({
+      penguinDataDir: this.options.penguinDataDir,
+      projectId: this.options.projectId,
+      agentId: this.options.agentId ?? "default_agent",
+    });
   }
 
   capabilities(): HarnessCapabilities {
@@ -204,8 +225,15 @@ export class PenguinDriver implements HarnessDriver {
     let dropped = 0;
     let torn = false;
     let bytes = 0;
+    let missingShards = 0;
+    const missingIndexes: number[] = [];
     for (const shard of shards) {
       const read = readJsonlShard(shard.filePath);
+      if (read.missing) {
+        missingShards += 1;
+        missingIndexes.push(shard.fileIndex);
+        continue;
+      }
       dropped += read.droppedLines;
       torn = torn || read.tornTail;
       for (const record of read.records) {
@@ -245,6 +273,21 @@ export class PenguinDriver implements HarnessDriver {
       gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
     } else if (baseVisibility.skill_usage === "partial" && skillEvidence.length > 0) {
       gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
+    }
+    if (missingShards > 0) {
+      if (records.length === 0 && missingShards === shards.length) throw notFound();
+      visibility = {
+        ...visibility,
+        raw_log: visibility.raw_log === "available" ? "partial" : visibility.raw_log,
+      };
+      gaps.push({
+        domain: "raw_log",
+        reason: "not_captured",
+        detail: {
+          lost_from: String(missingIndexes[0] ?? ""),
+          lost_to: String(missingIndexes[missingIndexes.length - 1] ?? ""),
+        },
+      });
     }
     const title = cleanSessionTitle(row.title);
     const isPreview = req.preview === true;

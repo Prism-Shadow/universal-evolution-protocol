@@ -22,6 +22,7 @@ export const HARNESS_TYPES: readonly HarnessType[] = [
   "claude_code",
   "opencode",
   "penguin",
+  "pi",
   "custom",
 ];
 

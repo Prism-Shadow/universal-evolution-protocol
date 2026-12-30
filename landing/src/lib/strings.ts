@@ -346,7 +346,7 @@ export const zh = {
           fields: {
             protocol_version: '协议版本，固定为 "v1"，须与路径 /v1 一致。',
             source_id: "Adapter 实例稳定标识（机器 + home + profile），跨重启不变，严禁使用 cwd。",
-            harness_type: "闭合来源枚举：codex、claude_code、opencode、penguin 或 custom。",
+            harness_type: "闭合来源枚举：codex、claude_code、opencode、penguin、pi 或 custom。",
             harness_version: "外部 Harness 自身版本号（与 Adapter 版本分离）。",
             connection_modes: '支持的连接方向；仅出站部署声明为 ["push"]。',
             access_level: "接入层级摘要：white_box、gray_box 或 black_box。",

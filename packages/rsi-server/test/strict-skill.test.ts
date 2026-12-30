@@ -280,13 +280,17 @@ it.each([
       expect(await (await call("inputs")).json()).toMatchObject({ inputs: { before: "Review the output." } });
       return;
     }
-    const inputs = await (await call("inputs")).json();
+    const inputs = await (await call("inputs")).json() as {
+      inputs: { seed_evidence?: Array<Record<string, unknown>>; reproduction?: Record<string, unknown> };
+    };
     expect(inputs).toMatchObject({ inputs: { algorithm, before: content, training_case_ids: ["CASE-001-a"],
       train_runs_per_case: 1, runs_per_case: 3, concurrency: reproduction ? 24 : mode === "external" ? 5 : 2 } });
     expect(JSON.stringify(inputs)).not.toMatch(/CASE-002-b|Task B|private evidence text|unselected-history/);
     if (mode === "external-expired") {
       expect(inputs).toMatchObject({ inputs: { seed_evidence: [{ session_id: "reviewed-history",
-        stored_revision: 1, digest: expect.any(String), record_count: 1, recent_tool_calls: 0, recent_tool_errors: 0 }] } });
+        stored_revision: 1, digest: expect.any(String), record_count: 1 }] } });
+      expect(inputs.inputs.seed_evidence?.[0]).not.toHaveProperty("recent_tool_calls");
+      expect(inputs.inputs.seed_evidence?.[0]).not.toHaveProperty("recent_tool_errors");
       expect(h.prompt).toContain("历史训练证据");
       expect(JSON.stringify(h)).not.toMatch(/reviewed-history|private evidence text|unselected-history/);
     } else {

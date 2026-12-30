@@ -142,7 +142,7 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/p
 
 `HarnessInfo` 是连接能力的唯一事实来源：
 
-- 必填字段：`protocol_version: "v1"`、`source_id`（机器 + Harness home + profile 的稳定标识，跨重启不变，严禁使用 `cwd`）、`harness_type`（`"codex" | "claude_code" | "opencode" | "penguin" | "custom"`）、`connection_modes`（`Array<"push" | "pull">`）、`access_level`（`"white_box" | "gray_box" | "black_box"`）、`capabilities`（含 `traces.{list,pull,push,source_replay}`、`skills.{pull,push,rollback,needs_manual_approval,scopes,writable}`、`hooks.{install,events}`、`eval.run`）以及 `default_visibility`。可选：`harness_version`。
+- 必填字段：`protocol_version: "v1"`、`source_id`（机器 + Harness home + profile 的稳定标识，跨重启不变，严禁使用 `cwd`）、`harness_type`（`"codex" | "claude_code" | "opencode" | "penguin" | "pi" | "custom"`）、`connection_modes`（`Array<"push" | "pull">`）、`access_level`（`"white_box" | "gray_box" | "black_box"`）、`capabilities`（含 `traces.{list,pull,push,source_replay}`、`skills.{pull,push,rollback,needs_manual_approval,scopes,writable}`、`hooks.{install,events}`、`eval.run`）以及 `default_visibility`。可选：`harness_version`。
 - 可选的 `extensions` 包含实现标识 `adapter`、本地绑定 `binding`、评测环境 `codex_cell` 和目标能力 `targets`。未知扩展可忽略。
 - 连接在平台侧直接绑定 Project（及可选 Workspace/Agent），协议不设 `supported_scopes`；仅出站（`["push"]`）模式首次推送须在 `traces.push` 中携带 `connection` 能力摘要。
 - 当 `traces.source_replay === false` 时，`hooks.install` 传 `delivery.mode: "native_log"` 返回 `400 invalid_request`，强制使用 `"local_buffer"`。
@@ -327,7 +327,7 @@ Codex 的 `global` 对应 `$CODEX_HOME/AGENTS.md`。管理员可以配置 `RSI_A
 
 ### 多系统 Adapter 边界、部署拓扑与首轮验证契约
 
-内置驱动为 Codex、Claude Code、OpenCode 和 Penguin。自定义来源使用[只读 SDK](../examples/trace-adapter/) 做会话发现和读取。下表中的 Codex 版本对应首轮验证。
+内置驱动为 Codex、Claude Code、OpenCode、Penguin 和 Pi。自定义来源使用[只读 SDK](../examples/trace-adapter/) 做会话发现和读取。下表中的 Codex 版本对应首轮验证。
 
 | 外部 Harness | Hook 流派 | 会话读取路径 | 核心适配约束 |
 |---|---|---|---|
@@ -336,6 +336,7 @@ Codex 的 `global` 对应 `$CODEX_HOME/AGENTS.md`。管理员可以配置 `RSI_A
 | **OpenCode** | 无 Hook（`hooks.install: false`） | SQLite `opencode.db` | 从 `opencode.db` 读取并归一化，`traces.source_replay: false`、`harness_type: "opencode"`，不安装会话结束 Hook |
 | **通用 HTTP Adapter** | 按 `capabilities` 可选 | 实现 `/v1` | 必须保证稳定 `source_id`、五域可见性与幂等语义 |
 | **Penguin（原生）** | 无 Hook | 直读原生 AMSP 记录 | `normalization: "native"`、`harness_type: "penguin"`，不伪造 `pending_trust` |
+| **Pi** | 无 Hook（`hooks.install: false`） | Agent 会话目录下的 JSONL v3 | 解析会话树，报告 `harness_type: "pi"`，非活动分支保留为 `pi_record` 事件 |
 
 **部署拓扑**：默认回环地址为 L3 `127.0.0.1:7373` 和 L2 `127.0.0.1:7374`，跨机通信使用 TLS 反代或 SSH 隧道。**双向可达（`push` + `pull`）**日常增量走 `traces.push`，补拉历史、拉写 Skill 与 `eval.run` 走平台入站调用；**仅出站（`["push"]`，collection-only）**穿透 NAT 持续推送并在首次 push 携带 `connection` 摘要，平台主动拉取与自动写回按钮在工作台保持隐藏。
 

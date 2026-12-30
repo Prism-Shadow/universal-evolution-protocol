@@ -18,6 +18,7 @@ import {
   isHarnessDriverName,
   isImplementedDriverName,
   resolveAutoDriver,
+  resolveOpenCodeLocations,
   staticCapabilities,
   type HarnessDriverName,
   type ImplementedDriverName,
@@ -25,12 +26,13 @@ import {
 
 export type DriverPreference = "auto" | HarnessDriverName;
 export type ResolvedDriver = ImplementedDriverName;
-export type ProjectDriverName = "codex" | "claude_code" | "opencode";
+export type ProjectDriverName = "codex" | "claude_code" | "opencode" | "pi";
 
 export const PROJECT_DRIVER_NAMES: readonly ProjectDriverName[] = [
   "codex",
   "claude_code",
   "opencode",
+  "pi",
 ] as const;
 
 export { driverSettingOptions, isHarnessDriverName, isImplementedDriverName };
@@ -91,6 +93,7 @@ export interface ManagedAdapterBinding {
   opencode_data_dir?: string;
   opencode_config_dir?: string;
   opencode_db_path?: string;
+  pi_agent_dir?: string;
   control_token: string;
   control_scopes: string[];
   connection_modes: ["pull"];
@@ -117,6 +120,8 @@ interface LocalL2Credentials {
   l3_url?: string;
   l3_dir?: string;
   codex_home?: string;
+  claude_config_dir?: string;
+  pi_agent_dir?: string;
   project_id?: string;
   agent_id?: string | null;
   driver?: ResolvedDriver;
@@ -148,6 +153,7 @@ export interface RsiUpOptions {
   l2StateDir?: string;
   codexHome?: string;
   claudeConfigDir?: string;
+  piAgentDir?: string;
   opencodeDataDir?: string;
   opencodeConfigDir?: string;
   opencodeDbPath?: string;
@@ -174,6 +180,8 @@ export interface RsiStackEffects {
   resolveBinary: (kind: "server" | "adapter") => { command: string; prefixArgs: string[] };
   isCodexAvailable: () => boolean;
   isClaudeAvailable?: () => boolean;
+  isOpenCodeAvailable?: () => boolean;
+  isPiAvailable?: () => boolean;
   env: NodeJS.ProcessEnv;
   homedir: () => string;
   platform: NodeJS.Platform;
@@ -605,6 +613,8 @@ async function ensureL2Running(
     agentId: string | null;
     l3Url: string;
     codexHome?: string;
+    claudeConfigDir?: string;
+    piAgentDir?: string;
     bindingsFile?: string;
     managed: boolean;
     useBindingsFile?: boolean;
@@ -667,6 +677,12 @@ async function ensureL2Running(
   serveArgs.push("--agent", opts.agentId ?? "default_agent");
   if (opts.codexHome) {
     serveArgs.push("--codex-home", opts.codexHome);
+  }
+  if (opts.driver === "claude_code" || opts.claudeConfigDir) {
+    if (opts.claudeConfigDir) serveArgs.push("--claude-config-dir", opts.claudeConfigDir);
+  }
+  if (opts.driver === "pi" && opts.piAgentDir) {
+    serveArgs.push("--pi-agent-dir", opts.piAgentDir);
   }
   if (opts.useBindingsFile && opts.bindingsFile) {
     serveArgs.push("--bindings-file", opts.bindingsFile);
@@ -777,9 +793,10 @@ async function fetchAdapterInfo(
     });
     if (!res.ok) return null;
     const body = (await res.json()) as Record<string, unknown>;
-    const cell = (body.extensions as { codex_cell?: { model?: string } })?.codex_cell;
+    const cell = (body.extensions as { codex_cell?: { model?: string }; student_runtime?: { model_id?: string } })?.codex_cell;
+    const studentModel = (body.extensions as { student_runtime?: { model_id?: string } })?.student_runtime?.model_id;
     if (!fx.env.RSI_LOCAL_PROJECT_ID && expected.driver === "codex" && fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" &&
-        cell?.model !== fx.env.RSI_EXPERIMENT_MODEL) return null;
+        cell?.model !== fx.env.RSI_EXPERIMENT_MODEL && studentModel !== fx.env.RSI_EXPERIMENT_MODEL) return null;
     const project = (body.extensions as { project?: { worktree_id: string } })?.project;
     if (project?.worktree_id !== fx.env.RSI_LOCAL_PROJECT_ID) return null;
     const binding = (body.extensions as { binding?: { project_id?: unknown; agent_id?: unknown } })?.binding;
@@ -788,7 +805,7 @@ async function fetchAdapterInfo(
       body.source_id !== expected.sourceId ||
       body.harness_type !== expected.driver ||
       binding?.project_id !== expected.projectId ||
-      binding.agent_id !== (expected.agentId ?? "default_agent")
+      (binding.agent_id ?? "default_agent") !== (expected.agentId ?? "default_agent")
     ) return null;
     return {
       capabilities: body.capabilities,
@@ -827,7 +844,7 @@ async function fetchBoundAdapterInfo(
       body.source_id !== binding.source_id ||
       body.harness_type !== binding.driver ||
       ext?.binding?.project_id !== binding.project_id ||
-      ext?.binding?.agent_id !== (binding.agent_id ?? "default_agent") ||
+      (ext?.binding?.agent_id ?? "default_agent") !== (binding.agent_id ?? "default_agent") ||
       (ext?.project?.worktree_id ?? undefined) !== binding.worktree_id
     ) {
       return null;
@@ -992,6 +1009,8 @@ async function ensureSourceTokens(
       l3_url: l3Url,
       l3_dir: path.resolve(opts.l3DataDir),
       codex_home: opts.codexHome,
+      claude_config_dir: opts.claudeConfigDir,
+      pi_agent_dir: opts.piAgentDir,
       project_id: opts.projectId,
       agent_id: opts.agentId,
       driver: opts.driver,
@@ -1045,12 +1064,12 @@ function sameBindingTarget(a: ManagedAdapterBinding, b: Omit<ManagedAdapterBindi
     (a.project_root ?? null) === (b.project_root ?? null) &&
     (a.worktree_id ?? null) === (b.worktree_id ?? null) &&
     a.project_id === b.project_id &&
-    (a.agent_id ?? null) === (b.agent_id ?? null) &&
+    (a.agent_id ?? "default_agent") === (b.agent_id ?? "default_agent") &&
     a.config_identity === b.config_identity
   );
 }
 
-const GLOBAL_DRIVER_NAMES: readonly ("codex" | "claude_code")[] = ["codex", "claude_code"] as const;
+const GLOBAL_DRIVER_NAMES: readonly ("codex" | "claude_code" | "opencode" | "pi")[] = ["codex", "claude_code", "opencode", "pi"] as const;
 
 async function registerGlobalBindings(
   fx: RsiStackEffects,
@@ -1077,11 +1096,12 @@ async function registerGlobalBindings(
     bySource.set(item.source_id, item);
   }
 
-  const availableDrivers = GLOBAL_DRIVER_NAMES.filter((driver) =>
-    driver === "codex"
-      ? opts.driver === "codex" || fx.isCodexAvailable()
-      : opts.driver === "claude_code" || Boolean(fx.isClaudeAvailable?.()),
-  );
+  const availableDrivers = GLOBAL_DRIVER_NAMES.filter((driver) => {
+    if (driver === "codex") return opts.driver === "codex" || fx.isCodexAvailable();
+    if (driver === "claude_code") return opts.driver === "claude_code" || Boolean(fx.isClaudeAvailable?.());
+    if (driver === "opencode") return opts.driver === "opencode" || Boolean(fx.isOpenCodeAvailable?.());
+    return opts.driver === "pi" || Boolean(fx.isPiAvailable?.());
+  });
   const availableSet = new Set<string>(availableDrivers);
 
   for (const [sourceId, item] of [...bySource.entries()]) {
@@ -1100,7 +1120,23 @@ async function registerGlobalBindings(
     const configIdentity =
       driver === "codex"
         ? normalizeIdentityPath(codexHome, fx.platform)
-        : normalizeIdentityPath(claudeConfigDir, fx.platform);
+        : driver === "claude_code"
+          ? normalizeIdentityPath(claudeConfigDir, fx.platform)
+          : driver === "pi"
+            ? normalizeIdentityPath(opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent"), fx.platform)
+            : (() => {
+              const located = resolveOpenCodeLocations({
+                ...(opts.opencodeDataDir !== undefined ? { dataDir: opts.opencodeDataDir } : {}),
+                ...(opts.opencodeConfigDir !== undefined ? { configDir: opts.opencodeConfigDir } : {}),
+                ...(opts.opencodeDbPath !== undefined ? { dbPath: opts.opencodeDbPath } : {}),
+                env: fx.env,
+                home: fx.homedir(),
+              });
+              return JSON.stringify([
+                normalizeIdentityPath(located.dataDir, fx.platform),
+                normalizeIdentityPath(located.configDir, fx.platform),
+              ]);
+            })();
     const candidateBase: Omit<ManagedAdapterBinding, "control_token" | "updated_at"> = {
       source_id: sourceId,
       driver,
@@ -1110,6 +1146,7 @@ async function registerGlobalBindings(
       state_dir: stateDir,
       ...(driver === "codex" ? { codex_home: codexHome } : {}),
       ...(driver === "claude_code" ? { claude_config_dir: claudeConfigDir } : {}),
+      ...(driver === "pi" ? { pi_agent_dir: opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent") } : {}),
       control_scopes: [...CONTROL_SCOPES],
       connection_modes: ["pull"],
       ...(keyPaths.trustedKeysPath ? { trusted_proof_keys_file: keyPaths.trustedKeysPath } : {}),
@@ -1190,24 +1227,16 @@ async function registerCwdProjectBindings(
       fx.env.CLAUDE_CONFIG_DIR ||
       path.join(fx.homedir(), ".claude"),
   );
-  const opencodeDataDir = path.resolve(
-    opts.opencodeDataDir ||
-      fx.env.RSI_ADAPTER_OPENCODE_DATA_DIR ||
-      fx.env.OPENCODE_DATA_DIR ||
-      path.join(fx.homedir(), ".local", "share", "opencode"),
-  );
-  const opencodeConfigDir = path.resolve(
-    opts.opencodeConfigDir ||
-      fx.env.RSI_ADAPTER_OPENCODE_CONFIG_DIR ||
-      fx.env.OPENCODE_CONFIG_DIR ||
-      path.join(fx.homedir(), ".config", "opencode"),
-  );
-  const opencodeDbPath = path.resolve(
-    opts.opencodeDbPath ||
-      fx.env.RSI_ADAPTER_OPENCODE_DB ||
-      fx.env.OPENCODE_DB ||
-      path.join(opencodeDataDir, "opencode.db"),
-  );
+  const opencode = resolveOpenCodeLocations({
+    ...(opts.opencodeDataDir !== undefined ? { dataDir: opts.opencodeDataDir } : {}),
+    ...(opts.opencodeConfigDir !== undefined ? { configDir: opts.opencodeConfigDir } : {}),
+    ...(opts.opencodeDbPath !== undefined ? { dbPath: opts.opencodeDbPath } : {}),
+    env: fx.env,
+    home: fx.homedir(),
+  });
+  const opencodeDataDir = opencode.dataDir;
+  const opencodeConfigDir = opencode.configDir;
+  const opencodeDbPath = opencode.dbPath ?? path.join(opencodeDataDir, "opencode.db");
 
   if (fs.existsSync(opts.bindingsFile)) loadAdapterBindingsFile(opts.bindingsFile);
   const existingText = await fx.readTextFile(opts.bindingsFile);
@@ -1223,9 +1252,11 @@ async function registerCwdProjectBindings(
     const configIdentity =
       driver === "codex"
         ? normalizeIdentityPath(codexHome, fx.platform)
-        : driver === "claude_code"
+        :       driver === "claude_code"
           ? normalizeIdentityPath(claudeConfigDir, fx.platform)
-          : JSON.stringify([
+          : driver === "pi"
+            ? normalizeIdentityPath(opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent"), fx.platform)
+            : JSON.stringify([
               normalizeIdentityPath(opencodeDataDir, fx.platform),
               normalizeIdentityPath(opencodeConfigDir, fx.platform),
               normalizeIdentityPath(opencodeDbPath, fx.platform),
@@ -1255,6 +1286,7 @@ async function registerCwdProjectBindings(
             opencode_db_path: opencodeDbPath,
           }
         : {}),
+      ...(driver === "pi" ? { pi_agent_dir: opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent") } : {}),
       control_scopes: [...PROJECT_BINDING_CONTROL_SCOPES],
       connection_modes: ["pull"],
       ...(keyPaths.trustedKeysPath ? { trusted_proof_keys_file: keyPaths.trustedKeysPath } : {}),
@@ -1335,7 +1367,7 @@ async function verifyConsoleSession(
     });
     const body = res.ok ? (await res.json()) as Record<string, unknown> : null;
     if (
-      body?.project_id === opts.projectId && body.agent_id === opts.agentId &&
+      body?.project_id === opts.projectId && (body.agent_id ?? "default_agent") === (opts.agentId ?? "default_agent") &&
       Array.isArray(body.scopes) && body.scopes.includes("experiment:read")
     ) {
       const scopes = body.scopes.filter((s): s is string => typeof s === "string");
@@ -1372,7 +1404,7 @@ async function existingConsoleSession(fx: RsiStackEffects, opts: StackOptions, t
   if (
     handoff?.version !== 1 || typeof handoff.console_token !== "string" || !handoff.console_token.trim() ||
     handoff.l3_url !== opts.l3Url || handoff.project_id !== opts.projectId ||
-    handoff.agent_id !== opts.agentId || !sameOrSwitchedManagedDriver
+    (handoff.agent_id ?? "default_agent") !== (opts.agentId ?? "default_agent") || !sameOrSwitchedManagedDriver
   ) {
     throw new Error("Console handoff mismatch. Check the stack settings or use a separate --handoff-file.");
   }
@@ -1497,7 +1529,7 @@ function resolveUpOptions(
     options.l2StateDir ?? path.join(fx.homedir(), ".penguin", "rsi-adapter", sourceId);
   const managed = !fx.env.RSI_LOCAL_PROJECT_ID && Boolean(options.managed || options.cwd || options.bindingsFile);
   const installHooks = options.installHooks ?? (!managed && driverSupportsHooks(driver));
-  const agentId = options.agentId ?? null;
+  const agentId = options.agentId?.trim() ? options.agentId.trim() : "default_agent";
   const handoffFile = resolveHandoffFile(l3DataDir, options.handoffFile, fx.env);
   const cwd = options.cwd?.trim() ? path.resolve(options.cwd.trim()) : undefined;
   const bindingsFile =
@@ -1523,6 +1555,7 @@ function resolveUpOptions(
       options.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
     ) : undefined,
     claudeConfigDir: options.claudeConfigDir,
+    piAgentDir: options.piAgentDir,
     opencodeDataDir: options.opencodeDataDir,
     opencodeConfigDir: options.opencodeConfigDir,
     opencodeDbPath: options.opencodeDbPath,
@@ -1535,8 +1568,8 @@ type StackOptions = ReturnType<typeof resolveUpOptions>;
 
 function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions, mode: "control" | "status" = "control"): boolean {
   // The adapter serves default_agent for an omitted agent. Console scope and ownership stay exact.
-  const sameAgent = creds.agent_id === opts.agentId || (mode === "status" && creds.agent_id !== undefined &&
-    (creds.agent_id ?? "default_agent") === (opts.agentId ?? "default_agent"));
+  const sameAgent =
+    (creds.agent_id ?? "default_agent") === (opts.agentId ?? "default_agent");
   return creds.source_id === opts.sourceId &&
     creds.project_id === opts.projectId &&
     sameAgent &&
@@ -1544,7 +1577,8 @@ function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions, mode
     creds.l2_url === opts.l2Url &&
     creds.l3_url === opts.l3Url &&
     (creds.l3_dir === undefined || creds.l3_dir === path.resolve(opts.l3DataDir)) &&
-    (creds.codex_home === undefined || creds.codex_home === opts.codexHome);
+    (creds.codex_home === undefined || creds.codex_home === opts.codexHome) &&
+    (creds.claude_config_dir === undefined || creds.claude_config_dir === opts.claudeConfigDir);
 }
 
 async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions, mode: "control" | "status" = "control") {
@@ -2072,6 +2106,37 @@ function probeClaudeAvailable(): boolean {
   }
 }
 
+function probeOpenCodeAvailable(): boolean {
+  try {
+    execFileSync("opencode", ["--version"], {
+      timeout: 3000,
+      windowsHide: true,
+      shell: process.platform === "win32",
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    const dataDir = process.env.RSI_ADAPTER_OPENCODE_DATA_DIR?.trim() || path.join(os.homedir(), ".local", "share", "opencode");
+    const configDir = process.env.RSI_ADAPTER_OPENCODE_CONFIG_DIR?.trim() || process.env.OPENCODE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "opencode");
+    return fs.existsSync(dataDir) || fs.existsSync(configDir);
+  }
+}
+
+function probePiAvailable(): boolean {
+  try {
+    execFileSync("pi", ["--version"], {
+      timeout: 3000,
+      windowsHide: true,
+      shell: process.platform === "win32",
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    const agentDir = process.env.RSI_ADAPTER_PI_AGENT_DIR?.trim() || process.env.PI_CODING_AGENT_DIR?.trim() || process.env.PI_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
+    return fs.existsSync(path.join(agentDir, "skills"));
+  }
+}
+
 export const realEffects: RsiStackEffects = {
   fetch: globalThis.fetch.bind(globalThis),
   spawnDetached: ({ command, args, env, logFile, shell }) =>
@@ -2131,6 +2196,8 @@ export const realEffects: RsiStackEffects = {
   resolveBinary: (kind) => resolveRsiBinary(kind),
   isCodexAvailable: probeCodexAvailable,
   isClaudeAvailable: probeClaudeAvailable,
+  isOpenCodeAvailable: probeOpenCodeAvailable,
+  isPiAvailable: probePiAvailable,
   env: process.env,
   homedir: () => os.homedir(),
   platform: process.platform,

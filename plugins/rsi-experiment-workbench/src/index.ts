@@ -91,6 +91,7 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
               { value: "penguin", title: "PenguinHarness", titleZh: "PenguinHarness" },
               { value: "claude_code", title: "Claude Code", titleZh: "Claude Code" },
               { value: "opencode", title: "OpenCode", titleZh: "OpenCode" },
+              { value: "pi", title: "Pi", titleZh: "Pi" },
             ],
             title: "Harness driver",
             titleZh: "Harness 驱动",

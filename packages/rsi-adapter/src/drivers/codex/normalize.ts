@@ -38,6 +38,7 @@ import type {
 import type { CodexThreadData } from "./app-server.js";
 import type { RolloutRawEntry } from "./rollout.js";
 import { withSkillUsageEvidence } from "./skill-evidence.js";
+import { canonicalizeTurnItem } from "./turn-item.js";
 
 export const CODEX_NORMALIZER_VERSION = "codex-0.172.0-v1";
 const MAX_GENERATED_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -490,19 +491,20 @@ function extractStructuredMessageKeys(
   item: Record<string, unknown>,
   bump: (role: string, text: string) => void,
 ): void {
-  const t = nonEmptyStr(item.type);
-  if (t === "userMessage" && Array.isArray(item.content)) {
-    for (const part of item.content) {
+  const canonical = canonicalizeTurnItem(item);
+  const t = nonEmptyStr(canonical.type);
+  if (t === "userMessage" && Array.isArray(canonical.content)) {
+    for (const part of canonical.content) {
       if (
         isRecord(part) &&
-        (part.type === "text" || part.type === "input_text") &&
+        (part.type === "text" || part.type === "input_text" || part.type === "output_text") &&
         typeof part.text === "string"
       ) {
         bump("user", part.text);
       }
     }
   } else if (t === "agentMessage") {
-    const txt = nonEmptyStr(item.text) ?? nonEmptyStr(item.message);
+    const txt = nonEmptyStr(canonical.text) ?? nonEmptyStr(canonical.message);
     if (txt !== undefined) bump("assistant", txt);
   }
 }
@@ -596,6 +598,26 @@ export function normalizeRolloutEntries(
           nonEmptyStr(entry.payload.turn_id) ?? null,
           ts,
         );
+      } else if (evType === "turn_aborted" || evType === "error") {
+        ctx.records.push(stamp({ type: "event_msg", payload: { type: "abort", reason: evType } } as never, ts));
+      } else if (evType === "exec_command_end") {
+        const callId = nonEmptyStr(entry.payload.call_id) ?? nonEmptyStr(entry.payload.callId);
+        if (callId !== undefined) {
+          const failed =
+            entry.payload.status === "failed" ||
+            (typeof entry.payload.exit_code === "number" && entry.payload.exit_code !== 0) ||
+            (typeof entry.payload.exitCode === "number" && entry.payload.exitCode !== 0);
+          ctx.emitToolOutputOnce(
+            callId,
+            typeof entry.payload.aggregated_output === "string"
+              ? entry.payload.aggregated_output
+              : typeof entry.payload.output === "string"
+                ? entry.payload.output
+                : "",
+            failed ? "fatal" : "completed",
+            ts,
+          );
+        }
       }
       continue;
     }
@@ -605,7 +627,21 @@ export function normalizeRolloutEntries(
     }
     if (entry.type === "thread_item") {
       normalizeThreadItem(ctx, entry.payload, nonEmptyStr(entry.payload.turn_id) ?? null, ts);
+      continue;
     }
+    if (entry.type === "compacted") {
+      ctx.records.push(stamp(compactionBegin({ reason: "manual", mode: "summarize", context: 0, turns: 0 }), ts));
+      ctx.records.push(stamp(compactionEnd({ reason: "manual", mode: "summarize", status: "completed" }), ts));
+      continue;
+    }
+    if (entry.type === "token_usage_record") {
+      ctx.emitTokenCount(entry.payload.usage ?? entry.payload.turn_token_usage ?? entry.payload, ts, null);
+      continue;
+    }
+    if (entry.type === "world_state") {
+      continue;
+    }
+    ctx.omit(null, null, entry.type, "unknown_item_type");
   }
   return ctx.buildResult();
 }
@@ -623,11 +659,20 @@ function normalizeResponseItem(
       normalizeThreadItem(ctx, { type: "userMessage", content, id: payload.id }, null, ts);
     } else if (role === "assistant") {
       const texts = content
-        .map((c) => (isRecord(c) && typeof c.text === "string" ? c.text : ""))
+        .map((c) => {
+          if (!isRecord(c)) return "";
+          if (typeof c.text === "string") return c.text;
+          if (typeof c.refusal === "string") return c.refusal;
+          return "";
+        })
         .filter((s) => s !== "")
         .join("\n");
       if (texts !== "") ctx.records.push(stamp(assistantText(texts), ts));
     }
+    return;
+  }
+  if (kind === "reasoning") {
+    normalizeThreadItem(ctx, { ...payload, type: "reasoning" }, null, ts);
     return;
   }
   if (kind === "function_call" || kind === "custom_tool_call") {
@@ -661,10 +706,11 @@ function normalizeResponseItem(
 
 function normalizeThreadItem(
   ctx: NormalizerContext,
-  item: Record<string, unknown>,
+  rawItem: Record<string, unknown>,
   turnId: string | null,
   fallbackTs: string,
 ): void {
+  const item = canonicalizeTurnItem(rawItem);
   const itemType = nonEmptyStr(item.type) ?? "unknown";
   const itemId = resolveCallId(item) ?? null;
   const ts = normalizeSourceTimestamp(item.timestamp ?? item.createdAt, fallbackTs);
@@ -675,7 +721,7 @@ function normalizeThreadItem(
       for (const part of content) {
         if (!isRecord(part)) continue;
         const pType = nonEmptyStr(part.type);
-        if (pType === "text" || pType === "input_text") {
+        if (pType === "text" || pType === "input_text" || pType === "output_text") {
           if (typeof part.text === "string") {
             ctx.records.push(stamp(userText(part.text), ts));
           }
@@ -917,8 +963,10 @@ function normalizeThreadItem(
     case "subAgentActivity": {
       const directChildId =
         nonEmptyStr(item.childThreadId) ??
+        nonEmptyStr(item.agentThreadId) ??
         nonEmptyStr(item.child_session_id) ??
-        nonEmptyStr(item.threadId);
+        nonEmptyStr(item.threadId) ??
+        (Array.isArray(item.receiverThreadIds) ? nonEmptyStr(item.receiverThreadIds[0]) : undefined);
       const parentId = nonEmptyStr(item.parentThreadId) ?? nonEmptyStr(item.parent_session_id);
       const hasRelation =
         item.isDirectChild !== false &&

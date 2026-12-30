@@ -74,6 +74,7 @@ export async function runPlanVerification(opts: {
   draft: Draft;
   existingExpId?: string;
   models?: { teacher_model: string; student_model: string };
+  runtime?: { provider: string; model_id: string; thinking?: string };
   canvasId?: string;
   round: number;
   mode: VerificationMode;
@@ -125,7 +126,8 @@ export async function runPlanVerification(opts: {
       scope: draft.target.scope,
       ...(draft.target.binding_id ? { binding_id: draft.target.binding_id } : {}),
       verification_mode: mode,
-      ...(mode === 'evolve' ? {...opts.models, gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness'} : {}),
+      ...(mode === 'evolve' ? {gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness'} : {}),
+      ...(mode === 'evolve' && opts.runtime ? { runtime: opts.runtime } : {}),
       runs_per_case: runsPerCase,
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
@@ -354,7 +356,9 @@ export default function EnginePlan(props: EnginePlanProps) {
   } = props;
 
   const runtime = session.features.experiment_runtime;
-  const student = runtime?.model_id;
+  const healthInfo = health?.info as { harness_version?: string; extensions?: { student_runtime?: { model_id?: string; provider?: string; thinking?: string }; student_runtime_status?: string } } | undefined;
+  const healthStudent = healthInfo?.extensions?.student_runtime;
+  const student = healthStudent?.model_id ?? runtime?.student_model ?? runtime?.model_id;
   const teacher = runtime?.optimizer_model_id ?? student;
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
   const section = target?.target_id.includes('#');
@@ -498,6 +502,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       existingExpId,
       canvasId: props.canvasId,
       ...(teacher && student ? { models: { teacher_model: teacher, student_model: student } } : {}),
+      ...(student ? { runtime: { provider: healthStudent?.provider ?? 'custom', model_id: student, ...(healthStudent?.thinking ? { thinking: healthStudent.thinking } : {}) } } : {}),
       round,
       mode,
       runsPerCase: runsCheck.value,
@@ -656,7 +661,8 @@ export default function EnginePlan(props: EnginePlanProps) {
           <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>
           <div className="rsi-engine-actions">
             <label>教师模型 <select disabled={followUp || !teacher} aria-label="教师模型"><option>{teacher ?? '未提供'}</option></select></label>
-            <label>学生模型 <select disabled={followUp || !student} aria-label="学生模型"><option>{student ?? '未提供'}</option></select></label>
+            <label>学生模型 <select disabled={followUp || !student} aria-label="学生模型"><option>{student ?? (healthInfo?.extensions?.student_runtime_status === 'unresolved' ? '未配置' : '未提供')}</option></select></label>
+            {healthInfo?.harness_version && <p>Harness 版本 {healthInfo.harness_version}{healthStudent?.thinking ? ` · thinking ${healthStudent.thinking}` : ''}</p>}
           </div>
           <p>{teacher && student ? '当前服务为每个角色仅提供一种配置。' : '当前服务未提供可选模型。'}
             {typeof runtime?.expected_model === 'string' && `预期返回 ${runtime.expected_model} · medium，尚未核验本轮实际响应。`}</p>

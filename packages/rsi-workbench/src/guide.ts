@@ -25,7 +25,7 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'connect',
     title: '连接环境',
     body:
-      '选择 Harness（Penguin、Codex CLI、Claude Code、OpenCode），只保存已授权来源。再到「安装连接器」连接并核对读取权限。',
+      '选择 Harness（Penguin、Codex CLI、Claude Code、OpenCode、Pi），只保存已授权来源。再到「安装连接器」连接并核对读取权限。',
   },
   {
     id: 'prepare',

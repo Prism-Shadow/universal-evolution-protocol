@@ -373,7 +373,7 @@ async function connectFixture(cdp, first) {
   const board = id => cdp.clickButton(`#board [data-node="${id}"]`, id);
   if (!first) await board('agent');
   const idle = () => cdp.waitFor(`!document.querySelector('dialog[open]')`,'停在原画布');
-  await cdp.waitFor(`document.querySelectorAll('.step-form [data-driver]:enabled').length === 4`, 'four harnesses');
+  await cdp.waitFor(`document.querySelectorAll('.step-form [data-driver]:enabled').length === 5`, 'five harnesses');
   await cdp.clickButton('[data-driver=codex]', 'select Codex CLI');
   await action('确认使用'); await idle();
   if (first) assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/sources/"))'), false);

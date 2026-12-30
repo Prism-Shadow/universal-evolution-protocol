@@ -98,7 +98,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SAFE_TARGET_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:#-]{0,191}$/;
 const STAGES = new Set(["diagnose_eval", "diagnose", "propose", "holdout_eval", "auto"]);
-const HARNESS_TYPES = new Set(["codex", "penguin", "claude_code", "opencode", "custom"]);
+const HARNESS_TYPES = new Set(["codex", "penguin", "claude_code", "opencode", "pi", "custom"]);
 
 const DEFAULT_VISIBILITY = {
   messages: "available",
@@ -1311,7 +1311,7 @@ export default {
                   for (const item of file.bindings) {
                     if (!isPlainObject(item) || !allowed.has(item.source_id) || typeof item.source_id !== "string" ||
                         typeof item.project_root !== "string" || typeof item.worktree_id !== "string" ||
-                        typeof item.driver !== "string" || !["codex", "claude_code", "opencode"].includes(item.driver)) continue;
+                        typeof item.driver !== "string" || !["codex", "claude_code", "opencode", "pi"].includes(item.driver)) continue;
                     result.workspaces.push({ id: item.source_id, name: path.basename(item.project_root), driver: item.driver, tree: item.worktree_id });
                   }
                   return { status: 200, body: result };
@@ -2165,7 +2165,10 @@ export default {
                   }
                   return forwardL3(cfg, "POST", route, { body });
                 }
-                if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(plan|verify|resume|cancel|report|handoff(?:\/authorize|\/revoke)?)$/))) {
+                if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(verify|resume|cancel)$/))) {
+                  return errorResponse(501, "unsupported_capability", "内部引擎路由已移除。请使用 status → claim → inputs → report → recheck 外部交接。");
+                }
+                if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(plan|report|handoff(?:\/authorize|\/revoke)?)$/))) {
                   const id = decodeAndEncodeSeg(match[1]!);
                   const method = match[3] === "report" || (match[3] === "handoff" && request.method === "GET") ? "GET" : "POST";
                   if (!id || request.method !== method) return errorResponse(400, "invalid_request", "Invalid verification request.");
@@ -2224,9 +2227,7 @@ export default {
                 ) {
                   const expId = decodeAndEncodeSeg(match[1]!);
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
-                  return forwardL3(cfg, "POST", `/experiments/${expId}/rounds/next`, {
-                    body: request.body,
-                  });
+                  return errorResponse(501, "unsupported_capability", "内部引擎路由已移除。请使用 status → claim → inputs → report → recheck 外部交接。");
                 }
 
                 if (
@@ -2246,12 +2247,7 @@ export default {
                   if (!expId || !STAGES.has(stage)) {
                     return errorResponse(400, "invalid_request", "Invalid stage run request.");
                   }
-                  return forwardL3(
-                    cfg,
-                    "POST",
-                    `/experiments/${expId}/rounds/${round}/stages/${encodeURIComponent(stage)}/run`,
-                    { body: request.body },
-                  );
+                  return errorResponse(501, "unsupported_capability", "内部引擎路由已移除。请使用 status → claim → inputs → report → recheck 外部交接。");
                 }
 
                 if (
@@ -2261,9 +2257,7 @@ export default {
                   const expId = decodeAndEncodeSeg(match[1]!);
                   const round = match[2]!;
                   if (!expId) return errorResponse(400, "invalid_request", "Invalid exp_id.");
-                  return forwardL3(cfg, "POST", `/experiments/${expId}/rounds/${round}/pause`, {
-                    body: request.body,
-                  });
+                  return errorResponse(501, "unsupported_capability", "内部引擎路由已移除。请使用 status → claim → inputs → report → recheck 外部交接。");
                 }
 
                 if (

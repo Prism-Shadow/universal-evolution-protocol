@@ -41,6 +41,11 @@ export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
 export { OpenCodeDriver } from "./drivers/opencode/driver.js";
 export type { OpenCodeDriverOptions } from "./drivers/opencode/driver.js";
+export { resolveOpenCodeLocations } from "./drivers/opencode/paths.js";
+export type { OpenCodeLocationInput, OpenCodeLocations } from "./drivers/opencode/paths.js";
+export { PiDriver } from "./drivers/pi/driver.js";
+export type { PiDriverOptions } from "./drivers/pi/driver.js";
+export { createPiStack } from "./drivers/pi/setup.js";
 export {
   HARNESS_DRIVER_NAMES,
   IMPLEMENTED_DRIVER_NAMES,

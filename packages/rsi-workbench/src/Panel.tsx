@@ -14,7 +14,7 @@ import SessionLibrary from './SessionLibrary';
 import BenchmarkPicker from './BenchmarkPicker';
 import './steps.css';
 
-const drivers = [['penguin', 'Penguin'], ['codex', 'Codex CLI'], ['claude_code', 'Claude Code'], ['opencode', 'OpenCode']] as const;
+const drivers = [['penguin', 'Penguin'], ['codex', 'Codex CLI'], ['claude_code', 'Claude Code'], ['opencode', 'OpenCode'], ['pi', 'Pi']] as const;
 
 export default function Panel(p: PanelProps) {
   if (p.localConnection && (p.node === 'agent' || p.node === 'adapter')) return p.localConnection;
@@ -118,7 +118,7 @@ function Steps(p: PanelProps) {
     <div className="harness-grid">{drivers.map(([kind,name])=>{
       const available=overview.sources.filter(s=>s.driver===kind);
       return <button key={kind} data-driver={kind} aria-pressed={kind===driver} onClick={()=>{chooseDriver(kind);choose('');}}>
-        <b aria-hidden="true">{{penguin:'P',codex:'>_',claude_code:'✳',opencode:'◩'}[kind]}</b>
+        <b aria-hidden="true">{{penguin:'P',codex:'>_',claude_code:'✳',opencode:'◩',pi:'π'}[kind]}</b>
         {name}<small>{available.length ? `${available.length} 个来源` : '添加来源'}</small>
       </button>;
     })}</div>

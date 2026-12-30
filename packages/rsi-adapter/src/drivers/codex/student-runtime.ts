@@ -1,6 +1,6 @@
-import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import path from "node:path";
+import { safeReadTextFile } from "../../util/safe-read.js";
 
 // Only unambiguous top-level defaults. Never infer an active profile or read history/auth files.
 function defaults(text: string) {
@@ -27,26 +27,14 @@ function defaults(text: string) {
 
 export async function codexStudentRuntime(home: string) {
   try {
-    if ((await realpath(home)) !== home) return;
-    const name = path.join(home, "config.toml");
-    const entry = await lstat(name);
-    if (!entry.isFile() || entry.nlink !== 1 || entry.size > 64 * 1024) return;
-    const file = await open(
-      name,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-    );
-    try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== entry.dev ||
-        stat.ino !== entry.ino || stat.size !== entry.size) return;
-      const bytes = Buffer.alloc(stat.size + 1);
-      if ((await file.read(bytes)).bytesRead !== stat.size) return;
-      return defaults(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size)));
-    } finally {
-      await file.close();
-    }
+    const resolved = realpathSync.native(home);
+    const expected = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    const given = process.platform === "win32" ? path.resolve(home).toLowerCase() : path.resolve(home);
+    if (expected !== given && resolved !== home) return;
+    const text = await safeReadTextFile(path.join(resolved, "config.toml"));
+    if (text === undefined) return;
+    return defaults(text);
   } catch {
-    // Missing, unreadable or malformed defaults leave the runtime unresolved.
     return undefined;
   }
 }

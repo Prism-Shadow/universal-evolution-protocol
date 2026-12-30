@@ -326,9 +326,7 @@ export function matchedCodexBackend(
   if (endpoint && (!expectedModel || !/^[a-zA-Z0-9._:/-]{1,128}$/.test(expectedModel))) {
     throw new Error("Set RSI_CODEX_DEMO_EXPECTED_MODEL to the exact expected provider model.");
   }
-  const host = process.platform === "win32"
-    ? probe("cmd.exe", ["/d", "/c", "codex --version"])
-    : probe("codex", ["--version"]);
+  const host = probeCodexVersionLine(probe);
   const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(host)?.[1];
   if (!version) throw new Error("Could not determine the local Codex CLI version.");
   const tag = image ?? `rsi-codex-cell:${version}`;
@@ -349,8 +347,22 @@ export function matchedCodexBackend(
   return { ...dockerBackend(id, model, endpoint, expectedModel), imageId: id, runtime: { version, model, ...demo } };
 }
 
+function probeCodexVersionLine(probe: (command: string, args: string[]) => string): string {
+  const configured = process.env.CODEX_BIN?.trim();
+  if (configured) {
+    if (process.platform === "win32" && /\.(cmd|bat)$/i.test(configured)) {
+      return probe(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", configured, "--version"]);
+    }
+    return probe(configured, ["--version"]);
+  }
+  return process.platform === "win32"
+    ? probe("cmd.exe", ["/d", "/c", "codex --version"])
+    : probe("codex", ["--version"]);
+}
+
 function resolveHostCodexExecutable(): { command: string; argsPrefix: string[] } {
-  const candidates = commandCandidates("codex");
+  const configured = process.env.CODEX_BIN?.trim();
+  const candidates = configured ? [configured, ...commandCandidates("codex")] : commandCandidates("codex");
   for (const candidate of candidates) {
     const dir = path.dirname(candidate);
     const scriptCandidates =
@@ -515,10 +527,7 @@ export function hostCodexBackend(
 ): EvalBackend & { runtime: { version: string; model: string } } {
   if (process.env.RSI_CODEX_DEMO === "1") throw new Error("Codex Demo cannot use host evaluation.");
   const probe = options.probe ?? probeOutput;
-  const host =
-    process.platform === "win32"
-      ? probe("cmd.exe", ["/d", "/c", "codex --version"])
-      : probe("codex", ["--version"]);
+  const host = probeCodexVersionLine(probe);
   const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(host)?.[1];
   if (!version) throw new Error("Could not determine the local Codex CLI version.");
   const resolved = resolveHostCodexExecutable();

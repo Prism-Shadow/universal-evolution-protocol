@@ -75,6 +75,7 @@ function bindingFingerprint(cfg: AdapterConfig): string {
     opencodeConfigDir: cfg.opencodeConfigDir,
     opencodeDbPath: cfg.opencodeDbPath,
     penguinDataDir: cfg.penguinDataDir,
+    piAgentDir: cfg.piAgentDir,
     visibility: cfg.visibility,
     controlTokens: cfg.controlTokens,
     ingestToken: cfg.ingestToken ?? null,

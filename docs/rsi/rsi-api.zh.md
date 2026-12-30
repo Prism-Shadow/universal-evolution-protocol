@@ -292,7 +292,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 必填字段是 `protocol_version`、`source_id`、`harness_type`、`connection_modes`、`access_level`、`capabilities` 和 `default_visibility`。`harness_version` 可选。`extensions` 可选。
 
-`protocol_version` 为 `"v1"`。`harness_type` 为 `codex`、`claude_code`、`opencode`、`penguin` 或 `custom`。`connection_modes` 是由 `push` 和 `pull` 组成的数组。`access_level` 为 `white_box`、`gray_box` 或 `black_box`。
+`protocol_version` 为 `"v1"`。`harness_type` 为 `codex`、`claude_code`、`opencode`、`penguin`、`pi` 或 `custom`。`connection_modes` 是由 `push` 和 `pull` 组成的数组。`access_level` 为 `white_box`、`gray_box` 或 `black_box`。
 
 `capabilities.traces` 含 `list`、`pull`、`push` 和 `source_replay`。`capabilities.skills` 含 `pull`、`push`、`rollback`、`needs_manual_approval`、`scopes` 和 `writable`。`capabilities.hooks` 含 `install` 和 `events`。`capabilities.eval` 含 `run`。
 
@@ -380,7 +380,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 ## 内置来源
 
-内置驱动是 Codex、Claude Code、OpenCode 和 Penguin。`harness_type` 取值为 `codex`、`claude_code`、`opencode` 和 `penguin`。自定义来源使用[只读 SDK](../../examples/trace-adapter/)，并报告 `harness_type` 为 `custom`。
+内置驱动是 Codex、Claude Code、OpenCode、Penguin 和 Pi。`harness_type` 取值为 `codex`、`claude_code`、`opencode`、`penguin` 和 `pi`。自定义来源使用[只读 SDK](../../examples/trace-adapter/)，并报告 `harness_type` 为 `custom`。
 
 调用 `GET /v1/info` 读取实时能力位。内置驱动的常见差异如下。
 

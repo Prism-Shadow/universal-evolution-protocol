@@ -2,7 +2,7 @@
 
 [中文版](README.zh.md)
 
-**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI, Penguin, OpenCode and Claude Code are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on the training and test sets, records the gate decision and requires separate authorization for writeback.
+**UEP** is a protocol stack for evaluating and improving agent behavior across harnesses. Its standalone RSI API uses `/v1`. Codex CLI, Penguin, OpenCode, Claude Code and Pi are built-in sources. The read-only Adapter SDK accepts traces from custom sources. The runtime tests candidates on the training and test sets, records the gate decision and requires separate authorization for writeback.
 
 - [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [Local project Workbench](docs/rsi/cli.md#project-mode)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)

@@ -18,6 +18,7 @@ import type { AdapterDatabase } from "../../db.js";
 import { listInstalledSkillNames, readInstalledSkillBundle } from "../../skills/engine.js";
 import { claudeProjectsDir } from "../claude-code/paths.js";
 import {
+  claudeEntryMatchesSession,
   discoverClaudeSessions,
   readClaudeTranscript,
   type ClaudeSessionFile,
@@ -31,6 +32,7 @@ import {
   listOpenCodeSessions,
   openOpenCodeDb,
 } from "../opencode/reader.js";
+import { discoverPiSessions, readPiTranscript } from "../pi/transcript.js";
 import {
   discoverRolloutFiles,
   listDiscoveredRollouts,
@@ -291,7 +293,7 @@ export async function readClaudeSessionHead(
           : typeof parsed.session_id === "string" && parsed.session_id !== ""
             ? parsed.session_id
             : undefined;
-      if (entrySessionId !== undefined && entrySessionId !== session.sessionId) {
+      if (!claudeEntryMatchesSession(session, entrySessionId)) {
         return false;
       }
       if (allowHeadFields) {
@@ -391,7 +393,7 @@ export async function verifyClaudeSessionFull(
         : typeof entry.session_id === "string" && entry.session_id !== ""
           ? entry.session_id
           : undefined;
-    if (entrySessionId !== undefined && entrySessionId !== session.sessionId) {
+    if (!claudeEntryMatchesSession(session, entrySessionId)) {
       invalidSessionId = true;
       break;
     }
@@ -434,8 +436,14 @@ export function codexEntriesMovedOrInvalid(
   ) {
     return true;
   }
+  const parentId =
+    typeof head.payload.parent_thread_id === "string" ? head.payload.parent_thread_id : undefined;
   for (const entry of entries.slice(1)) {
-    if (entry.type === "session_meta") return true;
+    if (entry.type === "session_meta") {
+      const id = entry.payload.id ?? entry.payload.session_id;
+      if (id === sessionId || (parentId !== undefined && id === parentId)) continue;
+      return true;
+    }
     if (
       entry.type === "turn_context" &&
       entry.payload.cwd !== undefined &&
@@ -504,6 +512,8 @@ export class WorktreeProject {
       path.join(this.config.codexHome, "skills"),
       path.join(this.config.claudeConfigDir, "skills"),
       this.config.opencodeSkillsDir,
+      path.join(homedir(), ".pi", "agent", "skills"),
+      ...(this.config.piAgentDir ? [path.join(this.config.piAgentDir, "skills")] : []),
     ];
     return inside(this.root, dir) && !globals.some((global) => key(dir) === key(global));
   }
@@ -513,7 +523,8 @@ export class WorktreeProject {
     if (this.config.driver === "opencode") {
       return [".opencode/skills", ".claude/skills", ".agents/skills"];
     }
-    return [".agents/skills"];
+    if (this.config.driver === "pi") return [".pi/skills", ".agents/skills"];
+    return [".codex/skills", ".agents/skills"];
   }
 
   skillsDir(scope: string): string {
@@ -620,6 +631,7 @@ export class WorktreeProject {
     const allowed = new Map<string, boolean>();
     const out: ClaudeSessionHead[] = [];
     for (const session of discovered) {
+      if (session.kind === "subagent") continue;
       if (!safeTranscriptFile(session.filePath, projectsRoot)) continue;
       const head = await readClaudeSessionHead(session);
       if (head === null || head.workspace === null) continue;
@@ -710,6 +722,24 @@ export class WorktreeProject {
           sessionId: s.session.sessionId,
           workspace: s.workspace!,
           updatedAt: s.updatedAt,
+        })),
+        hasMore: start + slice.length < filtered.length,
+      };
+    }
+    if (this.config.driver === "pi") {
+      const all = (await discoverPiSessions(this.config.piAgentDir)).filter(
+        (item) => item.cwd !== null && inside(this.root, item.cwd),
+      );
+      const filtered = all.filter(
+        (item) => range === "tree" || key(path.resolve(item.cwd!)) === key(current),
+      );
+      const start = (page - 1) * 20;
+      const slice = filtered.slice(start, start + 20);
+      return {
+        items: slice.map((s) => ({
+          sessionId: s.sessionId,
+          workspace: s.cwd!,
+          updatedAt: new Date(s.mtimeMs).toISOString(),
         })),
         hasMore: start + slice.length < filtered.length,
       };
@@ -813,6 +843,9 @@ export class WorktreeProject {
     }
     if (this.config.driver === "opencode") {
       return this.opencodeExcerpts(body.session_id, cwd, range);
+    }
+    if (this.config.driver === "pi") {
+      return this.piExcerpts(body.session_id, cwd, range);
     }
     return this.codexExcerpts(body.session_id, cwd, range);
   }
@@ -964,6 +997,50 @@ export class WorktreeProject {
     } finally {
       db.close();
     }
+  }
+
+  private async piExcerpts(
+    sessionId: string,
+    cwd: string,
+    range: "directory" | "tree",
+  ): Promise<ProjectExcerpt[]> {
+    const item = (await discoverPiSessions(this.config.piAgentDir)).find((row) => row.sessionId === sessionId);
+    if (item === undefined || item.cwd === null || !inside(this.root, item.cwd)) throw missing();
+    const directory = relative(this.root, item.cwd);
+    if (range === "directory" && cwd !== directory) throw missing();
+    if (item.size > MAX_PREVIEW_BYTES) {
+      throw new RsiError("payload_too_large", "Session too large to preview.", { phase: "pull_traces" });
+    }
+    const read = await readPiTranscript(item.filePath);
+    if (read.droppedLines > 0 || read.tornTail) throw missing();
+    const result: ProjectExcerpt[] = [];
+    for (const entry of read.entries) {
+      if (!isRecord(entry) || entry.type !== "message") continue;
+      const message = isRecord(entry.message) ? entry.message : entry;
+      if (message.role !== "user") continue;
+      const text =
+        typeof message.text === "string"
+          ? message.text
+          : Array.isArray(message.content)
+            ? message.content
+                .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+                .filter(Boolean)
+                .join("\n")
+            : "";
+      const cleaned = cleanUserText(text);
+      if (!cleaned) continue;
+      const ts = typeof entry.timestamp === "string" ? entry.timestamp : EPOCH;
+      const turn = result.length + 1;
+      result.push({
+        session_id: sessionId,
+        cwd: directory,
+        turn,
+        digest: hash(this.config.sourceId, sessionId, directory, String(turn), ts, cleaned),
+        text: cleaned.slice(0, 2000),
+        truncated: cleaned.length > 2000,
+      });
+    }
+    return result.slice(-50);
   }
 }
 
