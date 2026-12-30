@@ -59,6 +59,18 @@ test("Harbor uses the child result, preserves timed-out scores and withholds tes
   }
 });
 
+test("a missing trajectory requires a matched, finished exception and no native reward", async t => {
+  const {input,resultPath,result,trajectoryPath} = fixture(t);
+  renameSync(trajectoryPath,trajectoryPath+".pending");
+  const failed = {...result,exception_info:{exception_type:"private failure"},verifier_result:null,reward_valid:false};
+  for (const change of [{finished_at:null},{task_id:"other"},{exception_info:null},{verifier_result:result.verifier_result}]) {
+    save(resultPath,{...failed,...change});
+    await assert.rejects(readAttempt(input),/could not be confirmed/);
+  }
+  save(resultPath,failed);
+  assert.deepEqual(await readAttempt(input),{failure:"execution_failed"});
+});
+
 test("Harbor requires the requested Skill, a matching call and a successful full read", async t => {
   const {input,trajectory,trajectoryPath,step} = fixture(t);
   const check = async (change, expected = "unconfirmed") => {

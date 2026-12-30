@@ -119,6 +119,13 @@ export async function readAttempt(input) {
     check(/^[a-zA-Z0-9][\w.-]*$/.test(skillName));
     const {dir, result, timedOut} = await trial(input);
     const agent = join(dir, "agent");
+    // Harbor can finish with an exception before it exports logs or a reward.
+    // An absent trajectory alone is never proof that a model call has ended.
+    const type = result.exception_info?.exception_type;
+    if (present(type) && present(result.finished_at) && Number.isFinite(Date.parse(result.finished_at)) &&
+        !result.verifier_result?.rewards && !await optionalStat(join(agent, "trajectory.json"))) {
+      return {failure:type === "DownloadVerifierDirError" ? "verifier_download_failed" : "execution_failed"};
+    }
     await directory(agent);
     const trajectory = await json(join(agent, "trajectory.json"));
     check(Array.isArray(trajectory.steps) && trajectory.steps.length);

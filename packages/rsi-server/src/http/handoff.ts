@@ -9,6 +9,7 @@ import { bearerToken } from "./gate.js";
 import { readJsonObject } from "./shared.js";
 
 const path = "/experiments/:expId/rounds/:round/handoff";
+const terminal = (status?: string) => status === "completed" || status === "failed" ? status : undefined;
 function fail(status: number, code: string, message: string): never { throw new ConsoleError(status, code, message); }
 
 export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: MiddlewareHandler<ConsoleEnv>) {
@@ -33,7 +34,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     const report = handoffReport(repo.getExperiment(item.exp_id)!, item, time, true);
     const expires_at = activeUntil(item);
     return { ...fields, expires_at, ...(report ? {external_report:report} : {}),
-      status: report?.status === "completed" ? "completed" : run?.status ?? (isExpired(item, time) ? "expired" : item.status),
+      status: terminal(report?.status) ?? run?.status ?? (isExpired(item, time) ? "expired" : item.status),
       run_id: run?.run_id };
   };
   app.get("/handoffs/:handoffId", owner, c => {
@@ -107,7 +108,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
           ...(h.external.final_side ? {test_case_ids:split.holdout,test_candidate_ids:testCandidateIds(h.external), final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
       }
       const report = await experiments.recordExternalReport(auth,id,round,h,input.report);
-      return c.json({...binding, status:report.status === "completed" ? "completed" : h.status, external_report:report});
+      return c.json({...binding, status:terminal(report.status) ?? h.status, external_report:report});
     }
     if (action !== "claim" && action !== "status" && action !== "recheck") {
       fail(403, "permission_denied", "Execution belongs to the external Agent.");
@@ -116,8 +117,9 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
       h = await experiments.updateHandoff(auth, id, round, "claim", { ...input, executor });
     }
     if (!h.external) fail(409, "handoff_inactive", "No external handoff.");
+    const report = h.executor ? externalReport(repo.getExperiment(id)!,h.external) : undefined;
     return c.json({ exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id, execution:"external",
-      status:h.external.completed ? "completed" : h.status,
-      ...(h.executor ? {external_report:externalReport(repo.getExperiment(id)!,h.external)} : {}) });
+      status:terminal(report?.status) ?? h.status,
+      ...(report ? {external_report:report} : {}) });
   });
 }

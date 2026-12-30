@@ -146,6 +146,7 @@ export async function prepare(plan, options) {
     const {trajectory,timed_out,...result} = await readAttempt({jobDir,taskDir,training,skillName,
       skillText:batch.skill_text,instruction:template,model:plan.student,provider:plan.provider,
       version:plan.harness_version,thinking:plan.thinking});
+    if (result.failure) return result;
     if (plan.reproduction?.required_skill_access) check(result.evidence.skill_access === "read");
     const summary = training && trainingEvidence({task,trajectory,timed_out});
     const {dir} = await trial({jobDir,taskDir});

@@ -53,7 +53,7 @@ async function fixture() {
       selection:"strict_train_improvement",test_versions:"final",required_skill_access:"read",environment_sha256:sha(JSON.stringify(profile))}};
   const row = {state:{split:summary.split,train_runs_per_case:1},runsPerCase:1,status:"running"};
   const data:ExternalRecord = {before,trials:{},inputs:plan,preflight:{matched:true}};
-  const state = {calls:0, regrades:0, failGrade:false, mismatch:false, rootless:true};
+  const state = {calls:0, regrades:0, failGrade:false, mismatch:false, rootless:true, downloadError:false};
   function result(dir:string,path:string,score:number|null) {
     mkdirSync(join(dir,"verifier"),{recursive:true});
     save(join(dir,"result.json"),{task_id:{path},started_at:"2026-01-01T00:00:00Z",finished_at:"2026-01-01T00:00:01Z",
@@ -89,6 +89,11 @@ async function fixture() {
     expect(agent.kwargs.config.developer_instructions).toContain(ref);
     const dir = join(job.jobs_dir,job.job_name,"attempt"), logs = join(dir,"agent");
     mkdirSync(logs,{recursive:true});
+    if (state.downloadError) {
+      save(join(dir,"result.json"),{task_id:{path},finished_at:"2026-01-01T00:00:01Z",
+        exception_info:{exception_type:"DownloadVerifierDirError",exception_message:"private docker logs"}});
+      return;
+    }
     writeFileSync(join(logs,"rollout-session.jsonl"),[
       {type:"session_meta",payload:{id:"s",cli_version:agent.kwargs.version,model_provider:agent.kwargs.config.model_provider}},
       {type:"turn_context",payload:{model:state.mismatch?"wrong":agent.model_name,effort:agent.kwargs.reasoning_effort}},
@@ -141,8 +146,22 @@ it("checks local prerequisites before authorization to dispatch and runs the ful
   expect(state.calls).toBe(4);
 });
 
+it("reports a finished Harbor failure without a trajectory and never repeats the model call",async()=>{
+  const {state,batch,view,data} = await fixture();
+  state.downloadError=true;
+  await expect(evaluate("run",batch())).rejects.toThrow(/without a recoverable artifact/);
+  expect(view()).toMatchObject({status:"failed",trial_progress:{scored:0,invalid:1}});
+  expect(JSON.stringify(data.trials)).not.toContain("private");
+  await expect(evaluate("run",batch())).rejects.toThrow(/without a recoverable artifact/);
+  for (const mode of ["status","regrade"]) {
+    expect(await evaluate(mode,batch())).toMatchObject({reported:1,missing:1,answered:0,unresolved:0,
+      training:[{score:null,error_reason:"verifier_download_failed",trace:[]}]});
+  }
+  expect(state).toMatchObject({calls:1,regrades:0});
+});
+
 it("regrades saved artifacts without a model and fails closed on deployment or observed model drift",async()=>{
-  const {plan,batch,state} = await fixture();
+  const {plan,batch,state,view} = await fixture();
   state.rootless=false;
   await expect(evaluate("run",batch())).rejects.toThrow();
   state.rootless=true;
@@ -153,6 +172,7 @@ it("regrades saved artifacts without a model and fails closed on deployment or o
   state.failGrade=true;
   const failed = await evaluate("run",batch());
   expect(failed).toMatchObject({missing:1});
+  expect(view()).toMatchObject({status:"running",trial_progress:{invalid:1}});
   const outputs = join(batch().directory,"harbor",failed.training[0].trial_id,"job","attempt","artifacts","manifest.json");
   save(outputs,["changed"]);
   expect(await evaluate("regrade",batch())).toMatchObject({missing:1});

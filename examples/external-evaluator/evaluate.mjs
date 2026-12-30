@@ -23,7 +23,7 @@ function trainingTrace(trace) {
 function result(slots, training, active = false, evidenceId) {
   if (evidenceId !== undefined) {
     const slot = training && slots.find(s => s.trial_id === evidenceId && s.reported);
-    const evidence = slot && sanitizeEvidence(slot.answer.training_evidence);
+    const evidence = slot && sanitizeEvidence(slot.answer?.training_evidence);
     if (!evidence) throw new Error("No confirmed training evidence in this batch");
     return {...pick(slot.trial, ["trial_id", "case_id", "repeat", "score", "passed", "error_reason"]), evidence};
   }
@@ -31,15 +31,15 @@ function result(slots, training, active = false, evidenceId) {
   return {
     total: slots.length,
     queued: count(s => !s.started),
-    running: count(s => active && s.started && !s.answer),
-    unresolved: count(s => !active && s.started && !s.answer),
+    running: count(s => active && s.started && !s.answer && !s.trial),
+    unresolved: count(s => !active && s.started && !s.answer && !s.trial),
     answered: count(s => s.answer),
     graded: count(s => s.trial?.score != null),
     missing: count(s => s.trial?.score === null),
     reported: count(s => s.reported),
     ...(training && {training: slots.filter(s => s.reported).map(s => ({
       ...pick(s.trial, ["case_id", "repeat", "trial_id", "score", "passed", "error_reason", ...metrics]),
-      skill_access: s.trial.evidence?.skill_access, trace: trainingTrace(s.answer.trace),
+      skill_access: s.trial.evidence?.skill_access, trace: trainingTrace(s.answer?.trace),
     }))}),
   };
 }
@@ -47,6 +47,7 @@ function result(slots, training, active = false, evidenceId) {
 async function execute(slot, driver, batch, save) {
   const {trial_id, case_id, repeat} = slot;
   const task = {trial_id, case_id, repeat};
+  const trace_filepath = "traces/" + trial_id;
   if (!slot.answer) {
     // A lost response may have consumed a model invocation. Recover by ID only.
     if (slot.started) {
@@ -57,6 +58,12 @@ async function execute(slot, driver, batch, save) {
       save(slot);
       slot.answer = await driver.answer({...task, skill_text: batch.skill_text});
     }
+    if (["verifier_download_failed", "execution_failed"].includes(slot.answer?.failure)) {
+      slot.trial = {...task, trace_filepath, score:null, error_reason:slot.answer.failure};
+      delete slot.answer;
+      save(slot);
+      return;
+    }
     if (typeof slot.answer?.artifact !== "string" || !slot.answer.artifact) throw new Error("Missing artifact");
     // Only persist a private artifact reference and the fields needed for a retry.
     slot.answer = {...pick(slot.answer, ["artifact", ...metrics]),
@@ -66,7 +73,7 @@ async function execute(slot, driver, batch, save) {
     save(slot);
   }
   const answer = slot.answer;
-  const trial = {...task, trace_filepath: "traces/" + trial_id, ...pick(answer, metrics)};
+  const trial = {...task, trace_filepath, ...pick(answer, metrics)};
   if (answer.evidence) trial.evidence = answer.evidence;
   try {
     const grade = await driver.grade({...task, artifact: answer.artifact,
@@ -160,6 +167,9 @@ export async function evaluate(mode, {directory, load, prepare, report, evidence
       }
       db.exec("COMMIT");
     }
+    function stopOnFailure(wave) {
+      if (wave.some(s => s.trial && !s.answer)) throw new Error("Trial failed without a recoverable artifact");
+    }
     async function run(wave) {
       const jobs = await Promise.allSettled(wave.map(async s => {
         s.acknowledged = false;
@@ -167,6 +177,7 @@ export async function evaluate(mode, {directory, load, prepare, report, evidence
       }));
       await submit(wave.filter((_, j) => jobs[j].status === "fulfilled"));
       if (jobs.some(job => job.status === "rejected")) throw new Error("Unresolved trial");
+      stopOnFailure(wave);
     }
     // Replay exactly what was saved before regrading or spending any more Student calls.
     await waves(slots.filter(s => s.trial && !s.reported), submit);
@@ -174,6 +185,7 @@ export async function evaluate(mode, {directory, load, prepare, report, evidence
       await waves(slots.filter(s => s.answer && s.trial?.score == null), run);
     } else {
       await waves(slots.filter(s => s.started && !s.trial), run);
+      stopOnFailure(slots);
       await waves(slots.filter(s => !s.started), run);
     }
     return result(slots, batch.split === "train");

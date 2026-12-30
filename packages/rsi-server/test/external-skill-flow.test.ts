@@ -41,7 +41,7 @@ const adapter:Partial<AdapterClient> = {
 
 // The API, Skill CLI and external batch CLI are real. Processes below use fixed mock logic,
 // separate working directories and no inherited credentials. This is not an OS sandbox.
-it("runs a private external handoff through the shipped UEP Skill, including recovery", async () => {
+it.each(["recovery","terminal failure"])("runs a private external handoff through the shipped UEP Skill: %s", async scenario => {
   const stack = await openStack(() => NOW,{adapterClient:adapter as AdapterClient});
   const {dir,app} = stack;
   const server = serve({hostname:"127.0.0.1",port:0,fetch:app.fetch});
@@ -161,6 +161,16 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
       split:"train",side:"baseline",skill_text:content,case_ids:[train],repetitions:1,recorded:[],
     }}});
 
+    if (scenario === "terminal failure") {
+      const failure = {status:"failed",trial_progress:{scored:0,invalid:1}};
+      expect(await report({kind:"trials",split:"train",side:"baseline",trials:[{case_id:train,repeat:1,
+        trial_id:"attempt",trace_filepath:"traces/attempt",score:null,error_reason:"verifier_download_failed"}]}))
+        .toMatchObject(failure);
+      expect(await cli("recheck")).toMatchObject({status:"failed",external_report:failure});
+      expect(await request(root+"handoff")).toMatchObject({status:"failed",external_report:failure});
+      expect(await request(root+"report")).toMatchObject({status:"failed",external_report:failure,can_apply:false});
+      return;
+    }
     const instructions = await readFile(join(skill,"SKILL.md"),"utf8");
     const [teacher,student] = Array.from(instructions.matchAll(/```text\n([\s\S]*?)\n```/g),m=>m[1]!);
     if (!teacher || !student) throw new Error("Missing UEP Skill templates");

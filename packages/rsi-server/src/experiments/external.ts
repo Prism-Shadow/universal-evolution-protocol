@@ -371,12 +371,16 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
   }
   const train = cases(row,"train"), test = cases(row,"test");
   let scored = 0, invalid = 0, training = 0;
+  let failed = false;
   const skill_access = {read:0,mounted:0,unconfirmed:0};
   for (const [group, entries] of Object.entries(data.trials)) {
     if (!entries) continue;
     for (const t of Object.values(entries)) {
-      if (t.score === null) invalid++;
-      else {
+      if (t.score === null) {
+        invalid++;
+        // A missing grade can be retried. A finished attempt without an artifact cannot.
+        if (t.error_reason === "verifier_download_failed" || t.error_reason === "execution_failed") failed = true;
+      } else {
         scored++;
         skill_access[t.evidence?.skill_access ?? "unconfirmed"]++;
       }
@@ -415,7 +419,7 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
     return Math.abs(delta) < 1e-10 ? 0 : delta;
   }) : [];
   return {
-    status: data.completed ? "completed" : row.status === "cancelled" ? "cancelled" : "running",
+    status: data.completed ? "completed" : row.status === "cancelled" ? "cancelled" : failed ? "failed" : "running",
     stage: data.completed ? "completed" : data.final_side ? "test" : visible ? "candidate" : "train",
     trial_progress: {scored,planned,invalid}, skill_access, verified:false, final_side:data.final_side,
     final_candidate_id: data.final_candidate_id, candidates,
