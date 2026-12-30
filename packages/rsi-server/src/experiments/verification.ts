@@ -75,7 +75,7 @@ export function evidenceDigest(seeds: SeedSessionEvidence[]) {
 export async function prepareVerification(
   exp: RsiExperimentRow, mode: VerificationMode, policy: DiagnosticPolicy, benchmarks: BenchmarkStore,
   base: { version: BindingVersion; bundle: SkillBundle; strict: boolean; section?: TargetAsset },
-  seeds: SeedSessionEvidence[], input: Record<string, unknown>, harness: string,
+  seeds: SeedSessionEvidence[], input: Record<string, unknown>, harness: string, defaultConcurrency?: number,
 ) {
   const benchmark = await benchmarks.getBenchmarkDetail(exp.projectId, exp.benchmarkId);
   if (exp.benchmarkContentSha256 !== benchmark.content_sha256) conflict();
@@ -112,7 +112,7 @@ export async function prepareVerification(
   const budget = { estimated_trials: estimated, dynamic_trials: true, retry_trials: 0, max_trials: estimated };
   const explicitConcurrency = parseEvalConcurrency(
     input.concurrency ?? input.eval_concurrency,
-    validConcurrency(exp.state.concurrency ?? exp.state.eval_concurrency),
+    validConcurrency(exp.state.concurrency ?? exp.state.eval_concurrency) ?? defaultConcurrency,
   );
   const target = { scope: exp.scope ?? "default", target_id: exp.targetId ?? "skill:" + exp.skillName, version: base.version };
   const split_digest = splitDigest(split);

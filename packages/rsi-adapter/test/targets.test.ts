@@ -720,7 +720,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
         baseline_run_ids: ["r1"],
         candidate_run_ids: ["r2"],
         verdict: "pass",
-        expires_at: "2026-12-30T00:00:00.000Z",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       },
       { key_id: "v1", privateKey: verifierKeys.privateKeyPem },
     );

@@ -720,10 +720,9 @@ describe("real-process adapter → server delivery", () => {
       expect((await first.deploy()).status).toBe(409);
       // Rollback restored the bytes but advanced the generation. The old approval must fail.
       expect((await stale.deploy()).status).toBe(409);
-      const revoked = await prepare("revoked");
-      expect((await revoked.revoke()).status).toBe(200);
-      expect((await revoked.read()).body).not.toHaveProperty("manual_apply");
-      expect((await revoked.deploy()).status).toBe(409);
+      const completed = await prepare("completed");
+      expect((await completed.revoke()).status).toBe(409);
+      expect((await completed.read()).body.manual_apply).toEqual(completed.apply);
       expect(readFileSync(skillPath, "utf8")).toBe(originalSkill);
       expect(evalCommandInvocations).toBe(1);
       const unchanged = JSON.parse(readFileSync(path.join(codexHome, "loop.json"), "utf8"));

@@ -28,6 +28,7 @@ export interface OverviewBenchmark {
 
 export interface OverviewExperiment {
   exp_id: string;
+  canvas_id?: string;
   source_id: string;
   target_id?: string;
   scope?: string;
@@ -402,6 +403,7 @@ function mapExperiments(
 
     out.push({
       exp_id: expId,
+      ...(nonEmptyString(item.canvas_id) ? { canvas_id: nonEmptyString(item.canvas_id) } : {}),
       source_id: sourceId,
       ...(nonEmptyString(item.target_id) ? { target_id: nonEmptyString(item.target_id) } : {}),
       ...(nonEmptyString(item.scope) ? { scope: nonEmptyString(item.scope) } : {}),

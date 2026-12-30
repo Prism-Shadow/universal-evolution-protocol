@@ -5,11 +5,12 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { serve } from "@hono/node-server";
+import { toolCall, toolCallOutput } from "@prismshadow/amsp/records";
 import { computeBenchmarkContentSha256, computeSkillBundleSha256, type HarnessInfo, type SkillBundle } from "@prismshadow/rsi-protocol";
 import { expect, it } from "vitest";
 import type { AdapterClient } from "../src/client/adapter-client.js";
 import { splitDigest } from "../src/experiments/reproduction.js";
-import { admin, NOW, openStack } from "./helpers.js";
+import { admin, NOW, openStack, snapshotPush } from "./helpers.js";
 
 const run = promisify(execFile);
 const sha = (text:string) => createHash("sha256").update(text).digest("hex");
@@ -69,7 +70,10 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
       ...Array.from(tasks,([id,word]) => ({rel_path:id+"/statement/README.md",content:word})),
     ];
     await request("benchmarks/import",{format:"official",benchmark_id,files});
-    await request("sessions/import",{source_id,session_id:"selected",messages:[{role:"user",text:"private history"}]});
+    await stack.ingest.ingestPush(stack.repo.getSource(source_id)!, snapshotPush([
+      toolCall({name:"inspect",arguments:"{}",toolCallId:"call-1"}),
+      toolCallOutput({toolCallId:"call-1",output:"private history",status:"fatal"}),
+    ], {source_id,session_id:"selected"}));
     const method = "Mock update: correct case errors.";
     const environment = {executor:"mock-node",grader:"mock-exact",harness_version:"1.0",
       teacher_model:"mock-teacher",teacher_thinking:"high"};
@@ -102,8 +106,17 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
       return (await cli("report",file)).external_report;
     };
     expect(await cli("status")).toMatchObject({status:"pending"});
+    const bank = "benchmarks/" + benchmark_id;
+    const testPath = bank + "/cases/" + test;
+    const protectedBank = await request(bank);
+    expect(protectedBank.benchmark).toMatchObject({holdout_locked:true,cases:[{case_id:train}]});
+    expect(JSON.stringify(protectedBank)).not.toContain("bravo");
     await request(root+"handoff/authorize",{plan_id,handoff_id});
     expect(await cli("claim")).toMatchObject({status:"claimed"});
+    expect((await request(bank + "/cases/" + train)).case.statement.trim()).toBe("alpha");
+    const hidden = await app.request("/console/v1/" + testPath, {headers:{authorization:"Bearer "+secret}});
+    expect(hidden.status).toBe(403);
+    expect(await hidden.json()).toMatchObject({error:{code:"holdout_locked"}});
     expect((await cli("inputs")).local_algorithm.status).toBe("unavailable");
     expect(await report({kind:"preflight",failed_checks:["algorithm"]})).toMatchObject({
       preflight:{ready:false,checks:{algorithm:"failed"}}});
@@ -114,7 +127,9 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     await writeFile(join(algorithmDir,"SKILL.md"),method);
     const {inputs,local_algorithm} = await cli("inputs");
     expect(local_algorithm.status).toBe("matched");
-    expect(inputs).toMatchObject({before:content,training_case_ids:[train],seed_evidence:[{session_id:"selected"}]});
+    expect(inputs).toMatchObject({before:content,training_case_ids:[train],seed_evidence:[{
+      session_id:"selected",recent_tool_calls:1,recent_tool_errors:1,
+    }]});
     expect(JSON.stringify(inputs)).not.toMatch(/CASE-002-b|bravo|private history/);
     const observed = {...policy,...environment,environment_sha256:sha(JSON.stringify(environment)),
       implementation_sha256:local_algorithm.implementation_sha256,bindings:{
@@ -191,6 +206,8 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     expect((await cli("inputs")).inputs).not.toHaveProperty("test_case_ids");
     expect(proposal.score).toBeGreaterThan(base.score);
     await report({kind:"freeze",...arm});
+    expect((await request(testPath)).case.statement.trim()).toBe("bravo");
+    expect((await request(bank)).benchmark.cases).toHaveLength(2);
     const frozen = (await cli("inputs")).inputs;
     expect(frozen).toMatchObject({test_case_ids:[test],test_candidate_ids:["V1"]});
     for (const version of [{side:"baseline"},arm]) {

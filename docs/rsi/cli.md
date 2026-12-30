@@ -175,12 +175,17 @@ Benchmark-specific flags:
 
 #### Harbor subsets
 
-Use the standalone CLI to select tasks, change the benchmark ID or set the default runs per case. Replace the path and task IDs with values from your dataset.
+Local `harbor_ref` imports reference files on the server host. Set `RSI_HARBOR_ROOTS` **before starting the server** to the absolute paths of trusted dataset directories, separated by `:` on Unix or `;` on Windows. Use only directories the operator controls. The CLI, Penguin and UEP Skill use the same policy. For example, on a stopped standalone stack:
 
 ```bash
+RSI_HARBOR_ROOTS="$PWD/harbor-dataset" uep-rsi up
 uep-rsi benchmark import ./harbor-dataset \
   --id sql-subset --tasks sql-1,sql-2 --runs 2
 ```
+
+The server checks directory boundaries at import and whenever it loads an existing reference. An empty list disables local references (`403 harbor_root_not_allowed`). Restart the server to change the list. Workbench uploads and server-managed GitHub Releases work without this setting.
+
+Include either `rubric.md` or `rubric/README.md` per task to preserve its UTF-8 grading instructions in the snapshot. Without either file the snapshot describes the Harbor verifier. Harbor still uses the task's own verifier for scoring.
 
 `--tasks` accepts comma-separated IDs or a task list file. `--runs` accepts integers from 2 to 1000. Official benchmarks reject all three options. To import a full Harbor dataset with its defaults, use either client without these flags.
 
@@ -317,5 +322,6 @@ pnpm bench:check
 - **默认端口**：L3 `7373`，L2 `7374`；数据目录 `~/.penguin/rsi-server` 与 `~/.penguin/rsi-adapter/<source_id>`。
 - **密钥文件**：POSIX `0600`；Windows 用 `icacls` 仅当前用户可读写。
 - **公开示例基准**：`benchmarks/public/demo-codex-skill`；仓库内校验 `pnpm bench:check`。
-- **Harbor 子集**：仅独立 CLI 支持 `--id`、`--tasks` 和 `--runs`（2–1000）。官方格式题库不接受这三个参数。
+- 导入本地 Harbor 目录前，在服务端启动时指定受信题库，例如 `RSI_HARBOR_ROOTS="$PWD/harbor-dataset" uep-rsi up`。未配置时本地引用默认关闭。变更配置后需重启服务，工作台上传和 Release 导入不受影响。
+- 仅独立 CLI 支持 Harbor 子集参数 `--id`、`--tasks` 和 `--runs`（2–1000）。官方格式题库不接受这三个参数。
 - 从源码运行时，用 `node packages/rsi-stack/dist/bin.js` 替代 `uep-rsi`。协议与权限见[当前协议栈](protocol-stack.zh.md)。

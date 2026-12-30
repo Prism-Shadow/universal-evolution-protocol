@@ -19,7 +19,12 @@
 }
 ```
 
+工作台从所选来源的 `info.extensions.student_runtime` 获取模型，服务端默认值在 `features.experiment_runtime.student_model`。两者均缺失时，请用户确认 `runtime.model_id` 后提交。创建时返回 `409 student_unresolved` 表示尚未保存实验。实验列表和详情返回原始 `canvas_id`，从 CLI 同步实验时沿用该值。普通模式并发优先使用计划指定值，再使用服务端配置，默认 2。严格复现须显式指定并发。
+
 下文路径相对 `/console/v1/experiments/{exp_id}/rounds/{round}`。用 `POST /plan` 预览计划，再用 `POST /handoff` 传相同的 `canvas_id`、`plan_id`、`execution` 和选定的并发数。用户授权后，由绑定的 UEP Skill 在本机执行 `status → claim → inputs`。30 分钟内领取，领取后最多可回传 24 小时，撤销或授权失效时停止。未完成的交接到期后，列表、详情和报告显示 `expired`，保留已上报的分数。已完成的结果仍可审阅。`estimated_trials` 按原版和一个候选各评一次训练集估算。训练轮数、复评策略和选版规则由外部算法决定。
+
+- 到期后，所有者用原 `canvas_id`、`plan_id` 和并发数重新提交 `POST /handoff`。新编号需重新授权、领取，原编号失效。已领取的实验沿用原候选、分数和冻结选择。完成后撤销返回 `409 handoff_inactive`。
+- 交接创建后，使用同一控制台凭据读取题库时，`GET /console/v1/benchmarks/{id}` 保留分组信息，仅返回可见的题目，隐藏历史成绩，并标记 `holdout_locked: true`。直接读取受限单题返回 `403 holdout_locked`。同一凭据下所有涉及该题的交接均冻结或撤销后恢复。执行器应单独隔离本机题包和训练环境。
 
 ## 取数和回传
 
@@ -46,7 +51,7 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 
 工作台读取同一轮的 `GET /report`。用 `external_report.before` 和 `candidate` 展示最终版本的 Diff，显示 `final_candidate_id` 及两版测试成绩，并提示用户成绩由外部 Agent 提交。保留 V0 时无须写回。历史验证字段 `can_apply`、`proof_valid` 仍为 `false`。
 
-只有报告顶层返回 `manual_apply` 时才提供「确认写回」操作。需由交接所有者持有 `experiment:read`、`experiment:run`、`skills:deploy_approved`、`skills:override`，且计划未撤销、测试完整、已冻结有效变更、尚未应用。Adapter 必须支持发布、回滚及 `manual-skill/1`，创建交接时保存原始绑定和 Skill 包。旧交接和只读来源仍可查看。交接授权本身只允许领取、取数和上报。
+计划或服务端的诊断策略为 `observe` 时禁止写回。只有报告顶层返回 `manual_apply` 时才提供「确认写回」操作。需由交接所有者持有 `experiment:read`、`experiment:run`、`skills:deploy_approved`、`skills:override`，且计划未撤销、测试完整、已冻结有效变更、尚未应用。Adapter 必须支持发布、回滚及 `manual-skill/1`，创建交接时保存原始绑定和 Skill 包。旧交接和只读来源仍可查看。交接授权本身只允许领取、取数和上报。
 
 用户明确同意后，原样将**审阅时**的 `manual_apply` 作为 `POST /deploy` 的请求体。不要自动用刷新后的值代替。
 
@@ -56,5 +61,6 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 
 - 手动确认与所有者、计划、绑定版本、冻结候选和逐次结果绑定。控制台权限与确认缺一不可。确认摘要只用于核对内容，不能代替用户认证。不要把所有者凭据交给 Teacher。
 - 服务端只替换选定的 `SKILL.md` 或章节，其余文件保持不变。Adapter 校验人工批准签名和独立签发的一次性发布授权，在写锁内核对版本并备份。不会重跑评测或生成 `target-proof/1`。
-- 成功返回 `gate_decision: "manual"`、`verified: false` 和 `write_receipt`。同一请求可原样重试。版本冲突时停止，重新审阅。已应用的报告包含 `applied` 和回执。撤销交接不会自动回滚。
+- 上次写回结果未确定时，报告顶层返回 `pending_manual_apply`，含原 `request_id` 和两项确认值。用户确认恢复后原样提交至 `POST /deploy`。先核对原回执，仅在 Adapter 明确拒收过期请求后，原所有者才可续签重试。若原凭据已吊销或到期，同项目、同 Agent 且具备同等权限的新凭据仅可在原签名过期后核对该次写回。
+- 成功返回 `gate_decision: "manual"`、`verified: false` 和 `write_receipt`。同一请求可原样重试。版本冲突时停止，重新审阅。已应用的报告包含 `applied` 和回执。
 - 用户另行确认后，具有 `skills:rollback` 的调用方可使用现有 `POST /console/v1/sources/{source_id}/targets/rollback`，传入原作用域、回执的 `binding_id`、`restore_ref`，以及以 `applied_version` 为值的 `expected_current`。

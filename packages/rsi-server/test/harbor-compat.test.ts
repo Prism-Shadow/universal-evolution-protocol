@@ -35,6 +35,7 @@ function writeFakeHarborTasks(root: string): Record<string, string> {
 describe("harbor compatibility layer", () => {
   const tempDirs: string[] = [];
   afterEach(() => {
+    vi.unstubAllEnvs();
     while (tempDirs.length > 0) {
       fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
     }
@@ -58,6 +59,7 @@ describe("harbor compatibility layer", () => {
     const standard = new BenchmarkStore(data);
     await expect(standard.importBenchmark("p1", payload, now, () => false)).rejects.toThrow(/balanced/);
     vi.stubEnv("RSI_ALLOW_UNEVEN_HARBOR_SPLITS", "true");
+    vi.stubEnv("RSI_HARBOR_ROOTS", root);
     try {
       const enabled = new BenchmarkStore(data, false, resolveConfig({}).allowUnevenHarborSplits);
       const summary = await enabled.importBenchmark("p1", payload, now, () => false);
@@ -85,6 +87,7 @@ describe("harbor compatibility layer", () => {
     const dataDir = mkTemp("rsi-harbor-store-");
     const harborRoot = mkTemp("rsi-harbor-src-");
     const taskDirs = writeFakeHarborTasks(harborRoot);
+    vi.stubEnv("RSI_HARBOR_ROOTS", harborRoot);
     const store = new BenchmarkStore(dataDir);
 
     const summary = await store.importBenchmark(
@@ -99,6 +102,7 @@ describe("harbor compatibility layer", () => {
           category: "sql",
           split: task_id.includes("diag") ? "train" : "test",
           instruction: `Write query for ${task_id}`,
+          rubric: task_id === "sql-diag-fail" ? "Check the output.\n" : undefined,
           task_toml: `[metadata]\nrsi_task_id = "${task_id}"\n`,
         })),
       },
@@ -114,6 +118,9 @@ describe("harbor compatibility layer", () => {
     const harborCfg = await store.readHarborConfig("p1", "office-sql-smoke");
     expect(harborCfg?.format).toBe("harbor_ref");
     expect(Object.keys(harborCfg?.tasks ?? {})).toHaveLength(4);
+    const detail = await store.getBenchmarkDetail("p1", "office-sql-smoke");
+    expect(detail.cases[0]?.rubric).toBe("Check the output.\n");
+    expect(detail.cases[1]?.rubric).toContain("Harbor deterministic verifier");
 
     await expect(
       store.importBenchmark(
@@ -141,6 +148,24 @@ describe("harbor compatibility layer", () => {
         () => false,
       ),
     ).rejects.toMatchObject({ name: "BenchmarkError" });
+  });
+
+  it("requires a server-approved local Harbor root at import and when reopening a saved reference", async () => {
+    const data = mkTemp("rsi-harbor-store-");
+    const root = mkTemp("rsi-harbor-root-");
+    const source = path.join(root, "suite");
+    const tasks = Object.entries(writeFakeHarborTasks(source)).map(([task_id, task_dir]) => ({
+      task_id, task_dir, instruction: task_id, task_toml: "[metadata]\n",
+    }));
+    const payload = { format: "harbor_ref", benchmark_id: "sample", source_dir: source, tasks };
+    const load = (store: BenchmarkStore) => store.importBenchmark("p1", payload, NOW.toISOString(), () => false);
+    const denied = { status: 403, code: "harbor_root_not_allowed" };
+    vi.stubEnv("RSI_HARBOR_ROOTS", "");
+    await expect(load(new BenchmarkStore(data))).rejects.toMatchObject(denied);
+    vi.stubEnv("RSI_HARBOR_ROOTS", [mkTemp("rsi-other-"),root].join(path.delimiter));
+    await expect(load(new BenchmarkStore(data))).resolves.toMatchObject({ benchmark_id: "sample" });
+    vi.stubEnv("RSI_HARBOR_ROOTS", mkTemp("rsi-other-"));
+    await expect(new BenchmarkStore(data).readHarborConfig("p1", "sample")).rejects.toMatchObject(denied);
   });
 
   it("preserves quoted hash symbols and rejects unbalanced Harbor imports by default", async () => {

@@ -102,6 +102,15 @@ describe("targets/1 domain-separated hashes", () => {
 });
 
 describe("extractMarkdownSections and applyTargetChange", () => {
+  it.each(["", "mode", "rsi:target"])("replaces only the body of an explicit marker containing %j", (body) => {
+    const start = "简介\n<!-- rsi:target:mode -->";
+    const end = "<!-- /rsi:target:mode -->\n";
+    const base = makePromptAsset(start + body + end);
+    expect(extractTargetValue(base, "prompt:system#mode")).toBe(body);
+    const updated = applyTargetChange(base, "prompt:system#mode", { operation: "replace_text", value: "快" });
+    expect(updated.body).toBe(start + "快" + end);
+  });
+
   it("extracts exact byte offsets from SKILL.md and applies replace_text with shifted subsequent sections", () => {
     const md =
       "---\nname: review-helper\n---\n\n## Verify\nCheck tests.\n\n## Output\nReport summary.\n";

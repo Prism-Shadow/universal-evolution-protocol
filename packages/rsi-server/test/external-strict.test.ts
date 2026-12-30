@@ -32,6 +32,20 @@ function batch(id:string,score:number,phase:"train"|"test"="train") {
     }))};
 }
 
+it("accepts observed thinking for an ordinary plan with no declared effort", () => {
+  const { data, send } = fixture();
+  data.inputs = { student: "student-a", thinking: "unresolved" };
+  const request = batch("V0", 60);
+  const submit = (thinking: string) => send({ ...request, trials: [{
+    ...request.trials[0], evidence: { skill_access: "unconfirmed", thinking },
+  }] });
+  expect(() => submit("unresolved")).toThrow();
+  submit("medium");
+  expect(data.trials.train_baseline).toBeDefined();
+  data.inputs.thinking = "high";
+  expect(() => submit("medium")).toThrow(/答题环境/);
+});
+
 it("retains V1 on a regression without silently changing the Agent's freeze request (390 trials)", () => {
   const {data,send,view} = fixture();
   send(batch("V0",60));

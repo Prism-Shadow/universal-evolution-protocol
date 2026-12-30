@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { computeBenchmarkContentSha256 } from "@prismshadow/rsi-protocol";
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ReleaseImports } from "./release-import.js";
@@ -196,8 +196,48 @@ function validateSplit(
   return { diagnostic: [...diagSet].sort(), holdout: [...holdSet].sort() };
 }
 
+// Pin operator-selected directories at startup. A Console request cannot add a root.
+function localHarborRoots() {
+  const roots = new Map<string, string>();
+  for (const entry of (process.env.RSI_HARBOR_ROOTS ?? "").split(path.delimiter)) {
+    if (!path.isAbsolute(entry)) continue;
+    try {
+      const root = path.resolve(entry);
+      const real = fs.realpathSync.native(root);
+      if (real !== path.parse(real).root && fs.statSync(real).isDirectory()) roots.set(root, real);
+    } catch { /* Unavailable roots grant no access. */ }
+  }
+  return roots;
+}
+
+async function checkHarborPaths(config: HarborBenchmarkConfig, roots: ReadonlyMap<string, string>) {
+  const denied = new BenchmarkError(403, "harbor_root_not_allowed",
+    "Use a trusted local Harbor dataset configured in RSI_HARBOR_ROOTS on the server.");
+  const checkDirectory = async (dir: string, expected: string) => {
+    const actual = await realpath(dir).catch(() => null);
+    if (!actual || path.relative(expected, actual) !== "" || !(await stat(actual).catch(() => null))?.isDirectory()) {
+      throw denied;
+    }
+  };
+  for (const [root, real] of roots) {
+    const rel = path.relative(root, config.source_dir);
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) continue;
+    const source = path.join(real, rel);
+    await checkDirectory(config.source_dir, source);
+    for (const task of Object.values(config.tasks)) {
+      // The payload and sidecar parsers already require lexical containment.
+      const subdir = path.relative(config.source_dir, task.task_dir);
+      if (!subdir) throw denied;
+      await checkDirectory(task.task_dir, path.join(source, subdir));
+    }
+    return;
+  }
+  throw denied;
+}
+
 export class BenchmarkStore {
   private readonly rootDir: string;
+  private readonly harborRoots = localHarborRoots();
   private readonly releases = new ReleaseImports();
   private readonly scoreboardWrites = new Map<string, Promise<void>>();
 
@@ -326,6 +366,7 @@ export class BenchmarkStore {
       benchmarkId = converted.benchmarkId;
       decodedFiles = converted.files;
       harborConfig = converted.harborConfig;
+      await checkHarborPaths(harborConfig, this.harborRoots);
       explicitSplit = converted.split;
     } else if (obj.format === "official") {
       const rawId = typeof obj.benchmark_id === "string" ? obj.benchmark_id.trim() : "";
@@ -718,7 +759,13 @@ export class BenchmarkStore {
     );
     if (!fs.existsSync(file)) return null;
     const raw = JSON.parse(await readFile(file, "utf8")) as unknown;
-    return validateHarborBenchmarkConfig(raw);
+    const config = validateHarborBenchmarkConfig(raw);
+    const sidecar = path.dirname(file);
+    // Only this benchmark's server-managed Release can use its private staging path.
+    const roots = config.source_dir === path.join(sidecar, "release")
+      ? new Map([[sidecar, await realpath(sidecar)]]) : this.harborRoots;
+    await checkHarborPaths(config, roots);
+    return config;
   }
 
   private async readOrInitSplit(

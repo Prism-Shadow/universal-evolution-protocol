@@ -62,6 +62,7 @@ import {
 import {
   parseEvalConcurrency,
   prepareVerification,
+  resolveEvalConcurrency,
   verificationPolicy,
   type VerificationMode,
 } from "./verification.js";
@@ -746,7 +747,8 @@ export class ExperimentService {
     const seeds = await this.loadSeedSessions(source, exp);
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
-      this.deps.benchmarks, base, seeds, input, source.harnessType);
+      this.deps.benchmarks, base, seeds, input, source.harnessType,
+      state.execution === "external" && !state.reproduction ? resolveEvalConcurrency(undefined, this.deps.evalConcurrency) : undefined);
     // Only the reviewed training evidence is eligible. Keep message and tool text out of the handoff.
     const evidence = seeds.flatMap(seed => {
       const ref = state.seed_previews?.find(p => p.session_id === seed.session_id);
@@ -849,8 +851,8 @@ export class ExperimentService {
     const external = task && handoffReport(row, task, now, review);
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     const rolledBack = this.wasRolledBack(row, round);
-    const manual = external && review && !current.deployed && !rolledBack
-      ? manualReview(auth, row, round, current.manual_base)?.offer : undefined;
+    const manual = external && !rolledBack
+      ? manualReview(this.deps, auth, row, round, current.manual_base) : undefined;
     const meanGate = row.gatePolicy === "holdout_mean_gt_3pp_v1";
     const valid = meanGate && !!run && status === "completed" && !!plan && this.matchesHandoff(row, plan, run) &&
       this.validMeanProof(row, current, plan, split);
@@ -874,10 +876,11 @@ export class ExperimentService {
       proof_issued: !!(current.verification_proof || current.target_proof_ref), applied: !!current.deployed && !rolledBack,
       ...(rolledBack ? { rolled_back: true } : {}),
       ...externalSettings(row),
+      ...(manual?.pending ? { pending_manual_apply: manual.pending } :
+        manual && !current.deployed ? { manual_apply: manual.offer } : {}),
       ...(external ? {external_report:external, plan_id:task?.plan_id, status:external.status, result:external.status, stage:external.stage,
         completed:external.trial_progress.scored, trial_progress:external.trial_progress,
         max_trials:external.trial_progress.planned, can_apply:false, proof_valid:false,
-        ...(manual ? { manual_apply: manual } : {}),
         ...(current.write_receipt ? { write_receipt: current.write_receipt, result: rolledBack ? "rolled_back" : "deployed" } : {})} : {}),
     };
   }
@@ -973,6 +976,9 @@ export class ExperimentService {
     const harnessVersion = defaults.harness_version;
     if (reproduction && (!configured(model) || !configured(runtime.thinking) || concurrency === undefined)) {
       throw new ConsoleError(400,"invalid_reproduction","复现需确认被测模型、思考强度与并发上限。");
+    }
+    if (external && !configured(model)) {
+      throw new ConsoleError(409, "student_unresolved", "请先确认被测 Agent 的实际模型，再创建实验。");
     }
     if (reproduction && harnessVersion && reproduction.harness_version !== harnessVersion) {
       throw new ConsoleError(409,"reproduction_mismatch","被测 Harness 版本与复现配置不一致。");
@@ -1180,6 +1186,7 @@ export class ExperimentService {
     });
     return rows.filter(row => !project || (row.sourceId === project.sourceId && projectPlan(row)?.cwd === project.cwd)).map((row) => ({
       exp_id: row.expId,
+      ...(row.state.canvas_id ? { canvas_id: row.state.canvas_id } : {}),
       ...(project ? { path: projectPlan(row)?.target.path } : {}),
       project_id: row.projectId,
       source_id: row.sourceId,
@@ -1528,18 +1535,27 @@ export class ExperimentService {
           if (prior.plan_id !== preview.plan_id || prior.canvas_id !== input.canvas_id) conflict();
           return prior;
         }
-        if (prior?.executor) conflict();
+        const next: Handoff = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
+          this.experimentSource(auth, row).harnessType, evidence);
+        if (prior?.executor || prior?.resumed) {
+          // Renew only the capability. Never reset scores, candidates or a frozen test split.
+          if (!prior.external || !isExpired(prior, now) || prior.plan_id !== preview.plan_id ||
+              prior.canvas_id !== input.canvas_id || prior.external.before !== preview.before) conflict();
+          next.external = { ...prior.external, inputs: next.external!.inputs };
+          next.resumed = true;
+          row.status = "created";
+        }
         row.splitLocked = true;
         // Preserve the checked bundle privately. The Teacher only supplies replacement text.
         state.rounds[round]!.manual_base = manual;
         if (preview.reproduction) state.reproduction = preview.reproduction;
-        (state.handoffs ??= {})[round] = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
-          this.experimentSource(auth, row).harnessType, evidence);
+        (state.handoffs ??= {})[round] = next;
       } else {
         if (!prior || prior.handoff_id !== input.handoff_id || prior.plan_id !== input.plan_id) conflict();
         if (action === "revoke") {
+          if (prior.external?.completed) throw new ConsoleError(409, "handoff_inactive", "实验已完成，不能撤销交接。");
           prior.status = "revoked";
-          if (prior.external && prior.executor && !prior.external.completed) row.status = "cancelled";
+          if (prior.external && (prior.executor || prior.resumed)) row.status = "cancelled";
         } else {
           requireActive(prior, now);
           if (action === "authorize" && prior.status === "pending") prior.status = "authorized";
@@ -2268,6 +2284,7 @@ export class ExperimentService {
       for (const rec of records) {
         const payload = (rec?.payload ?? {}) as unknown as Record<string, unknown>;
         if (rec.type === "model_msg") {
+          const callId = payload.tool_call_id ?? payload.call_id;
           if (payload.type === "text" && typeof payload.text === "string" && payload.text.trim() !== "") {
             messages.push({
               role: typeof payload.role === "string" ? payload.role : "assistant",
@@ -2278,13 +2295,12 @@ export class ExperimentService {
             toolCalls.push({
               name: typeof payload.name === "string" && payload.name.trim() !== "" ? payload.name : "tool",
             });
-            if (typeof payload.call_id === "string" && payload.call_id !== "") {
-              callIndexById.set(payload.call_id, idx);
+            if (typeof callId === "string" && callId !== "") {
+              callIndexById.set(callId, idx);
             }
-          } else if (payload.type === "tool_result") {
-            const idx =
-              typeof payload.call_id === "string" ? callIndexById.get(payload.call_id) : undefined;
-            const isError = payload.is_error === true;
+          } else if (payload.type === "tool_call_output" || payload.type === "tool_result") {
+            const idx = typeof callId === "string" ? callIndexById.get(callId) : undefined;
+            const isError = payload.status === "fatal" || payload.is_error === true;
             const preview =
               typeof payload.output === "string" && payload.output.trim() !== ""
                 ? payload.output.slice(0, 256)
@@ -2724,6 +2740,7 @@ export class ExperimentService {
         : undefined;
     return {
       exp_id: row.expId,
+      ...(state.canvas_id ? { canvas_id: state.canvas_id } : {}),
       project_id: row.projectId,
       source_id: row.sourceId,
       agent_id: row.agentId,

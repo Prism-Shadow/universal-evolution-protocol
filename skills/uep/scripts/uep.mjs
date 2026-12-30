@@ -53,6 +53,17 @@ function localAlgorithm(expected) {
   } catch { return {status:"unavailable"}; }
 }
 
+function harborRubric(taskDir) {
+  const folder = join(taskDir, "rubric");
+  if (existsSync(folder)) requireValue(lstatSync(folder).isDirectory(), "Expected a local rubric directory.");
+  const rules = [join(taskDir, "rubric.md"), join(folder, "README.md")].filter(existsSync);
+  if (!rules.length) return;
+  requireValue(rules.length === 1 && lstatSync(rules[0]).isFile(), "Provide one regular Harbor rubric file.");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(rules[0]));
+  requireValue(text.trim() && !text.includes("\0"), "Harbor rubric must be non-empty text.");
+  return text;
+}
+
 function packBenchmarkInput(benchmarkId, targetPath) {
   const abs = resolve(targetPath);
   requireValue(existsSync(abs), "Benchmark path does not exist.");
@@ -80,6 +91,7 @@ function packBenchmarkInput(benchmarkId, targetPath) {
         task_id: d.name,
         task_dir: taskDir,
         instruction: readFileSync(join(taskDir, "instruction.md"), "utf8"),
+        rubric: harborRubric(taskDir),
         task_toml: readFileSync(join(taskDir, "task.toml"), "utf8"),
       };
     });

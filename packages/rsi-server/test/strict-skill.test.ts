@@ -1,13 +1,16 @@
 import {
-  computeSkillBundleSha256, extractMarkdownSections, type HarnessInfo, type SkillBundle,
+  computeSkillBundleSha256, extractMarkdownSections, RsiError, type HarnessInfo, type SkillBundle,
 } from "@prismshadow/rsi-protocol";
 import { expect, it, vi } from "vitest";
 import type { AdapterClient } from "../src/client/adapter-client.js";
+import { ExperimentService } from "../src/experiments/engine.js";
+import { DEFAULT_WORKBENCH_CONSOLE_SCOPES } from "../src/service/keys.js";
 import { admin, NOW, openStack } from "./helpers.js";
 
 it.each([
   "section", "section_mismatch", "section_unavailable", "section_standard", "section_range",
   "external", "external-gepa", "external-expired", "external-reproduction", "external-unresolved",
+  "manual-observe", "manual-expired", "manual-recovery",
 ])("binds an external Teacher to the selected Skill and algorithm (%s)", async (mode) => {
   const section = mode.startsWith("section");
   const algorithm = mode === "external-gepa" || section ? "gepa" : "skillopt";
@@ -54,24 +57,27 @@ it.each([
     },
   };
   let now = NOW;
+  const observe = mode === "manual-observe"
+    ? vi.spyOn(ExperimentService.prototype, "diagnosticPolicy").mockReturnValue("observe") : undefined;
   const stack = await openStack(() => now, {
     adapterClient: client as AdapterClient,
-    ...(mode === "external" ? { codexModel: "student-a" } : {}),
+    ...(mode === "external" ? { codexModel: "student-a", evalConcurrency: 5 } : {}),
   });
   try {
     await admin(stack.app, "/admin/v1/sources", {
       method: "POST", body: JSON.stringify({
-        source_id, project_id: "p1", harness_type: "codex",
+        source_id, project_id: "p1", harness_type: mode === "external-unresolved" ? "opencode" : "codex",
         connection_modes: ["push", "pull"], endpoint_url: "http://127.0.0.1:7374",
       }),
     });
-    const token = await admin(stack.app, "/admin/v1/console-tokens", {
-      method: "POST", body: JSON.stringify({ project_id: "p1", name: "strict" }),
-    });
-    const { secret } = await token.json() as { secret: string };
-    const request = async (path: string, body?: unknown) => {
+    const issue = async (name: string) => (await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST", body: JSON.stringify({ project_id: "p1", name,
+        scopes: mode.startsWith("manual-") ? [...DEFAULT_WORKBENCH_CONSOLE_SCOPES, "skills:override"] : undefined }),
+    })).json() as Promise<{ secret: string; token: { token_id: string } }>;
+    const { secret, token } = await issue("strict");
+    const request = async (path: string, body?: unknown, bearer = secret) => {
       const response = await stack.app.request("/console/v1/" + path, {
-        headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
+        headers: { authorization: "Bearer " + bearer, "content-type": "application/json" },
         ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
       });
       return response;
@@ -119,12 +125,17 @@ it.each([
         experiment_runtime: { runner: "external", student_model: "student-a" } });
       expect(session.features.experiment_runtime).not.toHaveProperty("model_id");
       expect(session.features.experiment_runtime).not.toHaveProperty("optimizer_model_id");
+      for (const verification_mode of ["observe", "comparison"]) {
+        const legacy = await request("verifications", { source_id, benchmark_id, skill_name: binding_id, verification_mode });
+        expect(legacy.status).toBe(400);
+      }
       expect((await request("verifications", { ...allocation, algorithm: undefined })).status).toBe(400);
       expect((await request("verifications", { ...allocation, student_model: "wrong-model" })).status).toBe(409);
       expect((await request("verifications", { ...allocation, teacher_model: "default-model" })).status).toBe(400);
     }
     if (reproduction) {
       for (const invalid of [
+        { concurrency: undefined },
         { runtime: { ...runtime, model_id: "external" } }, { runtime: undefined },
         { reproduction: { ...reproduction, teacher_model: undefined } },
         { reproduction: { ...reproduction, implementation_sha256: "invalid" } },
@@ -136,6 +147,15 @@ it.each([
     }
     const create = () => request("verifications", allocation);
     const [created, concurrent] = await Promise.all([create(), mode === "external" ? create() : undefined]);
+    if (mode === "external-unresolved") {
+      expect(created.status).toBe(409);
+      expect(await created.json()).toMatchObject({error:{code:"student_unresolved"}});
+      expect(await (await request("experiments")).json()).toEqual({experiments:[]});
+      const confirmed = await request("verifications", { ...allocation, runtime });
+      expect(confirmed.status, await confirmed.clone().text()).toBe(201);
+      expect(await confirmed.json()).toMatchObject({ experiment: { canvas_id: "canvas1", runtime } });
+      return;
+    }
     if (mode === "section_mismatch") {
       expect(created.status, await created.clone().text()).toBe(409);
       return;
@@ -143,6 +163,9 @@ it.each([
     expect(created.status, await created.clone().text()).toBe(201);
     const { experiment } = await created.json() as { experiment: { exp_id: string } };
     if (concurrent) {
+      expect(await (await request("experiments")).json()).toMatchObject({
+        experiments: [{ exp_id: experiment.exp_id, canvas_id: "canvas1" }],
+      });
       expect(concurrent.status).toBe(201);
       expect(await concurrent.json()).toMatchObject({ experiment: { exp_id: experiment.exp_id } });
       expect((await request("verifications", { ...allocation, benchmark_digest: "f".repeat(64) })).status).toBe(409);
@@ -161,6 +184,7 @@ it.each([
     if (section) expect(await plan.clone().json()).toMatchObject({target:{target_id,version:base},before:"Review the output."});
     expect(await plan.clone().json()).toMatchObject({
       execution: "external", algorithm, estimated_trials: 8, dynamic_trials: true,
+      concurrency: reproduction ? 24 : mode === "external" ? 5 : 2,
     });
     const { plan_id, reproduction: pinned } = await plan.json() as {
       plan_id: string; reproduction?: Record<string, unknown> & { bindings: Record<string, unknown> };
@@ -196,12 +220,11 @@ it.each([
       expect([404, 410]).toContain((await request(roundPath + action, { plan_id })).status);
     }
     const root = roundPath + "handoff";
-    if (mode === "external-unresolved") {
-      const unavailable = await request(root, { plan_id, canvas_id: "canvas1" });
-      expect(unavailable.status).toBe(409);
-      expect(await unavailable.json()).toMatchObject({error:{code:"student_unresolved"}});
-      return;
-    }
+    const busyAt = (elapsedMs = 0) => {
+      const at = NOW.getTime() + elapsedMs;
+      return stack.repo.hasActiveExternalHandoff(new Date(at).toISOString(), new Date(at - 24 * 60 * 60_000).toISOString());
+    };
+    expect(busyAt()).toBe(false);
     const generated = await request(root, { plan_id, canvas_id: "canvas1" });
     expect(generated.status, await generated.clone().text()).toBe(200);
     const h = await generated.json() as { handoff_id: string; prompt: string; status: string };
@@ -209,6 +232,8 @@ it.each([
     expect(await (await request(root, { plan_id, canvas_id: "canvas1" })).json()).toMatchObject({ handoff_id: h.handoff_id });
     expect((await request(root, { plan_id, canvas_id: "other" })).status).toBe(409);
     expect(h.status).toBe("pending");
+    expect(busyAt(10 * 60_000)).toBe(true);
+    expect(busyAt(30 * 60_000)).toBe(false);
     expect(h.prompt).not.toContain(content);
     expect(h.prompt).not.toContain(secret);
     const handoffId = h.prompt.match(/^- 实验编号　([a-f0-9]{32})$/m)?.[1];
@@ -243,12 +268,12 @@ it.each([
     expect(h.prompt).toContain(`- RSI 算法　${algorithm === "gepa" ? "GEPA" : "SkillOpt"}`);
     if (section) expect(h.prompt).toContain(target_id);
     if (mode === "external-gepa") expect(h.prompt).toContain("Codex CLI + inherited-student（high）");
-    const cutoff = new Date(NOW.getTime() - 24 * 60 * 60_000).toISOString();
-    expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
+    expect(busyAt(30 * 60_000 - 1)).toBe(true);
+    expect(busyAt(30 * 60_000)).toBe(false);
     expect((await call("inputs")).status).toBe(409);
     expect((await call("claim")).status).toBe(200);
-    expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(true);
-    expect(stack.repo.hasExternalClaimAfter(NOW.toISOString())).toBe(false);
+    expect(busyAt(24 * 60 * 60_000 - 1)).toBe(true);
+    expect(busyAt(24 * 60 * 60_000)).toBe(false);
     expect([403, 404, 410]).toContain((await call("start")).status);
     expect((await call("deploy")).status).toBe(403);
     if (section) {
@@ -257,7 +282,7 @@ it.each([
     }
     const inputs = await (await call("inputs")).json();
     expect(inputs).toMatchObject({ inputs: { algorithm, before: content, training_case_ids: ["CASE-001-a"],
-      train_runs_per_case: 1, runs_per_case: 3 } });
+      train_runs_per_case: 1, runs_per_case: 3, concurrency: reproduction ? 24 : mode === "external" ? 5 : 2 } });
     expect(JSON.stringify(inputs)).not.toMatch(/CASE-002-b|Task B|private evidence text|unselected-history/);
     if (mode === "external-expired") {
       expect(inputs).toMatchObject({ inputs: { seed_evidence: [{ session_id: "reviewed-history",
@@ -338,6 +363,21 @@ it.each([
       expect(await (await request("experiments")).json()).toMatchObject({ experiments: [{ status: "expired" }] });
       expect(await (await request(path)).json()).toMatchObject({ experiment: { status: "expired" } });
       expect((await call("inputs")).status).toBe(409);
+      const renewal = await request(root, { plan_id, canvas_id: "canvas1" });
+      expect(renewal.status, await renewal.clone().text()).toBe(200);
+      const renewed = await renewal.json() as { handoff_id: string };
+      expect(renewed).toMatchObject({ status: "pending", external_report: { trial_progress: { scored: 1 } } });
+      expect(renewed.handoff_id).not.toBe(binding.handoff_id);
+      expect((await call("report", { ...binding, report: baseline })).status).toBe(403);
+      const next = { handoff_id: renewed.handoff_id, plan_id };
+      expect((await request(root + "/access", next)).status).toBe(403);
+      expect((await request(root + "/authorize", next)).status).toBe(200);
+      const access = await (await request(root + "/access", next)).json() as { capability: string };
+      expect((await request(root + "/skill/claim", next, access.capability)).status).toBe(200);
+      expect(await (await request(root + "/skill/inputs", next, access.capability)).json()).toMatchObject({ inputs: next });
+      expect((await request(root + "/skill/report", { ...next, report: trials("train", "baseline", 90) },
+        access.capability)).status).toBe(409);
+      expect((await request(root + "/skill/report", { ...next, report: baseline }, access.capability)).status).toBe(200);
       return;
     }
     if (mode === "external-gepa") {
@@ -346,7 +386,7 @@ it.each([
       });
       await upload({ kind: "candidate", text: content + "\nLate change.\n" }, 409);
       await request(root + "/revoke", binding);
-      expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
+      expect(busyAt()).toBe(false);
       expect((await call("inputs")).status).toBe(409);
       return;
     }
@@ -380,23 +420,72 @@ it.each([
         candidate: { score_mean: 72, score_std: 2, "pass@k": 100 } },
       mean_delta: 12 };
     expect(await upload({ kind: "complete" })).toMatchObject({ external_report: finished });
-    expect(stack.repo.hasExternalClaimAfter(cutoff)).toBe(false);
+    expect((await request(root + "/revoke", binding)).status).toBe(409);
+    // Keep observe-only plans read-only after a policy change.
+    observe?.mockRestore();
+    expect(busyAt()).toBe(false);
     now = new Date(NOW.getTime() + 25 * 60 * 60_000);
     expect(await (await request(root)).json()).toMatchObject({ status: "completed", external_report: finished });
     const report = await (await request(roundPath + "report")).json();
     expect(report).toMatchObject({
       external_report: finished, plan_id, can_apply: false, proof_valid: false,
     });
+    if (mode === "manual-expired" || mode === "manual-recovery") {
+      const { manual_apply: offer } = report as { manual_apply: { candidate_hash: string; manual_confirmation: string } };
+      const request_id = mode === "manual-recovery" ? "custom-request" : "manual-" + offer.manual_confirmation;
+      const body = mode === "manual-recovery" ? { ...offer, request_id } : offer;
+      const deploy = (bearer = secret) => request(roundPath + "deploy", body, bearer);
+      push.mockRejectedValueOnce(new RsiError("source_unavailable", "lost response", { phase: "push" }));
+      expect((await deploy()).ok).toBe(false);
+      const original = push.mock.calls[0]![1];
+      expect(original.request_id).toBe(request_id);
+      const pending = { ...offer, request_id };
+      const read = async (bearer = secret) => (await request(roundPath + "report", undefined, bearer)).json();
+      expect((await read() as { pending_manual_apply: unknown }).pending_manual_apply).toEqual(pending);
+      expect((await request(root + "/revoke", binding)).status).toBe(409);
+      const replacement = await issue("replacement");
+      expect(await read(replacement.secret)).not.toHaveProperty("pending_manual_apply");
+      if (mode === "manual-recovery") {
+        expect(stack.repo.revokeToken(token.token_id, now.toISOString())).toBe(true);
+        expect((await deploy(replacement.secret)).status).toBe(403);
+      }
+      now = new Date(now.getTime() + 901_000);
+      const receipt = { binding_id, request_id, previous_version: base, restore_ref: "restored",
+        applied_version: { ...base, generation: 8, digest: offer.candidate_hash }, usage_evidence: [] };
+      if (mode === "manual-expired") {
+        push.mockRejectedValueOnce(new RsiError("ref_expired", "expired", { phase: "push" }));
+      }
+      push.mockResolvedValueOnce(receipt);
+      const actor = mode === "manual-recovery" ? replacement.secret : secret;
+      expect(await read(actor)).toMatchObject({ pending_manual_apply: pending });
+      const result = await deploy(actor);
+      expect(result.status, await result.clone().text()).toBe(200);
+      expect(await result.json()).toMatchObject({ write_receipt: receipt });
+      expect(push.mock.calls[1]![1]).toEqual(original);
+      expect(await read(actor)).not.toHaveProperty("pending_manual_apply");
+      if (mode === "manual-expired") {
+        expect(push.mock.calls[2]![1].grant_ref.grant_id).not.toBe(original.grant_ref.grant_id);
+        expect(push.mock.calls[2]![1].request_id).toBe(request_id);
+        expect((await deploy()).status).toBe(200);
+        expect(push).toHaveBeenCalledTimes(3);
+      } else {
+        expect((await deploy(actor)).status).toBe(403);
+        expect(push).toHaveBeenCalledTimes(2);
+      }
+      return;
+    }
     // The default console owner may deploy verified rounds but lacks skills:override.
     expect(report).not.toHaveProperty("manual_apply");
     const candidate_hash = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(v1.text) }]);
     // An external score report does not grant a proof or write access.
     expect((await request(roundPath + "proof-bundle", {})).status).toBe(409);
     expect((await request(roundPath + "deploy", { candidate_hash })).status).toBe(409);
-    expect((await request(roundPath + "deploy", { candidate_hash, manual_confirmation: "a".repeat(64) })).status).toBe(403);
+    expect((await request(roundPath + "deploy", { candidate_hash, manual_confirmation: "a".repeat(64) })).status)
+      .toBe(mode === "manual-observe" ? 409 : 403);
     expect(stack.repo.listRoundRuns(experiment.exp_id, 1)).toHaveLength(0);
     expect(push).not.toHaveBeenCalled();
   } finally {
+    observe?.mockRestore();
     await stack.close();
   }
 });
@@ -461,6 +550,7 @@ it("rejects drift in the imported whole-Skill generation before handoff on a non
   };
 
   const stack = await openStack(() => NOW, {
+    codexModel: "student-a",
     adapterClient: client as AdapterClient,
   });
 

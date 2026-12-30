@@ -89,7 +89,8 @@ test("status never writes or prints credentials and deploy requires an approved 
     const data = {
       "/healthz": { ok: true, service: "rsi-server", protocol_version: "v1" },
       "/session": session,
-      "/benchmarks/import": {format:"harbor",diagnostic:30,holdout:50,question:token},
+      "/benchmarks/import": {format:"harbor",diagnostic:30,holdout:50,question:token,
+        benchmark:{benchmark_id:"suite",case_ids:["one","two"],split:{diagnostic:["one"],holdout:["two"]}}},
       ["/handoffs/" + handoff_id]: ref,
       [root]: task,
       [root+"/access"]:{...task,capability:"a".repeat(64)},
@@ -183,6 +184,19 @@ test("status never writes or prints credentials and deploy requires an approved 
   assert.equal((await call("status")).status, "pending");
   await assert.rejects(() => call("claim"), /not authorized/);
   assert.equal(writes.length, 4);
+  await t.test("local Harbor import preserves task rubric text", async () => {
+    const suite = join(dir,"suite");
+    for (const id of ["one","two"]) {
+      const taskDir = join(suite,"tasks",id);
+      mkdirSync(join(taskDir,"rubric"),{recursive:true});
+      writeFileSync(join(taskDir,"instruction.md"),"Question "+id);
+      writeFileSync(join(taskDir,"task.toml"),"[metadata]\n");
+      writeFileSync(join(taskDir,id === "one" ? "rubric.md" : "rubric/README.md"),"Rule "+id);
+    }
+    assert.equal((await run("import-bench","suite",suite)).case_count,2);
+    const {tasks} = JSON.parse(writes.at(-1)[2]);
+    assert.deepEqual(tasks.map(t => t.rubric).sort(),["Rule one","Rule two"]);
+  });
   await t.test("external Teacher can read approved training inputs and report multiple candidates", async () => {
     const file = join(dir,"report.json");
     const submit = () => call("report","--report-file",file);

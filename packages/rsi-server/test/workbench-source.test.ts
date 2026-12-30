@@ -201,6 +201,7 @@ function releaseFixture(multiple = false, broken = false, verifier = "SECRET_VER
       const dir = "demo/benchmark/"+(i ? "test" : "train")+"/task-"+i;
       return [file(dir+"/task.toml",'[metadata]\nrsi_task_id = "task-'+i+'"'),
         file(dir+"/instruction.md","Question "+i),file(dir+"/environment/Dockerfile","FROM scratch"),
+        file(dir+(i ? "/rubric/README.md" : "/rubric.md"),"Custom rule "+i),
         file(dir+"/tests/test.sh",verifier)];
     }).flat()];
   if (broken) files.pop();
@@ -263,6 +264,9 @@ it("pins the chosen Release ZIP until confirmation and saves only the executable
   expect(network).toHaveBeenCalledTimes(4); // three metadata lookups, one asset download
   const detail = await store.getBenchmarkDetail("p1","office");
   const harbor = (await store.readHarborConfig("p1","office"))!;
+  for (const item of detail.cases) {
+    expect(item.rubric).toBe("Custom rule "+harbor.tasks[item.case_id]!.task_id.slice(-1));
+  }
   expect(Object.keys(await taskDigests(harbor,detail.case_ids,detail.cases))).toEqual(detail.case_ids);
   expect(await readFile(join(harbor.tasks[detail.case_ids[0]!]!.task_dir,"tests/test.sh"),"utf8")).toBe("SECRET_VERIFIER");
   expect(JSON.stringify(detail)).not.toMatch(/SECRET|DO_NOT_INSTALL|task_dir/);

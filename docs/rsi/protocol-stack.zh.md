@@ -48,7 +48,7 @@ node skills/uep/scripts/uep.mjs handoff HANDOFF_ID --action status
 以下路径都以 `/console/v1` 开头。计划与授权需要 `experiment:run`。交接命令使用绑定本次交接的独立凭据。完整字段和请求示例见[外部交接协议](external-handoff.zh.md)。
 
 1. 用 `GET /session` 查看可用权限和算法目录。向 `POST /verifications` 提交选定来源、Skill、题库、画布、具名算法和 `verification_mode: "evolve"`。执行方式固定为 `external`。
-2. 在 `/experiments/{exp_id}/rounds/{round}` 下先 `POST /plan` 预览，再 `POST /handoff` 生成 Prompt。所有者单独调用 `POST /handoff/authorize`，也可调用 `POST /handoff/revoke` 撤销。
+2. 在 `/experiments/{exp_id}/rounds/{round}` 下先 `POST /plan` 预览，再 `POST /handoff` 生成 Prompt。所有者单独调用 `POST /handoff/authorize`，完成前可调用 `POST /handoff/revoke` 撤销。完成后撤销返回 `409 handoff_inactive`，保留结果和写回记录。
 3. 客户端通过 `POST /handoff/access` 取得受限凭据后，向 `POST /handoff/skill/{action}` 发起操作。仅支持 `status`、`claim`、`inputs`、`report` 和 `recheck`。一次交接可登记多个候选，由外部 Agent 依据训练数据选版。
 4. 提交 `freeze` 记录锁定最终版本后，`inputs` 才返回测试题 ID。原版和最终版按相同条件分别测完整测试集，默认各三遍。两版齐全后提交 `complete`，通过 `GET /report` 读取结果。外部回执的 `verified` 为 `false`，可由用户[审阅后单独确认写回](external-handoff.zh.md)，无需再跑一遍测试。
 

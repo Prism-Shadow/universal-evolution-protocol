@@ -164,7 +164,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       repo,
       now().toISOString(),
       "server_restarted",
-      "Experiment run was interrupted because the server restarted while it was queued or running.",
+      "The server restarted with an unfinished internal experiment run.",
     );
     const codexModel = config.experimentModel;
     const experiments = new ExperimentService({
@@ -212,7 +212,10 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       opts.localProject || opts.managed || process.env.RSI_MANAGED_STACK === "1",
     );
 
-    const busy = () => repo.hasExternalClaimAfter(new Date(clock() - EXTERNAL_CLAIM_TTL_MS).toISOString());
+    const busy = () => {
+      const at = now();
+      return repo.hasActiveExternalHandoff(at.toISOString(), new Date(at.getTime() - EXTERNAL_CLAIM_TTL_MS).toISOString());
+    };
     const project = opts.localProject
       ? new ProjectLifetime(
           opts.localProject,

@@ -20,12 +20,19 @@ function authorized(auth: ConsoleAuthContext) {
 }
 
 // A review binds an exact replacement to one completed report. It is not a pass verdict.
-export function manualReview(auth: ConsoleAuthContext, row: RsiExperimentRow, round: number, snapshot?: ManualBase) {
+export function manualReview(deps: ExperimentServiceDeps, auth: ConsoleAuthContext, row: RsiExperimentRow,
+  round: number, snapshot?: ManualBase) {
   const h = handoffFor(row, round);
   const data = h?.external;
   if (!snapshot || !authorized(auth) || row.state.execution !== "external" || row.currentRound !== round ||
-      h?.status !== "claimed" || h.owner !== auth.token.tokenId || !h.executor || !data?.completed ||
+      !h?.executor || !data?.completed || deps.diagnosticPolicy === "observe" ||
+      h.diagnostic_policy === "observe" || row.state.verification_mode === "observe" ||
       data.final_side !== "candidate" || !data.final_candidate_id) return;
+  const owner = h.owner === auth.token.tokenId;
+  if (!owner) {
+    const original = deps.repo.getToken(h.owner);
+    if (original && !original.revokedAt && (!original.expiresAt || Date.parse(original.expiresAt) > deps.now().getTime())) return;
+  }
   const { target, asset } = snapshot;
   const { binding_id, target_id, scope, current_version: base } = target;
   const { inputs } = data;
@@ -50,7 +57,15 @@ export function manualReview(auth: ConsoleAuthContext, row: RsiExperimentRow, ro
       "manual-skill/1", h.owner, row.expId, round, h.handoff_id, h.plan_id, row.sourceId, row.agentId,
       scope, target_id, base, final.candidate_id, next.digest, data.trials,
     ])).digest("hex");
-    return { offer: { candidate_hash: next.digest, manual_confirmation: confirmation }, candidate, next, target, asset };
+    const offer = { candidate_hash: next.digest, manual_confirmation: confirmation };
+    const pending = deps.repo.pendingTargetWrite({ action: "push", sourceId: row.sourceId,
+      agentId: row.agentId ?? "default_agent", scope, bindingId: binding_id }, offer);
+    // A replacement token or a historically revoked handoff may retrieve an existing receipt
+    // only. An expired signed request cannot initiate a new write on the adapter.
+    const reconcileOnly = !owner || h.status !== "claimed";
+    if (reconcileOnly && !(pending && Date.parse(pending.expiresAt) <= deps.now().getTime())) return;
+    return { offer, pending: pending && { ...offer, request_id: pending.requestId }, reconcileOnly,
+      candidate, next, target, asset };
   } catch (error) {
     // A malformed proposal remains reviewable, but must never become a write request.
     if (!(error instanceof RsiError)) throw error;
@@ -63,21 +78,24 @@ export async function applyManualSkill(
   source: RsiSourceRow, body: { candidate_hash: string; manual_confirmation?: string; request_id?: string },
   save: (at: string) => Promise<unknown>,
 ) {
-  if (!authorized(auth) || handoffFor(row, current.round)?.owner !== auth.token.tokenId) throw new ConsoleError(403, "permission_denied", "Manual Skill approval requires publish and override permissions.");
   const round = current.round;
-  const review = manualReview(auth, row, round, current.manual_base);
+  const review = manualReview(deps, auth, row, round, current.manual_base);
+  if (!authorized(auth) || (!review && handoffFor(row, round)?.owner !== auth.token.tokenId)) {
+    throw new ConsoleError(403, "permission_denied", "Manual Skill approval requires publish and override permissions.");
+  }
   if (!review || review.offer.manual_confirmation !== body.manual_confirmation ||
       review.offer.candidate_hash !== body.candidate_hash || !source.connectionModes.includes("pull") || !source.endpointUrl) conflict();
-  const { candidate, next, target, asset, offer } = review;
+  const { candidate, next, target, asset, offer, reconcileOnly } = review;
   const { binding_id, target_id, base, candidate_digest } = candidate;
   const { scope, locator, operations, capabilities } = target;
   const requestId = body.request_id ?? "manual-" + offer.manual_confirmation;
-  if (current.deployed && current.deployed.request_id !== requestId) conflict();
+  if ((current.deployed && current.deployed.request_id !== requestId) ||
+      (review.pending && review.pending.request_id !== requestId)) conflict();
   const key = { action: "push" as const, sourceId: source.sourceId, agentId: source.agentId ?? "default_agent",
     scope, bindingId: binding_id, requestId };
   const { repo, proofKeys } = deps;
   const now = deps.now();
-  const write = repo.reserveTargetWrite(key, offer, () => {
+  const reserve = () => repo.reserveTargetWrite(key, offer, () => {
     const identity = { source_id: source.sourceId, agent_id: key.agentId, scope, binding_id };
     const grant_ref = issuePublishGrant({ ...identity, action: "push", expected_current: base,
       target_digest: candidate_digest, now }, proofKeys);
@@ -87,10 +105,18 @@ export async function applyManualSkill(
       request_id: requestId, expires_at: grant_ref.expires_at,
     }, { key_id: signer.keyId, privateKey: signer.privateKeyPem });
     return { request: { agent_id: key.agentId, scope, request_id: requestId, candidate, verification, grant_ref } };
-  });
+  }, { now, reconcileOnly });
   // The Adapter compares the live digest and generation under its write lock and saves a backup.
-  const receipt = write.receipt ?? await sendTargetWrite(repo, key, write.request,
+  let write = reserve();
+  const submit = () => sendTargetWrite(repo, key, write.request,
     () => deps.adapterClient.pushTarget(source, write.request));
+  const receipt = write.receipt ?? current.write_receipt ?? await submit().catch(error => {
+    // Only the owner's explicit retry after a definite refusal can refresh the expired signatures.
+    if (reconcileOnly || !(error instanceof RsiError) || error.code !== "ref_expired" ||
+        Date.parse(write.request.grant_ref.expires_at) > now.getTime()) throw error;
+    write = reserve();
+    return write.receipt ?? submit();
+  });
   if (!write.receipt && !current.deployed) {
     const at = now.toISOString();
     const version = { sourceId: source.sourceId, scope, targetId: target_id, expId: row.expId, round, at };

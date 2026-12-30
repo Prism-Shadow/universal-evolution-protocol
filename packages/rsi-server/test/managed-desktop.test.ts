@@ -65,6 +65,7 @@ it('confirms a plan for a whole global Skill on the default non-strict managed a
   const skillDir = join(stack.dir,'codex-home','skills','audit');
   await mkdir(skillDir,{recursive:true});
   await writeFile(join(skillDir,'SKILL.md'),'---\nname: audit\ndescription: SQL\n---\nReview the query.\n');
+  await writeFile(join(stack.dir,'codex-home','config.toml'),'model = "mock-student"\n');
   const adapter = await startRsiAdapter({bindings:[{driver:'codex',sourceId,projectId:'p1',agentId:'default_agent',
     codexHome:join(stack.dir,'codex-home'),controlToken,controlScopes:['control:read','project:preview']}],
     managed:true,port:0,host:'127.0.0.1',stateDir:join(stack.dir,'state'),backgroundCapture:false,

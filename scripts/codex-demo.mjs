@@ -68,6 +68,7 @@ async function main() {
   const inherited = ['PATH','HOME','TMPDIR','LANG','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','XDG_RUNTIME_DIR'];
   const env = { ...Object.fromEntries(inherited.flatMap(k => process.env[k] ? [[k,process.env[k]]] : [])),
     CODEX_HOME:codexHome, RSI_CODEX_DEMO:'1', RSI_CODEX_DEMO_EXPECTED_MODEL:expectedModel, RSI_CODEX_DEMO_BASE_URL:base, RSI_CODEX_DEMO_HOME:codexHome,
+    RSI_EXPERIMENT_MODEL_DRIVER:'codex-cli', RSI_EXPERIMENT_MODEL:model,
     RSI_EVAL_IMAGE:image, RSI_ALLOW_HOST_CODEX_EVAL:'false',
     RSI_ADAPTER_STRICT_WRITES:'true', RSI_ADAPTER_REQUIRE_PUBLISH_GRANT:'true', RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE:'true',
     RSI_ADAPTER_BACKGROUND_CAPTURE:'false', RSI_ADAPTER_CONNECTION_MODES:'pull' };

@@ -9,12 +9,14 @@ import type { prepareVerification } from "./verification.js";
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "093898352015b7bc9cef47e9019e0c8567f6dd245f8f3d1031293de63d103402",
+  digest: "e40b1b520d22366948f272a55d1526c2039122558f201231aeb00f431eb9b16b",
 } as const;
 
 export interface Handoff {
   execution?: "external";
   external?: ExternalRecord;
+  resumed?: true;
+  diagnostic_policy?: import("../config.js").DiagnosticPolicy;
   handoff_skill: typeof handoffSkill;
   handoff_id: string;
   canvas_id: string;
@@ -59,9 +61,10 @@ export function isExpired(item: Handoff | undefined, now: Date) {
 }
 
 export function handoffReport(row: RsiExperimentRow, item: Handoff, now: Date, review: boolean) {
-  if (!item.external || !item.executor) return;
+  if (!item.external || (!item.executor && !item.resumed)) return;
   const result = externalReport(row, item.external, review);
-  return isExpired(item, now) ? { ...result, status: "expired" } : result;
+  if (isExpired(item, now)) return { ...result, status: "expired" };
+  return !item.executor && item.status !== "revoked" ? { ...result, status: item.status } : result;
 }
 
 export function requireActive(item: Handoff, now: Date) {
@@ -102,6 +105,7 @@ export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<t
   return {
     handoff_skill: handoffSkill, handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound,
     plan_id: preview.plan_id, owner, status: "pending", execution: "external", prompt: externalPrompt(inputs),
+    diagnostic_policy: preview.diagnostic_policy,
     external: { before: preview.before, inputs, trials: {} }, estimated_trials: preview.estimated_trials,
     concurrency: preview.concurrency, expires_at: new Date(now.getTime() + 30 * 60_000).toISOString(),
   } satisfies Handoff;

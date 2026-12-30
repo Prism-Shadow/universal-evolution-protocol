@@ -321,6 +321,20 @@ describe("rsiUp", () => {
     expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
   });
 
+  it("keeps the demo Student available to the panel's Connect command without forwarding model secrets", async () => {
+    const { opts, inner } = handoffFixture(root);
+    const spawnDetached = vi.fn<RsiStackEffects["spawnDetached"]>(async () => ({ ok: false, error: "mock" }));
+    await rsiUp({ ...opts, driver: "codex", panelOnly: true, codexHome: path.join(root, "demo") }, {
+      ...inner, spawnDetached, fetch: async () => new Response(null, { status: 503 }),
+      env: { RSI_CODEX_DEMO: "1", RSI_EXPERIMENT_MODEL_DRIVER: "codex-cli", RSI_EXPERIMENT_MODEL: "deepseek-flash",
+        RSI_ALLOW_HOST_CODEX_EVAL: "false", RSI_EXPERIMENT_MODEL_API_KEY: "mock" },
+    });
+    const env = spawnDetached.mock.calls[0]![0].env;
+    expect(env).toMatchObject({ RSI_PANEL_CODEX: expect.any(String), RSI_EXPERIMENT_MODEL_DRIVER: "codex-cli",
+      RSI_EXPERIMENT_MODEL: "deepseek-flash", RSI_ALLOW_HOST_CODEX_EVAL: "false" });
+    expect(env).not.toHaveProperty("RSI_EXPERIMENT_MODEL_API_KEY");
+  });
+
   it("does not discover Penguin project model credentials when starting a stack", async () => {
     const inner = baseEffects(root, {});
     const readTextFile = vi.fn(inner.readTextFile);
@@ -1090,6 +1104,27 @@ describe("rsiStatus", () => {
     expect(status.l3).not.toHaveProperty("version");
     expect(status.l2).not.toHaveProperty("version");
   });
+
+  it.each([[null, "default_agent"], ["default_agent", undefined]] as const)(
+    "recognizes the adapter's default agent for status only (saved %s, requested %s)", async (saved, requested) => {
+      const { opts, inner } = handoffFixture(root, JSON.stringify({ ...JSON.parse(savedHandoff), agent_id: saved }));
+      await inner.writeFileAtomic(path.join(opts.l2StateDir, "local-credentials.json"), JSON.stringify({
+        version: 1, source_id: "codex-local", driver: "codex", project_id: "default_project", agent_id: saved,
+        l2_url: "http://127.0.0.1:7374", l3_url: "http://127.0.0.1:7373",
+        ingest_token: "ingest-secret", control_token: "control-secret",
+      }));
+      const query = { ...opts, agentId: requested };
+      const fetch = vi.fn(inner.fetch);
+      const fx = { ...inner, fetch };
+      const status = await rsiStatus(query, fx);
+      expect(status.l2.healthy).toBe(true);
+      expect(status.handoff.valid).toBe(false);
+      expect((await rsiStatus({ ...opts, agentId: "other" }, fx)).l2.healthy).toBe(false);
+      expect((await rsiUp(query, fx)).ok).toBe(false);
+      expect((await rsiDown(query, fx)).ok).toBe(false);
+      expect(fetch.mock.calls.every(([url]) => !String(url).includes("/console/"))).toBe(true);
+    },
+  );
 
   it("reads the running builds from the existing probes without trusting malformed versions", async () => {
     const { opts, inner } = handoffFixture(root);

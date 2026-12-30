@@ -39,6 +39,7 @@ export interface RsiAppDeps {
   eventBus?: RunEventBus;
   experiments?: ExperimentService;
   codexModel?: string;
+  evalConcurrency?: number;
   now?: () => Date;
 }
 
@@ -63,6 +64,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       eventBus,
       now,
       codexModel: deps.codexModel,
+      evalConcurrency: deps.evalConcurrency,
     });
 
   const app = new Hono();

@@ -2517,8 +2517,8 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
   });
 });
 
-describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4-case split, draft fallback & comparison", () => {
-  it("walks through selection, materialize, session read, 4-case synthetic split, 1-case draft fallback, and comparison plan in both plugin and browser hosts", async () => {
+describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4-case split, draft fallback & external plan", () => {
+  it("walks through selection, materialize, session read, 4-case synthetic split, 1-case draft fallback, and external plan in both plugin and browser hosts", async () => {
     const {
       AdapterClient,
       BenchmarkStore,
@@ -2855,7 +2855,7 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
         holdout: 2,
       });
 
-      const createComp = await callWb({
+      const created = await callWb({
         method: "POST",
         path: "/workbench/verifications",
         body: {
@@ -2864,12 +2864,19 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
           target_id: "skill:config-helper",
           scope: "default",
           binding_id: "config-helper",
-          verification_mode: "comparison",
+          verification_mode: "evolve",
+          algorithm: "skillopt",
+          canvas_id: "cli-canvas",
+          runtime: { model_id: "mock-student" },
           runs_per_case: 2,
         },
       });
-      expect(createComp.status).toBe(201);
-      expect((createComp.body as { experiment: { benchmark_id: string } }).experiment.benchmark_id).toBe(presetId);
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      expect(created.body).toMatchObject({ experiment: { benchmark_id: presetId, canvas_id: "cli-canvas" } });
+      const synced = await callWb({ method: "GET", path: "/workbench/canvas/overview" });
+      expect(synced.body).toMatchObject({
+        experiments: expect.arrayContaining([expect.objectContaining({ benchmark_id: presetId, canvas_id: "cli-canvas" })]),
+      });
     }
 
     const draftId = "bench-config-helper-20261225-d001";

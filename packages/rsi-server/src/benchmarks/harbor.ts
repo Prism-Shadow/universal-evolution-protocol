@@ -25,6 +25,7 @@ export interface HarborRefTaskInput {
   skill?: string;
   split?: HarborSplitHint;
   instruction: string;
+  rubric?: string;
   task_toml: string;
   digest?: string;
 }
@@ -251,6 +252,12 @@ function caseDirName(index: number, rawCaseId: string | undefined, taskId: strin
 }
 
 function formatHarborRubric(task: HarborRefTaskInput, parsedToml: ReturnType<typeof parseHarborTaskToml>): string {
+  if (task.rubric !== undefined) {
+    if (typeof task.rubric !== "string" || !task.rubric.trim() || task.rubric.includes("\0")) {
+      throw new BenchmarkError(400, "invalid_request", "Harbor rubric must be non-empty text.");
+    }
+    return task.rubric.replace(/^\uFEFF/, "");
+  }
   const lines = [`# Harbor Task Verification: ${task.task_id}`, ""];
   lines.push("Evaluated by Harbor deterministic verifier (`tests/test.sh` -> `/logs/verifier/reward.txt`, scaled 0..100).");
   const category = task.category ?? parsedToml.category;

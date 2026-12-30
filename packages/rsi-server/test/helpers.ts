@@ -162,6 +162,7 @@ export async function openStack(
     projectRuntime?: import("../src/project/lifecycle.js").LifetimeRuntime;
     proofKeys?: ProofKeyStore;
     codexModel?: string;
+    evalConcurrency?: number;
   } = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), "rsi-server-"));

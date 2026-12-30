@@ -311,6 +311,10 @@ export interface TargetWriteKey {
 
 type SignedWrite = (TargetsPushRequest | TargetsRollbackRequest) & { grant_ref: PublishGrant };
 
+function writeIntent({ action, bindingId }: Pick<TargetWriteKey, "action" | "bindingId">, intent: object) {
+  return createHash("sha256").update(canonicalize({ action, bindingId, intent })).digest("hex");
+}
+
 export class RsiRepo {
   private txDepth = 0;
   private savepointSeq = 0;
@@ -330,14 +334,25 @@ export class RsiRepo {
     return { proof: JSON.parse(row.proof_json as string) as VerificationProof, verification };
   }
 
+  pendingTargetWrite(key: Omit<TargetWriteKey, "requestId">, intent: object) {
+    const row = this.get(
+      `SELECT request_id, json_extract(request_json, '$.grant_ref.expires_at') AS expires_at
+         FROM rsi_target_writes WHERE source_id = ? AND agent_id = ? AND scope = ?
+           AND binding_id = ? AND intent_sha256 = ? AND status = 'pending'`,
+      key.sourceId, key.agentId, key.scope, key.bindingId, writeIntent(key, intent),
+    );
+    return row && { requestId: String(row.request_id), expiresAt: String(row.expires_at) };
+  }
+
   /** Reserve the binding and freeze the signed body before any network I/O. */
   reserveTargetWrite<T extends SignedWrite>(
     key: TargetWriteKey,
     intent: object,
     sign: () => { request: T; proof?: VerificationProof },
+    manual?: { now: Date; reconcileOnly: boolean },
   ): { request: T; proof?: VerificationProof; receipt?: WriteReceipt } {
     const { sourceId, agentId, scope, requestId, bindingId, action } = key;
-    const digest = createHash("sha256").update(canonicalize({ action, bindingId, intent })).digest("hex");
+    const digest = writeIntent(key, intent);
     const conflict = (message: string) => new RsiError("request_id_conflict", message, {
       phase: action, details: { request_id: requestId },
     });
@@ -350,6 +365,10 @@ export class RsiRepo {
       if (row && row.intent_sha256 !== digest) {
         throw conflict("The request_id already identifies a different target write.");
       }
+      if (manual?.reconcileOnly && (row?.status !== "pending" ||
+          !(Date.parse(JSON.parse(row.request_json as string).grant_ref.expires_at) <= manual.now.getTime()))) {
+        throw conflict("Only an expired pending request can be reconciled.");
+      }
       if (!row || row.status === "rejected") {
         if (this.get(
           `SELECT 1 FROM rsi_target_writes WHERE source_id = ? AND agent_id = ?
@@ -359,7 +378,16 @@ export class RsiRepo {
           throw conflict("Another target write is unresolved. Retry it with its original request_id.");
         }
         if (row) {
-          // A definitive rejection releases the binding, but this key keeps its original grant.
+          // Never rotate a pending request. The adapter may already have saved its receipt.
+          if (manual && Date.parse(JSON.parse(row.request_json as string).grant_ref.expires_at) <= manual.now.getTime()) {
+            const fresh = sign();
+            this.run(
+              `UPDATE rsi_target_writes SET status = 'pending', request_json = ?
+                WHERE source_id = ? AND agent_id = ? AND scope = ? AND request_id = ?`,
+              JSON.stringify(fresh.request), sourceId, agentId, scope, requestId,
+            );
+            return fresh;
+          }
           this.run(
             `UPDATE rsi_target_writes SET status = 'pending'
               WHERE source_id = ? AND agent_id = ? AND scope = ? AND request_id = ?`,
@@ -1030,6 +1058,22 @@ export class RsiRepo {
     return r ? { exp_id: r.exp_id as string, round: r.round as number, plan_id: r.plan_id as string, handoff_id: handoffId } : null;
   }
 
+  // The console and the external executor can share a token. Keep test material
+  // private across retries and resumed claims until every relevant plan freezes.
+  lockedHoldoutIds(projectId: string, benchmarkId: string, owner: string): Set<string> {
+    const rows = this.all(
+      `SELECT DISTINCT c.value AS case_id FROM rsi_experiments e,
+         json_each(e.state_json, '$.handoffs') h, json_each(e.state_json, '$.split.holdout') c
+       WHERE e.project_id = ? AND e.benchmark_id = ? AND h.key = CAST(e.current_round AS TEXT)
+         AND json_extract(h.value, '$.owner') = ?
+         AND json_extract(h.value, '$.status') IN ('pending', 'authorized', 'claimed')
+         AND json_type(h.value, '$.external') = 'object'
+         AND json_extract(h.value, '$.external.final_side') IS NULL`,
+      projectId, benchmarkId, owner,
+    );
+    return new Set(rows.map(row => row.case_id as string));
+  }
+
   hasExperimentsForBenchmark(projectId: string, benchmarkId: string): boolean {
     return (
       this.get(
@@ -1138,23 +1182,27 @@ export class RsiRepo {
     return this.get("SELECT 1 FROM rsi_experiment_runs WHERE status IN ('queued','running') LIMIT 1") !== undefined;
   }
 
-  // External executors do not create an internal run. Their claim is on the current round.
-  hasExternalClaimAfter(cutoffIso: string): boolean {
+  // Keep the current handoff reachable both before and after the external executor claims it.
+  hasActiveExternalHandoff(nowIso: string, claimCutoffIso: string): boolean {
     return this.get(
       `SELECT 1 FROM rsi_experiments
-       WHERE status = 'running' AND json_extract(state_json, '$.execution') = 'external'
-         AND json_extract(state_json, '$.handoffs.' || current_round || '.status') = 'claimed'
-         AND json_extract(state_json, '$.handoffs.' || current_round || '.claimed_at') > ?
+       WHERE status IN ('created', 'running') AND json_extract(state_json, '$.execution') = 'external'
+         AND ((status = 'created'
+           AND json_extract(state_json, '$.handoffs.' || current_round || '.status') IN ('pending', 'authorized')
+           AND json_extract(state_json, '$.handoffs.' || current_round || '.expires_at') > ?)
+         OR (status = 'running'
+           AND json_extract(state_json, '$.handoffs.' || current_round || '.status') = 'claimed'
+           AND json_extract(state_json, '$.handoffs.' || current_round || '.claimed_at') > ?))
        LIMIT 1`,
-      cutoffIso,
+      nowIso, claimCutoffIso,
     ) !== undefined;
   }
 
-  /** Runs left queued/running by a previous process; used to recover after a restart. */
+  /** Legacy paused runs no longer have a resume endpoint. Close them on restart too. */
   listInterruptedExperimentRuns(): RsiExperimentRunRow[] {
     return this.all(
       `SELECT * FROM rsi_experiment_runs
-        WHERE status IN ('queued', 'running')
+        WHERE status IN ('queued', 'running', 'paused')
         ORDER BY created_at, run_id`,
     ).map(experimentRunOf);
   }

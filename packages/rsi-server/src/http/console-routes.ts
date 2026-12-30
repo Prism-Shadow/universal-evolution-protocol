@@ -1419,6 +1419,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         auth.projectId,
         c.req.param("benchmarkId") ?? "",
       );
+      const locked = repo.lockedHoldoutIds(auth.projectId, detail.benchmark_id, auth.token.tokenId);
+      if (locked.size) {
+        // Retain the partition and counts for the canvas, but no test content or prior results.
+        return c.json({ benchmark: {
+          ...detail, holdout_locked: true, cases: detail.cases.filter(item => !locked.has(item.case_id)), evaluations: [],
+        } });
+      }
       return c.json({ benchmark: detail });
     },
   );
@@ -1431,6 +1438,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const benchmarkId = c.req.param("benchmarkId") ?? "";
       const caseId = c.req.param("caseId") ?? "";
       const detail = await deps.benchmarks.getCaseDetail(auth.projectId, benchmarkId, caseId);
+      if (repo.lockedHoldoutIds(auth.projectId, benchmarkId, auth.token.tokenId).has(caseId)) {
+        fail(403, "holdout_locked", "当前交接尚未冻结版本，独立测试题暂不可读。");
+      }
       const expId = c.req.query("exp_id");
       if (expId === undefined || expId === "") {
         return c.json(detail);
@@ -1599,7 +1609,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const managed = c.req.path.endsWith("/verifications");
       if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
       const verification_mode = managed
-        ? requireEnum(body, "verification_mode", ["evolve", "observe", "comparison"] as const, fail) : undefined;
+        ? requireEnum(body, "verification_mode", ["evolve"] as const, fail) : undefined;
       const canvas = body.canvas_id === undefined ? undefined : requireString(body, "canvas_id", fail, 160);
       if (canvas && (verification_mode !== "evolve" || !/^[\w.:-]+$/.test(canvas))) {
         fail(400, "invalid_request", "A canvas binding requires an evolution plan.");

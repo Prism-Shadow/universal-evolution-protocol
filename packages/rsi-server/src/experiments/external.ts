@@ -82,7 +82,7 @@ function checkEvidence(t:Trial, inputs:ExternalRecord["inputs"], expectedText:st
   for (const k of runtimeFields) {
     const planned = k === "model_id" ? inputs.student : inputs[k];
     if (k in e && !configured(e[k])) invalid();
-    if (e[k] !== undefined && planned !== undefined && e[k] !== planned) conflict("实际答题环境与计划不一致。");
+    if (e[k] !== undefined && configured(planned) && e[k] !== planned) conflict("实际答题环境与计划不一致。");
   }
   if (e.skill_text_sha256 !== undefined && e.skill_text_sha256 !== expectedText) conflict("实际 Skill 文本与指定版本不一致。");
   if ((access !== "unconfirmed" && !e.skill_text_sha256) || (access === "read" && !t.trace_filepath)) invalid();

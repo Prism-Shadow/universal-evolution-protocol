@@ -1533,10 +1533,13 @@ function resolveUpOptions(
 
 type StackOptions = ReturnType<typeof resolveUpOptions>;
 
-function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions): boolean {
+function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions, mode: "control" | "status" = "control"): boolean {
+  // The adapter serves default_agent for an omitted agent. Console scope and ownership stay exact.
+  const sameAgent = creds.agent_id === opts.agentId || (mode === "status" && creds.agent_id !== undefined &&
+    (creds.agent_id ?? "default_agent") === (opts.agentId ?? "default_agent"));
   return creds.source_id === opts.sourceId &&
     creds.project_id === opts.projectId &&
-    creds.agent_id === opts.agentId &&
+    sameAgent &&
     creds.driver === opts.driver &&
     creds.l2_url === opts.l2Url &&
     creds.l3_url === opts.l3Url &&
@@ -1544,7 +1547,7 @@ function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions): boo
     (creds.codex_home === undefined || creds.codex_home === opts.codexHome);
 }
 
-async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
+async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions, mode: "control" | "status" = "control") {
   const [serverText, adapterText, creds, { state: health, version }] = await Promise.all([
     fx.readTextFile(path.join(opts.l3DataDir, "server.lock")),
     fx.readTextFile(path.join(opts.l2StateDir, "adapter.lock")),
@@ -1554,7 +1557,7 @@ async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
   const server = parseServerLock(serverText ?? "");
   const pid = readAdapterLockPid(adapterText ?? "");
   const liveLock = pid !== null && fx.isPidAlive(pid);
-  const saved = creds !== null && matchesSavedBinding(creds, opts);
+  const saved = creds !== null && matchesSavedBinding(creds, opts, mode);
   // Legacy credentials cannot establish ownership on an idle or incorrect port.
   const serverConflict = server !== null && fx.isPidAlive(server.pid) && server.port !== opts.l3Port;
   const wrongParent = !!fx.env.RSI_LOCAL_PROJECT_ID && (health === "healthy" || liveLock) &&
@@ -1639,6 +1642,11 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     "RSI_EXPERIMENT_EVAL_IMAGE", "RSI_ALLOW_HOST_CODEX_EVAL", "RSI_EXPERIMENT_MODEL_DRIVER",
   ]) delete serverEnv[key];
   if (options.panelOnly && resolved.driver === "codex" && options.codexHome) {
+    // The panel launches a second CLI on explicit Connect. Preserve only the demo Student's Docker settings.
+    if (effects.env.RSI_CODEX_DEMO === "1" && effects.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli") {
+      serverEnv.RSI_EXPERIMENT_MODEL_DRIVER = "codex-cli";
+      serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "false";
+    }
     serverEnv.RSI_PANEL_CODEX = JSON.stringify({
       cli: fileURLToPath(new URL("./bin.js", import.meta.url)),
       source_id: resolved.sourceId, project_id: resolved.projectId, agent_id: resolved.agentId,
@@ -1872,7 +1880,7 @@ export async function rsiStatus(
 ): Promise<RsiStatusResult> {
   const resolved = resolveUpOptions(options, fx);
   const { l3Url, l2Url } = resolved;
-  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid, version: l2Version } = await inspectAdapter(fx, resolved);
+  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid, version: l2Version } = await inspectAdapter(fx, resolved, "status");
   const expected = expectedServer(fx.env);
   const l3Health = !serverConflict && (!fx.env.RSI_LOCAL_PROJECT_ID || (l3Lock !== null && fx.isPidAlive(l3Lock.pid)))
     ? await readServiceHealth(`${l3Url}/healthz`, expected, fx) : undefined;

@@ -46,7 +46,6 @@ export function harborSource(files: Source["files"], fallback: string, requested
   const dataset = files.has("dataset.toml") ? text(files.get("dataset.toml")) : undefined;
   const benchmarkId = requested ?? sanitizeBenchmarkId(parseHarborDatasetToml(dataset ?? "").name ?? fallback);
   const selected = selection(files);
-  const rubrics = new Map<string, Buffer>();
   const dirs = new Set<string>();
   for (const name of files.keys()) {
     if (!/(^|\/)(task\.toml|instruction\.md)$/.test(name) ||
@@ -64,11 +63,8 @@ export function harborSource(files: Source["files"], fallback: string, requested
     // Only a complete set of declarative rubrics can use the existing text grader.
     const rules = [`${dir}/rubric.md`, `${dir}/rubric/README.md`].filter(path => files.has(path));
     if (rules.length > 1) invalid("同一道题发现了两份评分标准。");
-    if (rules[0]) {
-      const rubric = text(files.get(rules[0]));
-      if (!rubric.trim()) invalid("Harbor 评分标准不能为空。");
-      rubrics.set(task_id,Buffer.from(rubric));
-    }
+    const rubric = rules[0] ? text(files.get(rules[0])) : undefined;
+    if (rubric !== undefined && !rubric.trim()) invalid("Harbor 评分标准不能为空。");
     const hints = new Set<Side>();
     for (const hint of [side(parsed.split),selected.get(task_id),selected.get(name)]) if (hint) hints.add(hint);
     selected.delete(task_id);
@@ -77,26 +73,27 @@ export function harborSource(files: Source["files"], fallback: string, requested
       if (["train","test","diagnostic","holdout"].includes(part)) hints.add(side(part)!);
     }
     if (hints.size > 1) invalid("Harbor 目录与任务划分冲突。");
-    return { task_id, task_dir: resolve(root,dir), task_toml, instruction, split: [...hints][0] };
+    return { task_id, task_dir: resolve(root,dir), task_toml, instruction, rubric, split: [...hints][0] };
   });
   if (selected.size) invalid("Harbor selection 引用了未知任务。");
-  return { payload:{ format:"harbor_ref" as const, source_dir:root, benchmark_id:benchmarkId, dataset_toml:dataset, tasks }, rubrics };
+  return { format:"harbor_ref" as const, source_dir:root, benchmark_id:benchmarkId, dataset_toml:dataset, tasks };
 }
 
 function harbor(files: Source["files"], fallback: string, requested: string | undefined, now: string) {
   // Text imports use a virtual converter root. Never persist or dispatch these task directories.
-  const {payload,rubrics} = harborSource(files,fallback,requested,resolve("/harbor-snapshot"));
+  const payload = harborSource(files,fallback,requested,resolve("/harbor-snapshot"));
   const {benchmark_id:benchmarkId,tasks} = payload;
+  const missing = new Set(tasks.filter(task => !task.rubric).map(task => task.task_id));
   const converted = convertHarborRefToOfficial(payload,now,true);
   const aliases = new Map(Object.entries(converted.harborConfig.tasks).map(([id,entry]) => [entry.task_id,id]));
   for (const file of converted.files) {
     if (file.rel_path.endsWith("/rubric/README.md")) {
       const ref = converted.harborConfig.tasks[file.rel_path.split("/")[0]!]!;
-      file.bytes = rubrics.get(ref.task_id) ?? Buffer.from(text(file.bytes).replace(/^Evaluated by Harbor .*$/m,
+      if (missing.has(ref.task_id)) file.bytes = Buffer.from(text(file.bytes).replace(/^Evaluated by Harbor .*$/m,
         "Harbor verifier not imported. Only task instructions and rubric metadata were inspected."));
     }
   }
-  return { benchmarkId, decoded:converted.files, hints:converted.split, aliases, complete:rubrics.size === tasks.length };
+  return { benchmarkId, decoded:converted.files, hints:converted.split, aliases, complete:missing.size === 0 };
 }
 
 export function convertExplicitGroups(body: Record<string,unknown>, at: string) {

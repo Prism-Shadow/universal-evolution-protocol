@@ -35,7 +35,7 @@ async function inspectPackage(unpacked: string, projectDir: string, id: string, 
       invalid("Release 使用 Harbor 原始分组，请移除额外的 split.json 后重新预检。");
     }
     if (name !== "dataset.toml" && !/^selection\/[^/]+\.tsv$/.test(name) &&
-        !/\/(instruction\.md|task\.toml)$/.test(name)) continue;
+        !/\/(instruction\.md|task\.toml|rubric\.md|rubric\/README\.md)$/.test(name)) continue;
     const {size} = await stat(file);
     if (size > 2 * 1024 ** 2 || (total += size) > 16 * 1024 ** 2) invalid("题库元数据过大。");
     const bytes = await readFile(file);
@@ -45,7 +45,7 @@ async function inspectPackage(unpacked: string, projectDir: string, id: string, 
     files.set(name,bytes);
   }
   const root = join(projectDir,id,RSI_SIDECAR_DIR,"release");
-  const {payload} = harborSource(files,id,id,root);
+  const payload = harborSource(files,id,id,root);
   for (const task of payload.tasks) {
     const dir = relative(root,task.task_dir).split(sep).join("/");
     if (!names.has(dir+"/tests/test.sh") || !names.has(dir+"/environment/Dockerfile")) {

@@ -26,4 +26,5 @@ Release 请求不发送 `snapshot_sha`、客户端 `split` 或上传文件。普
 
 - ZIP 附件须有 GitHub SHA-256 摘要，最大 1 GiB，展开最多 2 GiB、5000 个文件。仅导入顶层或一层包装目录下唯一的 `benchmark/`，忽略同级 `skills/`。
 - 题包需包含 2–200 个 Harbor 任务，每题都有 `task.toml`、`instruction.md`、`tests/test.sh` 和 `environment/Dockerfile`。以 `train/` 和 `test/`、任务元数据或 `selection/*.tsv` 明确每题分组，各来源须一致。请勿再放置单独的 `split.json`。
+- 每题可附一份 UTF-8 评分说明，文件名为 `rubric.md` 或 `rubric/README.md`。题库快照保留原文，缺省时显示 Harbor 验证器说明。实际评分继续使用该题的验证器。Release 导入不需要配置[本地题库目录](cli.md#harbor-subsets)。
 - 确认后，服务端在 `<dataDir>/benchmarks/<project>/<benchmark_id>/.rsi/` 中保留 `release/` 和 `harbor.json` 的逐题映射。导入过程不会执行脚本、安装 Skill 或启动实验。执行机须能读取已授权的题包。运行时仍由[外部 Agent](external-handoff.zh.md)按当前阶段获准的题号调用隔离评测器，评分文件和参考答案只供评测端使用。
