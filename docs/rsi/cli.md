@@ -109,6 +109,18 @@ node skills/uep/scripts/uep.mjs handoff HANDOFF_ID --action status
 5. Use `--action report --report-file PATH` to send one JSON record at a time. Record the training trials and the candidates chosen by the algorithm. Freeze the final version before requesting test IDs through `inputs`. Report both complete test series and finish with `complete`. Use `recheck` after a lost response. The default is one attempt per training case and three per test case for each version. The actual training count depends on the algorithm.
 6. Inspect the receipt with `node skills/uep/scripts/uep.mjs report EXP_ID 1`. An external result is unverified and grants no write access. The handoff creates no internal run ID.
 
+### External evaluation batches
+
+On the trusted host, configure the [external evaluator and grader](../../examples/external-evaluator/README.md) once. After claiming the handoff and passing any required preflight, run the baseline and inspect its first redacted training trace.
+
+```bash
+tool=examples/external-evaluator/evaluate.mjs
+node "$tool" run "$HANDOFF_ID" train baseline
+node "$tool" status "$HANDOFF_ID" train baseline | jq '.training[0]'
+```
+
+The tool reads the approved version, split, repeats and concurrency through `--action inputs --split train --side baseline`. It alone reports these trials. Repeat `run` to resume an interruption or use `regrade` on saved outputs with missing scores. For a registered candidate replace `baseline` with `candidate V2` using its actual ID. After freezing, use `test` for the two independent arms. Test status exposes counts only.
+
 ## Commands
 
 ### `up`
