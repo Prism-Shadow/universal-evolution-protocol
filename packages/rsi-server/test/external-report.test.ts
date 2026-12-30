@@ -84,6 +84,54 @@ it("preserves multiple revisions and uses the Teacher's choice even when it is o
   });
 });
 
+it("reports bounded activity before scoring, without accepting scores, percentages or held-out data", () => {
+  const {send,view} = fixture();
+  const start = {kind:"progress",phase:"dispatching",side:"baseline",split:"train",batch_size:1};
+  const optimize = {kind:"progress",phase:"optimizing"};
+  for (const bad of [{batch_size:2},{batch_size:0},{percent:80},{split:"test"},{side:"candidate"},{phase:"unknown"}]) {
+    expect(()=>send({...start,...bad})).toThrow();
+  }
+  expect(()=>send(optimize)).toThrow();
+  send(start);
+  expect(view()).toMatchObject({activity:{phase:"dispatching",batch_size:1},trial_progress:{scored:0},test:{}});
+  send({kind:"trials",split:"train",side:"baseline",trials:[{case_id:"a",repeat:1,score:0}]});
+  expect(view()).not.toHaveProperty("activity");
+  expect(()=>send(start)).toThrow();
+  send(optimize);
+  expect(view()).toMatchObject({activity:{phase:"optimizing"},trial_progress:{scored:1}});
+  send({kind:"freeze",side:"baseline"});
+  expect(()=>send(optimize)).toThrow();
+  send({...start,split:"test"});
+  expect(view()).toMatchObject({activity:{split:"test"},test:{}});
+});
+
+it("validates optional completion details, keeps missing usage distinct from zero and seals the first receipt", () => {
+  const {send, view} = fixture();
+  const teacher = {model_id:"teacher",thinking:"xhigh",cost:0,n_input_tokens:60,n_cache_tokens:20};
+  const finish = {kind:"complete",teacher,summary:"保留原版。"};
+  send({kind:"freeze",side:"baseline"});
+  send(test("baseline",20,30,40));
+  expect(() => send(finish)).toThrow();
+  send(test("candidate",20,30,40));
+  for (const bad of [
+    {started_at:"2026-12-11"}, {elapsed_ms:1}, {summary:"api_key=private"}, {summary:"line\nbreak"},
+    {summary:"/home/user/private"}, {summary:"/srv/data/user"}, {summary:"token=private"},
+    {summary:"<b>"}, {summary:"a".repeat(513)}, {teacher:null},
+    ...[{provider:"unknown"},{model_id:"external"},{thinking:""},{n_cache_tokens:61},{cost:-1},
+      {duration_ms:1.5},{n_output_tokens:"0"},{notes:"x"}].map(patch=>({teacher:{...teacher,...patch}})),
+  ]) expect(() => send({...finish,...bad})).toThrow();
+  expect(view()).not.toHaveProperty("teacher");
+  expect(view().test).toEqual({});
+  send(finish);
+  const receipt = view();
+  expect(receipt).toMatchObject({verified:false,summary:finish.summary,elapsed_ms:null,
+    teacher:{...teacher,duration_ms:null,n_output_tokens:null}});
+  send(finish);
+  expect(() => send({...finish,summary:"修改说明"})).toThrow();
+  expect(() => send({...finish,teacher:{...teacher,cost:1}})).toThrow();
+  expect(view()).toEqual(receipt);
+});
+
 it("allows a single candidate without a forced training pass and binds tests to its ID", () => {
   const { send, view } = fixture();
   send({kind:"candidate", text:"revised"});

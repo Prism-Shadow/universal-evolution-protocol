@@ -266,6 +266,7 @@ test("status never writes or prints credentials and deploy requires an approved 
     task.external_report = {stage:"train",status:"running",trial_progress:{scored:1,planned:8,invalid:2},
       train:{baseline:{score_mean:83,score_std:null,n_attempt:1,raw:token,
         usage_by_attempt:[{n_input_tokens:32,n_output_tokens:10,cost:token,private:token,duration_ms:123}]}},
+      teacher:{model_id:"teacher",thinking:"xhigh",raw:token,cost:0},summary:"note",
       test:{baseline:{score_mean:71}},before:token,candidate:token,verified:false};
     const receipt = await submit();
     assert.equal(writes.at(-1)[1],root+"/skill/report");
@@ -275,6 +276,8 @@ test("status never writes or prints credentials and deploy requires an approved 
     assert.deepEqual(receipt.external_report.train.baseline.usage_by_attempt,
       [{duration_ms:123,n_input_tokens:32,n_output_tokens:10,n_cache_tokens:null,cost:null}]);
     assert.equal(receipt.external_report.test,undefined);
+    assert.equal(receipt.external_report.teacher,undefined);
+    assert.equal(receipt.external_report.summary,undefined);
     assert.deepEqual(await call("recheck"),receipt);
     Object.assign(task.external_report, {
       status: "completed", final_side: "candidate", final_candidate_id: "V1",
@@ -285,6 +288,9 @@ test("status never writes or prints credentials and deploy requires an approved 
     });
     const completed = (await run("report", ...args)).external_report;
     assert.equal(completed.final_candidate_id, "V1");
+    assert.equal(completed.summary,"note");
+    assert.deepEqual(completed.teacher,{model_id:"teacher",thinking:"xhigh",cost:0,duration_ms:null,
+      n_input_tokens:null,n_output_tokens:null,n_cache_tokens:null});
     assert.deepEqual(completed.candidates, [
       { candidate_id: "V1", train: {score_mean: 86} }, { candidate_id: "V2" },
     ]);

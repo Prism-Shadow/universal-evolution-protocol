@@ -30,9 +30,9 @@ export function sessionScan(source: RsiSourceRow, info: HarnessInfo) {
   return { live: true };
 }
 
-export async function supportsPreview(client: AdapterClient, source: RsiSourceRow) {
+export async function supportsPreview(client: AdapterClient, source: RsiSourceRow, boundInfo?: HarnessInfo) {
   if (scanRestriction(source)) return false;
-  return sessionScan(source, await getBoundAdapterInfo(client, source)).live;
+  return sessionScan(source, boundInfo ?? await getBoundAdapterInfo(client, source)).live;
 }
 
 export async function listLiveSessions(client: AdapterClient, source: RsiSourceRow, limit: number, offset: number) {
@@ -74,8 +74,8 @@ export function normalizeTitle(raw: unknown): string | undefined {
   return trimmed === '' ? undefined : trimmed;
 }
 
-export async function pullValidatedPreview(client: AdapterClient, source: RsiSourceRow, sessionId: string) {
-  if (!await supportsPreview(client, source)) throw new ConsoleError(409, 'preview_unavailable', 'Reopen this session.');
+export async function pullValidatedPreview(client: AdapterClient, source: RsiSourceRow, sessionId: string, boundInfo?: HarnessInfo) {
+  if (!await supportsPreview(client, source, boundInfo)) throw new ConsoleError(409, 'preview_unavailable', 'Reopen this session.');
   const { snapshot } = await client.previewTrace(source, sessionId);
   if (!snapshot || snapshot.session_id !== sessionId || snapshot.source_id !== source.sourceId ||
       snapshot.harness_type !== source.harnessType || !Array.isArray(snapshot.records) ||
@@ -86,8 +86,8 @@ export async function pullValidatedPreview(client: AdapterClient, source: RsiSou
   return snapshot;
 }
 
-export async function previewSession(client: AdapterClient, source: RsiSourceRow, sessionId: string, expected?: string) {
-  const snapshot = await pullValidatedPreview(client, source, sessionId);
+export async function previewSession(client: AdapterClient, source: RsiSourceRow, sessionId: string, expected?: string, boundInfo?: HarnessInfo) {
+  const snapshot = await pullValidatedPreview(client, source, sessionId, boundInfo);
   const digest = snapshot.content_sha256 + ':' + snapshot.metadata_sha256;
   if (expected !== undefined && digest !== expected) throw new ConsoleError(409, 'session_changed', 'Review the changed session before continuing.');
   const title = normalizeTitle(snapshot.title);

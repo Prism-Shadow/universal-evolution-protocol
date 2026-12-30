@@ -141,7 +141,7 @@ function readExternalReport(file) {
     const stat = lstatSync(file);
     if (stat.isFile() && stat.size <= 1024 * 1024) {
       const value = JSON.parse(readFileSync(file, "utf8"));
-      if (["preflight", "candidate", "trials", "freeze", "complete"].includes(value?.kind)) return value;
+      if (["preflight", "progress", "candidate", "trials", "freeze", "complete"].includes(value?.kind)) return value;
     }
   } catch { /* A parse error can include private file contents. */ }
   throw new Error("Expected a regular JSON report file of at most 1 MiB with a supported kind.");
@@ -172,19 +172,24 @@ function externalReceipt(result) {
   if (!report) return fields;
   const { stage, trial_progress, final_side, final_candidate_id, verified } = report;
   const metrics = ["duration_ms", "n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost"];
+  const usage = run => Object.fromEntries(metrics.map(key =>
+    [key, Number.isFinite(run?.[key]) && run[key] >= 0 ? run[key] : null]));
   const summary = stats => stats && ({
     ...Object.fromEntries(["score_by_attempt", "score_mean", "score_std", "n_attempt", "pass_rate", "pass@k"]
       .map(key => [key, stats[key]])),
     ...(Array.isArray(stats.usage_by_attempt) && {
-      usage_by_attempt: stats.usage_by_attempt.map(run => Object.fromEntries(metrics.map(key =>
-        [key, Number.isFinite(run?.[key]) && run[key] >= 0 ? run[key] : null]))),
+      usage_by_attempt: stats.usage_by_attempt.map(usage),
     }),
   });
   const scores = pair => pair && ({ baseline: summary(pair.baseline), candidate: summary(pair.candidate) });
   const { improved, regressed, unchanged, mean_delta } = report;
   return { ...fields, external_report: {
     status: report.status, stage, final_side, final_candidate_id, verified, train: scores(report.train),
-    preflight: report.preflight,
+    preflight: report.preflight, started_at: report.started_at,
+    ...(report.status === "running" && report.activity && {activity: {
+      phase: report.activity.phase, at: report.activity.at, split: report.activity.split, side: report.activity.side,
+      batch_size: report.activity.batch_size, candidate_id: report.activity.candidate_id,
+    }}),
     ...(report.skill_access && {skill_access: {
       read: report.skill_access.read, mounted: report.skill_access.mounted, unconfirmed: report.skill_access.unconfirmed,
     }}),
@@ -193,7 +198,14 @@ function externalReceipt(result) {
       ...(report.status === "completed" && {test: summary(test)}),
     })),
     trial_progress: { scored: trial_progress?.scored, planned: trial_progress?.planned, invalid: trial_progress?.invalid },
-    ...(report.status === "completed" && { test: scores(report.test), improved, regressed, unchanged, mean_delta }),
+    ...(report.status === "completed" && {
+      test: scores(report.test), improved, regressed, unchanged, mean_delta,
+      completed_at: report.completed_at, elapsed_ms: report.elapsed_ms, summary: report.summary,
+      ...(report.teacher && {teacher: {
+        provider: report.teacher.provider, model_id: report.teacher.model_id, thinking: report.teacher.thinking,
+        ...usage(report.teacher),
+      }}),
+    }),
   } };
 }
 

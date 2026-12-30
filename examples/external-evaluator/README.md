@@ -90,6 +90,8 @@ node "$tool" run "$H" test candidate V2
 | `recover({case_id, repeat, trial_id})` | 可选。只找回同一试次的原始结果，返回与 answer 相同的对象。找不到时停止核对 |
 | `grade({case_id, repeat, trial_id, artifact, regrade})` | 用原评分器独立判分，返回 0–100 的 `score` 及可选布尔值 `passed`。空值、非法分数或异常均记作缺分 |
 
+命令行 `run` 派发新作答前，通过原上报接口发送一次[首批派题通知](../../docs/rsi/experiment-api.zh.md#阶段与进度)。只读查询、复评及已全部登记的分组不会发送派题通知，通知不增加计分次数。
+
 试次证据格式见 [UEP Skill](../../skills/uep/SKILL.md)。短轨迹 `trace` 只收动作和状态。可选的 `training_evidence` 按[训练证据字段](training-evidence.mjs)过滤，仅保存在本机。模块可另行导出 `checkDeployment(inputs)` 用于 `check`，此时没有分组或测试题输入。
 
 [端到端用例](../../packages/rsi-server/test/external-skill-flow.test.ts)包含可运行的模拟模块及真实 Skill CLI 调用。[批次用例](../../packages/rsi-server/test/external-evaluator.test.ts)覆盖 30 训、50 测、各三次，模拟断点、丢失回执和原产物复评。

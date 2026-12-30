@@ -41,11 +41,12 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 
 | 顺序 | 对象示例 |
 | --- | --- |
+| 环境准备 | `{"kind":"progress","phase":"preparing"}`。派题和生成候选见[阶段与进度](experiment-api.zh.md#阶段与进度) |
 | 原版训练 | `{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"A","repeat":1,"score":81,"passed":true}]}` |
 | 登记候选，可多次 | `{"kind":"candidate","candidate_id":"V1","text":"完整候选文本"}`。如需复评，在训练上报中设置 `"side":"candidate","candidate_id":"V1"` |
 | 冻结一次 | `{"kind":"freeze","side":"candidate","candidate_id":"V1"}`，保留原版用 `{"kind":"freeze","side":"baseline"}` |
 | 独立测试 | 分别提交 `test` 的 `baseline` 和 `candidate`。后者代表冻结版本，即使选回原版也要独立测量。 |
-| 完成 | `{"kind":"complete"}` |
+| 完成 | `{"kind":"complete"}`，可附 `teacher` 实际配置与用量、`summary` 脱敏小结。见[完成上报及服务端计时](experiment-api.zh.md#完成上报) |
 
 每次独立执行使用不同的 `trial_id`。每批最多 1000 条，`repeat` 从 1 开始，`score` 取 0–100。缺分时传 `null` 和 `error_reason`，两组测试均需补齐才能完成。每个候选的 ID 和文本绑定，冻结后禁止改变版本或追加训练。相同阶段可原样重传，已计分记录不能覆盖。训练和选版不得使用测试反馈。
 

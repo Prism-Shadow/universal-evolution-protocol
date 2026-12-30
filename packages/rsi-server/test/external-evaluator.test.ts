@@ -15,7 +15,7 @@ function fixture() {
   const split = {diagnostic:ids("train",30),holdout:ids("test",50)};
   const row = {state:{split,train_runs_per_case:3},runsPerCase:3,status:"running"};
   const data:ExternalRecord = {before:"base", trials:{}, preflight:{matched:true},
-    inputs:{reproduction:{selection:"strict_train_improvement",max_updates:1,test_versions:"final"}}};
+    inputs:{concurrency:8,reproduction:{selection:"strict_train_improvement",max_updates:1,test_versions:"final"}}};
   const answers = new Map<string,string>();
   const driver = {
     identity:"mock-1",
@@ -50,7 +50,15 @@ it("runs 90+90 training and 150+150 held-out attempts, regrading the original ou
     }
     return grade(task);
   };
-  const initial = await evaluate("run",batch());
+  let dispatches = 0;
+  const initial = await evaluate("run",{...batch(),progress(body:unknown) {
+    dispatches++;
+    report(body);
+    expect(answers.size).toBe(0);
+    expect(view()).toMatchObject({activity:{phase:"dispatching",batch_size:8},trial_progress:{scored:0}});
+  }});
+  expect(dispatches).toBe(1);
+  expect(view()).not.toHaveProperty("activity");
   expect(initial).toMatchObject({answered:90,graded:89,missing:1,reported:90,queued:0});
   expect(initial.training[0]).toMatchObject({score:null,trace:[{action:"tool",status:"error"}]});
   expect(JSON.stringify(initial)).not.toContain("private");

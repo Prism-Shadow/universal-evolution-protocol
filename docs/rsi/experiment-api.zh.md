@@ -42,9 +42,49 @@ Adapter 的 `POST /v1/evaluations` 单次执行一道题。异步时用 `GET /v1
 
 Agent 按版本在本地 `report.md` 记录配置、训练观察、修改依据、选版原因、异常和结论。以已确认的结构化回执生成数字表格。画布直接读取同一份结构化统计，无需解析 Markdown。
 
-**待议扩展**。当前 `complete` 只接受 `kind`。如需在画布展示优化 Agent 的实际模型与用量、实验起止和脱敏小结，建议在现有上报中增加可选的完成摘要，由服务端校验后随报告返回。费用分开列出 Student 与优化 Agent，并保留币种和缺失状态。并发任务的时长之和是累计工作量，实验耗时按起止时间差计算。完整 Markdown 留在实验目录，画布只展示经过过滤的摘要。
+### 完成上报
 
-## 进度显示建议
+向 `POST R/handoff/skill/report` 提交以下正文。示例数值仅展示格式。UEP Skill 的 `--report-file` 使用其中的 `report` 对象。旧请求 `{"kind":"complete"}` 仍有效。
+
+```json
+{
+  "plan_id": "<plan_id>",
+  "handoff_id": "<handoff_id>",
+  "report": {
+    "kind": "complete",
+    "teacher": {
+      "provider": "example", "model_id": "example-teacher", "thinking": "xhigh",
+      "n_input_tokens": 1200, "n_cache_tokens": 200, "n_output_tokens": 210,
+      "duration_ms": 9800, "cost": 0.03
+    },
+    "summary": "保留 V1 的输出格式检查，两遍独立测试均已完成。"
+  }
+}
+```
+
+| `external_report` 字段 | 来源与约束 |
+| --- | --- |
+| `started_at` | 服务端首次领取时间，UTC ISO 8601。续期和重新领取保留原值 |
+| `completed_at`、`elapsed_ms` | 服务端首次接受完成上报的时间，以及从首次领取到完成的实际毫秒数。包括等待和暂停。旧记录缺少起点时耗时未知 |
+| `teacher?` | 执行端上报。提供时必须含实际 `model_id`、`thinking`，可带 `provider`。严格模式校验与配方一致。多种模型或等级混用时省略，在本地按轮记录 |
+| `teacher` 的五个用量字段 | 全部优化调用的合计，校验规则与单次成绩一致。统计不全的字段省略，回执以 `null` 表示，零值保留。费用单位美元，缓存已包含在输入内 |
+| `summary?` | 执行端提供的脱敏单行纯文本，最多 512 字符。仅写选版理由和限制，禁止凭据、路径、题面、原始轨迹、HTML |
+
+除开始时间外，上述字段只在完成后展示。原样重传保留首次回执，变更已确认的内容返回 409。画布通过 `GET R/report` 读取，执行端通过 `recheck` 核对。Student 用量仍取各组 `usage_by_attempt`，与 Teacher 分开列出。并发任务的累计时长与实际耗时分别展示。完整 Markdown 留在实验目录，画布以纯文本展示摘要。
+
+## 阶段与进度
+
+生成 Prompt 依次使用 `POST /console/v1/verifications`、`POST R/plan`、`POST R/handoff`。前两步绑定配置、核对 Skill、题库与历史证据。交接时重新核对版本和计划摘要，返回待授权的 Prompt。正常路径可直接使用创建回执，回执不明时才查询交接。生成期间显示当前操作，领取后开始实验计时。
+
+上报阶段使用原有的 `POST R/handoff/skill/report`。上报方不能指定分数、百分比或时间。服务端返回的 `external_report.activity` 含最近一次报告的 `phase` 和时间 `at`，派题时另带分组和首批数量。它是阶段通知，不能证明任务持续运行。尚无更新时显示领取时间和等待时长。
+
+| 上报方 | `report` 示例 | 含义 |
+| --- | --- | --- |
+| 协调 Agent | `{"kind":"progress","phase":"preparing"}` | 首次领取后开始检查环境，可早于严格预检 |
+| 批量评测器 | `{"kind":"progress","phase":"dispatching","split":"train","side":"baseline","batch_size":2}` | 该组首次派发新作答前上报，候选需按 `inputs` 附带对应 ID。数量不能超过并发和未登记数 |
+| 协调 Agent | `{"kind":"progress","phase":"optimizing"}` | 原版训练计分齐全后，冻结前，开始委派优化 |
+
+收到成绩、登记新候选或冻结版本后以新状态为准。计分进度只来自 `trials`。这些通知无需上报题目、轨迹或测试反馈。
 
 以阶段为主，计分比例为辅。数据集、评测侧、版本、题号和重复序号共同确定一次计分。原版和候选即便内容相同也分开计。相同位置的重传或复评不重复计入。缺分时保留为待处理。
 
@@ -59,3 +99,17 @@ Agent 按版本在本地 `report.md` 记录配置、训练观察、修改依据�
 当前 `trial_progress` 提供 `scored`、`planned` 和 `invalid`。冻结前 `planned` 可随候选和训练记录变化。冻结后按已确定的训练量与测试版本计算。计分百分比取 `floor(100 × scored / planned)`，分母未知或为零时仅显示阶段。若画布使用“实验进度”作为标题，收到完成回执前最多显示 99%。
 
 四题示例中，原版与 V1 各训练 2 题、每题 1 遍，共 4 次。冻结后两版各测试 2 题、每题 2 遍，共 8 次。合计 12 次，并发 2 不改变分母。若额外完整评测一个训练候选，最终只测试原版与冻结版，则合计 14 次。
+
+## 七步调用流程
+
+表中工作台短路径以 `/console/v1` 开头。Adapter 的 `/v1` 使用独立授权。连接、审核与回滚由画布发起，交接授权只供本次实验执行。
+
+| 步骤 | 用户操作和对应调用 |
+| --- | --- |
+| ① 连接 Agent | 打开面板，通过 `GET /session`、`GET /sources` 读取可选来源，选定后保存到画布 |
+| ② 连接适配器 | 用户点击连接或检查，`GET /sources/{source_id}/health` 查看连接和扫描能力。需要采集 Hook 时，经单独确认后才使用 `POST /v1/hooks` 安装，`GET /v1/hooks` 查看状态 |
+| ③ 选择优化目标 | `POST /sources/{source_id}/targets/preview` 列举和预览。确定目标和版本后，`POST /sources/{source_id}/targets/import` 带 `backup=true` 保存备份 |
+| ④ 选择历史对话 | 进入面板，确认扫描后调用 `GET /sessions`，用 `GET /sessions/{source_id}/{session_id}` 预览。确认所选会话后 `POST /sessions/materialize` 保存快照 |
+| ⑤ 选择 Benchmark | 确认历史对话后，`GET /benchmarks` 复用题库，或用 `POST /benchmarks/import` 导入。通过 `GET /benchmarks/{benchmark_id}` 确认版本和划分 |
+| ⑥ 启动优化 | 上层创建计划与交接，用户发送 Prompt。下层领取、取数、评测、委派、登记候选、冻结和测试，再上报完成。上层查询进度和结果 |
+| ⑦ 应用结果 | `GET R/report` 审阅测试分数、用量及 Diff，用户确认后 `POST R/deploy`。返回②复核连接和当前版本，必要时使用 `POST /sources/{source_id}/targets/rollback` |

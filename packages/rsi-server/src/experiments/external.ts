@@ -21,6 +21,8 @@ type Trial = {
 } & Partial<Record<typeof usage[number], number>>;
 type Group = "train_baseline" | `train_candidate:${string}` | `test_${Side}` | `test_candidate:${string}`;
 type Candidate = { candidate_id: string; text: string; parent_id?: string; reason?: string };
+type Teacher = { provider?: string; model_id: string; thinking: string }
+  & Partial<Record<typeof usage[number], number>>;
 
 // This ledger is untrusted reporting data. Never convert it to ExperimentRoundState or proof evidence.
 export interface ExternalRecord {
@@ -33,6 +35,12 @@ export interface ExternalRecord {
   intermediate_test_ids?: string[];
   final_candidate_id?: string;
   final_side?: Side;
+  started_at?: string;
+  completed_at?: string;
+  teacher?: Teacher;
+  summary?: string;
+  activity?: {at:string} & ({phase:"preparing"|"optimizing"} |
+    {phase:"dispatching"; split:Split; side:Side; candidate_id?:string; batch_size:number});
   completed?: boolean;
 }
 
@@ -102,13 +110,41 @@ function trial(value: unknown, ids: Set<string>, count: number): Trial {
     if (s !== undefined && (typeof s !== "string" || !s.trim() || s.length > 512)) invalid();
   }
   if (t.score === null && !t.error_reason) invalid();
+  checkUsage(t);
+  return t as Trial;
+}
+
+function checkUsage(t: Record<string, unknown>) {
   for (const k of usage) {
     const n = t[k];
     if (n !== undefined && (typeof n !== "number" || n < 0 || !Number.isFinite(n) ||
         (k !== "cost" && !Number.isSafeInteger(n)))) invalid();
   }
   if (typeof t.n_cache_tokens === "number" && typeof t.n_input_tokens === "number" && t.n_cache_tokens > t.n_input_tokens) invalid();
-  return t as Trial;
+}
+
+function completion(body: Record<string, unknown>, strict?: Reproduction) {
+  fields(body, ["kind", "teacher", "summary"]);
+  const result: Pick<ExternalRecord, "teacher" | "summary"> = {};
+  if (body.teacher !== undefined) {
+    const t = object(body.teacher);
+    fields(t, ["provider", "model_id", "thinking", ...usage]);
+    if (!configured(t.model_id) || !configured(t.thinking) ||
+        (t.provider !== undefined && !configured(t.provider))) invalid();
+    checkUsage(t);
+    if (strict && (t.model_id !== strict.teacher_model || t.thinking !== strict.teacher_thinking)) {
+      conflict("优化会话的实际模型或思考等级与复现配置不一致。");
+    }
+    result.teacher = t as Teacher;
+  }
+  if (body.summary !== undefined) {
+    const s = body.summary;
+    if (typeof s !== "string" || !s.trim() || s.length > 512 || /[\x00-\x1f\x7f\u2028\u2029<>]/.test(s) ||
+        /https?:\/\/|(?:^|[\s:：])(?:\/|[a-z]:[\\/])|\b(?:capability|token|authorization)\s*[:=]/i.test(s) ||
+        diagnosticText(s) !== s.trim()) invalid();
+    result.summary = s.trim();
+  }
+  return result;
 }
 
 const key = (id:string, repeat:number) => JSON.stringify([id,repeat]);
@@ -228,9 +264,15 @@ export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: un
 }
 
 /** Validate a whole batch before the caller persists the experiment. Identical retries are harmless. */
-export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown) {
+export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown, now = new Date()) {
   const body = object(value);
   const strict = strictPlan(data);
+  if (body.kind === "progress" && body.phase === "preparing") {
+    fields(body, ["kind","phase"]);
+    if (data.completed || data.final_side || data.preflight?.matched || data.candidates?.length || Object.keys(data.trials).length) conflict();
+    data.activity = {phase:"preparing",at:now.toISOString()};
+    return;
+  }
   if (body.kind === "preflight") {
     if (body.failed_checks !== undefined) {
       fields(body, ["kind", "failed_checks"]);
@@ -239,6 +281,7 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
       if (!Array.isArray(failed) || !failed.length || failed.length > executionChecks.length ||
           failed.some(key => !executionChecks.includes(key))) invalid();
       data.preflight = {matched:false, failed_checks:[...new Set(failed)]};
+      delete data.activity;
       return;
     }
     fields(body, ["kind", "observed", "executor_ready", "grader_ready"]);
@@ -248,19 +291,45 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
     }
     // A matching declaration is not independent proof. Retain only the match against the immutable plan.
     data.preflight = { matched: true };
+    delete data.activity;
     return;
   }
   if (strict && !data.preflight?.matched) conflict("请先完成复现条件预检。");
   if (body.kind === "complete") {
-    fields(body, ["kind"]);
+    const {teacher,summary} = completion(body,strict);
+    if (data.completed) {
+      if (!isDeepStrictEqual(data.teacher,teacher) || data.summary !== summary) conflict();
+      return;
+    }
     if (!data.final_side || !summarize(row,data,"test_baseline") || !summarize(row,data,"test_candidate") ||
         data.intermediate_test_ids?.some(id => !summarize(row,data,`test_candidate:${id}`))) {
       conflict("请先冻结选版并补齐所有约定版本的独立测试成绩。");
     }
+    if (teacher) data.teacher = teacher;
+    if (summary) data.summary = summary;
+    data.completed_at = now.toISOString();
     data.completed = true;
     return;
   }
   if (data.completed) conflict();
+  if (body.kind === "progress") {
+    const at = now.toISOString();
+    if (body.phase === "optimizing") {
+      fields(body, ["kind","phase"]);
+      if (data.final_side || !summarize(row,data,"train_baseline")) conflict();
+      data.activity = {phase:"optimizing",at};
+    } else {
+      fields(body, ["kind","phase","split","side","candidate_id","batch_size"]);
+      const n = body.batch_size;
+      if (body.phase !== "dispatching" || typeof n !== "number" || !Number.isSafeInteger(n) ||
+          n < 1 || n > 32 || n > Number(data.inputs.concurrency ?? 1)) invalid();
+      const {split,side,candidate,group} = trialArm(data,body,true);
+      const {ids,count} = cases(row,split);
+      if (n > ids.length * count - Object.keys(data.trials[group] ?? {}).length) conflict();
+      data.activity = {phase:"dispatching",at,split,side,batch_size:n,...(candidate && {candidate_id:candidate.candidate_id})};
+    }
+    return;
+  }
   if (body.kind === "candidate") {
     fields(body, ["kind", "text", "candidate_id", ...(strict ? ["parent_id","reason"] : [])]);
     if (typeof body.text !== "string" || !body.text.trim() || Buffer.byteLength(body.text) > 256 * 1024) invalid();
@@ -288,6 +357,7 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
       if (candidate.parent_id !== (accepted.at(-1) ?? "V0")) conflict("候选必须基于当前已接纳的父版本。");
     }
     (data.candidates ??= []).push(candidate);
+    delete data.activity;
     return;
   }
   if (body.kind === "freeze") {
@@ -305,6 +375,7 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
       if (strict.test_versions === "accepted") data.intermediate_test_ids = accepted.slice(0,-1);
     }
     data.final_side = body.side;
+    delete data.activity;
     data.final_candidate_id = selected?.candidate_id;
     return;
   }
@@ -352,6 +423,7 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   }
   if (recovered.length) (data.failures ??= []).push(...recovered);
   data.trials[group] = entries;
+  delete data.activity;
 }
 
 // Older external handoffs stored one unnamed candidate. Adapt the view only, never the approval ledger.
@@ -418,8 +490,18 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
     }
     return Math.abs(delta) < 1e-10 ? 0 : delta;
   }) : [];
+  const elapsed = data.started_at && data.completed_at ? Date.parse(data.completed_at) - Date.parse(data.started_at) : null;
   return {
     status: data.completed ? "completed" : row.status === "cancelled" ? "cancelled" : failed ? "failed" : "running",
+    started_at: data.started_at,
+    ...(!data.completed && row.status !== "cancelled" && !failed && data.activity && {activity:data.activity}),
+    ...(data.completed && {
+      completed_at: data.completed_at, elapsed_ms: elapsed !== null && elapsed >= 0 ? elapsed : null,
+      summary: data.summary,
+      ...(data.teacher && { teacher: {
+        ...data.teacher, ...Object.fromEntries(usage.map(k => [k, data.teacher?.[k] ?? null])),
+      }}),
+    }),
     stage: data.completed ? "completed" : data.final_side ? "test" : visible ? "candidate" : "train",
     trial_progress: {scored,planned,invalid}, skill_access, verified:false, final_side:data.final_side,
     final_candidate_id: data.final_candidate_id, candidates,

@@ -91,7 +91,7 @@ async function execute(slot, driver, batch, save) {
 
 // load() rechecks the live capability, phase and authorized version. No task list,
 // model, command, grade or concurrency limit is accepted from the invoker.
-export async function evaluate(mode, {directory, load, prepare, report, evidenceId}) {
+export async function evaluate(mode, {directory, load, prepare, report, progress, evidenceId}) {
   if (!["run", "status", "regrade"].includes(mode)) throw new Error("Invalid operation");
   const initial = load();
   const {exp_id, round, plan_id, inputs} = initial;
@@ -186,7 +186,12 @@ export async function evaluate(mode, {directory, load, prepare, report, evidence
     } else {
       await waves(slots.filter(s => s.started && !s.trial), run);
       stopOnFailure(slots);
-      await waves(slots.filter(s => !s.started), run);
+      const fresh = slots.filter(s => !s.started);
+      // Announce the first batch once. Later waves already send scoring receipts.
+      if (fresh.length && progress) {
+        await progress({kind:"progress",phase:"dispatching",...arm,batch_size:Math.min(fresh.length,concurrency)});
+      }
+      await waves(fresh, run);
     }
     return result(slots, batch.split === "train");
   } finally {
@@ -235,15 +240,16 @@ async function main() {
     console.log(JSON.stringify(await checkDeployment(inputs)));
     return;
   }
+  function report(body) {
+    const path = join(directory, randomUUID() + ".json");
+    writeFileSync(path, JSON.stringify(body), {mode:0o600, flag:"wx"});
+    try { call("report", "--report-file", path); } finally { unlinkSync(path); }
+  }
   const output = await evaluate(mode, {
     directory, evidenceId,
     load: () => call("inputs", "--split", split, "--side", side, ...(candidate ? ["--candidate-id", candidate] : [])),
     prepare: async plan => (await import(pathToFileURL(module).href)).prepare(plan),
-    report(body) {
-      const path = join(directory, randomUUID() + ".json");
-      writeFileSync(path, JSON.stringify(body), {mode:0o600, flag:"wx"});
-      try { call("report", "--report-file", path); } finally { unlinkSync(path); }
-    },
+    report, progress:report,
   });
   console.log(JSON.stringify(output));
 }

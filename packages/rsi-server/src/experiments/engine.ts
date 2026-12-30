@@ -14,6 +14,7 @@ import {
   type EvalWorkspaceDiff,
   type EvalWorkspaceFileOutput,
   type GatePolicy,
+  type HarnessInfo,
   type ProofDataCoverage,
   type ProofMetrics,
   type ProofOverride,
@@ -612,6 +613,7 @@ export class ExperimentService {
   private async pullVerifiedSkill(
     row: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion,
     action: "experiment" | "publish" = "experiment",
+    boundInfo?: HarnessInfo,
   ) {
     const identity = experimentTargetOf(row);
     const { scope, bindingId, targetId, operation } = identity;
@@ -619,7 +621,7 @@ export class ExperimentService {
     if (!source.connectionModes.includes("pull") || !source.endpointUrl) {
       throw new ConsoleError(409, "unsupported_capability", "A live Skill binding is required.");
     }
-    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    const info = boundInfo ?? await getBoundAdapterInfo(this.deps.adapterClient, source);
     const ext = info.extensions?.targets;
     if (scope !== "default" || !verificationTarget(identity, row.skillName) ||
         ext?.version !== "1" || !ext.kinds.includes("skill") ||
@@ -658,13 +660,14 @@ export class ExperimentService {
     source: RsiSourceRow,
     target: ReturnType<typeof experimentTargetOf>,
     expected?: BindingVersion,
+    boundInfo?: HarnessInfo,
   ) {
     if (!source.connectionModes.includes("pull") || !source.endpointUrl ||
         typeof this.deps.adapterClient.getInfo !== "function" ||
         typeof this.deps.adapterClient.pullTarget !== "function") {
       return undefined;
     }
-    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    const info = boundInfo ?? await getBoundAdapterInfo(this.deps.adapterClient, source);
     const ext = info.extensions?.targets;
     if (ext?.version !== "1" ||
         (Array.isArray(ext.kinds) && !ext.kinds.includes("skill")) ||
@@ -702,7 +705,7 @@ export class ExperimentService {
       manual: ext.proof_formats?.includes("manual-skill/1") ? { target: liveTarget, asset } : undefined };
   }
 
-  private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion) {
+  private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion, info?: HarnessInfo) {
     const target = experimentTargetOf(exp);
     if (!verificationTarget(target, exp.skillName)) {
       throw new ConsoleError(409, "unsupported_capability", "Choose a Skill or one of its editable sections.");
@@ -710,7 +713,7 @@ export class ExperimentService {
     const seed = this.stateOf(exp).seeded_skill_bundle;
     if (target.scope !== "default" || needsTargetBinding(exp)) {
       const live = target.scope === "default"
-        ? await this.pullVerifiedSkill(exp, source, expected)
+        ? await this.pullVerifiedSkill(exp, source, expected, "experiment", info)
         : await this.scopedBase(exp, source, expected);
       if (!live.asset.body || (seed && seed.content_sha256 !== live.asset.digest)) conflict();
       return { version: live.binding_version, bundle: live.asset.body as SkillBundle,
@@ -718,7 +721,7 @@ export class ExperimentService {
         manual: live.manual ? { target: live.target, asset: live.asset } : undefined,
         ...(isSkillSection(target) ? {section: live.asset} : {}) };
     }
-    const standardTarget = await this.pullStandardSkillTarget(exp, source, target, expected);
+    const standardTarget = await this.pullStandardSkillTarget(exp, source, target, expected, info);
     if (standardTarget) {
       if (seed && seed.content_sha256 !== standardTarget.version.digest) conflict();
       return { ...standardTarget, strict: false };
@@ -738,13 +741,15 @@ export class ExperimentService {
     return { version: { binding_id: exp.skillName, digest: decoded.content_sha256, generation: 0 }, bundle, strict: false, manual: undefined };
   }
 
-  private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>) {
+  private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>, info?: HarnessInfo) {
     const state = this.stateOf(exp);
     if (!state.verification_mode || state.project) conflict();
     if (input.algorithm !== undefined && input.algorithm !== state.algorithm && input.algorithm !== state.requested_algorithm) conflict();
     const expected = exp.currentRound === 1 ? state.initial_scoped_binding : undefined;
-    const base = await this.verificationBase(exp, source, expected);
-    const seeds = await this.loadSeedSessions(source, exp);
+    const [base, seeds] = await Promise.all([
+      this.verificationBase(exp, source, expected, info),
+      this.loadSeedSessions(source, exp, info),
+    ]);
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input, source.harnessType,
@@ -770,13 +775,15 @@ export class ExperimentService {
     const source = this.experimentSource(auth, exp);
     if (exp.currentRound !== round || !exp.state.verification_mode) conflict();
     this.assertNoActiveRun(expId, round);
-    if (exp.scope === "default" && source.connectionModes.includes("pull") && source.endpointUrl) {
-      const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    // Share discovery only within this request. The handoff must recheck the previewed plan.
+    const info = exp.scope === "default" && source.connectionModes.includes("pull") && source.endpointUrl
+      ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined;
+    if (info) {
       const strict = info.extensions?.targets?.strict_writes === true;
       if (exp.state.strict_skill !== undefined && exp.state.strict_skill !== strict) conflict();
       exp.state.strict_skill = strict;
     }
-    return this.consolePlan(exp, source, input);
+    return this.consolePlan(exp, source, input, info);
   }
 
   private matchesHandoff(row: RsiExperimentRow, plan: EvaluationPlan, run: RsiExperimentRunRow) {
@@ -964,8 +971,9 @@ export class ExperimentService {
     const optimizer = comparison || requested === DEFAULT_EXPERIMENT_ALGORITHM ? undefined : this.resolveOptimizer(requested);
     if (project?.algorithm && (project.algorithm !== optimizer?.name || project.algorithmVersion !== optimizer.version)) conflict();
     const algorithm = optimizer?.name ?? DEFAULT_EXPERIMENT_ALGORITHM;
-    const defaults = studentDefaults(external && source.connectionModes.includes("pull") && source.endpointUrl
-      ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined);
+    const boundInfo = external && source.connectionModes.includes("pull") && source.endpointUrl
+      ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined;
+    const defaults = studentDefaults(boundInfo);
     const model = body.runtime?.model_id ?? defaults.model_id ?? profile.model_id;
     const inherited = model && model === defaults.model_id ? defaults : undefined;
     const runtime: ProofRuntime = {
@@ -1021,7 +1029,7 @@ export class ExperimentService {
     const seedIds = [...new Set((body.seed_session_ids ?? []).map(id => id.trim()).filter(Boolean))];
     const seedPreviews: PreviewRef[] = [];
     if (seedIds.length) {
-      const live = await supportsPreview(this.deps.adapterClient, source);
+      const live = await supportsPreview(this.deps.adapterClient, source, boundInfo);
       if (live && (!body.seed_previews || seedIds.length !== body.seed_previews.length)) {
         throw new ConsoleError(409, "preview_required", "Preview each selected session first.");
       }
@@ -1031,7 +1039,7 @@ export class ExperimentService {
         if (body.seed_previews && !ref) conflict();
         if (live) {
           if (!ref || ref.stored_revision !== undefined) conflict();
-          await previewSession(this.deps.adapterClient, source, session_id, ref.digest);
+          await previewSession(this.deps.adapterClient, source, session_id, ref.digest, boundInfo);
           seedPreviews.push(ref);
         } else if (ref) {
           if (ref.stored_revision === undefined) conflict();
@@ -1565,7 +1573,11 @@ export class ExperimentService {
             prior.status = "claimed";
             prior.executor = input.executor;
             prior.claimed_at ??= now.toISOString();
-            if (prior.external && !prior.external.completed) row.status = "running";
+            if (prior.external && !prior.external.completed) {
+              // Renewing a capability resets its TTL, never the experiment clock.
+              prior.external.started_at ??= prior.claimed_at;
+              row.status = "running";
+            }
           }
         }
       }
@@ -1585,7 +1597,7 @@ export class ExperimentService {
       const now = this.deps.now();
       requireActive(h, now);
       const complete = h.external.completed;
-      recordExternal(row, h.external, payload);
+      recordExternal(row, h.external, payload, now);
       const report = externalReport(row, h.external);
       if (complete) return report;
       row.status = report.status;
@@ -2245,7 +2257,7 @@ export class ExperimentService {
     };
   }
 
-  private async loadSeedSessions(source: RsiSourceRow, exp: RsiExperimentRow): Promise<SeedSessionEvidence[]> {
+  private async loadSeedSessions(source: RsiSourceRow, exp: RsiExperimentRow, info?: HarnessInfo): Promise<SeedSessionEvidence[]> {
     const out: SeedSessionEvidence[] = [];
     const { sourceId } = source;
     const { seed_session_ids: ids, seed_previews: previews } = this.stateOf(exp);
@@ -2258,7 +2270,7 @@ export class ExperimentService {
       const ref = previews?.find(item => item.session_id === sessionId);
       if (previews && !ref) conflict();
       const live = ref && ref.stored_revision === undefined
-        ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest) : null;
+        ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest, info) : null;
       let session;
       let records;
       if (live) {

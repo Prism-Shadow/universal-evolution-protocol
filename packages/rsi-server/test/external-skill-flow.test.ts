@@ -42,7 +42,10 @@ const adapter:Partial<AdapterClient> = {
 // The API, Skill CLI and external batch CLI are real. Processes below use fixed mock logic,
 // separate working directories and no inherited credentials. This is not an OS sandbox.
 it.each(["recovery","terminal failure"])("runs a private external handoff through the shipped UEP Skill: %s", async scenario => {
-  const stack = await openStack(() => NOW,{adapterClient:adapter as AdapterClient});
+  let discoveries = 0;
+  const stack = await openStack(() => NOW,{adapterClient:{
+    ...adapter, getInfo:async source => { discoveries++; return adapter.getInfo!(source); },
+  } as AdapterClient});
   const {dir,app} = stack;
   const server = serve({hostname:"127.0.0.1",port:0,fetch:app.fetch});
   try {
@@ -83,12 +86,15 @@ it.each(["recovery","terminal failure"])("runs a private external handoff throug
     const settings = {train_runs_per_case:1,runs_per_case:2,concurrency:1};
     const reproduction = {...policy,...environment,implementation_sha256:bundleHash(method),
       environment_sha256:sha(JSON.stringify(environment))};
+    const beforePlan = discoveries;
     const {experiment} = await request("verifications",{canvas_id,source_id,benchmark_id,algorithm,
       verification_mode:"evolve",execution:"external",eval_environment:"target_harness",skill_name:"review",
       target_version:digest+":1",seed_session_ids:["selected"],runtime,reproduction,...settings});
     const root = "experiments/"+experiment.exp_id+"/rounds/1/";
     const {plan_id} = await request(root+"plan",{});
     const {prompt,handoff_id} = await request(root+"handoff",{canvas_id,plan_id});
+    // Create, preview, then independently revalidate at handoff. No duplicate discovery within a request.
+    expect(discoveries - beforePlan).toBe(3);
     expect(prompt).toContain(handoff_id);
 
     // Each invocation starts from the short prompt's ID. Only this client has a console binding.
@@ -114,7 +120,11 @@ it.each(["recovery","terminal failure"])("runs a private external handoff throug
     expect(protectedBank.benchmark).toMatchObject({holdout_locked:true,cases:[{case_id:train}]});
     expect(JSON.stringify(protectedBank)).not.toContain("bravo");
     await request(root+"handoff/authorize",{plan_id,handoff_id});
-    expect(await cli("claim")).toMatchObject({status:"claimed"});
+    const claim = await cli("claim");
+    expect(claim).toMatchObject({status:"claimed",external_report:{started_at:expect.any(String)}});
+    expect(await report({kind:"progress",phase:"preparing"})).toMatchObject({
+      activity:{phase:"preparing"},trial_progress:{scored:0}});
+    expect(await request(root+"handoff")).toMatchObject({external_report:{activity:{phase:"preparing"}}});
     expect((await request(bank + "/cases/" + train)).case.statement.trim()).toBe("alpha");
     const hidden = await app.request("/console/v1/" + testPath, {headers:{authorization:"Bearer "+secret}});
     expect(hidden.status).toBe(403);
@@ -296,9 +306,18 @@ it.each(["recovery","terminal failure"])("runs a private external handoff throug
       test:{baseline:{score_by_attempt:[0,0]},candidate:{score_by_attempt:[100,100],
         usage_by_attempt:[1,2].map(()=>({duration_ms:10,n_input_tokens:10,n_cache_tokens:0,n_output_tokens:1,cost:0}))}}};
     expect(attempts + dispatched.length).toBe(6);
-    expect(await report({kind:"complete"})).toMatchObject(expected);
-    expect((await cli("recheck")).external_report).toMatchObject(expected);
-    expect(await request(root+"report")).toMatchObject({external_report:{...expected,before:content,candidate:text},
+    const teacherUsage = {provider:"mock",model_id:"mock-teacher",thinking:"high",n_input_tokens:42,cost:0.1};
+    const finish = {kind:"complete",teacher:teacherUsage,summary:"Retained V1."};
+    await expect(report({...finish,teacher:{...teacherUsage,thinking:"xhigh"}})).rejects.toThrow();
+    const receipt = await report(finish);
+    const {started_at,completed_at,elapsed_ms} = receipt;
+    expect(started_at).toEqual(claim.external_report.started_at);
+    expect(elapsed_ms).toBe(Date.parse(completed_at)-Date.parse(started_at));
+    const result = {...expected,teacher:{...teacherUsage,n_output_tokens:null},summary:finish.summary,started_at,completed_at,elapsed_ms};
+    expect(receipt).toMatchObject(result);
+    expect((await cli("recheck")).external_report).toMatchObject(result);
+    expect(await request(root+"handoff")).toMatchObject({external_report:result});
+    expect(await request(root+"report")).toMatchObject({external_report:{...result,before:content,candidate:text},
       proof_valid:false,can_apply:false});
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
