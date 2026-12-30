@@ -25,7 +25,7 @@ function fixture() {
       return {artifact:"private:"+trial_id,n_input_tokens:123, trace:[
         {action:"tool",status:"error",output:"private"},{action:"private",status:"ok"}]};
     },
-    async grade({trial_id,artifact}:{trial_id:string;artifact:string}) {
+    async grade({trial_id,artifact}:{trial_id:string;artifact:string;regrade:boolean}) {
       if (artifact !== "private:"+trial_id) throw new Error("Changed artifact");
       return {score:answers.get(trial_id)==="base" ? 50 : 60};
     },
@@ -93,25 +93,64 @@ it("caps active jobs, survives lost receipts, and stops when authorization disap
   } finally { release(); }
   await expect(running).rejects.toThrow(/lost receipt/);
   expect(answers.size).toBe(8);
-  let checks = 0;
+  const readOnly = {...input, report() { throw new Error("status must not report"); }};
+  expect(await evaluate("status",readOnly)).toMatchObject({graded:8,reported:0,training:[]});
+  let replays = 0;
   await expect(evaluate("run",{...input,load() {
-    if (++checks === 3) throw new Error("revoked");
+    if (answers.size === 16) throw new Error("revoked");
     return input.load();
+  }, report(body:unknown) {
+    if (answers.size === 8) replays++;
+    report(body);
   }})).rejects.toThrow(/revoked/);
+  expect(replays).toBe(1);
   expect(answers.size).toBe(16);
+  expect(await evaluate("status",readOnly)).toMatchObject({reported:16});
   expect(await evaluate("run",input)).toMatchObject({graded:90,reported:90});
   expect(answers.size).toBe(90);
 });
 
-it("does not retry the Student when the outcome of an invocation is unknown", async () => {
+it("checks an unacknowledged score against the ledger before starting more work", async () => {
+  const {batch,answers,report} = fixture();
+  const input = batch();
+  await expect(evaluate("run",{...input, report(body:{trials:object[]}) {
+    report({...body,trials:body.trials.map(t=>({...t,score:18}))});
+    throw new Error("lost receipt");
+  }})).rejects.toThrow(/lost receipt/);
+  expect(await evaluate("status",input)).toMatchObject({reported:0,training:[]});
+  await expect(evaluate("run",input)).rejects.toMatchObject({status:409});
+  expect(answers.size).toBe(8);
+});
+
+it("replays unreported missing grades and regrades the saved artifacts in one call", async () => {
+  const {batch,driver,answers,data} = fixture();
+  const input = batch();
+  const grade = driver.grade;
+  driver.grade = async () => { throw new Error("grader offline"); };
+  await expect(evaluate("run",{...input,report() { throw new Error("offline"); }})).rejects.toThrow(/offline/);
+  driver.grade = task => {
+    if (!task.regrade) throw new Error("Expected a confirmed missing grade");
+    return grade(task);
+  };
+  expect(await evaluate("regrade",input)).toMatchObject({graded:8,missing:0,reported:8});
+  expect(data.failures).toHaveLength(8);
+  expect(answers.size).toBe(8);
+});
+
+it.each([1,8])("resolves %i unknown invocations before starting new Student calls", async missing => {
   const {driver,batch,answers} = fixture();
   const answer = driver.answer;
-  driver.answer = async task => { await answer(task); throw new Error("lost artifact"); };
+  let count = 0;
+  driver.answer = async task => {
+    const result = await answer(task);
+    if (++count <= missing) throw new Error("lost artifact");
+    return result;
+  };
   const input = batch();
   await expect(evaluate("run",input)).rejects.toThrow(/Unresolved/);
   await expect(evaluate("run",input)).rejects.toThrow(/Unresolved/);
   expect(answers.size).toBe(8);
-  expect(await evaluate("status",input)).toMatchObject({running:0,unresolved:8});
+  expect(await evaluate("status",input)).toMatchObject({running:0,unresolved:missing,reported:8-missing,queued:82});
   driver.answer = answer;
   Object.assign(driver,{recover:({trial_id}:{trial_id:string}) => ({artifact:"private:"+trial_id})});
   expect(await evaluate("run",input)).toMatchObject({graded:90,reported:90});

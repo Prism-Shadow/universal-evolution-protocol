@@ -141,6 +141,19 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
         split_digest:splitDigest({diagnostic:[train],holdout:[test]}),...settings,
       }};
     expect(observed).toEqual(inputs.reproduction);
+    const script = join(import.meta.dirname,"../../../examples/external-evaluator/evaluate.mjs");
+    const module = join(dir,"mock.mjs"), calls = join(dir,"answers.log");
+    const options = {cwd:dir,env:{UEP_HANDOFF_FILE:local,UEP_ALGORITHM_DIR:algorithmDir,
+      UEP_EVALUATION_DIR:join(dir,"queue"),UEP_EVALUATOR_MODULE:module}};
+    await writeFile(module,`
+      export async function checkDeployment(plan) {
+        if (plan.evaluation || plan.test_case_ids || plan.preflight.ready) throw Error();
+        return {executor:"mock"};
+      }
+    `);
+    const probe = await run(process.execPath,[script,"check",handoff_id],options);
+    expect(JSON.parse(probe.stdout)).toEqual({executor:"mock"});
+    await expect(evaluation("train")).rejects.toThrow(/HTTP 409/);
     expect((await report({kind:"preflight",observed,executor_ready:true,grader_ready:true})).preflight.ready).toBe(true);
     await expect(evaluation("test")).rejects.toThrow(/HTTP 409/);
     await expect(evaluation("train","V1")).rejects.toThrow(/HTTP 409/);
@@ -224,7 +237,6 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     const frozen = (await cli("inputs")).inputs;
     expect(frozen).toMatchObject({test_case_ids:[test],test_candidate_ids:["V1"]});
     // Only the trusted executor sees the test fixture, private artifact and grading rule.
-    const module = join(dir,"mock.mjs"), calls = join(dir,"answers.log");
     await writeFile(module,`
       import assert from "node:assert/strict";
       import { createHash } from "node:crypto";
@@ -255,11 +267,7 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
       }
     `);
     async function batch(action:string, ...version:string[]) {
-      const script = join(import.meta.dirname,"../../../examples/external-evaluator/evaluate.mjs");
-      const {stdout,stderr} = await run(process.execPath,[script,action,handoff_id,"test",...version],{
-        cwd:dir,env:{UEP_HANDOFF_FILE:local,UEP_ALGORITHM_DIR:algorithmDir,
-          UEP_EVALUATION_DIR:join(dir,"queue"),UEP_EVALUATOR_MODULE:module},
-      });
+      const {stdout,stderr} = await run(process.execPath,[script,action,handoff_id,"test",...version],options);
       expect(stdout+stderr).not.toContain(secret);
       expect(stdout+stderr).not.toMatch(/bravo|CASE-002-b|UPPERCASE|"score"|artifact|trace_filepath/i);
       expect(JSON.parse(stdout)).toMatchObject({total:2,queued:0,running:0,answered:2,graded:2,missing:0,reported:2});
@@ -268,6 +276,8 @@ it("runs a private external handoff through the shipped UEP Skill, including rec
     await batch("run","baseline"); // A repeated request must not dispatch either completed repeat.
     await batch("run","candidate","V1");
     await batch("status","candidate","V1");
+    await expect(run(process.execPath,[script,"evidence",handoff_id,"test","baseline","a".repeat(64)],options))
+      .rejects.toThrow(/Usage/);
     expect((await cli("recheck")).external_report).not.toHaveProperty("test");
     const dispatched = (await readFile(calls,"utf8")).trim().split("\n");
     expect(new Set(dispatched).size).toBe(4);
