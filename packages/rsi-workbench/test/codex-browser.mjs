@@ -7,12 +7,13 @@ import { once } from 'node:events';
 import { findChromeBinary, launchHeadlessChrome } from '../../../scripts/check-browser.mjs';
 
 function fixture() {
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureState.copied=text;}}});
   const calls = [];
   const source = {source_id:'demo', driver:'codex', name:'Codex CLI',pending_connection:true,project_id:'demo',agent_id:'fixture',codex_home:'/demo'};
   const target = {source_id:'demo',target_id:'skill:office',scope:'default',version:'digest:1',binding_id:'office',path:'/demo/office'};
   const bank = {benchmark_id:'office-demo', name:'Office Demo', diagnostic:2,holdout:2,content_sha256:'content',split_digest:'split'};
   const experiment = {source_id:'demo',exp_id:'exp',target_id:target.target_id,scope:'default',benchmark_id:bank.benchmark_id,current_round:1,status:'draft',name:'Demo'};
-  const session = {source:'saved',connected:true, scopes:['experiment:read','experiment:run'], features:{verification:{version:1},experiment_stages:{auto:true},experiment_runtime:{runner:'fixture',model_id:'fixture'}}};
+  const session = {source:'saved',connected:true, scopes:['experiment:read','experiment:run'], features:{verification:{version:1},experiment_stages:{auto:true},execution:'external',experiment_runtime:{runner:'external',student_model:'fixture-student'}}};
   const overview = {namespace:'test', sources:[source],session,targets:[],benchmarks:[bank],experiments:[]};
   const receipt = {handoff_id:'h',plan_id:'plan',exp_id:'exp',round:1,prompt:'fixture prompt',status:'pending',expires_at:'2099-01-01'};
   const trial_progress = {scored:168,planned:480,max_trials:570,retry_trials:0,invalid:0,unconfirmed:0,interrupted:0};
@@ -285,6 +286,7 @@ async function exercise(cdp,width,height,withTrace) {
   assert.doesNotMatch(await evaluate('document.querySelector(".benchmark-picker").innerText'),/发送到已验证会话|END-OF-DEMO/);
   await button('复制 Prompt');
   await waitFor(`document.querySelector('.benchmark-picker [role=status]')?.innerText.includes('复制')`,'复制反馈');
+  assert.match(await evaluate('window.fixtureState.copied'),/fixture\/tasks\/tree\/main\/demo/);
   assert.deepEqual(await calls('/benchmarks/import'),[]);
   await button('返回');
   await clickButton('.step-form > strong + button','reuse existing version');
@@ -296,13 +298,20 @@ async function exercise(cdp,width,height,withTrace) {
   await idle(); await detail('engine');
   assert.deepEqual(await calls('/benchmarks/import'),[]);
   assert.deepEqual(await calls('/verifications'),[]);
-  for (const role of ['教师模型','学生模型']) await controlPoint(`select[aria-label="${role}"]`,role);
+  assert.match(await evaluate('document.body.innerText'),/fixture-student/);
+  assert.doesNotMatch(await evaluate('document.body.innerText'),/教师模型/);
+  assert.equal(await evaluate('document.querySelector("#rsi-engine-runs").value'),'3');
   await clickButton('button[aria-label="增加每题重复次数"]','repeat increment');
-  await waitFor('document.querySelector("#rsi-engine-runs").value==="3"','repeat increment');
+  await waitFor('document.querySelector("#rsi-engine-runs").value==="4"','repeat increment');
+  await clickButton('button[aria-label="减少每题重复次数"]','repeat decrement');
+  await waitFor('document.querySelector("#rsi-engine-runs").value==="3"','repeat decrement');
   await clickButton('button[aria-label="减少每题重复次数"]','repeat decrement');
   await waitFor('document.querySelector("#rsi-engine-runs").value==="2"','repeat decrement');
   await button('生成实验 Prompt'); await controlPoint('#experiment-page button','handoff','授权本次启动');
   const [[,body]] = await calls('/verifications');
+  assert.equal(body.student_model,'fixture-student');
+  assert.equal('teacher_model' in body,false);
+  assert.equal(body.runs_per_case,2);
   assert.equal(body.eval_environment,'target_harness');
   assert.equal(body.verification_mode,'evolve');
   assert.equal(body.gate_policy,'holdout_mean_gt_3pp_v1');

@@ -80,6 +80,14 @@ export function hasScope(session: ParsedSession, scope: string): boolean {
   return false;
 }
 
+export function isExternalSession({ features }: ParsedSession): boolean {
+  return features.execution === 'external' || features.experiment_runtime?.runner === 'external';
+}
+
+export function defaultRunsPerCase(session: ParsedSession, mode: VerificationMode = 'evolve'): number {
+  return mode === 'evolve' && isExternalSession(session) ? 3 : 2;
+}
+
 export function canRunExperiment(session: ParsedSession): boolean {
   return hasScope(session, 'experiment:run');
 }
@@ -270,7 +278,7 @@ export function evaluatePrerequisites(
 
   const runnerDetailParts = [
     runtime?.runner,
-    runtime?.model_id,
+    isExternalSession(session) ? runtime?.student_model : runtime?.model_id,
     !available ? '当前来源未启用评测，请先配置运行器。' : undefined,
     !verificationSupported ? '服务端未启用 v1 验证' : undefined,
     verificationSupported && !hasStages ? '服务端未提供完整的自动验证流程' : undefined,
@@ -380,6 +388,7 @@ export function buildConfigSignature(params: {
   runs: string;
   concurrency: string;
   algorithm?: string;
+  studentModel?: string;
   candidateText: string;
 }): string {
   return JSON.stringify([
@@ -395,6 +404,7 @@ export function buildConfigSignature(params: {
     params.mode,
     params.mode === 'comparison' ? '' : (params.algorithm ?? ''),
     params.mode === 'comparison' ? params.candidateText : '',
+    params.mode === 'evolve' ? params.studentModel : undefined,
     params.draft.evidence ?? [],
   ]);
 }

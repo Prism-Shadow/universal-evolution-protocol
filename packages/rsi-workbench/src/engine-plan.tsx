@@ -11,6 +11,8 @@ import {
   buildConfigSignature,
   canRunExperiment,
   computePlannedBudget,
+  defaultRunsPerCase,
+  isExternalSession,
   evaluatePrerequisites,
   explainReason,
   formatAlgorithmLabel,
@@ -73,7 +75,7 @@ export async function runPlanVerification(opts: {
   api: Api;
   draft: Draft;
   existingExpId?: string;
-  models?: { teacher_model: string; student_model: string };
+  models?: { student_model: string };
   canvasId?: string;
   round: number;
   mode: VerificationMode;
@@ -125,7 +127,10 @@ export async function runPlanVerification(opts: {
       scope: draft.target.scope,
       ...(draft.target.binding_id ? { binding_id: draft.target.binding_id } : {}),
       verification_mode: mode,
-      ...(mode === 'evolve' ? {...opts.models, gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness'} : {}),
+      ...(mode === 'evolve' ? {
+        ...(opts.models?.student_model ? { student_model: opts.models.student_model } : {}),
+        gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness',
+      } : {}),
       runs_per_case: runsPerCase,
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
@@ -354,8 +359,6 @@ export default function EnginePlan(props: EnginePlanProps) {
   } = props;
 
   const runtime = session.features.experiment_runtime;
-  const student = runtime?.model_id;
-  const teacher = runtime?.optimizer_model_id ?? student;
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
   const section = target?.target_id.includes('#');
   const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
@@ -365,6 +368,10 @@ export default function EnginePlan(props: EnginePlanProps) {
     ? props.experimentDetail : undefined;
   const selectedMode = draft.mode === 'comparison' || verificationPolicy === 'auto' ? draft.mode : undefined;
   const mode = fixed?.verification_mode ?? selectedMode ?? defaultMode;
+  const external = mode === 'evolve' && isExternalSession(session);
+  const student = fixed?.runtime?.model_id ?? runtime?.student_model?.trim();
+  const trainRuns = fixed?.train_runs_per_case ?? 1;
+  const defaultRuns = defaultRunsPerCase(session, mode);
   const concurrencyInput = draft.concurrency ?? '';
   const candidateText = draft.candidate ?? '';
   const setMode = (mode: VerificationMode) => setDraft({ ...draft, mode });
@@ -376,7 +383,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   const [createdExp, setCreatedExp] = useState<{ exp: Experiment; signature: string } | null>(null);
   const draftExpRef = useRef<{ exp: Experiment; signature: string } | null>(null);
 
-  const runsRaw = fixed?.runs_per_case?.toString() ?? draft.runs ?? '2';
+  const runsRaw = fixed?.runs_per_case?.toString() ?? draft.runs ?? String(defaultRuns);
   const runsCheck = validateRunsPerCase(runsRaw);
   const concurrencyCheck = validateConcurrency(concurrencyInput);
   const prereqs = evaluatePrerequisites(session, source, health, healthError);
@@ -400,6 +407,7 @@ export default function EnginePlan(props: EnginePlanProps) {
     draft,
     mode,
     runs: runsRaw,
+    studentModel: student,
     concurrency: concurrencyInput,
     algorithm: selectedAlgorithm,
     candidateText,
@@ -461,7 +469,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   }
 
   function stepRuns(delta: number) {
-    const base = runsCheck.valid && runsCheck.value !== undefined ? runsCheck.value : 2;
+    const base = runsCheck.valid && runsCheck.value !== undefined ? runsCheck.value : defaultRuns;
     const clamped = Math.min(50, Math.max(2, base + delta));
     updateRuns(String(clamped));
   }
@@ -497,7 +505,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       draft,
       existingExpId,
       canvasId: props.canvasId,
-      ...(teacher && student ? { models: { teacher_model: teacher, student_model: student } } : {}),
+      ...(student ? { models: { student_model: student } } : {}),
       round,
       mode,
       runsPerCase: runsCheck.value,
@@ -652,15 +660,8 @@ export default function EnginePlan(props: EnginePlanProps) {
           <button type="button" className="rsi-engine-btn" onClick={() => open('bench')}>更改题库</button>
         </div>}
         {mode === 'evolve' && <>
-          <p>evolve · target_harness · holdout_mean_gt_3pp_v1</p>
-          <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>
-          <div className="rsi-engine-actions">
-            <label>教师模型 <select disabled={followUp || !teacher} aria-label="教师模型"><option>{teacher ?? '未提供'}</option></select></label>
-            <label>学生模型 <select disabled={followUp || !student} aria-label="学生模型"><option>{student ?? '未提供'}</option></select></label>
-          </div>
-          <p>{teacher && student ? '当前服务为每个角色仅提供一种配置。' : '当前服务未提供可选模型。'}
-            {typeof runtime?.expected_model === 'string' && `预期返回 ${runtime.expected_model} · medium，尚未核验本轮实际响应。`}</p>
-          <p>隔离执行器 {session.features.experiment_runtime?.runner ?? '待核验'} · 使用题库评分器。实际运行身份以 L3 证据为准。</p>
+          <p>由外部 Agent 执行 RSI 优化，沿用当前对话的模型和思考等级。写回前需另行确认。</p>
+          <p>被测模型（Student） · {student || '由服务端配置'}</p>
         </>}
         <dl className="rsi-engine-specs">
           <div className="rsi-engine-spec">
@@ -709,12 +710,12 @@ export default function EnginePlan(props: EnginePlanProps) {
 
         <div className="rsi-engine-field">
           {followUp ? <>
-            <strong>每题 {runsRaw} 次 · {mode === 'comparison' ? '固定版本复验' : mode === 'observe' ? '只观测' : '自动验证与纠错'}
+            <strong>{external && '测试'}每题 {runsRaw} 次 · {mode === 'comparison' ? '固定版本复验' : mode === 'observe' ? '只观测' : '外部 Agent 优化'}
               {mode !== 'comparison' && selectedAlgorithm && ` · ${formatAlgorithmLabel(selectedAlgorithm, fixed?.algorithm_version)}`}
             </strong>
             <span className="rsi-engine-sub">各轮沿用同一套设置。要更改重复次数、模式或算法，请新建实验。</span>
           </> : <>
-          <label htmlFor="rsi-engine-runs">每题重复次数（2–50）</label>
+          <label htmlFor="rsi-engine-runs">{external && '测试'}每题重复次数（2–50）</label>
           <div className="rsi-engine-stepper">
             <button
               type="button"
@@ -751,14 +752,18 @@ export default function EnginePlan(props: EnginePlanProps) {
             </div>
           )}
           </>}
-          {previewBudget && (
+          {previewBudget && (external ? (
+            <span className="rsi-engine-sub">
+              训练每题 {trainRuns} 次 · 按一个候选预计计分 {2 * (splitCheck.diagnosticCount * trainRuns + splitCheck.holdoutCount * runsCheck.value!)} 次
+            </span>
+          ) : (
             <span className="rsi-engine-sub">
               本轮预计计分 {previewBudget.initialTrials} 次
               {previewBudget.retryTrials > 0
                 ? ` + 纠错预留 ${previewBudget.retryTrials} 次 = 上限 ${previewBudget.maxTrials} 次`
                 : `（固定对照，上限 ${previewBudget.maxTrials} 次）`}
             </span>
-          )}
+          ))}
         </div>
 
         {section && <p className="rsi-engine-sub">
@@ -783,7 +788,7 @@ export default function EnginePlan(props: EnginePlanProps) {
                 }}
               >
                 {verificationPolicy !== 'observe' && (
-                  <option value="evolve">自动验证与纠错（evolve）</option>
+                  <option value="evolve">外部 Agent 优化（evolve）</option>
                 )}
                 {verificationPolicy !== 'require_improvement' && (
                   <option value="observe">只观测，不签发写回凭证（observe）</option>
@@ -928,11 +933,8 @@ export default function EnginePlan(props: EnginePlanProps) {
               <dt>执行环境与模型</dt>
               <dd>
                 {[
-                  session.features.experiment_runtime?.runner,
-                  session.features.experiment_runtime?.model_id,
-                  session.features.experiment_runtime?.optimizer_model_id
-                    ? `诊断与改写 ${session.features.experiment_runtime.optimizer_model_id}`
-                    : null,
+                  external ? '外部 Agent' : runtime?.runner,
+                  external ? student : runtime?.model_id,
                 ]
                   .filter(Boolean)
                   .join(' · ') || '默认执行器'}
@@ -943,12 +945,13 @@ export default function EnginePlan(props: EnginePlanProps) {
               <dt>题库拆分</dt>
               <dd>
                 {benchmark?.benchmark_id === confirmed.plan.benchmark_id ? benchmark.name : confirmed.plan.benchmark_id} · 训练集 {confirmed.plan.diagnostic} 题 · 测试集{' '}
-                {confirmed.plan.holdout} 题 · 每题 {confirmed.plan.runs_per_case} 次
+                {confirmed.plan.holdout} 题 · {external && '测试'}每题 {confirmed.plan.runs_per_case} 次
               </dd>
             </div>
             <div className="rsi-engine-spec">
               <dt>计分预算与重试</dt>
               <dd>
+                {external ? <>按当前计划预计计分 {confirmed.plan.max_trials} 次</> : <>
                 本轮计分 {confirmed.plan.max_trials - confirmed.plan.retry_trials} 次
                 {confirmed.plan.retry_trials > 0
                   ? ` + 纠错预留 ${confirmed.plan.retry_trials} 次 = 上限 ${confirmed.plan.max_trials} 次`
@@ -956,6 +959,7 @@ export default function EnginePlan(props: EnginePlanProps) {
                 {confirmed.plan.max_model_retries > 0
                   ? ` · 模型重试上限 ${confirmed.plan.max_model_retries} 次`
                   : ''}
+                </>}
               </dd>
             </div>
             {confirmed.plan.mode !== 'comparison' && confirmed.plan.algorithm && (
@@ -976,7 +980,7 @@ export default function EnginePlan(props: EnginePlanProps) {
                   ? '固定版本复验（只读）'
                   : confirmed.plan.diagnostic_policy === 'observe' || confirmed.plan.mode === 'observe'
                     ? '只观测（不写回）'
-                    : '自动验证与纠错，应用前需确认'}
+                    : '外部 Agent 优化，写回前需确认'}
               </dd>
             </div>
           </dl>

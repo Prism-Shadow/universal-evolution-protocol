@@ -10,7 +10,7 @@ import { useBenchmarkDetail } from './useBenchmarkDetail';
 import { isPlanningRound, isRunningStatus, isUnstartedStatus } from './canvasState';
 import './engine.css';
 import EngineDashboard from './engine-dashboard';
-import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
+import { canReadReport, defaultRunsPerCase, isObserveOnlySession, parseSession } from './engine-metrics';
 import EnginePlan, { type VerifyStartOutcome } from './engine-plan';
 import type {
   ExperimentDetail,
@@ -91,6 +91,7 @@ export default function Engine(props: PanelProps) {
 
   const session = useMemo(() => parseSession(overview.session), [overview.session]);
   const observeOnly = isObserveOnlySession(session);
+  const defaultRuns = defaultRunsPerCase(session, draft.mode);
   const canRead = canReadReport(session);
 
   const activeSource = draft.source ?? overview.sources.find((s) => s.source_id === experiment?.source_id);
@@ -187,7 +188,7 @@ export default function Engine(props: PanelProps) {
         round: targetRound,
         run_id: experiment.run_id ?? null,
         status: experiment.status,
-        runs_per_case: Number(draft.runs ?? '2') || 2,
+        runs_per_case: Number(draft.runs) || defaultRuns,
         completed: 0,
       });
       return () => ac.abort();
@@ -208,7 +209,7 @@ export default function Engine(props: PanelProps) {
             target_id: detail.target_id, source_id: detail.source_id,
             scope: detail.scope ?? 'default', binding_id: detail.binding_id,
           }, benchmark: overview.benchmarks.find(b => b.benchmark_id === detail.benchmark_id),
-            algorithm: detail.algorithm, runs: String(detail.runs_per_case ?? 2),
+            algorithm: detail.algorithm, runs: String(detail.runs_per_case ?? defaultRunsPerCase(session, detail.verification_mode)),
           });
         }
       }
@@ -273,13 +274,13 @@ export default function Engine(props: PanelProps) {
           round: activeRound,
           run_id: outcome.runId,
           status: 'queued',
-          runs_per_case: Number(draft.runs ?? '2') || 2,
+          runs_per_case: Number(draft.runs) || defaultRuns,
           completed: 0,
         });
       }
       refresh();
     },
-    [experiment, activeRound, draft.runs, refresh],
+    [experiment, activeRound, draft.runs, defaultRuns, refresh],
   );
 
   return (

@@ -594,11 +594,12 @@ async function checkCanvasLibrary(cdp, origin, token, sessions, handoffFile) {
   await click(".rsi-engine-actions button", "生成实验 Prompt");
   await cdp.waitFor("!!window.releaseAllocation", "allocation response pending");
   assert.equal(await cdp.evaluate("window.allocationStatus"), 201);
+  assert.equal(await cdp.evaluate('document.querySelector("#rsi-engine-runs")?.value'), "3");
   await cdp.clickButton('button[aria-label="增加每题重复次数"]', "edit pending plan");
-  await cdp.waitFor(state + '.items[0].refs.runs === "3"', "changed runs saved");
+  await cdp.waitFor(state + '.items[0].refs.runs === "4"', "changed runs saved");
   await cdp.evaluate("window.releaseAllocation(); delete window.releaseAllocation");
   await cdp.waitFor('document.querySelector(".rsi-engine-actions button")?.disabled === false', "plan editable again");
-  assert.equal(await cdp.evaluate('document.querySelector("#rsi-engine-runs")?.value'), "3");
+  assert.equal(await cdp.evaluate('document.querySelector("#rsi-engine-runs")?.value'), "4");
   const afterEdit = await cdp.evaluate(state + ".items[0]");
   assert.equal(afterEdit.expId, undefined);
   assert.equal(afterEdit.refs.allocation, undefined);

@@ -22,9 +22,11 @@ export interface SessionAlgorithm {
 }
 
 export interface SessionFeatures {
+  execution?: string;
   experiment_stages?: Record<string, unknown>;
   experiment_algorithms?: SessionAlgorithm[];
   experiment_runtime?: {
+    student_model?: string;
     optimizer_model_id?: string;
     runner?: string;
     endpoint?: string;
@@ -121,6 +123,7 @@ export interface ExperimentDetail {
   algorithm?: string;
   algorithm_version?: string;
   runs_per_case?: number;
+  train_runs_per_case?: number;
   concurrency?: number;
   eval_environment?: string;
   runtime?: {

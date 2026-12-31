@@ -3,7 +3,7 @@ import type { Api, Draft, Experiment, Overview, PanelProps } from './contract';
 import { sendPenguinTask, usePenguinTarget } from './usePenguinTarget';
 import { boundTarget } from './benchmarkAgent';
 import type { ExperimentDetail, RunEventItem, StreamConnectionState, TrialProgress, VerificationReport } from './engine-types';
-import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
+import { canReadReport, defaultRunsPerCase, isObserveOnlySession, parseSession } from './engine-metrics';
 import { mergeRunEvents, startRunStream, TERMINAL_RUN_STATUSES } from './run-stream';
 
 export interface Handoff {
@@ -122,7 +122,7 @@ export function RunMonitor({api, canvasId, experiment, round, draft, overview, r
 
   useEffect(() => {
     if (!expId || !runId || ended || (!readable && !observeOnly)) return;
-    const seed: VerificationReport = {exp_id:expId, round, run_id:runId, status:handoff?.run_id === runId ? handoff.status : experiment?.status === 'running' ? 'running' : 'queued', runs_per_case:Number(draft.runs ?? 2), completed:0};
+    const seed: VerificationReport = {exp_id:expId, round, run_id:runId, status:handoff?.run_id === runId ? handoff.status : experiment?.status === 'running' ? 'running' : 'queued', runs_per_case:Number(draft.runs ?? defaultRunsPerCase(session, draft.mode)), completed:0};
     return startRunStream({api, expId, round, runId, observeOnly,
       initialLastSeq:snapshot.report?.run_id === runId ? String(snapshot.report.seq ?? '') : '',
       onEvent(event) {
