@@ -493,7 +493,7 @@ describe("tones and quickstart snippets", () => {
     expect(RSI_TS_ADAPTER).not.toContain("/api/rsi/v1");
     expect(RSI_TS_ADAPTER).not.toContain('phase: "common"');
     expect(RSI_TOPOLOGIES.map((t) => t.id)).toEqual(["bidirectional", "outbound_only"]);
-    expect(RSI_TOPOLOGIES[0]?.bindAddress).toBe("127.0.0.1:7373 (L3) / 127.0.0.1:7374 (L2)");
+    expect(RSI_TOPOLOGIES[0]?.bindAddress).toBe("127.0.0.1:7373 (Receiver) / 127.0.0.1:7374 (Adapter)");
     const response = JSON.parse(RSI_CURL_RESPONSE);
     expect(response.traces_push.sync.state).toBe("synced");
     expect(response.traces_push).not.toHaveProperty("content_sha256");

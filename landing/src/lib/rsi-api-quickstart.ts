@@ -1,15 +1,15 @@
 /** Standalone HTTP examples and deployment topologies. */
-/** L3 RSI server. Receives `POST /traces/push`. */
+/** RSI server. Receives `POST /traces/push`. */
 export const RSI_SERVER_URL = "http://127.0.0.1:7373/v1";
 
-/** L2 adapter. Serves `GET /info`, traces reads, skills, hooks, and eval. */
+/** adapter. Serves `GET /info`, traces reads, skills, hooks, and eval. */
 export const RSI_ADAPTER_URL = "http://127.0.0.1:7374/v1";
 
-export const RSI_CURL_FLOW = `# 1. Probe L2 adapter capabilities
+export const RSI_CURL_FLOW = `# 1. Probe adapter capabilities
 curl -fsS ${RSI_ADAPTER_URL}/info \\
   -H "Authorization: Bearer $RSI_CONTROL_TOKEN"
 
-# 2. Optional L3 ingest with a complete snapshot request and a source-bound token.
+# 2. Optional ingest with a complete snapshot request and a source-bound token.
 # curl -fsS ${RSI_SERVER_URL}/traces/push \\
 #   -H "Authorization: Bearer $RSI_INGEST_TOKEN" \\
 #   -H "Content-Type: application/json" --data-binary @snapshot-request.json
@@ -95,7 +95,7 @@ export const RSI_TOPOLOGIES: readonly RsiTopologySpec[] = [
   {
     id: "bidirectional",
     connectionModes: ["push", "pull"],
-    bindAddress: "127.0.0.1:7373 (L3) / 127.0.0.1:7374 (L2)",
+    bindAddress: "127.0.0.1:7373 (Receiver) / 127.0.0.1:7374 (Adapter)",
   },
   { id: "outbound_only", connectionModes: ["push"], bindAddress: "outbound HTTPS / SSH tunnel" },
 ];

@@ -1,0 +1,241 @@
+.protocol-figure {
+  --paper: white;
+  --tint: #f6f9ff;
+  margin: 26px 0;
+  padding: clamp(16px, 3vw, 32px);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(var(--line) 0.65px, transparent 0.85px) 0 0/16px 16px,
+    var(--tint);
+  font-size: 14px;
+}
+.dark .protocol-figure {
+  --paper: #191c22;
+  --tint: #10151e;
+}
+.protocol-figure figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 26px;
+}
+.protocol-figure b {
+  color: var(--accent);
+  font: 600 12px monospace;
+}
+.protocol-figure small {
+  margin-left: auto;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.service-map,
+.participants {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  text-align: center;
+}
+.service-map {
+  gap: 7%;
+}
+.guide .service-map a {
+  display: grid;
+  position: relative;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+  padding: 20px 8px;
+  color: inherit;
+  font-weight: 400;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.guide .service-map a:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+.service-map a:not(:last-child)::after {
+  content: "↔";
+  position: absolute;
+  left: 100%;
+  width: 25%;
+  top: calc(50% - 15px);
+  font: 24px/30px monospace;
+  color: var(--accent);
+}
+.service-map svg,
+.service-map code {
+  color: var(--accent);
+}
+.service-map strong {
+  font-size: 16px;
+}
+.service-map span {
+  font-size: 13px;
+  opacity: 0.75;
+}
+.sequence ol {
+  position: relative;
+  margin: 12px 16.666% 0;
+  border-inline: 1px dashed var(--line);
+}
+.sequence ol::before {
+  content: "";
+  position: absolute;
+  inset: 0 50% 0 auto;
+  border-right: 1px dashed var(--line);
+}
+.sequence li {
+  position: relative;
+  width: 50%;
+  text-align: center;
+  padding: 9px 0;
+  font-size: 13px;
+}
+.sequence .inbound {
+  margin-left: auto;
+}
+.sequence li span {
+  display: none;
+}
+.sequence li code {
+  display: block;
+  color: var(--accent);
+  padding-bottom: 5px;
+  border-bottom: 1px solid currentColor;
+}
+.sequence li code::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 29px;
+  width: 9px;
+  height: 9px;
+  border-top: 1px solid;
+  border-right: 1px solid;
+  transform: rotate(45deg);
+}
+.sequence .inbound code::after {
+  left: 0;
+  transform: rotate(-135deg);
+}
+.sequence li em {
+  display: block;
+  margin-top: 4px;
+  font-style: normal;
+  opacity: 0.75;
+}
+.decision {
+  text-align: center;
+  font-size: 13px;
+}
+.decision strong {
+  display: inline-block;
+  background: var(--paper);
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.decision > strong {
+  background: var(--accent);
+  color: var(--paper);
+  font-family: monospace;
+}
+.decision > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  position: relative;
+  padding-top: 22px;
+}
+.decision > div::before {
+  content: "";
+  position: absolute;
+  inset: 0 50% auto;
+  height: 22px;
+  border-left: 1px solid var(--accent);
+}
+.decision > div::after {
+  content: "";
+  position: absolute;
+  inset: 22px 25% auto;
+  border-top: 1px solid var(--accent);
+}
+.decision span {
+  display: block;
+  padding: 10px 0;
+}
+.decision span::before {
+  display: block;
+  content: "↓";
+  font-size: 20px;
+  color: var(--accent);
+}
+@media (max-width: 700px) {
+  .protocol-figure small {
+    width: 100%;
+  }
+  .service-map,
+  .decision > div {
+    grid-template-columns: 1fr;
+    gap: 30px;
+  }
+  .guide .service-map a {
+    padding: 12px;
+  }
+  .service-map a:not(:last-child)::after {
+    content: "↕";
+    left: 0;
+    width: 100%;
+    top: 100%;
+  }
+  .participants,
+  .sequence ol::before,
+  .sequence li code::after,
+  .decision > div::after,
+  .decision > div::before {
+    display: none;
+  }
+  .sequence ol {
+    margin: 0 0 0 5px;
+    border: 0;
+    border-left: 1px solid var(--accent);
+  }
+  .sequence li,
+  .sequence .inbound {
+    width: 100%;
+    margin: 0;
+    padding: 0 0 15px 18px;
+    text-align: left;
+  }
+  .sequence li:last-child {
+    padding-bottom: 0;
+  }
+  .sequence li span {
+    display: block;
+    font-size: 12px;
+  }
+  .sequence li span::before {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: 4px;
+    background: var(--accent);
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+  .sequence li code {
+    padding: 3px 0 0;
+    border: 0;
+  }
+  .decision > div {
+    padding: 0;
+    gap: 10px;
+  }
+  .decision > div > div + div {
+    border-top: 1px dashed var(--line);
+  }
+}
