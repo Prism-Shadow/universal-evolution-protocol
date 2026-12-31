@@ -1,3 +1,5 @@
+import { skippedTest } from './algorithmConfig';
+import { SkippedTest } from './AlgorithmSettings';
 import { formatScore, formatSignedDelta, frozenComparison } from './reportModel';
 import { RunContext, TrialMeter, HandoffReview, useApplicationAccess } from './RunMonitor';
 import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -250,12 +252,13 @@ export default function Engine(props: PanelProps) {
   const loadError = readError && readError.expId === experiment?.exp_id && readError.round === activeRound
     ? readError : null;
   const operation = loadError?.field === 'report' ? `读取第 ${activeRound} 轮报告` : '读取实验详情';
-  const showDashboard = shouldShowDashboard({
+  const skipped = skippedTest(report?.external_report) || skippedTest(live?.handoff?.external_report);
+  const showDashboard = !skipped && (shouldShowDashboard({
     experiment,
     experimentDetail,
     report,
     round: activeRound,
-  }) || Boolean(loadError && experiment && !isPlanningRound(experiment, activeRound));
+  }) || Boolean(loadError && experiment && !isPlanningRound(experiment, activeRound)));
 
   const roundNumbers = useMemo(() => {
     if (!experiment) return [];
@@ -330,7 +333,7 @@ export default function Engine(props: PanelProps) {
       )}
 
       {showDashboard && <TrialMeter/>}
-      {report?.gate_policy === 'holdout_mean_gt_3pp_v1' && <section className="rsi-engine-card">
+      {!skipped && report?.gate_policy === 'holdout_mean_gt_3pp_v1' && <section className="rsi-engine-card">
         <strong>独立测试门禁 · holdout_mean_gt_3pp_v1</strong>
         <p>均分绝对提升 &gt; 3 个百分点，且验证凭证有效。计分完成不代表可以写回。</p>
         {(['holdout','diagnostic'] as const).map(key => {
@@ -341,10 +344,10 @@ export default function Engine(props: PanelProps) {
             : '暂无冻结候选的配对成绩'}</p>;
         })}
       </section>}
-      {mayReview && report?.gate === 'approved' && report.proof_valid === true && report.proof_issued && <button className="rsi-engine-btn" onClick={() => open('delivery')}>审阅应用结果</button>}
+      {!skipped && mayReview && report?.gate === 'approved' && report.proof_valid === true && report.proof_issued && <button className="rsi-engine-btn" onClick={() => open('delivery')}>审阅应用结果</button>}
       {receivedReport && !report ? (
         <div className="rsi-engine-card danger-box" role="alert">报告与所选实验或轮次不匹配，请刷新后重新核对。</div>
-      ) : showDashboard && experiment ? (
+      ) : skipped ? <SkippedTest/> : showDashboard && experiment ? (
         <EngineDashboard
           key={activeRound}
           api={api}

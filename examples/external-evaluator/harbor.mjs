@@ -68,7 +68,11 @@ async function deployment(plan, config, root, run, env) {
     /^[a-zA-Z0-9][\w.-]*$/.test(s) && !/^(external|unknown|default|auto)$/i.test(s)));
   check(plan.digest === computeSkillBundleSha256([{rel_path:"SKILL.md",bytes:Buffer.from(plan.before)}]));
   const cap = config.max_concurrency ?? 2;
-  check(Number.isSafeInteger(cap) && plan.concurrency >= 1 && plan.concurrency <= cap);
+  check(Number.isSafeInteger(cap) && cap > 0 && Number.isSafeInteger(plan.concurrency) &&
+    plan.concurrency >= 1 && plan.concurrency <= 32);
+  // Fixed reproduction environments must match exactly. Ordinary plans authorize an upper bound.
+  if (recipe || config.environment_file) check(plan.concurrency <= cap);
+  if (plan.executor_concurrency !== undefined) check(plan.executor_concurrency === Math.min(cap,plan.concurrency));
   check([config.cpus,config.memory_mb].every(v => v === undefined || Number.isSafeInteger(v) && v > 0));
   const url = new URL(config.base_url);
   check(url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash);
@@ -121,8 +125,8 @@ async function connect(plan, {run=command, host=process.env}={}) {
 // Never report a successful preflight on behalf of the external coordinator.
 export async function checkDeployment(plan, options) {
   const evaluation = {split:"train",case_ids:plan.training_case_ids,repetitions:plan.train_runs_per_case};
-  const {identity} = await connect({...plan,evaluation},options);
-  return {executor:"harbor",deployment_sha256:identity};
+  const {identity,config} = await connect({...plan,evaluation},options);
+  return {executor:"harbor",deployment_sha256:identity,executor_concurrency:Math.min(plan.concurrency,config.max_concurrency ?? 2)};
 }
 
 export async function prepare(plan, options) {
@@ -153,7 +157,7 @@ export async function prepare(plan, options) {
     const artifact = await artifactRef(slot.trial_id,dir);
     return {artifact,...result,...(summary && {training_evidence:summary,trace:summary.events})};
   }
-  return {identity,recover,
+  return {identity,recover,maxConcurrency:config.max_concurrency ?? 2,
     async answer(slot) {
       check(slot.skill_text === batch.skill_text);
       const {cwd,job,skillFile} = locate(slot);

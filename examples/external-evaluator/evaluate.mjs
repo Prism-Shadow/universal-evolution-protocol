@@ -95,8 +95,8 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
   if (!["run", "status", "regrade", "retry"].includes(mode)) throw new Error("Invalid operation");
   const initial = load();
   const {exp_id, round, plan_id, inputs} = initial;
-  const {evaluation: batch, concurrency} = inputs;
-  if (!plan_id || !batch || !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 32) {
+  const {evaluation: batch, concurrency:authorized} = inputs;
+  if (!plan_id || !batch || !Number.isSafeInteger(authorized) || authorized < 1 || authorized > 32) {
     throw new Error("Missing plan");
   }
   const root = join(directory, digest([exp_id, round, plan_id]));
@@ -152,6 +152,9 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
     const driver = await prepare(inputs);
     if (!driver?.identity || typeof driver.identity !== "string" ||
         typeof driver.answer !== "function" || typeof driver.grade !== "function") throw new Error("Missing driver");
+    const cap = driver.maxConcurrency ?? authorized;
+    if (!Number.isSafeInteger(cap) || cap < 1) throw new Error("Invalid executor concurrency");
+    const concurrency = Math.min(authorized,cap);
     const previous = get.get("driver");
     if (previous && previous.value !== driver.identity) throw new Error("Executor or grader changed");
     if (!previous) put.run("driver", driver.identity);

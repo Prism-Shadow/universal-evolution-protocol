@@ -242,12 +242,12 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
   expect(prompt).toContain("仅用训练数据");
   expect(prompt).toContain("在当前会话持续组织训练");
   expect(prompt).toContain("每题重复次数与优化轮数分开计算");
-  expect(prompt).toContain("完成规定的全部迭代");
+  expect(prompt).toContain("按授权算法实现和停止条件");
   expect(prompt).toContain("本地评测入口");
-  expect(prompt).toContain("先读取当前对话实际使用的模型和思考等级，按原值指定");
+  expect(prompt).toContain("Teacher 必须与接收任务的当前会话使用相同的服务商、模型和思考强度");
   expect(prompt).toMatch(/冻结最终版本后.*相同条件.*原版和冻结版.*完整测试集/);
   expect(prompt).toContain("未经用户确认不得写回");
-  expect(prompt).not.toMatch(/Teacher|执行步骤|^\d+\. |handoff_id|exp_id|plan_id|round|--action start|private-data|undefined/m);
+  expect(prompt).not.toMatch(/执行步骤|^\d+\. |handoff_id|exp_id|plan_id|round|--action start|private-data|undefined/m);
 
   const custom = externalPrompt({ ...plan, harness: "opencode", student: "my-model", thinking: "high",
     target_id: "skill:office-v0#rules", scope: "project", algorithm: "custom-algorithm",
@@ -256,4 +256,29 @@ it("leaves optimization steps to the selected algorithm and keeps the test and w
     "custom-algorithm", "suite-v2（2 道训练，4 道测试）", "训练 2 次，测试 5 次", "并发上限　7"]) {
     expect(custom).toContain(value);
   }
+});
+
+it("retains 2/3/4 across a blocked four-case handoff and counts each authorized repeat once", () => {
+  const settings = {train_runs_per_case:2,runs_per_case:3,concurrency:4};
+  const row = {state:{split:{diagnostic:["a","b"],holdout:["c","d"]},...settings},runsPerCase:3,status:"running"};
+  const data:ExternalRecord = {before:"original",inputs:{...settings},trials:{}};
+  const send = (report:unknown) => recordExternal(row,data,report);
+  send({kind:"preflight",failed_checks:["executor"]});
+  expect(externalReport(row,data)).toMatchObject({activity:{phase:"blocked"},trial_progress:{scored:0}});
+  send({kind:"progress",phase:"preparing"});
+  const submit = (split:"train"|"test",side:"baseline"|"candidate") => {
+    const arm = {split,side};
+    const {case_ids,repetitions} = evaluationInputs(row,data,arm);
+    expect(repetitions).toBe(split==="train"?2:3);
+    const trials = case_ids.flatMap(case_id=>Array.from({length:repetitions},(_,i)=>({case_id,repeat:i+1,score:50})));
+    send({kind:"trials",...arm,trials});
+  };
+  submit("train","baseline");
+  expect(externalReport(row,data).trial_progress.scored).toBe(4);
+  send({kind:"freeze",side:"baseline"});
+  submit("test","baseline");
+  submit("test","candidate");
+  send({kind:"complete"});
+  expect(externalReport(row,data)).toMatchObject({status:"completed",trial_progress:{scored:16,planned:16}});
+  expect(data.inputs).toEqual(settings);
 });

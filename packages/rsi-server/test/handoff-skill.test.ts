@@ -39,7 +39,12 @@ it("pins the shipped handoff Skill and formats a public, actionable plan", () =>
   expect(() => requireActive({ ...h, ...claimed }, later)).not.toThrow();
   expect(() => requireActive({ ...h, ...claimed }, new Date(86_400_000))).toThrow(/交接已失效/);
   const changed = JSON.parse(JSON.stringify(h));
+  changed.handoff_skill.digest = "77cf867e0588a39f740c0b2eaf7b05ce318e644fe5604816aa8fff0017464c0a";
+  expect(() => requireActive({...changed,...claimed},later)).not.toThrow();
+  expect(() => requireActive(changed,now)).toThrow();
+  expect(() => requireActive({...changed,...claimed},new Date(86_400_000))).toThrow();
   changed.handoff_skill.digest = "0".repeat(64);
+  expect(() => requireActive({...changed,...claimed},later)).toThrow();
   expect(isExpired(changed, now)).toBe(true);
   expect(() => requireActive(changed, now)).toThrow(/交接已失效/);
   delete changed.handoff_skill;

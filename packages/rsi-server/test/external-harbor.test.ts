@@ -186,3 +186,20 @@ it("regrades saved artifacts without a model and fails closed on deployment or o
   await expect(evaluate("run",other.batch())).rejects.toThrow(/Unresolved/);
   expect(other.state.calls).toBe(1);
 });
+
+it("keeps the local Harbor cap when an existing authorization allows four slots",async()=>{
+  const {plan,host,run,state} = await fixture();
+  const file=host.UEP_HARBOR_CONFIG;
+  save(file,{...JSON.parse(readFileSync(file,"utf8")),max_concurrency:2});
+  const approved = {...plan,reproduction:undefined,train_runs_per_case:2,runs_per_case:3,concurrency:4};
+  await expect(checkDeployment(approved,{host,run})).rejects.toThrow();
+  // A fixed environment profile still rejects repeat drift. Ordinary Harbor pins only benchmark assets.
+  const config=JSON.parse(readFileSync(file,"utf8"));
+  const {benchmark_files_sha256}=JSON.parse(readFileSync(config.environment_file,"utf8"));
+  save(file,{...config,environment_file:undefined,benchmark_files_sha256});
+  for (const concurrency of [1,4,30]) {
+    expect(await checkDeployment({...approved,concurrency},{host,run})).toMatchObject({executor_concurrency:Math.min(2,concurrency)});
+  }
+  expect(approved.concurrency).toBe(4);
+  expect(state.calls).toBe(0);
+});

@@ -58,6 +58,23 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain(`按一个候选预计计分 ${runs ? 24 : 32} 次`);
   });
 
+  it('keeps a saved training count explicit and avoids a single-candidate estimate on configurable servers', () => {
+    const { sources, targets, benchmarks, session } = makeOverview();
+    const parsed = parseSession(session);
+    parsed.features.execution = 'external';
+    const preview = () => renderToStaticMarkup(<EnginePlan
+      api={vi.fn()} session={parsed} draft={{trainRuns:'2'}} setDraft={vi.fn()}
+      source={sources[0]} target={targets[0]} benchmark={benchmarks[0]} benchmarkDetail={null}
+      health={{ok:true}} healthError={null} round={1} experimentDetail={null}
+      bind={vi.fn()} setRound={vi.fn()} onStarted={vi.fn()} refresh={vi.fn()} open={vi.fn()}
+    />);
+    expect(preview()).toContain('当前服务不支持草稿中的训练次数');
+    parsed.features.algorithm_config = {version:1};
+    const html = preview();
+    expect(html).toContain('每个版本训练 8 次');
+    expect(html).not.toContain('按一个候选预计计分');
+  });
+
   it.each(['penguin', 'browser'] as const)('shows actionable runner diagnostics before planning in %s', host => {
     const overview = makeOverview();
     const { sources, targets, benchmarks } = overview;

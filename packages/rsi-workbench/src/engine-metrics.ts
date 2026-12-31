@@ -398,6 +398,7 @@ export function buildConfigSignature(params: {
     params.draft.target?.scope ?? '',
     params.draft.target?.binding_id ?? '',
     params.draft.target?.version ?? '',
+    params.draft.trainRuns, params.draft.algorithmForm,
     params.draft.benchmark?.benchmark_id ?? '',
     params.runs.trim(),
     params.concurrency.trim(),

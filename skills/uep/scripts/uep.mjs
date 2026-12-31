@@ -210,6 +210,7 @@ function externalReceipt(result) {
   const scores = pair => pair && ({ baseline: summary(pair.baseline), candidate: summary(pair.candidate) });
   const { improved, regressed, unchanged, mean_delta } = report;
   return { ...fields, external_report: {
+    ...(report.test_skipped_reason === "no_training_improvement" && {test_skipped_reason:report.test_skipped_reason}),
     status: report.status, stage, final_side, final_candidate_id, verified, train: scores(report.train),
     preflight: report.preflight, started_at: report.started_at,
     ...(report.status === "running" && report.activity && {activity: {
@@ -531,7 +532,7 @@ async function main() {
         "Missing external RSI training inputs.");
       const keys = ["before","training_case_ids","seed_evidence","source_id","target_id","scope","benchmark_id","benchmark_digest",
         "split_digest","train_runs_per_case","runs_per_case","concurrency","algorithm","algorithm_version","estimated_trials","dynamic_trials",
-        "reproduction","harness_version","preflight","benchmark_release","provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
+        "algorithm_config","default_schedule","trial_budget","max_trials","executor_concurrency","test_skipped_reason","reproduction","harness_version","preflight","benchmark_release","provider","student","thinking","skill_name","binding_id","generation","digest","training","test","harness","final_side","final_candidate_id"];
       if (["baseline","candidate"].includes(result.inputs.final_side)) keys.push("test_case_ids","test_candidate_ids");
       const inputs = Object.fromEntries(keys.map(key => [key,result.inputs[key]]));
       if (body.evaluation) inputs.evaluation = evaluationInputs(result.inputs, body.evaluation);

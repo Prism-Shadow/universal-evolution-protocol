@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { evaluationInputs, externalReport, recordExternal, testCandidateIds, type ExternalRecord } from "../src/experiments/external.js";
 import { externalPrompt } from "../src/experiments/external-prompt.js";
-import { parseReproduction } from "../src/experiments/reproduction.js";
+import { parseAlgorithmConfig, parseReproduction } from "../src/experiments/reproduction.js";
 
 const ids = (prefix:string,n:number) => Array.from({length:n},(_,i) => prefix+i);
 const split = {diagnostic:ids("train",30),holdout:ids("test",50)};
@@ -356,4 +356,85 @@ it("counts unconfirmed and omitted evidence without imposing a read requirement 
     expect(() => send({...base,trials:[{...base.trials[4],evidence:{...evidence,...change}}]})).toThrow();
   }
   expect(view()).toMatchObject({skill_access:{read:1,mounted:1,unconfirmed:2}});
+});
+
+const office = parseAlgorithmConfig({
+  implementation:"skillopt-office-single", implementation_version:"1", parameters:{max_rules:8},
+  max_updates:2, teacher_context:"isolated_per_experiment", stop_condition:"first_improvement", on_no_improvement:"skip_test",
+});
+
+it("rejects unbounded, ambiguous and executable algorithm settings", () => {
+  for (const change of [{parameters:{code:"noop"}},{parameters:{api_key:1}},{max_updates:0},{max_updates:51},
+    {implementation:"/tmp/run"},{teacher_context:"shared"},{stop_condition:"always"},
+    {on_no_improvement:null},{command:"skip"},{implementation_version:"auto"}]) {
+    expect(() => parseAlgorithmConfig({...office,...change})).toThrow();
+  }
+});
+
+it.each(["ordinary","strict"])("skips holdout only after every unsuccessful update (%s)", mode => {
+  const {data,inputs,send,view} = fixture();
+  if (mode === "ordinary") {
+    data.inputs = {algorithm_config:office};
+    delete data.preflight;
+  } else {
+    const recipe = JSON.parse(readFileSync(new URL("../../../examples/office80-skillopt/reproduction.json",import.meta.url),"utf8"));
+    delete recipe.required_skill_access;
+    const strict = parseReproduction({...recipe,...office});
+    data.inputs = {reproduction:strict};
+    delete data.preflight;
+    expect(() => send(batch("V0",50))).toThrow();
+    send({kind:"preflight",observed:strict,executor_ready:true,grader_ready:true});
+  }
+  expect(() => send(freeze("V0"))).toThrow();
+  send(batch("V0",50));
+  send(propose("C1","V0"));
+  send(batch("C1",50));
+  expect(() => send(freeze("V0"))).toThrow();
+  expect(() => send(propose("C2","C1"))).toThrow();
+  send(propose("C2","V0"));
+  expect(() => send(freeze("V0"))).toThrow();
+  send(batch("C2",49));
+  expect(() => send(propose("C3","V0"))).toThrow();
+  expect(() => send(freeze("C2"))).toThrow();
+  send(freeze("V0"));
+  expect(() => inputs({split:"test",side:"baseline"})).toThrow();
+  expect(() => send(batch("V0",60,"test"))).toThrow();
+  send({kind:"complete"});
+  send({kind:"complete"});
+  expect(view()).toMatchObject({status:"completed",test_skipped_reason:"no_training_improvement",final_side:"baseline",
+    test:{},trial_progress:{scored:90,planned:90},test_candidate_ids:[]});
+  expect(view()).not.toHaveProperty("mean_delta");
+});
+
+it.each([1,2])("stops immediately on the first gain at candidate %i and requires two test arms", n => {
+  const {data,send,view} = fixture();
+  data.inputs = {algorithm_config:office};
+  send(batch("V0",50));
+  for (let i=1; i<=n; i++) {
+    send(propose("C"+i,"V0"));
+    send(batch("C"+i,i===n ? 51 : 50));
+  }
+  const id = "C"+n;
+  expect(() => send({kind:"progress",phase:"optimizing"})).toThrow();
+  expect(() => send(propose("extra",id))).toThrow();
+  expect(() => send(freeze("V0"))).toThrow();
+  send(freeze(id));
+  send(batch("V0",40,"test"));
+  expect(() => send({kind:"complete"})).toThrow();
+  send(batch(id,44,"test"));
+  send({kind:"complete"});
+  expect(view()).toMatchObject({status:"completed",mean_delta:4,final_candidate_id:id});
+  expect(view()).not.toHaveProperty("test_skipped_reason");
+});
+
+it("allows another algorithm to keep improving the last retained parent up to its limit", () => {
+  const {data,send} = fixture();
+  data.inputs = {algorithm_config:{...office,implementation:"custom",stop_condition:"max_updates",parameters:{}}};
+  send(batch("V0",40));
+  send(propose("C1","V0"));
+  send(batch("C1",50));
+  expect(() => send(freeze("C1"))).toThrow();
+  send(propose("C2","C1"));
+  send(batch("C2",49));
+  send(freeze("C1"));
 });

@@ -92,6 +92,7 @@ function cloneDraft(draft: Draft): Draft {
     ...(draft.useExistingBank ? { useExistingBank: true } : {}),
     ...(draft.bankEditor ? { bankEditor: draft.bankEditor } : {}),
     ...(draft.mode ? { mode: draft.mode } : {}),
+    ...(draft.trainRuns !== undefined ? {trainRuns:draft.trainRuns} : {}),
     ...(draft.concurrency !== undefined ? { concurrency: draft.concurrency } : {}),
     ...(draft.candidate !== undefined ? { candidate: draft.candidate } : {}),
     ...(draft.selectedSessions ? { selectedSessions: draft.selectedSessions.map(item => ({ ...item })) } : {}),
@@ -103,6 +104,7 @@ function cloneDraft(draft: Draft): Draft {
     ...(draft.target ? { target: { ...draft.target } } : {}),
     ...(draft.benchmark ? { benchmark: { ...draft.benchmark } } : {}),
     ...(draft.runs !== undefined ? { runs: draft.runs } : {}),
+    ...(draft.algorithmForm && {algorithmForm:{...draft.algorithmForm}}),
     ...(draft.algorithm !== undefined ? { algorithm: draft.algorithm } : {}),
     ...(draft.evidence ? { evidence: [...draft.evidence] } : {}),
   };
@@ -528,7 +530,7 @@ function allocationSettings(draft: Draft) {
   return JSON.stringify([
     draft.source?.source_id, draft.target?.target_id, draft.target?.scope, draft.target?.binding_id,
     draft.target?.version, draft.benchmark?.benchmark_id, draft.runs, draft.algorithm, draft.mode,
-    draft.concurrency, draft.evidence,
+    draft.algorithmForm, draft.trainRuns, draft.concurrency, draft.evidence,
   ]);
 }
 

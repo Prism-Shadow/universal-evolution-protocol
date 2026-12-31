@@ -37,7 +37,9 @@
 
 工作台从所选来源的 `info.extensions.student_runtime` 获取模型，服务端默认值在 `features.experiment_runtime.student_model`。两者均缺失时，请用户确认 `runtime.model_id` 后提交。创建时返回 `409 student_unresolved` 表示尚未保存实验。实验列表和详情返回原始 `canvas_id`，从 CLI 同步实验时沿用该值。普通模式并发优先使用计划指定值，再使用服务端配置，默认 2。严格复现须显式指定并发。
 
-下文路径相对 `/console/v1/experiments/{exp_id}/rounds/{round}`。用 `POST /plan` 预览计划，再用 `POST /handoff` 传相同的 `canvas_id`、`plan_id`、`execution` 和选定的并发数。用户授权后，由绑定的 UEP Skill 在本机执行 `status → claim → inputs`。30 分钟内领取，领取后最多可回传 24 小时，撤销或授权失效时停止。未完成的交接到期后，列表、详情和报告显示 `expired`，保留已上报的分数。已完成的结果仍可审阅。`estimated_trials` 按原版和一个候选各评一次训练集估算。训练轮数、复评策略和选版规则由外部算法决定。
+下文路径相对 `/console/v1/experiments/{exp_id}/rounds/{round}`。用 `POST /plan` 预览计划，再用 `POST /handoff` 传相同的 `canvas_id`、`plan_id`、`execution` 和选定的并发数。用户授权后，由绑定的 UEP Skill 在本机执行 `status → claim → inputs`。30 分钟内领取，领取后最多可回传 24 小时，撤销或授权失效时停止。未完成的交接到期后，列表、详情和报告显示 `expired`，保留已上报的分数。已完成的结果仍可审阅。有 `trial_budget` 时，授权前核对[算法配置、预计和最大作答次数](./reproduction.zh.md#按算法配置优化流程)。未指定方法配置且执行端未声明默认预算时，按原版和一个候选估算。运行前须另行核对实际流程。
+
+专用执行器可由运维在服务启动时设置 `RSI_EXTERNAL_EVALUATOR_PROFILE`（JSON）。用 `project_id`、`source_id`、`benchmark_id` 和 `benchmark_digest` 绑定题库。固定入口逐项匹配训练次数、测试次数和并发。`schedule="bounded"` 的入口按 `algorithm`、`implementations` 核对方法，将两种重复次数作为上限，用 `executor_concurrency` 展示授权和机器上限中的较小值，超出的任务分批运行。默认流程可用 `default_schedule` 声明 `epochs`、`estimated_train_versions` 和 `max_train_versions`。执行时仍要检查身份、资源和授权。
 
 - 到期后，所有者用原 `canvas_id`、`plan_id` 和并发数重新提交 `POST /handoff`。新编号需重新授权、领取，原编号失效。已领取的实验沿用原候选、分数和冻结选择。完成后撤销返回 `409 handoff_inactive`。
 - 交接创建后，使用同一控制台凭据读取题库时，`GET /console/v1/benchmarks/{id}` 保留分组信息，仅返回可见的题目，隐藏历史成绩，并标记 `holdout_locked: true`。直接读取受限单题返回 `403 holdout_locked`。同一凭据下所有涉及该题的交接均冻结或撤销后恢复。执行器应单独隔离本机题包和训练环境。
@@ -48,7 +50,7 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 
 | 请求 | 用途 |
 | --- | --- |
-| `POST /handoff/skill/inputs` | 取基线文本、配置与训练题 ID。已选作训练证据的会话通过 `seed_evidence` 提供固定引用、记录数及最近 20 次工具调用的统计，不发送对话原文或工具输出。冻结后再取测试题 ID。 |
+| `POST /handoff/skill/inputs` | 取基线文本、配置与训练题 ID。已选作训练证据的会话通过 `seed_evidence` 提供固定引用、记录数及最近 20 次工具调用的统计，不发送对话原文或工具输出。冻结后按计划取测试题 ID。跳过测试时不下发。 |
 | `POST /handoff/skill/report` | 每次在 `report` 字段提交一个下表中的对象。CLI 使用 `--action report --report-file PATH`，文件只写该对象。 |
 
 批量派题时，在 `inputs` 请求中附加 `"evaluation":{"split":"train","side":"candidate","candidate_id":"V2"}`。通过预检、阶段和版本校验后，`inputs.evaluation` 返回该组的 `skill_text`、`case_ids`、`repetitions` 及 `recorded[]`（题号、重复序号、可选试次 ID、是否已计分）。省略 `evaluation` 时返回原有输入。查询不会启动任务。由[外部批量评测工具](../../examples/external-evaluator/README.md)控制并发、调用执行器与评分器并统一登记 `trials`。工作台继续展示登记进度。
@@ -59,10 +61,10 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 | 原版训练 | `{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"A","repeat":1,"score":81,"passed":true}]}` |
 | 登记候选，可多次 | `{"kind":"candidate","candidate_id":"V1","text":"完整候选文本"}`。如需复评，在训练上报中设置 `"side":"candidate","candidate_id":"V1"` |
 | 冻结一次 | `{"kind":"freeze","side":"candidate","candidate_id":"V1"}`，保留原版用 `{"kind":"freeze","side":"baseline"}` |
-| 独立测试 | 分别提交 `test` 的 `baseline` 和 `candidate`。后者代表冻结版本，即使选回原版也要独立测量。 |
+| 独立测试 | 分别提交 `test` 的 `baseline` 和 `candidate`。后者代表冻结版本。仅在授权跳过且确认 `test_skipped_reason="no_training_improvement"` 时省略这一步。 |
 | 完成 | `{"kind":"complete"}`，可附 `teacher` 实际配置与用量、`summary` 脱敏小结。见[完成上报及服务端计时](experiment-api.zh.md#完成上报) |
 
-每次独立执行使用不同的 `trial_id`。每批最多 1000 条，`repeat` 从 1 开始，`score` 取 0–100。缺分时传 `null` 和 `error_reason`，两组测试均需补齐才能完成。每个候选的 ID 和文本绑定，冻结后禁止改变版本或追加训练。相同阶段可原样重传，已计分记录不能覆盖。训练和选版不得使用测试反馈。
+每次独立执行使用不同的 `trial_id`。每批最多 1000 条，`repeat` 从 1 开始，`score` 取 0–100。缺分时传 `null` 和 `error_reason`，所有约定的测试均需补齐才能完成。每个候选的 ID 和文本绑定，冻结后禁止改变版本或追加训练。相同阶段可原样重传，已计分记录不能覆盖。训练和选版不得使用测试反馈。
 
 用 `recheck` 或工作台的 `GET /report` 读取 `external_report`。两版测试齐全并完成后，按 [RFC-0002](https://club.penguin.ooo/zh/rfcs/rfc-0002-evaluation/) 先取每遍整套题的均分，再计算跨遍均值和样本标准差。单遍标准差为 `null`。完整提供 `passed` 才统计通过率及 `pass@k`。外部上报始终标记为 `verified=false`，不签发评测通过证明。
 

@@ -5,11 +5,12 @@ import { expect, it, vi } from "vitest";
 import type { AdapterClient } from "../src/client/adapter-client.js";
 import { ExperimentService } from "../src/experiments/engine.js";
 import { DEFAULT_WORKBENCH_CONSOLE_SCOPES } from "../src/service/keys.js";
-import { admin, NOW, openStack } from "./helpers.js";
+import { createRsiApp } from "../src/http/app.js";
+import { ADMIN, admin, NOW, openStack } from "./helpers.js";
 
 it.each([
   "section", "section_mismatch", "section_unavailable", "section_standard", "section_range",
-  "external", "external-gepa", "external-expired", "external-reproduction", "external-unresolved",
+  "external-profile", "external-policy", "external", "external-gepa", "external-expired", "external-reproduction", "external-unresolved",
   "manual-observe", "manual-expired", "manual-recovery", "manual-restored",
 ])("binds an external Teacher to the selected Skill and algorithm (%s)", async (mode) => {
   const section = mode.startsWith("section");
@@ -107,7 +108,12 @@ it.each([
       executor: "harbor", grader: "harbor-verifier", environment_sha256: "b".repeat(64),
       max_updates: 2, selection: "strict_train_improvement", test_versions: "accepted",
     } : undefined;
+    const algorithm_config = mode === "external-policy" ? {
+      implementation:"skillopt-office-single",implementation_version:"1",parameters:{max_rules:8},max_updates:2,
+      teacher_context:"isolated_per_experiment",stop_condition:"first_improvement",on_no_improvement:"skip_test",
+    } : undefined;
     const allocation = {
+      ...(algorithm_config && {algorithm_config}),
       ...(mode === "external-expired" ? { seed_session_ids: ["reviewed-history"] } : {}),
       canvas_id: "canvas1", target_version: digest + ":7", verification_mode: "evolve", algorithm,
       ...(mode === "external" ? {
@@ -121,7 +127,7 @@ it.each([
     };
     if (mode === "external") {
       const session = await (await request("session")).json() as { features: Record<string, unknown> };
-      expect(session.features).toMatchObject({ execution: "external",
+      expect(session.features).toMatchObject({algorithm_config:{version:1}, execution: "external",
         experiment_runtime: { runner: "external", student_model: "student-a" } });
       expect(session.features.experiment_runtime).not.toHaveProperty("model_id");
       expect(session.features.experiment_runtime).not.toHaveProperty("optimizer_model_id");
@@ -144,6 +150,89 @@ it.each([
         const response = await request("verifications", { ...allocation, ...invalid });
         expect(response.status, await response.clone().text()).toBe(400);
       }
+    }
+    if (mode === "external-profile") {
+      const { benchmark } = await imported.json() as { benchmark: { content_sha256: string } };
+      const allowed = {train_runs_per_case:1, runs_per_case:2, concurrency:2};
+      const previous = {train_runs_per_case:2, runs_per_case:3, concurrency:4};
+      const profile = {project_id:"p1",source_id,benchmark_id,benchmark_digest:benchmark.content_sha256,...allowed};
+      const app = (settings?: object) => {
+        vi.stubEnv("RSI_EXTERNAL_EVALUATOR_PROFILE", settings ? JSON.stringify({...profile,...settings}) : undefined);
+        try {
+          return createRsiApp({repo:stack.repo, ingest:stack.ingest, eventBus:stack.eventBus, dataDir:stack.dir,
+            adminToken:ADMIN, now:()=>now, adapterClient:client as AdapterClient});
+        } finally { vi.unstubAllEnvs(); }
+      };
+      const guarded = app(allowed);
+      for (const settings of [{}, {train_runs_per_case:2,runs_per_case:2,concurrency:4},
+          {train_runs_per_case:1,runs_per_case:3,concurrency:30}, previous]) {
+        const response = await guarded.request("/console/v1/verifications", {method:"POST",
+          headers:{authorization:"Bearer " + secret,"content-type":"application/json"},
+          body:JSON.stringify({...allocation,...settings})});
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({error:{code:"unsupported_capability",
+          message:expect.stringContaining("训练 1 次、测试 2 次、并发 2")}});
+      }
+      expect(await (await request("experiments")).json()).toEqual({experiments:[]});
+      const handoff = async (settings: typeof allowed, canvas_id:string) => {
+        const created = await request("verifications",{...allocation,canvas_id,...settings});
+        expect(created.status,await created.clone().text()).toBe(201);
+        const {experiment} = await created.json() as {experiment:{exp_id:string}};
+        const round = "experiments/"+experiment.exp_id+"/rounds/1/";
+        const plan = await request(round+"plan",{});
+        expect(await plan.clone().json()).toMatchObject(settings);
+        const {plan_id} = await plan.json() as {plan_id:string};
+        const root = round+"handoff";
+        if (settings === allowed) {
+          expect((await request(round+"plan",{concurrency:4})).status).toBe(409);
+          expect((await request(root,{plan_id,canvas_id,concurrency:4})).status).toBe(409);
+        }
+        const h = await request(root,{plan_id,canvas_id});
+        expect(h.status,await h.clone().text()).toBe(200);
+        const {handoff_id} = await h.json() as {handoff_id:string};
+        return {root,binding:{handoff_id,plan_id}};
+      };
+      const pending = await handoff(previous,"old-pending");
+      const running = await handoff(previous,"old-claimed");
+      const {root,binding} = running;
+      expect((await request(root+"/authorize",binding)).status).toBe(200);
+      const skill = async (action:string, report?:object) => {
+        const {capability} = await (await request(root+"/access",binding)).json() as {capability:string};
+        return request(root+"/skill/"+action,{...binding,report},capability);
+      };
+      expect((await skill("claim")).status).toBe(200);
+      const blocked = await skill("report",{kind:"preflight",failed_checks:["executor"]});
+      expect(await blocked.json()).toMatchObject({external_report:{activity:{phase:"blocked"},trial_progress:{scored:0}}});
+      stack.app = guarded;
+      expect((await request(pending.root+"/authorize",pending.binding)).status).toBe(409);
+      expect(await (await request(pending.root)).json()).toMatchObject({status:"pending"});
+      expect((await request(pending.root+"/revoke",pending.binding)).status).toBe(200);
+      expect(await (await skill("recheck")).json()).toMatchObject({...binding,status:"claimed",
+        external_report:{activity:{phase:"blocked"},trial_progress:{scored:0}}});
+      expect(await (await skill("inputs")).json()).toMatchObject({...binding,inputs:previous});
+      const fresh = await handoff(allowed,"new");
+      expect((await request(fresh.root+"/authorize",fresh.binding)).status).toBe(200);
+      // Simulate a compatible executor, without changing the original allocation or reclaiming it.
+      const default_schedule={epochs:4,estimated_train_versions:18,max_train_versions:18};
+      stack.app = app({schedule:"bounded",algorithm:"skillopt",implementations:[],default_schedule,
+        train_runs_per_case:50,runs_per_case:50,concurrency:2});
+      const dynamic = await handoff(previous,"dynamic");
+      const bounded = stack.app;
+      stack.app = app({schedule:"bounded",algorithm:"skillopt",implementations:[],default_schedule,
+        train_runs_per_case:50,runs_per_case:50,concurrency:1});
+      const changed = await request(dynamic.root.replace(/handoff$/, "plan"),{});
+      expect((await changed.json() as {plan_id:string}).plan_id).not.toEqual(dynamic.binding.plan_id);
+      expect((await request(dynamic.root+"/authorize",dynamic.binding)).status).toBe(409);
+      stack.app = bounded;
+      const next = await request(dynamic.root+"/authorize",dynamic.binding);
+      expect(await next.json()).toMatchObject({status:"authorized",default_schedule,
+        concurrency:4,executor_concurrency:2,trial_budget:{estimated_train:36,max_train:36,estimated_test:6,max_test:6},
+        max_trials:42,estimated_trials:42,prompt:expect.stringContaining("4 个 Epoch")});
+      const prepared = await skill("report",{kind:"progress",phase:"preparing"});
+      expect(await prepared.json()).toMatchObject({...binding,status:"claimed",
+        external_report:{activity:{phase:"preparing"},trial_progress:{scored:0}}});
+      expect(await (await skill("inputs")).json()).toMatchObject({...binding,inputs:previous});
+      return;
     }
     const create = () => request("verifications", allocation);
     const [created, concurrent] = await Promise.all([create(), mode === "external" ? create() : undefined]);
@@ -186,6 +275,8 @@ it.each([
       execution: "external", algorithm, estimated_trials: 8, dynamic_trials: true,
       concurrency: reproduction ? 24 : mode === "external" ? 5 : 2,
     });
+    const budget = {estimated_trials:8,max_trials:9,trial_budget:{estimated_train:2,estimated_test:6,max_train:3,max_test:6}};
+    if (algorithm_config) expect(await plan.clone().json()).toMatchObject({algorithm_config,...budget});
     const { plan_id, reproduction: pinned } = await plan.json() as {
       plan_id: string; reproduction?: Record<string, unknown> & { bindings: Record<string, unknown> };
     };
@@ -302,6 +393,27 @@ it.each([
         case_id: split === "train" ? "CASE-001-a" : "CASE-002-b", repeat: i + 1, score, passed: score >= 70,
       })),
     });
+    if (algorithm_config) {
+      expect(h).toMatchObject({algorithm_config,...budget});
+      expect(h.prompt).toContain("本实验复用一个独立会话");
+      expect(h.prompt).toContain("首次提分即停止");
+      expect(h.prompt).toContain("max_rules=8");
+      expect(inputs).toMatchObject({inputs:{algorithm_config,...budget}});
+      for (const id of ["V0","C1","C2"]) {
+        if (id !== "V0") await upload({kind:"candidate",candidate_id:id,parent_id:"V0",text:"text-"+id});
+        await upload({kind:"trials",split:"train",side:id==="V0"?"baseline":"candidate",
+          ...(id!=="V0" && {candidate_id:id}),trials:[{case_id:"CASE-001-a",repeat:1,score:42,
+            trial_id:"trial-"+id,trace_filepath:"traces/"+id}]});
+      }
+      await upload({kind:"freeze",side:"baseline"});
+      const frozen = await (await call("inputs")).json();
+      expect(frozen).toMatchObject({inputs:{test_skipped_reason:"no_training_improvement"}});
+      expect(JSON.stringify(frozen)).not.toMatch(/CASE-002-b|test_case_ids/);
+      await upload({kind:"complete"});
+      expect(await (await request(roundPath+"report")).json()).toMatchObject({
+        external_report:{status:"completed",test:{},test_skipped_reason:"no_training_improvement"}});
+      return;
+    }
     const baseline = trials("train", "baseline", 40);
     if (reproduction) {
       const observed = (inputs as { inputs: { reproduction: Record<string, unknown> } }).inputs.reproduction;

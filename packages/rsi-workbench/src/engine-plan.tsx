@@ -1,3 +1,5 @@
+import { matchesConfig, readConfig, toForm } from './algorithmConfig';
+import { AlgorithmSettings, BudgetReview } from './AlgorithmSettings';
 import { handoffPath } from './RunMonitor';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { host as defaultHost } from './client';
@@ -71,11 +73,14 @@ export function isAmbiguousFailure(err: { status?: number }): boolean {
   return err.status === undefined || err.status >= 500 || err.status === 408 || err.status === 429;
 }
 
+const validTrainRuns = (value:string) => /^(?:[1-9]|[1-4][0-9]|50)$/.test(value);
+
 export async function runPlanVerification(opts: {
   api: Api;
   draft: Draft;
   existingExpId?: string;
   models?: { student_model: string };
+  supportsConfig?: boolean;
   canvasId?: string;
   round: number;
   mode: VerificationMode;
@@ -94,6 +99,14 @@ export async function runPlanVerification(opts: {
     return { error: '请先选择来源、Skill 与题库。' };
   }
 
+  const trainRuns = mode === 'evolve' && draft.trainRuns !== undefined ? Number(draft.trainRuns) : undefined;
+  if (trainRuns !== undefined && (!opts.supportsConfig || !validTrainRuns(draft.trainRuns!))) {
+    return {error:'请核对训练次数和服务版本。'};
+  }
+  const config = readConfig(draft.algorithmForm);
+  if (draft.algorithmForm && (!opts.supportsConfig || mode !== 'evolve' || !config || !algorithm || algorithm === 'default')) {
+    return {error:'请核对当前算法配置和服务版本。'};
+  }
   let expId = opts.existingExpId;
   let boundExperiment: Experiment | undefined;
 
@@ -115,6 +128,8 @@ export async function runPlanVerification(opts: {
       }
     }
     const body: Record<string, unknown> = {
+      ...(config && {algorithm_config:config}),
+      ...(trainRuns !== undefined && {train_runs_per_case:trainRuns}),
       ...(mode === 'evolve' && opts.canvasId ? {
         canvas_id: opts.canvasId,
         target_version: draft.target.version,
@@ -210,7 +225,11 @@ export async function runPlanVerification(opts: {
         };
       }
     }
+    if (!matchesConfig(config,plan)) {
+      return {error:'服务端返回的算法配置或计分预算与计划不一致，请重新核对。'};
+    }
     if (plan.benchmark_id !== draft.benchmark.benchmark_id || plan.mode !== mode ||
+        (trainRuns !== undefined && plan.train_runs_per_case !== trainRuns) ||
         plan.runs_per_case !== runsPerCase || (concurrency !== undefined && plan.concurrency !== concurrency) ||
         (mode !== 'comparison' && algorithm && algorithm !== 'default' && plan.algorithm !== algorithm)) {
       return {
@@ -370,11 +389,16 @@ export default function EnginePlan(props: EnginePlanProps) {
   const mode = fixed?.verification_mode ?? selectedMode ?? defaultMode;
   const external = mode === 'evolve' && isExternalSession(session);
   const student = fixed?.runtime?.model_id ?? runtime?.student_model?.trim();
-  const trainRuns = fixed?.train_runs_per_case ?? 1;
+  const trainRaw = fixed?.train_runs_per_case?.toString() ?? draft.trainRuns ?? '1';
+  const trainRuns = Number(trainRaw);
+  const supportsConfig = external && session.features.algorithm_config?.version === 1;
+  const unsupportedTrainRuns = external && !followUp && !supportsConfig && trainRaw !== '1';
+  const algorithmForm = fixed?.algorithm_config ? toForm(fixed.algorithm_config) : draft.algorithmForm;
+  const planDraft = {...draft, algorithmForm,trainRuns:supportsConfig ? trainRaw : undefined};
   const defaultRuns = defaultRunsPerCase(session, mode);
   const concurrencyInput = draft.concurrency ?? '';
   const candidateText = draft.candidate ?? '';
-  const setMode = (mode: VerificationMode) => setDraft({ ...draft, mode });
+  const setMode = (mode: VerificationMode) => setDraft({ ...draft, mode, algorithmForm:undefined });
   const evidenceCount = fixed?.seed_session_ids?.length ?? draft.evidence?.length ?? 0;
   const [confirmed, setConfirmed] = useState<ConfirmedPlanState | null>(null);
   const [planPending, setPlanPending] = useState(false);
@@ -404,7 +428,7 @@ export default function EnginePlan(props: EnginePlanProps) {
     : healthError || (health?.ok === false ? prereqs.sourceReadable.detail : undefined);
 
   const currentSignature = buildConfigSignature({
-    draft,
+    draft:planDraft,
     mode,
     runs: runsRaw,
     studentModel: student,
@@ -443,9 +467,10 @@ export default function EnginePlan(props: EnginePlanProps) {
       benchmark &&
       prereqs.sourceReadable.ok &&
       prereqs.runnerReady.ok &&
-      runsCheck.valid &&
+      runsCheck.valid && !unsupportedTrainRuns && (!supportsConfig || validTrainRuns(trainRaw)) &&
       concurrencyCheck.valid &&
       splitCheck.canRunMode &&
+      (!algorithmForm || (supportsConfig && !!readConfig(algorithmForm))) &&
       !algoProblem &&
       !comparisonMissingCandidate &&
       canRun &&
@@ -475,7 +500,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   }
 
   function updateAlgorithm(nextAlgo: string) {
-    setDraft({ ...draft, algorithm: nextAlgo });
+    setDraft({ ...draft, algorithm: nextAlgo, algorithmForm:undefined });
     setActionError(null);
   }
 
@@ -502,7 +527,7 @@ export default function EnginePlan(props: EnginePlanProps) {
     const existingExpId = resolveReusableExpId();
     const outcome = await runPlanVerification({
       api,
-      draft,
+      draft:planDraft, supportsConfig,
       existingExpId,
       canvasId: props.canvasId,
       ...(student ? { models: { student_model: student } } : {}),
@@ -715,6 +740,12 @@ export default function EnginePlan(props: EnginePlanProps) {
             </strong>
             <span className="rsi-engine-sub">各轮沿用同一套设置。要更改重复次数、模式或算法，请新建实验。</span>
           </> : <>
+          {supportsConfig && <>
+            <label htmlFor="rsi-train-runs">训练每题重复次数（1–50）</label>
+            <input id="rsi-train-runs" className="rsi-engine-input" inputMode="numeric" value={trainRaw}
+              onChange={e=>{setDraft({...draft,trainRuns:e.target.value}); setActionError(null);}}/>
+            {!validTrainRuns(trainRaw) && <span role="alert">请输入 1 到 50 的整数。</span>}
+          </>}
           <label htmlFor="rsi-engine-runs">{external && '测试'}每题重复次数（2–50）</label>
           <div className="rsi-engine-stepper">
             <button
@@ -752,7 +783,17 @@ export default function EnginePlan(props: EnginePlanProps) {
             </div>
           )}
           </>}
-          {previewBudget && (external ? (
+          {unsupportedTrainRuns && <div className="rsi-engine-alert" role="alert">
+            当前服务不支持草稿中的训练次数。请切换服务或
+            <button type="button" className="rsi-engine-btn sm"
+              onClick={() => setDraft({...draft, trainRuns:undefined})}>恢复每题训练 1 次</button>
+          </div>}
+          {previewBudget && supportsConfig && !algorithmForm && validTrainRuns(trainRaw) && (
+            <span className="rsi-engine-sub">
+              每个版本训练 {splitCheck.diagnosticCount * trainRuns} 次 · 两组独立测试共 {2 * splitCheck.holdoutCount * runsCheck.value!} 次。总预算请在授权前核对。
+            </span>
+          )}
+          {previewBudget && !supportsConfig && !unsupportedTrainRuns && !algorithmForm && (external ? (
             <span className="rsi-engine-sub">
               训练每题 {trainRuns} 次 · 按一个候选预计计分 {2 * (splitCheck.diagnosticCount * trainRuns + splitCheck.holdoutCount * runsCheck.value!)} 次
             </span>
@@ -769,6 +810,14 @@ export default function EnginePlan(props: EnginePlanProps) {
         {section && <p className="rsi-engine-sub">
           只替换选中的分段，评测时加载整个 Skill。
         </p>}
+        {!supportsConfig && algorithmForm && <div role="alert" className="rsi-engine-alert">
+          当前连接或模式不支持已选算法配置。
+          {!followUp && <button type="button" className="rsi-engine-btn sm"
+            onClick={() => setDraft({...draft, algorithmForm:undefined})}>移除算法配置</button>}
+        </div>}
+        {supportsConfig && !followUp && selectedAlgorithm && selectedAlgorithm !== 'default' &&
+          <AlgorithmSettings algorithm={selectedAlgorithm} form={draft.algorithmForm}
+            change={algorithmForm => { setDraft({...draft, algorithmForm}); setActionError(null); }}/>}
         {algoProblem && <div className="rsi-engine-alert" role="alert">{algoProblem}</div>}
         <details open={followUp && mode === 'comparison' ? true : undefined}>
           <summary style={{ cursor: 'pointer', fontWeight: 500 }}>{followUp
@@ -944,14 +993,15 @@ export default function EnginePlan(props: EnginePlanProps) {
             <div className="rsi-engine-spec">
               <dt>题库拆分</dt>
               <dd>
-                {benchmark?.benchmark_id === confirmed.plan.benchmark_id ? benchmark.name : confirmed.plan.benchmark_id} · 训练集 {confirmed.plan.diagnostic} 题 · 测试集{' '}
-                {confirmed.plan.holdout} 题 · {external && '测试'}每题 {confirmed.plan.runs_per_case} 次
+                {benchmark?.benchmark_id === confirmed.plan.benchmark_id ? benchmark.name : confirmed.plan.benchmark_id} · 训练集 {confirmed.plan.diagnostic} 题 ·{' '}
+                {external && confirmed.plan.train_runs_per_case && <>训练每题 {confirmed.plan.train_runs_per_case} 次 · </>}
+                测试集 {confirmed.plan.holdout} 题 · {external && '测试'}每题 {confirmed.plan.runs_per_case} 次
               </dd>
             </div>
             <div className="rsi-engine-spec">
               <dt>计分预算与重试</dt>
               <dd>
-                {external ? <>按当前计划预计计分 {confirmed.plan.max_trials} 次</> : <>
+                {confirmed.plan.trial_budget ? <BudgetReview receipt={confirmed.plan}/> : external ? <>按单个候选估算 {confirmed.plan.max_trials} 次，实际次数取决于算法。<BudgetReview receipt={confirmed.plan}/></> : <>
                 本轮计分 {confirmed.plan.max_trials - confirmed.plan.retry_trials} 次
                 {confirmed.plan.retry_trials > 0
                   ? ` + 纠错预留 ${confirmed.plan.retry_trials} 次 = 上限 ${confirmed.plan.max_trials} 次`

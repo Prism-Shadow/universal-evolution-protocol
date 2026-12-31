@@ -4,8 +4,8 @@
 
 | 模式 | 创建请求 | 训练与选版 |
 | --- | --- | --- |
-| 普通 | 省略 `reproduction` | 按外部算法选版，无强制严格提分或预检上报。 |
-| 严格复现 | 提供 `reproduction` | 先核对执行环境，再完整评测基线与每个候选。Agent 决定何时停止，UEP 校验已约定的严格提分规则。 |
+| 普通 | 省略 `reproduction` | 默认由算法选版。提供 `algorithm_config` 时，按授权的提分和停止规则验收。 |
+| 严格复现 | 提供 `reproduction` | 先核对执行环境，再完整评测基线与每个候选。UEP 校验严格提分规则和约定的停止条件。 |
 
 ## 1. 连接和模型
 
@@ -17,9 +17,48 @@
 - `GET /sources/{source_id}/health` 在 `ok=true`、`mode="pull"` 时读 `info.extensions.student_runtime` 的 `model_id`、`provider`、`thinking` 和 `info.harness_version`。若提供 `info.extensions.codex_cell`，优先使用其 `model`、`version`。仅推送来源可能没有 `info`。
 - UI 优先展示被测 Agent 的配置。`features.experiment_runtime.student_model` 是服务端默认值。未显式改选时让服务端解析，以计划的 `runtime` 为准。模型未配置或为 `external` 时生成交接返回 `409 student_unresolved`。普通模式缺少思考强度可提示「未配置」，严格模式需确认模型、思考强度和并发数。
 
+## 按算法配置优化流程
+
+协调 Agent 负责核对授权、组织评测和回传结果。执行器调度 Student 独立作答并评分。独立 Teacher 只接收目标 Skill、算法和获准的脱敏训练材料。普通模式的 Teacher 与接收 Prompt 的会话使用同一服务商、模型和思考强度，委派前须核对实际配置。严格模式按授权的 `reproduction` 配置执行。
+
+当 `GET /session` 返回 `features.algorithm_config.version=1` 时，可在 `POST /verifications` 中加入以下普通模式配置。严格模式将同名设置放入 `reproduction`，两种对象不可同时提交。已有交接沿用原计划。
+
+```json
+{
+  "algorithm": "skillopt",
+  "algorithm_config": {
+    "implementation": "skillopt-office-single",
+    "implementation_version": "1",
+    "parameters": {"max_rules": 8},
+    "max_updates": 2,
+    "teacher_context": "isolated_per_experiment",
+    "stop_condition": "first_improvement",
+    "on_no_improvement": "skip_test"
+  }
+}
+```
+
+| 字段 | 约定 |
+| --- | --- |
+| `implementation`、`implementation_version` | 由执行端核对已安装的方法和版本。找不到就停止，禁止改跑默认流程。 |
+| `parameters` | 最多 32 个数值或布尔参数。示例的八条规则由该算法检查。 |
+| `max_updates` | 1–50 次。V0 是基线，每份淘汰的候选也占一次机会。 |
+| `teacher_context` | `isolated_per_update` 每次新建独立会话。`isolated_per_experiment` 在同一实验中复用一个独立 Teacher，恢复时须能核实原会话。 |
+| `stop_condition` | `first_improvement` 首次严格提分即停，`max_updates` 用完更新次数再停。严格模式省略时由算法决定是否提前停。 |
+| `on_no_improvement` | `test_both` 保留 V0 仍独立测两组。`skip_test` 用完更新次数且从未提分时保留 V0，跳过测试。 |
+
+示例先测完 V0，再登记 C1（`parent_id="V0"`）并测完全部训练重复。若 C1 未提分，把新增脱敏训练轨迹交给原 Teacher，仍从 V0 修订 C2。训练总分首次严格提高就冻结该候选并独立测试两版。两次均未提分时冻结 V0，核对 `test_skipped_reason="no_training_improvement"` 后上报 `complete`。此时不下发测试题，不显示测试分或分差。
+
+计划中的 `trial_budget` 分开返回训练和测试的预计值（`estimated_train`、`estimated_test`）和上限（`max_train`、`max_test`）。总数对应 `estimated_trials` 和 `max_trials`，只计算 Student 作答。首次提分策略按第一份候选成功估计。并发只影响排队，独立测试按原版和冻结版分别计数。
+
+| 示例 | 第一份提分（预计） | 第二份提分（最多） | 两份都未提分 |
+| --- | --- | --- | --- |
+| 2 道训练各 2 次，2 道测试各 3 次 | 8 训 + 12 测 = 20 | 12 训 + 12 测 = 24 | 12 训，跳过测试 |
+| 30 道训练、50 道测试，各 3 次 | 180 训 + 300 测 = 480 | 270 训 + 300 测 = 570 | 270 训，跳过测试 |
+
 ## 2. 创建、导出与导入
 
-`POST /verifications` 沿用画布请求。以下是**模拟增量字段**，省略已有画布、来源、目标、会话和题库字段。真实运行须核实版本、实现参数、执行环境和两项 SHA-256，不可直接使用示例值。Teacher 要求只放在 `reproduction` 内，每轮更新独立上下文。
+`POST /verifications` 沿用画布请求。以下是**模拟增量字段**，省略已有画布、来源、目标、会话和题库字段。真实运行须核实版本、实现参数、执行环境和两项 SHA-256，不可直接使用示例值。严格模式在 `reproduction` 内指定 Teacher 模型和思考强度。示例选择每次更新新建独立会话，也可以改为 `isolated_per_experiment`。
 
 ```json
 {
@@ -70,7 +109,7 @@
 沿用[上报格式](./external-handoff.zh.md#取数和回传)，严格模式另有以下约束。
 
 - 每条训练和测试记录带唯一 `trial_id` 和 `trace_filepath`。补齐 V0 训练后才可登记候选，例 `{"kind":"candidate","candidate_id":"V1","parent_id":"V0","text":"完整候选文本"}`。可选 `reason` 简述修改。每次更新基于当前已接纳版本，最多 `max_updates` 次，平分或退步保留父版本。
-- Agent 显式 `freeze` 最后接纳的候选或保留 V0。冻结前无测试题 ID，冻结后重取 `inputs.test_case_ids` 和 `test_candidate_ids`。`final` 测 V0 和最终版，`accepted` 还测中间接纳版。候选成绩带 `candidate_id`。保留 V0 时也独立测两组，第二组用 `side="candidate"` 且省略 ID。
+- Agent 显式 `freeze` 最后接纳的候选或保留 V0。冻结前无测试题 ID，冻结后重取 `inputs.test_case_ids` 和 `test_candidate_ids`。`final` 测 V0 和最终版，`accepted` 还测中间接纳版。候选成绩带 `candidate_id`。默认保留 V0 时也独立测两组，第二组用 `side="candidate"` 且省略 ID。仅在授权 `skip_test` 且用完机会仍保留 V0 时，确认跳过原因后直接上报完成。
 - 全部约定成绩齐全后提交 `complete`。`GET R/report` 读取 `external_report`。进度用 `trial_progress.scored/planned`，按实际候选数更新。`candidates[]` 含父版、训练成绩、`accepted` 和 `decision_reason`，未判定时不显示淘汰。最终 Diff 以冻结版本为准，完成后才显示测试成绩。
 
 ## 4. 答题证据
@@ -124,4 +163,4 @@ pnpm --filter @prismshadow/rsi-server exec vitest run test/external-skill-flow.t
 
 - 同一预设重新导入应得到一致的 `bindings`。更换题库摘要或 Student 后应拒绝复现。执行端版本不符或未预检，上报训练应被拒绝。
 - 30 训、50 测，训练一次、测试三次。V0、V1、V2 训练均分分别为 60、75、65 时，严格模式拒绝冻结 V2，允许冻结 V1。两种测试策略均计 390 次。若 V2 为 80，`final` 计 390 次，`accepted` 计 540 次。
-- 冻结后追加训练、测试传第四次、漏测任一约定版本就完成均应失败。普通模式仍允许由算法自主选版，且不自动写回。
+- 冻结后追加训练、测试传第四次、漏测任一约定版本就完成均应失败。未指定 `algorithm_config` 的普通模式仍允许由算法自主选版，且不自动写回。

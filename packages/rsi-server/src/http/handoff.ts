@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Hono, MiddlewareHandler } from "hono";
 import { readiness } from "../experiments/reproduction.js";
-import { evaluationInputs, externalReport, testCandidateIds } from "../experiments/external.js";
+import { evaluationInputs, externalReport, skipTests, testCandidateIds } from "../experiments/external.js";
 import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type Handoff } from "../experiments/handoff.js";
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
@@ -107,7 +107,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
         return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before,
           ...(input.evaluation !== undefined ? { evaluation: evaluationInputs(row, h.external, input.evaluation) } : {}),
           preflight: readiness(h.external.inputs.student, true, h.external.preflight), training_case_ids:split.diagnostic,
-          ...(h.external.final_side ? {test_case_ids:split.holdout,test_candidate_ids:testCandidateIds(h.external), final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
+          ...(h.external.final_side ? {...(skipTests(h.external) ? {test_skipped_reason:"no_training_improvement"} : {test_case_ids:split.holdout}),test_candidate_ids:testCandidateIds(h.external), final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
       }
       const report = await experiments.recordExternalReport(auth,id,round,h,input.report);
       return c.json({...binding, status:terminal(report.status) ?? h.status, external_report:report});

@@ -221,3 +221,37 @@ it("does not submit a score that failed to persist and regrades only saved outpu
     expect(answers.size).toBe(8);
   } finally { db.close(); }
 });
+
+it.each([[2,3,4],[1,3,30]])("schedules %i/%i at authorized concurrency %i in bounded waves", async (train,test,ceiling) => {
+  const {driver,batch,data,report,answers} = fixture();
+  const split = {diagnostic:["a","b"],holdout:["c","d"]};
+  const row = {state:{split,train_runs_per_case:train},runsPerCase:test,status:"running"};
+  data.inputs = {concurrency:ceiling,executor_concurrency:2};
+  let active=0,peak=0;
+  const run = async (phase:string,side:string) => {
+    const arm={split:phase,side,...(side==="candidate" && {candidate_id:"C1"})};
+    const request = {
+      directory:batch().directory, report:(value:unknown)=>recordExternal(row,data,value),
+      prepare:async()=>({...driver,maxConcurrency:2,answer:async (task:Parameters<typeof driver.answer>[0])=>{
+        peak=Math.max(peak,++active);
+        await Promise.resolve();
+        active--;
+        return driver.answer(task);
+      }}),
+      load:()=>({exp_id:"e",round:1,plan_id:"p",inputs:{...data.inputs,evaluation:evaluationInputs(row,data,arm)}}),
+    };
+    await evaluate("run",request);
+    await evaluate("run",request);
+  };
+  await run("train","baseline");
+  report({kind:"candidate",candidate_id:"C1",text:"proposal"});
+  await run("train","candidate");
+  report({kind:"freeze",side:"candidate",candidate_id:"C1"});
+  await run("test","baseline");
+  await run("test","candidate");
+  recordExternal(row,data,{kind:"complete"});
+  expect(answers.size).toBe(4*(train+test));
+  expect(peak).toBe(2);
+  expect(data.inputs.concurrency).toBe(ceiling);
+  expect(externalReport(row,data)).toMatchObject({status:"completed",mean_delta:10});
+});

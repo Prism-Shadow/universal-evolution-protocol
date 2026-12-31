@@ -130,8 +130,21 @@ export async function prepareVerification(
       train_runs_per_case: settings.train_runs_per_case, runs_per_case: exp.runsPerCase, concurrency: explicitConcurrency,
     });
     settings.reproduction = reproduction;
-    budget.max_trials = (1 + reproduction.max_updates) * diagnostic.length * settings.train_runs_per_case +
-      (reproduction.test_versions === "accepted" ? 1 + reproduction.max_updates : 2) * holdout.length * exp.runsPerCase;
+  }
+  const config = settings.reproduction ?? settings.algorithm_config;
+  const train = diagnostic.length * (settings.train_runs_per_case ?? exp.runsPerCase);
+  const test = holdout.length * exp.runsPerCase;
+  // First improvement estimates one successful update. The cap includes every rejected attempt.
+  const trial_budget = config && {
+    estimated_train: train * (config.stop_condition === "max_updates" ? 1 + config.max_updates : 2),
+    estimated_test: 2 * test,
+    max_train: train * (1 + config.max_updates),
+    max_test: test * (settings.reproduction?.test_versions === "accepted" &&
+      config.stop_condition !== "first_improvement" ? 1 + config.max_updates : 2),
+  };
+  if (trial_budget) {
+    budget.estimated_trials = trial_budget.estimated_train + trial_budget.estimated_test;
+    budget.max_trials = trial_budget.max_train + trial_budget.max_test;
   }
   const seedEvidence = evidenceDigest(seeds);
   const id = createHash("sha256").update(JSON.stringify([
@@ -145,6 +158,7 @@ export async function prepareVerification(
   return {
     preview: {
       ...settings,
+      ...(trial_budget && {trial_budget}),
       ...(settings.execution ? {
         preflight: readiness(exp.runtime.model_id), runtime: exp.runtime, harness,
         benchmark_digest: benchmark.content_sha256, split_digest, benchmark_release,

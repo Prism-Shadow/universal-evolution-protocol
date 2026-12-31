@@ -72,10 +72,11 @@ import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
-import { configured, parseReproduction, studentDefaults, type Reproduction } from "./reproduction.js";
+import { configured, parseAlgorithmConfig, type AlgorithmConfig, parseReproduction, studentDefaults, type Reproduction } from "./reproduction.js";
 import { externalReport, externalSettings, recordExternal } from "./external.js";
 import { handoffFor, handoffReport, isExpired, makeHandoff, requireActive, type Handoff } from "./handoff.js";
 import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
+import { evaluatorGuard } from "./evaluator-profile.js";
 import { trialProgress } from "./trial-progress.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
@@ -216,6 +217,7 @@ export interface ExperimentRoundState {
 export interface ExperimentState {
   execution?: "external";
   train_runs_per_case?: number;
+  algorithm_config?: AlgorithmConfig;
   reproduction?: Reproduction;
   harness_version?: string;
   canvas_id?: string;
@@ -594,6 +596,8 @@ interface DeployRoundBody {
 export class ExperimentService {
   private readonly expTails = new Map<string, Promise<void>>();
 
+  private readonly checkEvaluator = evaluatorGuard();
+
   constructor(private readonly deps: ExperimentServiceDeps) {}
 
   // This is a reference supplied to the external Agent, never a module to load.
@@ -754,6 +758,21 @@ export class ExperimentService {
     const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input, source.harnessType,
       state.execution === "external" && !state.reproduction ? resolveEvalConcurrency(undefined, this.deps.evalConcurrency) : undefined);
+    // The plan request may choose a different concurrency from the creation request.
+    const limits = preview.execution === "external" ? this.checkEvaluator?.(exp,preview) : undefined;
+    const schedule = limits?.default_schedule;
+    if (schedule && preview.train_runs_per_case) {
+      const unit = preview.diagnostic * preview.train_runs_per_case;
+      const tests = 2 * preview.holdout * preview.runs_per_case;
+      preview.trial_budget = {estimated_train:unit * schedule.estimated_train_versions,
+        max_train:unit * schedule.max_train_versions,estimated_test:tests,max_test:tests};
+      preview.estimated_trials = preview.trial_budget.estimated_train + tests;
+      preview.max_trials = preview.trial_budget.max_train + tests;
+    }
+    // Bind the visible resource ceiling and default schedule to the reviewed plan.
+    if (limits) {
+      preview.plan_id = createHash("sha256").update(JSON.stringify([preview.plan_id, limits])).digest("hex");
+    }
     // Only the reviewed training evidence is eligible. Keep message and tool text out of the handoff.
     const evidence = seeds.flatMap(seed => {
       const ref = state.seed_previews?.find(p => p.session_id === seed.session_id);
@@ -763,7 +782,7 @@ export class ExperimentService {
         recent_tool_errors: seed.tool_calls.filter(call => call.is_error).length,
       }] : [];
     });
-    return { preview, manual: base.manual, evidence };
+    return { preview:{...preview,...limits}, manual: base.manual, evidence };
   }
 
   async previewVerification(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
@@ -919,6 +938,7 @@ export class ExperimentService {
       verification_mode?: VerificationMode;
       execution?: "external";
       train_runs_per_case?: number;
+      algorithm_config?: unknown;
       reproduction?: unknown;
     },
     project?: ProjectPlan,
@@ -931,7 +951,10 @@ export class ExperimentService {
     const external = body.verification_mode === "evolve";
     if (body.execution !== undefined && (!external || body.execution !== "external")) conflict();
     const reproduction = body.reproduction === undefined ? undefined : parseReproduction(body.reproduction);
-    if (reproduction && !external) conflict();
+    const algorithmConfig = body.algorithm_config === undefined ? undefined : parseAlgorithmConfig(body.algorithm_config);
+    if ((reproduction && algorithmConfig) || (!external && (reproduction || algorithmConfig))) {
+      throw new ConsoleError(400,"invalid_request","普通模式使用 algorithm_config，严格模式只填写 reproduction。");
+    }
     const trainRuns = body.train_runs_per_case ?? 1;
     if (external && (!body.canvas_id || body.verification_mode !== "evolve" || project ||
         !Number.isInteger(trainRuns) || trainRuns < 1 || trainRuns > 50)) conflict();
@@ -947,6 +970,16 @@ export class ExperimentService {
       body.concurrency ?? body.eval_concurrency,
       project?.concurrency,
     );
+    if (external && this.checkEvaluator) {
+      this.checkEvaluator({
+        projectId: auth.projectId, sourceId: source.sourceId,
+        benchmarkId: benchmark.benchmark_id, benchmarkContentSha256: benchmark.content_sha256,
+      }, {
+        algorithm:body.algorithm, algorithm_config:algorithmConfig, reproduction,
+        train_runs_per_case: trainRuns, runs_per_case: runsPerCase,
+        concurrency: concurrency ?? resolveEvalConcurrency(undefined, this.deps.evalConcurrency),
+      });
+    }
     if (benchmark.split.diagnostic.length === 0 || benchmark.split.holdout.length === 0) {
       throw new ConsoleError(
         409,
@@ -1064,6 +1097,7 @@ export class ExperimentService {
       benchmark.benchmark_id, benchmark.content_sha256, seedPreviews, body.verification_mode, gatePolicy,
       evalEnv, runtime, algorithm, optimizer?.version, runsPerCase, concurrency, seededSkillBundle?.content_sha256,
       ...(external ? ["external", trainRuns] : []),
+      ...(algorithmConfig ? [algorithmConfig] : []),
       ...(reproduction ? [reproduction] : []), ...(harnessVersion ? [harnessVersion] : []),
     ])).digest("base64url").slice(0, 24) : undefined;
     const expId = project ? "exp_p_" + project.id : binding ? "exp_w_" + binding : `exp_${randomBytes(10).toString("base64url")}`;
@@ -1082,6 +1116,7 @@ export class ExperimentService {
       algorithm,
       ...(binding ? { canvas_id: body.canvas_id, target_version: body.target_version } : {}),
       ...(external ? { execution: "external" as const, train_runs_per_case: trainRuns } : {}),
+      ...(algorithmConfig ? {algorithm_config:algorithmConfig} : {}),
       ...(reproduction ? {reproduction} : {}), ...(harnessVersion ? {harness_version: harnessVersion} : {}),
       ...(optimizer ? { algorithm_version: optimizer.version, requested_algorithm: project?.requestedAlgorithm ?? requested } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
@@ -1588,7 +1623,17 @@ export class ExperimentService {
           if (prior.external && (prior.executor || prior.resumed)) row.status = "cancelled";
         } else {
           requireActive(prior, now);
-          if (action === "authorize" && prior.status === "pending") prior.status = "authorized";
+          if (action === "authorize" && prior.status === "pending") {
+            // Pending prompts can predate the evaluator configuration. Never interrupt a claimed run.
+            if (prior.external) {
+              const limits = this.checkEvaluator?.(row, prior.external.inputs);
+              if (prior.executor_concurrency !== limits?.executor_concurrency ||
+                  !isDeepStrictEqual(prior.default_schedule,limits?.default_schedule)) {
+                throw new ConsoleError(409,"unsupported_capability","执行器配置已变化，请重新核对计划。");
+              }
+            }
+            prior.status = "authorized";
+          }
           if (action === "claim") {
             if (prior.status === "pending" || typeof input.executor !== "string" ||
                 (prior.executor && prior.executor !== input.executor)) conflict();

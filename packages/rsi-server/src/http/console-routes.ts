@@ -191,6 +191,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       publisher_keys: deps.proofKeys.listPublisherPublicKeys(),
       features: {
         execution: "external",
+        algorithm_config: { version: 1 },
         reproduction: { version: 1, selection: ["strict_train_improvement"] },
         experiment_algorithms: deps.experiments.listAlgorithms(),
         external_algorithms: deps.experiments.listAlgorithms(),
@@ -1655,6 +1656,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       }
       const created = await deps.experiments.createExperiment(auth, {
         ...(external ? { execution: "external", train_runs_per_case: Number(trainRuns) } : {}),
+        ...(body.algorithm_config !== undefined ? {algorithm_config:body.algorithm_config} : {}),
         ...(body.reproduction !== undefined ? {reproduction:body.reproduction} : {}),
         ...(canvas ? { canvas_id: canvas } : {}),
         ...(canvas && body.target_version !== undefined ? { target_version: requireString(body, "target_version", fail, 192) } : {}),

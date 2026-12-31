@@ -29,21 +29,28 @@ type Bindings = {
   algorithm:string; algorithm_version:string; train_runs_per_case:number; runs_per_case:number; concurrency:number;
 };
 
-export interface Reproduction {
+export interface AlgorithmConfig {
+  implementation:string;
+  implementation_version:string;
+  parameters:Record<string,number|boolean>;
+  max_updates:number;
+  teacher_context:"isolated_per_update"|"isolated_per_experiment";
+  stop_condition:"first_improvement"|"max_updates";
+  on_no_improvement:"skip_test"|"test_both";
+}
+
+export interface Reproduction extends Omit<AlgorithmConfig,"stop_condition"|"on_no_improvement"> {
+  stop_condition?:AlgorithmConfig["stop_condition"];
+  on_no_improvement?:AlgorithmConfig["on_no_improvement"];
   schema_version: 1;
   harness_version:string;
   teacher_model:string;
   teacher_thinking:string;
-  teacher_context:"isolated_per_update";
-  implementation:string;
-  implementation_version:string;
   implementation_sha256:string;
   adaptation:string;
-  parameters:Record<string,number|boolean>;
   executor:string;
   grader:string;
   environment_sha256:string;
-  max_updates:number;
   selection:"strict_train_improvement";
   test_versions:"final"|"accepted";
   required_skill_access?:"mounted"|"read";
@@ -65,26 +72,52 @@ const labels = ["harness_version","teacher_model","teacher_thinking","implementa
   "implementation_version","adaptation","executor","grader"];
 const hash = (s:unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 
+function validateAlgorithm(r:Record<string,unknown>) {
+  if (!configured(r.implementation) || !configured(r.implementation_version)) bad("implementation");
+  if (r.teacher_context !== "isolated_per_update" && r.teacher_context !== "isolated_per_experiment") bad("teacher_context");
+  if ("stop_condition" in r && r.stop_condition !== "first_improvement" && r.stop_condition !== "max_updates") bad("stop_condition");
+  if ("on_no_improvement" in r && r.on_no_improvement !== "skip_test" && r.on_no_improvement !== "test_both") bad("on_no_improvement");
+  if (typeof r.max_updates !== "number" || !Number.isInteger(r.max_updates) ||
+      r.max_updates < 1 || r.max_updates > 50) bad("max_updates");
+  const params = map(r.parameters,"parameters");
+  if (Object.keys(params).length > 32 || Object.entries(params).some(([k,v]) =>
+    !/^[a-z][a-z0-9_]{0,47}$/.test(k) || /token_secret|api_key|password|credential/i.test(k) ||
+    (typeof v !== "boolean" && !Number.isFinite(v)))) bad("parameters");
+}
+
+// Declarative metadata only. Implementations must be resolved from local, trusted assets.
+export function parseAlgorithmConfig(raw:unknown):AlgorithmConfig {
+  try {
+    const r = map(raw,"algorithm_config");
+    exactKeys(r,["implementation","implementation_version","parameters","max_updates",
+      "teacher_context","stop_condition","on_no_improvement"],"algorithm_config");
+    validateAlgorithm(r);
+    for (const value of [r.implementation,r.implementation_version]) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,127}$/.test(String(value))) bad("implementation");
+    }
+    return r as unknown as AlgorithmConfig;
+  } catch (err) {
+    if (!(err instanceof ConsoleError)) throw err;
+    throw new ConsoleError(400,"invalid_request",err.message.replace("复现配置","算法配置"));
+  }
+}
+
 // A portable recipe carries neither authorization nor machine-specific file locations.
 // Only identifiers, hashes and numeric/boolean method parameters cross project boundaries.
 export function parseReproduction(raw:unknown):Reproduction {
   const r = map(raw,"reproduction");
   exactKeys(r,["schema_version",...labels,"implementation_sha256","environment_sha256","parameters",
     "max_updates","selection","teacher_context","test_versions",
-    ...["bindings","required_skill_access"].filter(k => Object.hasOwn(r,k))],"reproduction");
+    ...["bindings","required_skill_access","stop_condition","on_no_improvement"].filter(k => Object.hasOwn(r,k))],"reproduction");
   if ("required_skill_access" in r && r.required_skill_access !== "mounted" && r.required_skill_access !== "read") {
     bad("required_skill_access");
   }
   for (const k of labels) if (!configured(r[k])) bad(k);
   if (r.schema_version !== 1 || r.selection !== "strict_train_improvement" ||
-      r.teacher_context !== "isolated_per_update" || typeof r.test_versions !== "string" ||
-      !["final","accepted"].includes(r.test_versions) || typeof r.max_updates !== "number" ||
-      !Number.isInteger(r.max_updates) || r.max_updates < 1 || r.max_updates > 50) bad("selection / max_updates");
+      typeof r.test_versions !== "string" ||
+      !["final","accepted"].includes(r.test_versions)) bad("selection / test_versions");
   if (!hash(r.implementation_sha256) || !hash(r.environment_sha256)) bad("SHA-256");
-  const params = map(r.parameters,"parameters");
-  if (Object.keys(params).length > 32 || Object.entries(params).some(([k,v]) =>
-    !/^[a-z][a-z0-9_]{0,47}$/.test(k) || /token_secret|api_key|password|credential/i.test(k) ||
-    (typeof v !== "boolean" && !Number.isFinite(v)))) bad("parameters");
+  validateAlgorithm(r);
   if ("bindings" in r) {
     const b = map(r.bindings,"bindings");
     const ids = ["harness","target_id","benchmark_id","algorithm","algorithm_version"];
