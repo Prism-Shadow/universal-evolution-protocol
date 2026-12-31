@@ -1,0 +1,119 @@
+.reference {
+  --line: color-mix(in srgb, currentColor 13%, transparent);
+  --accent: #225fce;
+  max-width: 1240px;
+  padding: 64px 32px 100px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  gap: 5%;
+}
+.dark .reference {
+  --accent: #8ab4f8;
+}
+.reference > nav {
+  position: sticky;
+  top: 92px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  font-size: 14px;
+  border-left: 1px solid var(--line);
+}
+.reference > nav a {
+  padding: 10px 14px;
+  opacity: 0.7;
+  margin-left: -1px;
+  border-left: 2px solid transparent;
+  white-space: nowrap;
+}
+.reference > nav small {
+  font: 11px monospace;
+  margin-right: 12px;
+  opacity: 0.65;
+}
+.reference > nav a:is(:hover, [aria-current]) {
+  border-color: currentColor;
+  color: var(--accent);
+  opacity: 1;
+}
+.guide {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.guide h1 {
+  font-size: clamp(48px, 6vw, 76px);
+  font-weight: 650;
+  letter-spacing: -0.055em;
+  line-height: 1.15;
+  margin-top: 14px;
+}
+.guide .edition {
+  font: 600 12px/1.8 monospace;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+.guide > section {
+  padding: 42px 0 0;
+  margin-top: 44px;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 100px;
+}
+.guide h2 {
+  font-size: clamp(23px, 3vw, 32px);
+  font-weight: 630;
+  letter-spacing: -0.035em;
+  margin: 6px 0 16px;
+}
+.guide > p,
+.guide > section > p {
+  max-width: 75ch;
+  line-height: 1.9;
+  margin: 16px 0;
+  opacity: 0.82;
+}
+.guide > a,
+.guide > section a {
+  color: var(--accent);
+  font-weight: 500;
+}
+.guide a:hover {
+  text-decoration: underline;
+}
+.guide .site-code-card {
+  margin: 20px 0;
+  font-size: 14px;
+}
+.guide #contract {
+  scroll-margin-top: 125px;
+}
+.guide #contract > .text-center {
+  margin: 0 0 28px;
+  text-align: left;
+}
+.guide #contract > .text-center p {
+  margin-left: 0;
+}
+@media (max-width: 1050px) {
+  .reference {
+    display: block;
+    padding: 0 20px 80px;
+  }
+  .reference > nav {
+    top: 56px;
+    z-index: 5;
+    background: white;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    flex-direction: row;
+    overflow: auto;
+    margin: 0 -20px 32px;
+  }
+  .dark .reference > nav {
+    background: #141414;
+  }
+  .reference > nav a {
+    border-left: 0;
+    border-bottom: 2px solid transparent;
+  }
+}
