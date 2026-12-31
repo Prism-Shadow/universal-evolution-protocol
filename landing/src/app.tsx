@@ -17,11 +17,18 @@ export function App() {
               <main className="flex-1">
                 <Routes>
                   <Route path="/" element={<HomePage />} />
-                  <Route path="/rsi-api" element={<RsiApiPage />} />
+                  <Route
+                    path="/rsi-api"
+                    element={
+                      <>
+                        <RsiApiPage />
+                        <Footer />
+                      </>
+                    }
+                  />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </main>
-              <Footer />
             </div>
           </BrowserRouter>
         </SiteLocaleScope>
