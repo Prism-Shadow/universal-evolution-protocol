@@ -56,16 +56,20 @@ export async function penguinStudentRuntime(input: {
   };
 }
 
+/** Default probe budget. Windows `penguin --version` cold-start is ~1s, so 800ms drops the field. */
+export const PENGUIN_HARNESS_VERSION_TIMEOUT_MS = 3000;
+
 export async function penguinHarnessVersion(input: {
   penguinDataDir: string;
   serverUrl?: string;
   penguinBin?: string;
   timeoutMs?: number;
 }): Promise<string | undefined> {
+  const timeoutMs = input.timeoutMs ?? PENGUIN_HARNESS_VERSION_TIMEOUT_MS;
   if (input.serverUrl !== undefined) {
     try {
       const response = await fetch(new URL("/api/health", input.serverUrl), {
-        signal: AbortSignal.timeout(input.timeoutMs ?? 800),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (response.ok) {
         const body = (await response.json()) as Record<string, unknown>;
@@ -84,6 +88,6 @@ export async function penguinHarnessVersion(input: {
   }
   return probeCliVersion({
     command: input.penguinBin ?? "penguin",
-    timeoutMs: input.timeoutMs ?? 800,
+    timeoutMs,
   });
 }

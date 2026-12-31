@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,7 +7,11 @@ import { canonicalizeTurnItem } from "../src/drivers/codex/turn-item.js";
 import { applyClaudeSubagentScan, normalizeClaudeTranscript } from "../src/drivers/claude-code/normalize.js";
 import { claudeStudentRuntime } from "../src/drivers/claude-code/student-runtime.js";
 import { discoverClaudeSessions } from "../src/drivers/claude-code/transcript.js";
-import { penguinStudentRuntime } from "../src/drivers/penguin/student-runtime.js";
+import {
+  PENGUIN_HARNESS_VERSION_TIMEOUT_MS,
+  penguinHarnessVersion,
+  penguinStudentRuntime,
+} from "../src/drivers/penguin/student-runtime.js";
 import { OpenCodeDriver } from "../src/drivers/opencode/driver.js";
 import { listLegacyJsonSessions } from "../src/drivers/opencode/json-store.js";
 import { opencodeStudentRuntime, parseJsonc } from "../src/drivers/opencode/student-runtime.js";
@@ -28,6 +32,21 @@ function scratch() {
   const dir = mkdtempSync(path.join(os.tmpdir(), "rsi-runtime-"));
   dirs.push(dir);
   return dir;
+}
+
+function writeFakePenguin(dir: string, delayMs: number): string {
+  if (process.platform === "win32") {
+    const bin = path.join(dir, "penguin.cmd");
+    writeFileSync(
+      bin,
+      `@echo off\r\nnode -e "setTimeout(() => console.log('penguin 0.2.23'), ${delayMs})"\r\n`,
+    );
+    return bin;
+  }
+  const bin = path.join(dir, "penguin");
+  writeFileSync(bin, `#!/usr/bin/env node\nsetTimeout(() => console.log("penguin 0.2.23"), ${delayMs});\n`);
+  chmodSync(bin, 0o755);
+  return bin;
 }
 
 describe("shared adapter runtime helpers", () => {
@@ -191,5 +210,25 @@ model_id = "penguin-1"
       title: "legacy",
     }));
     expect(listLegacyJsonSessions(root).map((row) => row.id)).toEqual(["ses_json"]);
+  });
+
+  it("probes Penguin harness_version with a 3000ms default timeout", async () => {
+    expect(PENGUIN_HARNESS_VERSION_TIMEOUT_MS).toBe(3000);
+    const root = scratch();
+    const fast = writeFakePenguin(root, 0);
+    expect(await penguinHarnessVersion({ penguinDataDir: root, penguinBin: fast })).toBe("0.2.23");
+
+    const slowRoot = scratch();
+    const slow = writeFakePenguin(slowRoot, 1100);
+    expect(await penguinHarnessVersion({ penguinDataDir: slowRoot, penguinBin: slow })).toBe("0.2.23");
+    expect(await penguinHarnessVersion({
+      penguinDataDir: slowRoot,
+      penguinBin: slow,
+      timeoutMs: 200,
+    })).toBeUndefined();
+    expect(await penguinHarnessVersion({
+      penguinDataDir: root,
+      penguinBin: path.join(root, "missing-penguin"),
+    })).toBeUndefined();
   });
 });
