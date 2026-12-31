@@ -41,7 +41,7 @@ const adapter:Partial<AdapterClient> = {
 
 // The API, Skill CLI and external batch CLI are real. Processes below use fixed mock logic,
 // separate working directories and no inherited credentials. This is not an OS sandbox.
-it.each(["recovery","terminal failure"])("runs a private external handoff through the shipped UEP Skill: %s", async scenario => {
+it.each(["recovery","execution_failed","verifier_download_failed"])("runs a private external handoff through the shipped UEP Skill: %s", async scenario => {
   let discoveries = 0;
   const stack = await openStack(() => NOW,{adapterClient:{
     ...adapter, getInfo:async source => { discoveries++; return adapter.getInfo!(source); },
@@ -171,14 +171,38 @@ it.each(["recovery","terminal failure"])("runs a private external handoff throug
       split:"train",side:"baseline",skill_text:content,case_ids:[train],repetitions:1,recorded:[],
     }}});
 
-    if (scenario === "terminal failure") {
+    if (scenario !== "recovery") {
       const failure = {status:"failed",trial_progress:{scored:0,invalid:1}};
-      expect(await report({kind:"trials",split:"train",side:"baseline",trials:[{case_id:train,repeat:1,
-        trial_id:"attempt",trace_filepath:"traces/attempt",score:null,error_reason:"verifier_download_failed"}]}))
-        .toMatchObject(failure);
+      const evidence = {skill_access:"read",skill_text_sha256:sha(content),instruction_sha256:sha("template"),
+        model_id:runtime.model_id,thinking:runtime.thinking,harness_version:"1.0"};
+      await writeFile(module,`
+        import { appendFileSync, existsSync } from "node:fs";
+        export function prepare() {
+          return {identity:"mock", answer({trial_id}) {
+            const first = !existsSync("answers.log");
+            appendFileSync("answers.log",trial_id+"\\n");
+            return first ? {failure:"${scenario}"} : {artifact:"answer",evidence:${JSON.stringify(evidence)}};
+          }, grade() { return {score:0}; }};
+        }
+      `);
+      const batch = (mode:string,approved?:string) => run(process.execPath,[script,mode,handoff_id,"train","baseline"],
+        {...options,env:{...options.env,UEP_APPROVED_RETRY_TRIAL_ID:approved}});
+      await expect(batch("run")).rejects.toThrow();
       expect(await cli("recheck")).toMatchObject({status:"failed",external_report:failure});
       expect(await request(root+"handoff")).toMatchObject({status:"failed",external_report:failure});
       expect(await request(root+"report")).toMatchObject({status:"failed",external_report:failure,can_apply:false});
+      const original = (await readFile(calls,"utf8")).trim();
+      await expect(batch("run")).rejects.toThrow();
+      await expect(batch("retry",sha("wrong"))).rejects.toThrow();
+      expect((await readFile(calls,"utf8")).trim()).toBe(original);
+      await expect(report({kind:"candidate",candidate_id:"V1",text:"early"})).rejects.toThrow();
+      await expect(evaluation("test")).rejects.toThrow();
+      const result = JSON.parse((await batch("retry",original)).stdout);
+      expect(result.training[0].score).toBe(0);
+      expect(result.training[0].trial_id).not.toBe(original);
+      expect((await cli("recheck")).external_report).toMatchObject({status:"running",trial_progress:{scored:1,invalid:0}});
+      await expect(batch("retry",original)).rejects.toThrow();
+      expect((await readFile(calls,"utf8")).trim().split("\n")).toHaveLength(2);
       return;
     }
     const instructions = await readFile(join(skill,"SKILL.md"),"utf8");

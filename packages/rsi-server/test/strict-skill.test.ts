@@ -10,7 +10,7 @@ import { admin, NOW, openStack } from "./helpers.js";
 it.each([
   "section", "section_mismatch", "section_unavailable", "section_standard", "section_range",
   "external", "external-gepa", "external-expired", "external-reproduction", "external-unresolved",
-  "manual-observe", "manual-expired", "manual-recovery",
+  "manual-observe", "manual-expired", "manual-recovery", "manual-restored",
 ])("binds an external Teacher to the selected Skill and algorithm (%s)", async (mode) => {
   const section = mode.startsWith("section");
   const algorithm = mode === "external-gepa" || section ? "gepa" : "skillopt";
@@ -430,6 +430,25 @@ it.each([
     expect(report).toMatchObject({
       external_report: finished, plan_id, can_apply: false, proof_valid: false,
     });
+    if (mode === "manual-restored") {
+      const old = (report as {manual_apply:{candidate_hash:string;manual_confirmation:string}}).manual_apply;
+      base.generation = 9;
+      push.mockRejectedValueOnce(new RsiError("binding_conflict","stale version",{phase:"push"}));
+      const refused = await request(roundPath + "deploy",old);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({error:{code:"binding_conflict"}});
+      const refreshed = await (await request(roundPath+"report")).json() as {manual_apply:typeof old};
+      expect(refreshed.manual_apply.candidate_hash).toBe(old.candidate_hash);
+      expect(refreshed.manual_apply.manual_confirmation).not.toBe(old.manual_confirmation);
+      expect((await request(roundPath+"deploy",old)).status).toBe(409);
+      expect(push).toHaveBeenCalledTimes(1);
+      push.mockResolvedValueOnce({binding_id,request_id:"manual-"+refreshed.manual_apply.manual_confirmation,
+        previous_version:base,applied_version:{...base,generation:10,digest:old.candidate_hash},
+        restore_ref:"backup",usage_evidence:[]});
+      expect((await request(roundPath+"deploy",refreshed.manual_apply)).status).toBe(200);
+      expect(push.mock.calls[1]![1].candidate.base).toEqual(base);
+      return;
+    }
     if (mode === "manual-expired" || mode === "manual-recovery") {
       const { manual_apply: offer } = report as { manual_apply: { candidate_hash: string; manual_confirmation: string } };
       const request_id = mode === "manual-recovery" ? "custom-request" : "manual-" + offer.manual_confirmation;

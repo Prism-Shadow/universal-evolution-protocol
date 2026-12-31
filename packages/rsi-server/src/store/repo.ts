@@ -452,6 +452,31 @@ export class RsiRepo {
     ) === 1;
   }
 
+  /** A restored digest alone cannot establish the generation for another rollback. */
+  lastRollbackReceipt(target: RsiTargetRow): WriteReceipt | undefined {
+    const { sourceId, projectId, agentId, scope, bindingId, kind, liveGeneration, liveAssetDigest } = target;
+    const agent = agentId ?? "default_agent";
+    const row = this.get(
+      `SELECT receipt_json FROM rsi_target_writes w
+        WHERE source_id = ? AND agent_id = ? AND scope = ? AND binding_id = ?
+          AND status = 'completed' AND json_extract(request_json, '$.restore_ref') IS NOT NULL
+          AND json_extract(receipt_json, '$.applied_version.generation') = ?
+          AND json_extract(receipt_json, '$.applied_version.digest') = ?
+          AND NOT EXISTS (SELECT 1 FROM rsi_target_writes p WHERE p.source_id = w.source_id
+            AND p.agent_id = w.agent_id AND p.scope = w.scope AND p.binding_id = w.binding_id AND p.status = 'pending')
+          AND NOT EXISTS (SELECT 1 FROM rsi_targets t WHERE t.source_id = w.source_id
+            AND COALESCE(t.agent_id, 'default_agent') = w.agent_id AND t.scope = w.scope AND t.binding_id = w.binding_id
+            AND t.kind = ? AND t.live_generation > ?)
+          AND (SELECT CASE WHEN COUNT(DISTINCT t.kind) = 1 THEN MIN(t.kind) END
+            FROM rsi_targets t JOIN rsi_target_versions v USING (source_id, scope, target_id)
+            WHERE t.project_id = ? AND t.source_id = w.source_id AND COALESCE(t.agent_id, 'default_agent') = w.agent_id
+              AND t.scope = w.scope AND t.binding_id = w.binding_id AND v.binding_id = w.binding_id
+              AND v.restore_ref = json_extract(w.receipt_json, '$.restore_ref')) = ?`,
+      sourceId, agent, scope, bindingId, liveGeneration, liveAssetDigest, kind, liveGeneration, projectId, kind,
+    );
+    return row ? JSON.parse(row.receipt_json as string) as WriteReceipt : undefined;
+  }
+
   /** Only the first successful response may change the replicas. A retry can
    * return after the next deployment, even if both callers saw a pending row. */
   completeTargetRollback(key: TargetWriteKey, receipt: WriteReceipt, at: string): boolean {

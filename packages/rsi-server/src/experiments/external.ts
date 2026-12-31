@@ -249,6 +249,10 @@ function trialArm(data: ExternalRecord, body: Record<string, unknown>, requireId
   return { split, side, group, candidate, text: candidate?.text ?? data.before } as const;
 }
 
+function failedAttempt(t: Trial) {
+  return t.score === null && (t.error_reason === "verifier_download_failed" || t.error_reason === "execution_failed");
+}
+
 export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: unknown) {
   const body = object(value);
   fields(body, ["split", "side", "candidate_id"]);
@@ -256,7 +260,9 @@ export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: un
   if (data.preflight?.matched === false || (strictPlan(data) && !data.preflight?.matched)) conflict("请先完成执行环境预检。");
   const { split, side, group, candidate, text } = trialArm(data, body, true);
   const { ids, count } = cases(row, split);
-  const recorded = Object.values(data.trials[group] ?? {}).map(({ case_id, repeat, trial_id, score }) => ({
+  const entries = Object.values(data.trials[group] ?? {});
+  if (row.status === "failed" && (split !== "train" || !entries.some(failedAttempt))) conflict();
+  const recorded = entries.map(({ case_id, repeat, trial_id, score }) => ({
     case_id, repeat, ...(trial_id ? { trial_id } : {}), scored: score !== null,
   }));
   return { split, side, ...(candidate ? { candidate_id: candidate.candidate_id } : {}),
@@ -267,6 +273,7 @@ export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: un
 export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown, now = new Date()) {
   const body = object(value);
   const strict = strictPlan(data);
+  if (row.status === "failed" && (body.kind !== "trials" || body.split !== "train")) conflict();
   if (body.kind === "progress" && body.phase === "preparing") {
     fields(body, ["kind","phase"]);
     if (data.completed || data.final_side || data.preflight?.matched || data.candidates?.length || Object.keys(data.trials).length) conflict();
@@ -403,8 +410,9 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
     }
     const id = key(next.case_id,next.repeat);
     const previous = entries[id];
+    if (previous && isDeepStrictEqual(previous,next)) continue;
+    if (row.status === "failed" && (!previous || !failedAttempt(previous) || !next.trial_id)) conflict();
     if (previous) {
-      if (isDeepStrictEqual(previous,next)) continue;
       if (previous.score !== null || next.score === null) conflict();
       recovered.push({group,trial:previous});
     }
@@ -412,6 +420,9 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
   }
   // An identified attempt may not fill multiple repetitions or version slots.
   const seen = new Set<string>();
+  for (const {trial} of [...data.failures ?? [], ...recovered]) {
+    if (failedAttempt(trial) && trial.trial_id) seen.add(trial.trial_id.trim());
+  }
   let instruction: string | undefined;
   for (const batch of Object.values({ ...data.trials, [group]: entries })) {
     for (const t of Object.values(batch)) {
@@ -455,7 +466,7 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
       if (t.score === null) {
         invalid++;
         // A missing grade can be retried. A finished attempt without an artifact cannot.
-        if (t.error_reason === "verifier_download_failed" || t.error_reason === "execution_failed") failed = true;
+        if (failedAttempt(t)) failed = true;
       } else {
         scored++;
         skill_access[t.evidence?.skill_access ?? "unconfirmed"]++;

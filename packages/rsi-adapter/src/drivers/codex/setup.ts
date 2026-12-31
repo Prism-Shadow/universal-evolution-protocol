@@ -13,7 +13,7 @@ import type { EvalSubject } from "@prismshadow/rsi-protocol";
 import { CodexAppServerClient } from "./app-server.js";
 import { CodexDriver } from "./driver.js";
 import { createEvalRunner, type EvalRunner } from "./eval-runner.js";
-import { probeCodexVersion } from "./executable.js";
+import { findCodexExecutable, probeCodexVersion, resolveCodexCommand } from "./executable.js";
 import {
   dockerBackend,
   inspectIsolation,
@@ -58,13 +58,16 @@ export function createCodexStack(
   }
   const allowHostEval = process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true";
   let matched: (EvalBackend & { runtime: { version: string; model: string } }) | undefined;
+  // Use the same launcher as app-server, including npm shims on Windows.
+  const launcher = () => resolveCodexCommand(findCodexExecutable(undefined));
   if (config.codexEvalModel !== undefined) {
+    const executable = launcher();
     try {
-      matched = matchedCodexBackend(config.codexEvalModel, image);
+      matched = matchedCodexBackend(config.codexEvalModel, image, undefined, executable);
     } catch (err) {
       if (allowHostEval) {
         matched = hostCodexBackend({
-          model: config.codexEvalModel,
+          model: config.codexEvalModel, executable,
           codexHomeSource: config.codexHome,
         });
       } else {
@@ -84,7 +87,7 @@ export function createCodexStack(
     allowHostEval
   ) {
     try {
-      fallbackHost = hostCodexBackend({ codexHomeSource: config.codexHome });
+      fallbackHost = hostCodexBackend({ codexHomeSource: config.codexHome, executable: launcher() });
     } catch {
       fallbackHost = null;
     }

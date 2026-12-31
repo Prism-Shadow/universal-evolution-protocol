@@ -114,6 +114,21 @@ describe("target rollback arbitration", () => {
     expect(repo.listTargetVersions(sourceId, scope, prompt)).toEqual(versions);
   });
 
+  it("returns only the rollback receipt matching the current binding and observed generation", async () => {
+    const { rollback, observe, live, repo } = await fixture();
+    expect(repo.lastRollbackReceipt(live()!)).toBeUndefined();
+    expect((await rollback()).status).toBe(200);
+    for (const id of [skill, section]) {
+      expect(repo.lastRollbackReceipt(live(id)!)).toMatchObject({
+        restore_ref: "saved", previous_version: {generation: 2}, applied_version: {digest: "base", generation: 3},
+      });
+    }
+    expect(repo.lastRollbackReceipt({...live()!, kind:"prompt"})).toBeUndefined();
+    expect(repo.lastRollbackReceipt({...live()!, projectId:"other"})).toBeUndefined();
+    observe(section, "base", 5);
+    expect(repo.lastRollbackReceipt(live()!)).toBeUndefined();
+  });
+
   it("does not mark an unrelated baseline live for a newer section missing the restored bytes", async () => {
     const { rollback, observe, live, repo } = await fixture();
     const newer = "skill:shared#recent";

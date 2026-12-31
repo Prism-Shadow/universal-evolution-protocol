@@ -867,6 +867,35 @@ describe("driver auto resolution", () => {
     if (!expected) expect(result.detail).toContain("Cannot verify the managed server");
   });
 
+  it.each(["legacy", "current", "restricted"])("checks publish scope on shared project startup (%s)", async kind => {
+    const {opts} = handoffFixture(root);
+    const scopes = ["experiment:read","experiment:run","sources:manage","skills:deploy_approved","skills:override",
+      "skills:rollback","project:preview","project:run"];
+    const existing = kind === "restricted" ? ["experiment:read","project:preview","project:run"] :
+      kind === "legacy" ? scopes : [...scopes,"project:publish"];
+    const inner = baseEffects(root, { isPidAlive: pid => pid === 42, files: {
+      [opts.handoffFile]: savedHandoff,
+      [path.join(opts.l3DataDir,"server.lock")]: JSON.stringify({pid:42,port:7373,host:"127.0.0.1",startedAt:"2026-01-01T00:00:00Z"}),
+    }});
+    const issued: string[][] = [];
+    const result = await rsiUp({...opts,cwd:root,panelOnly:true}, {...inner, fetch:async(input,init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url.endsWith("/healthz")) {
+        const nonce = headers.get("x-uep-nonce") ?? undefined;
+        return Response.json({ok:true,service:"rsi-server",protocol_version:"v1",
+          workbench_instance:projectServiceProof("admin-secret","rsi-server",nonce)});
+      }
+      if (url.endsWith("/console/v1/session")) {
+        return Response.json({...readOnlySession,scopes:issued[0] ?? existing});
+      }
+      if (url.endsWith("/admin/v1/console-tokens")) issued.push(JSON.parse(String(init?.body)).scopes);
+      return inner.fetch(input,init);
+    }});
+    expect(result.ok).toBe(kind !== "restricted");
+    expect(issued).toEqual(kind === "legacy" ? [[...scopes,"project:publish"]] : []);
+  });
+
   it("mounts both codex-local and claude_code-local in managed mode when both are available", async () => {
     const l3Dir = path.join(root, "l3");
     const l2Dir = path.join(root, "l2");
@@ -1091,6 +1120,23 @@ describe("rsiStatus", () => {
       expect(new Headers(init?.headers).has("authorization")).toBe(false);
       expect(new Headers(init?.headers).get("x-uep-nonce")).toMatch(/^[0-9a-f]{32}$/);
     }
+  });
+
+  it.each([false, true])("counts live sessions only on the final page (repeated page: %s)", async repeated => {
+    const { opts, inner } = handoffFixture(root);
+    const fetch = inner.fetch;
+    const offsets: number[] = [];
+    inner.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/sessions")) return fetch(input, init);
+      const offset = Number(url.searchParams.get("offset"));
+      offsets.push(offset);
+      const more = repeated || offset === 0;
+      const sessions = Array.from({length: more ? 200 : 2}, (_, i) => ({session_id:String((repeated ? 0 : offset) + i)}));
+      return Response.json({ mode:"live", sessions, has_more:more, ...(!more && {total:202}) });
+    };
+    expect((await rsiStatus(opts,inner)).session_count).toBe(repeated ? undefined : 202);
+    expect(offsets).toEqual([0,200]);
   });
 
   it("reports health and session count when handoff is valid", async () => {

@@ -14,6 +14,7 @@ it.each([false, true])("saves only reviewed references without internal dispatch
   const target_id = "skill:report";
   let content = "---\nname: report\ndescription: Summarize\n---\n\nInitial Skill.\n";
   let generation = 1;
+  let harnessVersion = "0.180.0";
   let online = true;
 
   const currentBundle = (): SkillBundle => ({
@@ -38,9 +39,10 @@ it.each([false, true])("saves only reviewed references without internal dispatch
     async getInfo() {
       if (!online) throw new Error("L2 offline");
       return {
-        source_id,
+        source_id, harness_version:harnessVersion,
         extensions: {
           project: { version: "1", worktree_id: project_id },
+          student_runtime: {model_id:"fixture-model",thinking:"high",provider:"custom"},
           targets: {
             version: "1",
             scoped_subjects: true,
@@ -105,7 +107,7 @@ it.each([false, true])("saves only reviewed references without internal dispatch
       idleMs: 60_000,
     },
     () => false,
-    { runner: "platform_mirror", provider: "custom", model_id: "default-model", revision: "r1", ready: true },
+    { runner: "external", provider: "custom", model_id: "external", revision: "r1", ready: true },
   );
 
   const stack = await openStack(() => NOW, {
@@ -232,7 +234,7 @@ it.each([false, true])("saves only reviewed references without internal dispatch
         method: "POST", headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
         body: JSON.stringify(body),
       });
-    if (shared) {
+    {
       expect((await consoleRequest("plan", { algorithm: "skillopt" })).status).toBe(409);
       const checked = await consoleRequest("plan", {});
       expect(checked.status).toBe(200);
@@ -240,9 +242,47 @@ it.each([false, true])("saves only reviewed references without internal dispatch
       expect(summary).toMatchObject({ plan_id: saved.plan_id, concurrency: 3 });
       expect(summary).not.toHaveProperty("excerpts");
       for (const action of ["start", "verify"]) {
-        expect([404, 410]).toContain((await consoleRequest(action, { plan_id: saved.plan_id })).status);
+        expect(shared ? [404, 410] : [403]).toContain((await consoleRequest(action, { plan_id: saved.plan_id })).status);
       }
     }
+    const input = {plan_id:saved.plan_id,canvas_id:"project-review",concurrency:3};
+    generation = 2;
+    expect((await consoleRequest("handoff", input)).status).toBe(409);
+    generation = 1;
+    harnessVersion = "0.181.0";
+    expect((await consoleRequest("handoff",input)).status).toBe(409);
+    harnessVersion = "0.180.0";
+    expect((await consoleRequest("handoff", {...input,concurrency:2})).status).toBe(409);
+    const create = await consoleRequest("handoff",input);
+    expect(create.status,await create.clone().text()).toBe(200);
+    const {handoff_id} = await create.json() as {handoff_id:string};
+    const ref = {plan_id:saved.plan_id,handoff_id};
+    expect((await consoleRequest("handoff/access",ref)).status).toBe(403);
+    expect((await consoleRequest("handoff/authorize",ref)).status).toBe(200);
+    const {capability} = await (await consoleRequest("handoff/access",ref)).json() as {capability:string};
+    const skill = (action:string, body = {}) => stack.app.request(
+      `/console/v1/experiments/${saved.exp_id}/rounds/1/handoff/skill/${action}`, {
+      method:"POST", headers:{authorization:"Bearer "+capability,"content-type":"application/json"},
+      body:JSON.stringify({...ref,...body}),
+    });
+    expect((await skill("claim")).status).toBe(200);
+    const inputs = await (await skill("inputs")).json() as { inputs: { training_case_ids: string[] } };
+    expect(inputs).toMatchObject({inputs:{before:content,student:"fixture-model",thinking:"high",harness_version:"0.180.0",
+      algorithm:"gepa",concurrency:3,train_runs_per_case:2,runs_per_case:2}});
+    expect(JSON.stringify(inputs)).not.toContain("Sensitive transcript excerpt text");
+    expect((await skill("report",{report:{kind:"progress",phase:"preparing"}})).status).toBe(200);
+    const report = {kind:"trials", split:"train", side:"baseline",
+      trials:[{case_id:inputs.inputs.training_case_ids[0],repeat:1,trial_id:"project-1",score:0}]};
+    expect((await skill("report",{report})).status).toBe(200);
+    const progress = {status:"running",stage:"train",completed:1,max_trials:6,
+      trial_progress:{scored:1,planned:6,invalid:0}};
+    expect(await (await callProject("show",{exp_id:saved.exp_id})).json()).toMatchObject(progress);
+    const round = await stack.app.request(`/console/v1/experiments/${saved.exp_id}/rounds/1/report`,
+      {headers:{authorization:"Bearer "+secret}});
+    expect(await round.json()).toMatchObject(progress);
+    expect((await consoleRequest("handoff/revoke",ref)).status).toBe(200);
+    expect(await (await callProject("show",{exp_id:saved.exp_id})).json()).toMatchObject({status:"cancelled",completed:1});
+    expect((await skill("inputs")).status).toBe(409);
     expect(stack.repo.listRoundRuns(saved.exp_id, 1)).toHaveLength(0);
   } finally {
     await stack.close();

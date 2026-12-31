@@ -743,7 +743,7 @@ export class ExperimentService {
 
   private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>, info?: HarnessInfo) {
     const state = this.stateOf(exp);
-    if (!state.verification_mode || state.project) conflict();
+    if (!state.verification_mode) conflict();
     if (input.algorithm !== undefined && input.algorithm !== state.algorithm && input.algorithm !== state.requested_algorithm) conflict();
     const expected = exp.currentRound === 1 ? state.initial_scoped_binding : undefined;
     const [base, seeds] = await Promise.all([
@@ -1523,19 +1523,41 @@ export class ExperimentService {
   }
 
   async updateHandoff(auth: ConsoleAuthContext, expId: string, round: number,
-    action: "create" | "authorize" | "revoke" | "claim", input: Record<string, unknown>) {
+    action: "create" | "authorize" | "revoke" | "claim", input: Record<string, unknown>,
+    verifyProject?: () => Promise<Record<string, unknown>>) {
     return this.withExperimentLock(expId, async () => {
       const row = this.assertExperimentOwned(auth, expId);
       const state = this.stateOf(row);
       const prior = state.handoffs?.[round];
-      if (row.currentRound !== round || state.project || (prior && prior.owner !== auth.token.tokenId)) conflict();
+      if (row.currentRound !== round || (prior && prior.owner !== auth.token.tokenId)) conflict();
+      if (state.project && (!auth.token.scopes.includes("project:run") || !auth.token.scopes.includes("project:preview"))) {
+        throw new ConsoleError(403, "permission_denied", "Project preview and run permissions are required.");
+      }
       this.assertNoActiveRun(expId, round);
       const now = this.deps.now();
       if (action === "create") {
+        const project = state.project;
+        if (project) {
+          // Recheck the saved directory, evidence, algorithm and budget inside the
+          // experiment lock. Never convert an old internal run or fixed comparison.
+          if (!verifyProject || project.comparison || !project.algorithm || project.rolledBack ||
+              project.recovery || project.completed || this.deps.repo.listRoundRuns(expId, round).length ||
+              input.plan_id !== project.id || (input.concurrency !== undefined && input.concurrency !== project.concurrency)) conflict();
+          const checked = await verifyProject();
+          if (checked.plan_id !== project.id || checked.mode !== "evolve") conflict();
+          state.execution = "external";
+          state.verification_mode = "evolve";
+          state.train_runs_per_case = row.runsPerCase;
+          if (project.runtime.codex_version) state.harness_version = project.runtime.codex_version;
+          row.state = state as unknown as Record<string, unknown>;
+        }
         if (state.execution !== "external" || (input.execution !== undefined && input.execution !== state.execution) || typeof input.canvas_id !== "string" ||
             Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency", "execution"].includes(k))) conflict();
         if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
-        const { preview, manual, evidence } = await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
+        const { preview, manual, evidence } = project
+          ? await this.consolePlan(row, this.experimentSource(auth, row), {concurrency: project.concurrency})
+          : await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
+        if (project) preview.plan_id = project.id;
         const { digest, generation } = preview.target.version;
         if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
@@ -1576,7 +1598,7 @@ export class ExperimentService {
             if (prior.external && !prior.external.completed) {
               // Renewing a capability resets its TTL, never the experiment clock.
               prior.external.started_at ??= prior.claimed_at;
-              row.status = "running";
+              row.status = externalReport(row, prior.external).status;
             }
           }
         }
@@ -1700,7 +1722,21 @@ export class ExperimentService {
       if (!body.manual_confirmation || body.override || body.rollout_stage === "canary" || this.wasRolledBack(row, round)) conflict();
       const current = this.stateOf(row).rounds[round];
       if (!current) conflict();
-      return applyManualSkill(this.deps, auth, row, current, source, body, now => this.saveExperiment(row, now));
+      try {
+        return await applyManualSkill(this.deps, auth, row, current, source, body, now => this.saveExperiment(row, now));
+      } catch (error) {
+        const snapshot = current.manual_base;
+        if (!(error instanceof RsiError) || error.code !== "binding_conflict" || !snapshot ||
+            current.deployed || row.state.project) throw error;
+        const live = await this.verificationBase(row, source).catch(() => undefined);
+        const original = snapshot.target.current_version;
+        if (!live?.manual || live.version.digest !== original.digest || live.version.binding_id !== original.binding_id ||
+            live.version.generation <= (snapshot.reviewGeneration ?? original.generation) ||
+            live.manual.target.locator !== snapshot.target.locator) throw error;
+        snapshot.reviewGeneration = live.version.generation;
+        await this.saveExperiment(row, this.deps.now().toISOString());
+        throw new ConsoleError(409, "binding_conflict", "Skill 内容与基线一致，但版本已更新。请刷新报告，重新核对并确认写回。");
+      }
     }
     if (body.manual_confirmation !== undefined) conflict();
     const benchmark = await this.loadCurrentBenchmark(row, round);
@@ -2564,7 +2600,7 @@ export class ExperimentService {
   // Keep the original deployment and its receipt intact as historical evidence.
   private wasRolledBack(row: RsiExperimentRow, round: number): boolean {
     const state = row.state as Partial<ExperimentState>;
-    if (state.project) return round === 1 && !!state.project.rolledBack;
+    if (state.project?.rolledBack) return round === 1;
     const roundState = state.rounds?.[round];
     const restoreRef =
       roundState?.write_receipt?.restore_ref ??
@@ -2741,11 +2777,8 @@ export class ExperimentService {
         write_receipt: r.write_receipt ?? null,
         deployed: r.deployed ?? null,
       }));
-    const storedTarget = this.deps.repo.getTarget(
-      row.sourceId,
-      targetInfo.scope,
-      targetInfo.targetId,
-    );
+    const replica = this.deps.repo.getTarget(row.sourceId, targetInfo.scope, targetInfo.targetId);
+    const storedTarget = replica?.projectId === row.projectId && replica.agentId === row.agentId ? replica : null;
     const storedVersions =
       storedTarget !== null
         ? this.deps.repo.listTargetVersions(row.sourceId, targetInfo.scope, targetInfo.targetId)
@@ -2767,7 +2800,8 @@ export class ExperimentService {
       scope: targetInfo.scope,
       operation: targetInfo.operation,
       ...(storedTarget !== null
-        ? { target_replica: targetReplicaView(storedTarget, storedVersions) }
+        ? { target_replica: { ...targetReplicaView(storedTarget, storedVersions),
+            last_rollback_receipt: this.deps.repo.lastRollbackReceipt(storedTarget) } }
         : {}),
       eval_environment: row.evalEnvironment,
       runs_per_case: row.runsPerCase,

@@ -24,6 +24,26 @@ const test = (side: string, ...scores: number[]) => ({
   trials: scores.map((score, i) => ({case_id: "b", repeat: i + 1, score})),
 });
 
+it("only accepts a new attempt for a failed training slot and keeps its original receipt", () => {
+  const row = {state:{split:{diagnostic:["a","b"],holdout:["c"]},train_runs_per_case:1},runsPerCase:1,status:"running"};
+  const ledger: ExternalRecord = {before:"v0",inputs:{},trials:{}};
+  const submit = (t:object) => recordExternal(row,ledger,{kind:"trials",split:"train",side:"baseline",trials:[t]});
+  const failed = {case_id:"a",repeat:1,trial_id:"first",score:null,error_reason:"execution_failed"};
+  submit(failed);
+  row.status = externalReport(row,ledger).status;
+  expect(row.status).toBe("failed");
+  submit(failed);
+  const retry = {case_id:"a",repeat:1,score:0,trial_id:"second"};
+  expect(() => submit({...retry,trial_id:" first "})).toThrow();
+  expect(() => submit({...retry,case_id:"b"})).toThrow();
+  expect(() => recordExternal(row,ledger,{kind:"freeze",side:"baseline"})).toThrow();
+  submit(retry);
+  expect(ledger.failures).toEqual([{group:"train_baseline",trial:failed}]);
+  row.status = externalReport(row,ledger).status;
+  expect(() => submit({...retry,case_id:"b",trial_id:"first"})).toThrow();
+  expect(externalReport(row,ledger)).toMatchObject({status:"running",trial_progress:{scored:1,invalid:0}});
+});
+
 it("displays the original single-candidate ledger without migrating it or exposing private text", () => {
   const row = {
     state: { split: { diagnostic: ["a"], holdout: ["b"] }, train_runs_per_case: 1 },

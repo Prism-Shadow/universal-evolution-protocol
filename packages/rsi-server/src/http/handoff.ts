@@ -5,6 +5,7 @@ import { evaluationInputs, externalReport, testCandidateIds } from "../experimen
 import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type Handoff } from "../experiments/handoff.js";
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
+import { projectRound } from "../project/console-round.js";
 import { bearerToken } from "./gate.js";
 import { readJsonObject } from "./shared.js";
 
@@ -66,7 +67,8 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
         c.header("Cache-Control", "no-store");
         return c.json({ ...view(h), capability: capability(h) });
       }
-      return c.json(view(await experiments.updateHandoff(auth, id, round, action, input)));
+      const verifyProject = () => projectRound(deps, auth, id, round);
+      return c.json(view(await experiments.updateHandoff(auth, id, round, action, input, verifyProject)));
     });
   }
   app.post(path + "/skill/:action", async c => {
@@ -89,7 +91,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     requireActive(h, now());
     const token = repo.getToken(h.owner);
     if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= now().getTime()) ||
-        !token.scopes.includes("experiment:run")) fail(403, "permission_denied", "授权已失效。");
+        !token.scopes.includes(deps.project ? "project:run" : "experiment:run")) fail(403, "permission_denied", "授权已失效。");
     if (input.handoff_id !== h.handoff_id || input.plan_id !== h.plan_id ||
         Object.keys(input).some(k => k !== "handoff_id" && k !== "plan_id" &&
           !(h.external && action === "report" && k === "report") &&

@@ -481,7 +481,8 @@ async function main() {
   }
   if (action === "handoff") {
     const op = values.action ?? "status";
-    requireValue(canRun && /^[a-f0-9]{32}$/.test(id), "Use the handoff ID from the approved plan.");
+    const projectRun = session.scopes.includes("project:preview") && session.scopes.includes("project:run");
+    requireValue((canRun || projectRun) && /^[a-f0-9]{32}$/.test(id), "Use the handoff ID from the approved plan.");
     const { exp_id, round, plan_id, handoff_id } = await request("/handoffs/" + id);
     requireValue(handoff_id === id && typeof exp_id === "string" && /^exp_[\w-]+$/.test(exp_id) &&
       Number.isSafeInteger(round) && round > 0 && typeof plan_id === "string" && /^[a-f0-9]{64}$/.test(plan_id),
@@ -493,12 +494,16 @@ async function main() {
     check(item);
     const binding = { handoff_id, plan_id };
     requireValue(item.execution === "external", "An external handoff is required.");
-    if (!["authorized", "claimed"].includes(item.status) || item.read_only) {
+    // A failed attempt ends dispatch, not the claim. /access still checks the
+    // current owner, expiry, revocation and Skill binding before any recovery.
+    const recovery = item.status === "failed" && item.external_report?.status === "failed" &&
+      item.executor === "skill:" + handoff_id && (op === "inputs" || op === "report");
+    if ((!["authorized", "claimed"].includes(item.status) && !recovery) || item.read_only) {
       requireValue(op === "status" || op === "recheck", "This plan is not authorized.");
       return externalReceipt(item);
     }
     if (op === "inputs" || op === "report") {
-      requireValue(item.status === "claimed", "A claimed external handoff is required.");
+      requireValue(item.status === "claimed" || recovery, "A claimed external handoff is required.");
     }
     const hash = createHash("sha256").update("rsi-skill-v1\0");
     const files = ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"];

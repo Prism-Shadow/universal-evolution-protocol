@@ -37,6 +37,7 @@ import {
   dockerBackend,
   dockerEvalCommand,
   inspectIsolation,
+  hostCodexBackend,
   matchedCodexBackend,
   MAX_DIFF_FILE_BYTES,
   MAX_DIFF_TOTAL_BYTES,
@@ -86,6 +87,12 @@ describe("isolation probing", () => {
     };
     const cell = matchedCodexBackend("local-model", undefined, probe);
     expect(cell.imageId).toBe(id);
+    const bound = {command:"bound-node",argsPrefix:["custom/codex.js"]};
+    const boundProbe = vi.fn(probe);
+    expect(matchedCodexBackend("local-model", undefined, boundProbe, bound).runtime.version).toBe("0.177.3");
+    expect(boundProbe).toHaveBeenCalledWith("bound-node", ["custom/codex.js", "--version"]);
+    expect(hostCodexBackend({model:"local-model",probe:boundProbe,executable:bound}).runtime.version).toBe("0.177.3");
+    expect(boundProbe).toHaveBeenLastCalledWith("bound-node", ["custom/codex.js", "--version"]);
     const { args } = cell.command({ work: "work", home: "fresh", tmp: "tmp" });
     expect(args).toEqual(expect.arrayContaining([
       id, "--ephemeral", "--ignore-user-config", "--model", "local-model",

@@ -231,6 +231,8 @@ export interface RsiDownResult {
 
 const HEALTH_TIMEOUT_MS = 15_000;
 const STOP_TIMEOUT_MS = 15_000;
+const PROJECT_SCOPES = ["project:preview", "project:run", "project:publish"] as const;
+
 const CONSOLE_SCOPES = [
   "experiment:read",
   "experiment:run",
@@ -1385,9 +1387,9 @@ async function mintConsoleSession(
   adminToken: string,
 ) {
   const scopes = fx.env.RSI_LOCAL_PROJECT_ID
-    ? ["experiment:read", "project:preview", "project:run", "project:publish"]
+    ? ["experiment:read", ...PROJECT_SCOPES]
     : opts.cwd
-      ? [...CONSOLE_SCOPES, "project:preview", "project:run"]
+      ? [...CONSOLE_SCOPES, ...PROJECT_SCOPES]
       : [...CONSOLE_SCOPES];
   const res = await authenticatedFetch(fx, `${opts.l3Url}/admin/v1/console-tokens`, adminToken, {
     method: "POST",
@@ -1733,12 +1735,12 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     const needsProjectScopes =
       Boolean(resolved.cwd) &&
       existing !== null &&
-      (!existing.scopes.includes("project:preview") || !existing.scopes.includes("project:run"));
+      PROJECT_SCOPES.some(scope => !existing.scopes.includes(scope));
     if (needsProjectScopes && !CONSOLE_SCOPES.every(scope => existing!.scopes.includes(scope))) {
       throw new Error("Cannot upgrade a restricted Console connection. Select an authorized local workbench.");
     }
     if (!adapter) {
-      const panel = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+      const panel = existing && !needsProjectScopes ? existing : await mintConsoleSession(effects, resolved, adminToken);
       const handoff: LocalRsiHandoff = {
         version: 1, l3_url: l3Url, console_token: panel.consoleToken, project_id: resolved.projectId,
         agent_id: resolved.agentId, source_id: resolved.sourceId, driver: resolved.driver, updated_at: effects.now().toISOString(),
@@ -1898,14 +1900,21 @@ export async function rsiStatus(
     // Source health makes L3 send its control token to the registered L2 endpoint.
     if (l2Healthy && !fx.env.RSI_LOCAL_PROJECT_ID) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId, !resolved.managed && resolved.installHooks);
     try {
-      const qs = new URLSearchParams({
-        limit: "1",
-        source_id: resolved.sourceId,
-      });
-      const res = await authenticatedFetch(fx, `${l3Url}/console/v1/sessions?${qs}`, consoleToken);
-      if (res.ok) {
-        const body = (await res.json()) as { total?: number };
-        if (typeof body.total === "number") sessionCount = body.total;
+      // A live scan only knows the exact total on the last page. Snapshot
+      // sources return total immediately. Stop on incomplete or repeated pages.
+      const qs = new URLSearchParams({ limit: "200", source_id: resolved.sourceId });
+      const signal = AbortSignal.timeout(5_000);
+      const pages = new Set<string>();
+      for (let offset = 0; !signal.aborted; offset += 200) {
+        if (offset) qs.set("offset", String(offset));
+        const res = await authenticatedFetch(fx, `${l3Url}/console/v1/sessions?${qs}`, consoleToken, { signal });
+        if (!res.ok) break;
+        const body = await res.json() as { total?: number; has_more?: boolean; sessions?: {session_id:string}[] };
+        if (typeof body.total === "number") { sessionCount = body.total; break; }
+        if (!body.has_more || body.sessions?.length !== 200) break;
+        const first = body.sessions[0]?.session_id;
+        if (!first || pages.has(first)) break;
+        pages.add(first);
       }
     } catch {
       // non-fatal

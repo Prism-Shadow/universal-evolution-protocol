@@ -12,7 +12,7 @@ import type { RsiExperimentRow, RsiSourceRow } from "../store/types.js";
 import type { ExperimentRoundState, ExperimentServiceDeps } from "./engine.js";
 import { handoffFor } from "./handoff.js";
 
-export type ManualBase = { target: TargetDescriptor; asset: TargetAsset };
+export type ManualBase = { target: TargetDescriptor; asset: TargetAsset; reviewGeneration?: number };
 
 function authorized(auth: ConsoleAuthContext) {
   return auth.scopes.includes("experiment:run") && auth.scopes.includes("skills:deploy_approved") &&
@@ -24,6 +24,7 @@ export function manualReview(deps: ExperimentServiceDeps, auth: ConsoleAuthConte
   round: number, snapshot?: ManualBase) {
   const h = handoffFor(row, round);
   const data = h?.external;
+  if (row.state.project && (!auth.scopes.includes("project:publish") || !auth.scopes.includes("project:preview"))) return;
   if (!snapshot || !authorized(auth) || row.state.execution !== "external" || row.currentRound !== round ||
       !h?.executor || !data?.completed || deps.diagnosticPolicy === "observe" ||
       h.diagnostic_policy === "observe" || row.state.verification_mode === "observe" ||
@@ -34,14 +35,17 @@ export function manualReview(deps: ExperimentServiceDeps, auth: ConsoleAuthConte
     if (original && !original.revokedAt && (!original.expiresAt || Date.parse(original.expiresAt) > deps.now().getTime())) return;
   }
   const { target, asset } = snapshot;
-  const { binding_id, target_id, scope, current_version: base } = target;
+  const { binding_id, target_id, scope, current_version: original } = target;
+  // A definite refusal can require a fresh confirmation of identical bytes.
+  // The experiment and its originally reviewed generation remain immutable.
+  const base = snapshot.reviewGeneration === undefined ? original : {...original, generation:snapshot.reviewGeneration};
   const { inputs } = data;
   const final = data.candidates?.find(c => c.candidate_id === data.final_candidate_id);
   if (!final || final.text === data.before || !target.capabilities?.publish || !target.capabilities.rollback ||
       target.kind !== "skill" || target_id !== (row.targetId ?? "skill:" + row.skillName) ||
       binding_id !== row.skillName || scope !== (row.scope ?? "default") ||
       inputs.plan_id !== h.plan_id || inputs.source_id !== row.sourceId || inputs.scope !== scope ||
-      inputs.target_id !== target_id || inputs.binding_id !== binding_id || inputs.generation !== base.generation ||
+      inputs.target_id !== target_id || inputs.binding_id !== binding_id || inputs.generation !== original.generation || base.generation < original.generation ||
       inputs.digest !== base.digest || asset.digest !== base.digest || base.generation < 1) return;
   const bundle = asset.body as SkillBundle;
   const whole = target_id === "skill:" + binding_id;

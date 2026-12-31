@@ -8,6 +8,7 @@ import type { AdapterDatabase } from "../db.js";
 import { ClaudeCodeDriver } from "./claude-code/driver.js";
 import { createClaudeCodeStack } from "./claude-code/setup.js";
 import { CodexDriver } from "./codex/driver.js";
+import { probeCodexVersion } from "./codex/executable.js";
 import { createCodexStack } from "./codex/setup.js";
 import {
   type HarnessDriverName,
@@ -74,7 +75,8 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     dataDir: (config) => config.codexHome,
     create: (ctx) => {
       if (ctx.config.projectRoot) {
-        return { driver: new CodexDriver({ config: ctx.config, db: ctx.db, evalAvailable: false }) };
+        const harnessVersion = ctx.config.harnessVersion ?? probeCodexVersion(ctx.config.codexHome);
+        return { driver: new CodexDriver({ config: { ...ctx.config, harnessVersion }, db: ctx.db, evalAvailable: false }) };
       }
       const stack = createCodexStack(ctx.config, ctx.db, {
         ...(ctx.adapterPath !== undefined ? { adapterPath: ctx.adapterPath } : {}),

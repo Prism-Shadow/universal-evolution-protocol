@@ -145,8 +145,16 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
   if (deps.project || deps.projectRuntime) mountProjectRoutes(app, deps, deps.project);
   if (deps.project) {
-    // Dedicated local services only need session verification, benchmark import and project operations.
+    // Keep dedicated services scoped to the local project, including its external handoff.
     app.use("*", async (c, next) => {
+      const path = c.req.path;
+      const match = /^\/console\/v1\/experiments\/(exp_p_[a-f0-9]{64})\/rounds\/1\/(?:plan|report|handoff(?:\/.*)?)$/.exec(path);
+      if (match) {
+        const exp = repo.getExperiment(match[1]!);
+        if (exp?.state.project && exp.sourceId === deps.project!.binding.sourceId &&
+            exp.projectId === deps.project!.binding.projectId) return next();
+      }
+      if (c.req.method === "GET" && /^\/console\/v1\/handoffs\/[a-f0-9]{32}$/.test(path)) return next();
       if ((c.req.method === "GET" &&
             (["/console/v1/session", "/console/v1/sessions"].includes(c.req.path) ||
              /^\/console\/v1\/sessions\/[^/]+\/[^/]+$/.test(c.req.path))) ||
@@ -158,11 +166,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     });
   }
 
-  if (!deps.project) {
-    app.use("/experiments/:expId/rounds/:round/handoff/*", limitJsonBody);
-    app.post("/experiments/:expId/rounds/:round/handoff", limitJsonBody);
-    mountHandoff(app, deps, requireConsoleAuth(gateDeps, { scope: "experiment:run" }));
-  }
+  const runScope = deps.project ? "project:run" : "experiment:run";
+  app.use("/experiments/:expId/rounds/:round/handoff/*", limitJsonBody);
+  app.post("/experiments/:expId/rounds/:round/handoff", limitJsonBody);
+  mountHandoff(app, deps, requireConsoleAuth(gateDeps, { scope: runScope }));
 
   const recordsOf = async (row: RsiRevisionRow) => {
     const records = await deps.ingest.readSessionRecords(row.blobSha256);
@@ -1741,7 +1748,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     });
 
   app.post("/experiments/:expId/rounds/:round/plan", limitJsonBody,
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
+    requireConsoleAuth(gateDeps, { scope: runScope }), async c => {
       const auth = c.get("consoleAuth");
       const id = c.req.param("expId");
       const round = parseNonNegativeInt(c.req.param("round") ?? "");

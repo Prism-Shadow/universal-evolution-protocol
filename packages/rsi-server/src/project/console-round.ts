@@ -11,8 +11,9 @@ export async function projectRound(deps: ConsoleDeps, auth: ConsoleAuthContext, 
     throw new ConsoleError(404, 'not_found', 'No such experiment.');
   }
   const plan = projectPlan(exp);
-  const runtime = deps.projectRuntime;
-  if (!plan || !runtime || round !== 1 || exp.currentRound !== 1) conflict();
+  const runtime = deps.project?.runtime ?? deps.projectRuntime;
+  if (!plan || !runtime || round !== 1 || exp.currentRound !== 1 ||
+      (deps.project && (exp.sourceId !== deps.project.binding.sourceId || exp.projectId !== deps.project.binding.projectId))) conflict();
   const source = deps.repo.getSource(exp.sourceId);
   assertConsoleSourceAccess(auth, source);
   if (!auth.scopes.includes('project:preview')) {

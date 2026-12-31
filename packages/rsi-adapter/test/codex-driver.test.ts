@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FULL_VISIBILITY, resolveConfig } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { CodexDriver } from "../src/drivers/codex/driver.js";
+import { createHarnessDriver } from "../src/drivers/registry.js";
 import { createCodexStack } from "../src/drivers/codex/setup.js";
 import { createCodexHooks } from "../src/drivers/codex/hooks.js";
 import { createEvalRunner } from "../src/drivers/codex/eval-runner.js";
@@ -125,6 +126,8 @@ describe("codex driver", () => {
     const driver = start();
     expect(driver.harnessVersion).toBe("0.180.0");
     expect(start("0.179.0").harnessVersion).toBe("0.179.0");
+    const project = createHarnessDriver("codex", { config:{ ...config, projectRoot:config.codexHome }, db });
+    expect(project.driver.harnessVersion).toBe("0.180.0");
     writeFileSync(script, '#!/usr/bin/env node\nconsole.log("other-cli 0.180.0");');
     expect(driver.harnessVersion).toBe("0.180.0");
     expect(start().harnessVersion).toBeUndefined();

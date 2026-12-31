@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import type { ProjectExcerpt, ProjectQuery, SkillBundle } from "@prismshadow/rsi-protocol";
 import { getBoundAdapterInfo } from "../client/adapter-client.js";
 import type { ExperimentState } from "../experiments/engine.js";
+import { handoffFor, handoffReport } from "../experiments/handoff.js";
 import type { RunEventRecord } from "../experiments/events.js";
+import { studentDefaults } from "../experiments/reproduction.js";
 import { parseEvalConcurrency } from "../experiments/verification.js";
 import { verificationReport } from "./report.js";
 import { ConsoleError, type ConsoleAuthContext } from "../http/console-auth.js";
@@ -33,8 +35,8 @@ function bindingConflict(): never {
   throw new ConsoleError(409, "binding_conflict", "Scoped Skill identity or baseline changed.");
 }
 
-async function worktreeOf(ctx: Context, expected?: string): Promise<string | undefined> {
-  if (typeof ctx.deps.adapterClient.getInfo !== "function") return expected;
+async function worktreeOf(ctx: Context, expected?: string) {
+  if (typeof ctx.deps.adapterClient.getInfo !== "function") return {worktreeId:expected, student:studentDefaults()};
   const info = await getBoundAdapterInfo(ctx.deps.adapterClient, ctx.source);
   const worktreeId = info.extensions?.project?.worktree_id;
   if (typeof worktreeId !== "string" || !worktreeId.trim() ||
@@ -42,7 +44,7 @@ async function worktreeOf(ctx: Context, expected?: string): Promise<string | und
       (expected && worktreeId !== expected)) {
     throw new ConsoleError(409, "binding_conflict", "Project adapter identity changed.");
   }
-  return worktreeId;
+  return {worktreeId, student:studentDefaults(info)};
 }
 
 /** Re-read every selected turn at confirmation. Never accept caller-supplied transcript text. */
@@ -92,8 +94,14 @@ async function prepare(ctx: Context, action: string, body: Body) {
       };
     }
   }
-  const { deps, auth, source, query, runtime } = ctx;
-  const worktreeId = await worktreeOf(ctx, savedPlan?.worktreeId);
+  const { deps, auth, source, query } = ctx;
+  const { worktreeId, student } = await worktreeOf(ctx, savedPlan?.worktreeId);
+  // Bind the advertised Student to the reviewed project plan, including CLI drift.
+  const runtime = { ...ctx.runtime,
+    ...(student.model_id && { model_id: student.model_id, provider: student.provider ?? ctx.runtime.provider,
+      thinking: student.thinking ?? "unresolved" }),
+    ...(student.harness_version && {codex_version: student.harness_version}),
+  };
   const { targets } = await deps.adapterClient.projectCatalog(source, query);
   const target = targets.find(t => t.scope === body.scope && t.target_id === body.target_id);
   const unstartedSaved = savedExp && !deps.repo.listRoundRuns(savedExp.expId, 1).length ? savedPlan : undefined;
@@ -195,8 +203,9 @@ async function prepare(ctx: Context, action: string, body: Body) {
     await deps.experiments.createExperiment(auth, {
       source_id: source.sourceId, benchmark_id: bench.benchmark_id,
       target_id: target.target_id, scope: target.scope, binding_id: version.binding_id,
-      eval_environment: runtime.runner === "harbor" ? "target_harness" : "platform_mirror",
-      runtime: { provider: runtime.provider, model_id: runtime.model_id }, runs_per_case: runs,
+      eval_environment: runtime.runner === "platform_mirror" ? "platform_mirror" : "target_harness",
+      runtime: { provider: runtime.provider, model_id: runtime.model_id, thinking:runtime.thinking ?? "unresolved" },
+      runs_per_case: runs,
       ...(optimizer ? { algorithm: optimizer.name } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
     }, plan);
@@ -219,10 +228,14 @@ function current(ctx: Context, id: unknown, requireRun = true) {
 function view(ctx: Context, id: string, review = false) {
   const { exp, plan, round, run } = current(ctx, id, false);
   const events = (run?.events ?? []) as RunEventRecord[];
-  const completed = events.filter(e => e.event === "case.completed").length * exp.runsPerCase;
+  const task = handoffFor(exp, 1);
+  const external = task && handoffReport(exp, task, ctx.deps.now(), false);
+  const completed = external?.trial_progress.scored ?? events.filter(e => e.event === "case.completed").length * exp.runsPerCase;
   const write = ctx.auth.scopes.includes("project:publish") && ctx.auth.scopes.includes("project:preview");
-  const applied = !!round.write_receipt && !plan.rolledBack;
-  const canRollback = write && applied;
+  const rolledBack = !!plan.rolledBack || !!(external && round.write_receipt &&
+    ctx.deps.repo.hasTargetRollback(exp, 1, round.write_receipt.restore_ref));
+  const applied = !!round.write_receipt && !rolledBack;
+  const canRollback = !!run && write && applied;
   const gate = plan.comparison ? null : round.gate_status ?? null;
   const blockers = round.target_proof_ref && !round.deployed
     ? ctx.deps.experiments.projectBlockers(exp) : [];
@@ -241,16 +254,17 @@ function view(ctx: Context, id: string, review = false) {
     runtime: plan.runtime, mode: plan.comparison ? "comparison" : "evolve",
     algorithm: plan.comparison ? null : plan.algorithm ?? expState.algorithm ?? "default",
     algorithm_version: plan.comparison ? null : plan.algorithmVersion ?? expState.algorithm_version ?? null,
-    status: run?.status ?? exp.status,
-    stage: stage?.stage ?? null, attempt: stage?.attempt ?? null,
+    status: run?.status ?? external?.status ?? exp.status,
+    stage: external?.stage ?? stage?.stage ?? null, attempt: stage?.attempt ?? null,
     pause_reason: run?.status === "paused" ? events.at(-1)?.data.reason : null,
-    result: exp.status, error: run?.error?.code ?? null, max_trials: plan.limit, completed,
+    result: exp.status, error: run?.error?.code ?? null, max_trials: external?.trial_progress.planned ?? plan.limit, completed,
+    ...(external && { trial_progress: external.trial_progress }),
     runs_per_case: exp.runsPerCase, ...(plan.concurrency !== undefined ? { concurrency: plan.concurrency } : {}),
     gate, reasons: round.gate_reasons ?? [],
     ...(!run ? { can_start: false } : {}),
     ...verificationReport(plan, round, archived, exp.runsPerCase, review ? "review" : "scores"),
     blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
-    applied, rolled_back: !!plan.rolledBack, can_apply: canApply, can_rollback: canRollback,
+    applied, rolled_back: rolledBack, can_apply: canApply, can_rollback: canRollback,
     ...(review ? {
       confirm: action && digest([action, plan.id, plan.target, round.candidate_hash, round.write_receipt]),
     } : {}),
