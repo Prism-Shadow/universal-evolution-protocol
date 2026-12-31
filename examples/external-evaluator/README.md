@@ -77,6 +77,7 @@ node "$tool" run "$H" test candidate V2
 - 每批按计划并发上限分组，每组派发前重新核对授权，撤销后停止派发后续组。已在途的任务需执行器管理。画布统计已上报成绩，执行机上用 `status` 查实际队列。
 - 同一计划只运行一个写入进程。不要手工重复上报。重发同一条 `run` 时先原样补交未确认的回执，再按原试次 ID 恢复。无法确认是否已作答时停止。Harbor 原始记录在 `UEP_EVALUATION_DIR/harbor/<trial_id>/job`。核对 Codex rollout 的版本、provider、模型和思考强度，核对成功读取指定 Skill 的完整输出。严格要求读取时，缺证据即停止。
 - 有效的超时成绩保留。评分异常登记为 `null`，不补零。`regrade` 先重读原生结果，仅在产物清单和文件指纹未变化时调用 Harbor 的独立复评。需要支持 separate 模式的 verifier。无法重放时保留缺分，不再调用 Student。
+- 训练题确需重新作答时，先取得用户对该试次的单独授权。执行端为本次命令设置 `UEP_APPROVED_RETRY_TRIAL_ID`，值为已确认缺分的原试次编号，再调用 `node "$tool" retry "$H" train candidate V2`（原版用 `train baseline`）。执行器只为该题该遍新建一次作答，保留原记录。重复授权同一编号、有效成绩和测试题均拒绝。若中断，先查 `status`，按原流程恢复已启动的试次。
 - 数据目录按计划保存 SQLite 检查点，`traces/<trial_id>` 是对应试次的逻辑引用。保留检查点和原产物直到完成审阅。每个计划固定一台执行机，未提供跨机互斥、跨实验基线复用或独立认证，外部成绩仍为 `verified:false`。
 
 ## 执行器模块

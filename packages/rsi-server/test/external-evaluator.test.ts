@@ -145,6 +145,47 @@ it("replays unreported missing grades and regrades the saved artifacts in one ca
   expect(answers.size).toBe(8);
 });
 
+it("retries only the approved missing training slot, preserving the prior receipt and valid zeroes", async () => {
+  const {driver,batch,answers,data,report} = fixture();
+  const input = batch();
+  let first = "";
+  driver.grade = async task => {
+    if (!first) { first = task.trial_id; throw new Error("interrupted"); }
+    return {score:0};
+  };
+  const {training} = await evaluate("run",input);
+  const retry = {...input,approvedRetryId:first};
+  await expect(evaluate("retry",input)).rejects.toThrow(/approved/);
+  await expect(evaluate("retry",{...input,approvedRetryId:training[1].trial_id})).rejects.toThrow(/approved/);
+  await expect(evaluate("retry",{...retry,report(body:unknown) {
+    report(body); throw new Error("lost receipt");
+  }})).rejects.toThrow(/lost receipt/);
+  const restored = await evaluate("run",input);
+  expect(restored.training.slice(1)).toEqual(training.slice(1));
+  expect(restored.training[0]).toMatchObject({case_id:"train0",repeat:1,score:0});
+  expect(restored.training[0].trial_id).not.toBe(first);
+  expect(data.failures?.[0]?.trial).toMatchObject({trial_id:first,score:null});
+  await expect(evaluate("retry",retry)).rejects.toThrow(/approved/);
+  expect(answers.size).toBe(91);
+});
+
+it("never redispatches a replacement after an interruption or a second failure", async () => {
+  const {driver,batch,answers} = fixture();
+  const input = batch();
+  driver.grade = async () => { throw new Error("no grade"); };
+  const {training} = await evaluate("run",input);
+  const retry = {...input, approvedRetryId:training[2].trial_id};
+  const answer = driver.answer;
+  driver.answer = async task => { await answer(task); throw new Error("lost answer"); };
+  await expect(evaluate("retry",retry)).rejects.toThrow(/Unresolved/);
+  await expect(evaluate("retry",retry)).rejects.toThrow(/approved/);
+  expect(await evaluate("status",input)).toMatchObject({unresolved:1,reported:89});
+  Object.assign(driver,{recover:({trial_id}:{trial_id:string}) => ({artifact:"private:"+trial_id})});
+  expect(await evaluate("run",input)).toMatchObject({missing:90,reported:89});
+  await expect(evaluate("retry",retry)).rejects.toThrow(/approved/);
+  expect(answers.size).toBe(91);
+});
+
 it.each([1,8])("resolves %i unknown invocations before starting new Student calls", async missing => {
   const {driver,batch,answers} = fixture();
   const answer = driver.answer;

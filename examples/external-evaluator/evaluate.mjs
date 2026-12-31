@@ -91,8 +91,8 @@ async function execute(slot, driver, batch, save) {
 
 // load() rechecks the live capability, phase and authorized version. No task list,
 // model, command, grade or concurrency limit is accepted from the invoker.
-export async function evaluate(mode, {directory, load, prepare, report, progress, evidenceId}) {
-  if (!["run", "status", "regrade"].includes(mode)) throw new Error("Invalid operation");
+export async function evaluate(mode, {directory, load, prepare, report, progress, evidenceId, approvedRetryId}) {
+  if (!["run", "status", "regrade", "retry"].includes(mode)) throw new Error("Invalid operation");
   const initial = load();
   const {exp_id, round, plan_id, inputs} = initial;
   const {evaluation: batch, concurrency} = inputs;
@@ -121,10 +121,12 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
     const put = db.prepare("INSERT OR REPLACE INTO checkpoints VALUES (?, ?)");
     const save = s => put.run(s.trial_id, JSON.stringify(s));
     const arm = pick(batch, ["split", "side", "candidate_id"]);
+    // One durable replacement per original slot. Never overwrite the failed attempt.
+    const replacementId = id => digest(["retry", id]);
     const slots = batch.case_ids.flatMap(case_id => Array.from({length: batch.repetitions}, (_, i) => {
       const repeat = i + 1;
       const trial_id = digest([exp_id, round, plan_id, arm, case_id, repeat]);
-      const saved = get.get(trial_id);
+      const saved = get.get(replacementId(trial_id)) ?? get.get(trial_id);
       return saved ? JSON.parse(saved.value) : {case_id, repeat, trial_id};
     }));
     const key = s => JSON.stringify([s.case_id, s.repeat]);
@@ -132,6 +134,11 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
       const remote = new Map(current.recorded.map(s => [key(s), s]));
       for (const s of slots) {
         const entry = remote.get(key(s));
+        if (s.replaces && !s.acknowledged && entry?.trial_id === s.replaces && entry.scored === false) {
+          s.reported = false;
+          continue;
+        }
+        if (s.replaces && !entry) throw new Error("Missing original trial");
         if (entry && (entry.trial_id !== s.trial_id || !s.trial || (entry.scored && s.trial.score === null))) {
           throw new Error("Conflicting writer or missing local checkpoint");
         }
@@ -158,6 +165,8 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
       }
     }
     async function submit(ready) {
+      // A second missing score cannot replace the original missing receipt.
+      ready = ready.filter(s => !s.replaces || s.trial.score !== null);
       if (!ready.length) return;
       await report({kind: "trials", ...arm, trials: ready.map(s => s.trial)});
       db.exec("BEGIN IMMEDIATE");
@@ -178,6 +187,21 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
       await submit(wave.filter((_, j) => jobs[j].status === "fulfilled"));
       if (jobs.some(job => job.status === "rejected")) throw new Error("Unresolved trial");
       stopOnFailure(wave);
+    }
+    if (mode === "retry") {
+      const index = slots.findIndex(s => s.trial_id === approvedRetryId);
+      const original = slots[index];
+      if (batch.split !== "train" || !original?.reported || original.replaces || original.trial.score !== null) {
+        throw new Error("Expected one approved, acknowledged missing training trial");
+      }
+      await waves([original], async () => {
+        if (!original.reported) throw new Error("Missing original trial");
+        const {case_id, repeat, trial_id} = original;
+        const fresh = {case_id, repeat, replaces: trial_id, trial_id: replacementId(trial_id)};
+        slots[index] = fresh;
+        await run([fresh]);
+      });
+      return result(slots, true);
     }
     // Replay exactly what was saved before regrading or spending any more Student calls.
     await waves(slots.filter(s => s.trial && !s.reported), submit);
@@ -208,13 +232,16 @@ async function main() {
   const mode = readEvidence ? "status" : args[0];
   const {UEP_EVALUATION_DIR: directory, UEP_EVALUATOR_MODULE: module, UEP_HANDOFF_FILE: file} = process.env;
   const checkOnly = mode === "check" && args.length === 2;
-  const validBatch = !extra.length && ["run","status","regrade"].includes(mode) &&
+  const approvedRetryId = process.env.UEP_APPROVED_RETRY_TRIAL_ID;
+  const retry = mode === "retry" && split === "train" && /^[0-9a-f]{64}$/.test(approvedRetryId ?? "");
+  const validBatch = !extra.length && (retry || ["run","status","regrade"].includes(mode)) &&
     ["train","test"].includes(split) && ["baseline","candidate"].includes(side) &&
     (!readEvidence || split === "train" && /^[0-9a-f]{64}$/.test(evidenceId)) &&
     (candidate === undefined || side === "candidate" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(candidate));
   if (!/^[0-9a-f]{32}$/.test(id) || !(checkOnly || validBatch)) {
     console.error("Usage: evaluate.mjs check HANDOFF_ID");
     console.error("       evaluate.mjs run|status|regrade HANDOFF_ID train|test baseline|candidate [CANDIDATE_ID]");
+    console.error("       evaluate.mjs retry HANDOFF_ID train baseline|candidate [CANDIDATE_ID] (requires UEP_APPROVED_RETRY_TRIAL_ID)");
     console.error("       evaluate.mjs evidence HANDOFF_ID train baseline|candidate [CANDIDATE_ID] TRIAL_ID");
     process.exitCode = 1;
     return;
@@ -246,7 +273,7 @@ async function main() {
     try { call("report", "--report-file", path); } finally { unlinkSync(path); }
   }
   const output = await evaluate(mode, {
-    directory, evidenceId,
+    directory, evidenceId, approvedRetryId,
     load: () => call("inputs", "--split", split, "--side", side, ...(candidate ? ["--candidate-id", candidate] : [])),
     prepare: async plan => (await import(pathToFileURL(module).href)).prepare(plan),
     report, progress:report,
