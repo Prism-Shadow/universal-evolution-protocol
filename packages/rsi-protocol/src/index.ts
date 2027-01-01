@@ -74,6 +74,12 @@ export {
   type SignProofOptions,
 } from "./signature.js";
 export { DOMAIN_NAMES, filterSnapshotByVisibility, isKnownTraceRecord } from "./visibility.js";
+export {
+  classifyAmspToolOutput,
+  toolCallIdOf,
+  type AmspToolOutcome,
+  type AmspToolStatus,
+} from "./amsp-tools.js";
 export { arbitrateRevisionPush, type RevisionDecision, type StoredRevision } from "./merge.js";
 export {
   readSkillFrontmatterName,

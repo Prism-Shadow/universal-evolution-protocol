@@ -69,6 +69,8 @@ export function createOpenCodeStack(
     config,
     db,
     dbPath: config.opencodeDbPath,
+    dataDir: config.opencodeDataDir,
+    configDir: config.opencodeConfigDir,
     skillsDir: config.opencodeSkillsDir,
     sourceId: config.sourceId,
     harnessVersion: config.harnessVersion,

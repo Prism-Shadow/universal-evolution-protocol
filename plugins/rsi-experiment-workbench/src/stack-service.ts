@@ -120,6 +120,7 @@ const KNOWN_ADAPTER_SOURCE_IDS = [
   "penguin-local",
   "claude_code-local",
   "opencode-local",
+  "pi-local",
   "custom-local",
 ] as const;
 

@@ -293,6 +293,8 @@ const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }>
   { name: "2026-12-21-physical-targets", sql: PHYSICAL_TARGETS_SCHEMA },
   { name: "2026-12-17-project-scopes", sql:
     "CREATE TABLE IF NOT EXISTS project_scopes (scope TEXT PRIMARY KEY, relative_dir TEXT NOT NULL);" },
+  { name: "2026-12-30-queue-head-prefix", sql:
+    "ALTER TABLE queue_sessions ADD COLUMN head_prefix_sha256 TEXT;" },
 ];
 
 export class AdapterDatabase {

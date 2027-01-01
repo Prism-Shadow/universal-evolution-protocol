@@ -14,7 +14,7 @@ export const commands = {
     action:["status","claim","inputs","report","recheck"], "report-file":"PATH",
     split:["train","test"], side:["baseline","candidate"], "candidate-id":"ID" }),
   "bind-source": command(["SOURCE_ID", "ENDPOINT_URL"], {
-    driver: ["custom", "codex", "penguin", "claude_code", "opencode"], "credentials-file": "PATH",
+    driver: ["custom", "codex", "penguin", "claude_code", "opencode", "pi"], "credentials-file": "PATH",
   }),
   "import-session": command(["SOURCE_ID", "FILE"]),
   "import-bench": command(["BENCHMARK_ID", "PATH"]),

@@ -36,11 +36,13 @@ import {
   type ClaudeSessionHead,
 } from "../codex/project.js";
 import type { ClaudeHooks } from "./hooks.js";
-import { normalizeClaudeTranscript } from "./normalize.js";
+import { applyClaudeSubagentScan, normalizeClaudeTranscript } from "./normalize.js";
 import { claudeSkillsDir } from "./paths.js";
+import { claudeStudentRuntime, probeClaudeHarnessVersion } from "./student-runtime.js";
 import {
   claudeFileState,
   discoverClaudeSessions,
+  listClaudeSubagentFiles,
   readClaudeTranscript,
 } from "./transcript.js";
 
@@ -63,9 +65,27 @@ export class ClaudeCodeDriver implements HarnessDriver {
   readonly backgroundDiscovery: boolean;
   readonly project?: WorktreeProject;
   private readonly capture: CaptureQueue;
+  private probedVersion?: string;
 
   get targetScopes() {
     return this.project?.scopes();
+  }
+
+  get harnessVersion() {
+    return this.options.config.harnessVersion ?? this.probedVersion;
+  }
+
+  async ensureHarnessVersion() {
+    if (this.options.config.harnessVersion !== undefined) return this.options.config.harnessVersion;
+    this.probedVersion ??= await probeClaudeHarnessVersion();
+    return this.probedVersion;
+  }
+
+  async studentRuntime() {
+    return claudeStudentRuntime({
+      configDir: this.options.config.claudeConfigDir,
+      ...(this.options.config.projectRoot ? { projectRoot: this.options.config.projectRoot } : {}),
+    });
   }
 
   constructor(private readonly options: ClaudeCodeDriverOptions) {
@@ -126,6 +146,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
       const discovered = await discoverClaudeSessions(this.options.config.claudeConfigDir);
       const loaded: ClaudeSessionHead[] = [];
       for (const session of discovered) {
+        if (session.kind === "subagent") continue;
         const head = await readClaudeSessionHead(session);
         if (head !== null) loaded.push(head);
       }
@@ -197,6 +218,11 @@ export class ClaudeCodeDriver implements HarnessDriver {
 
     const sessions = await discoverClaudeSessions(config.claudeConfigDir);
     const session = sessions.find((item) => item.sessionId === req.session_id);
+    if (session !== undefined && session.size > 64 * 1024 * 1024) {
+      throw new RsiError("payload_too_large", "This Session is beyond what one pull may carry.", {
+        phase: "pull_traces",
+      });
+    }
     if (session === undefined || (isPreview && !safeTranscriptFile(session.filePath))) {
       throw new RsiError(
         "session_not_found",
@@ -239,10 +265,16 @@ export class ClaudeCodeDriver implements HarnessDriver {
       identity = read.identity;
     }
 
-    const normalized = normalizeClaudeTranscript(entries, session.sessionId, {
-      droppedLines,
-      tornTail,
-    });
+    const scanned = session.kind === "subagent"
+      ? { files: [], scanned: true, truncated: false }
+      : await listClaudeSubagentFiles(session.projectDir, session.sessionId);
+    const normalized = applyClaudeSubagentScan(
+      normalizeClaudeTranscript(entries, session.sessionId, {
+        droppedLines,
+        tornTail,
+      }),
+      scanned,
+    );
     const startedAt = normalized.startedAt ?? new Date(session.mtimeMs).toISOString();
     const updatedAt = normalized.updatedAt ?? new Date(session.mtimeMs).toISOString();
     const visibility = { ...normalized.visibility };
@@ -261,7 +293,12 @@ export class ClaudeCodeDriver implements HarnessDriver {
         normalization: "normalized",
         ...(normalized.title !== undefined ? { title: normalized.title } : {}),
         ...(normalized.workspace !== undefined ? { workspace: normalized.workspace } : {}),
-        childSessions: normalized.childSessions,
+        ...(session.parentSessionId !== undefined ? { parentSessionId: session.parentSessionId } : {}),
+        ...(visibility.subagents === "available" || visibility.subagents === "partial"
+          ? normalized.childSessions.length > 0
+            ? { childSessions: normalized.childSessions }
+            : {}
+          : {}),
         startedAt,
         startedAtSource: "transcript",
         updatedAt,
@@ -292,7 +329,12 @@ export class ClaudeCodeDriver implements HarnessDriver {
       normalization: "normalized",
       ...(normalized.title !== undefined ? { title: normalized.title } : {}),
       ...(normalized.workspace !== undefined ? { workspace: normalized.workspace } : {}),
-      childSessions: normalized.childSessions,
+      ...(session.parentSessionId !== undefined ? { parentSessionId: session.parentSessionId } : {}),
+      ...(visibility.subagents === "available" || visibility.subagents === "partial"
+        ? normalized.childSessions.length > 0
+          ? { childSessions: normalized.childSessions }
+          : {}
+        : {}),
       startedAt,
       startedAtSource: "transcript",
       updatedAt,

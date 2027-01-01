@@ -64,12 +64,12 @@ function parseDriver(
   if (raw === undefined) return undefined;
   const parsed = parseDriverPreference(raw);
   if (parsed === undefined) {
-    err(io).write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, or opencode\n`);
+    err(io).write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, opencode, or pi\n`);
     return undefined;
   }
   if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
     err(io).write(
-      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, or opencode\n`,
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, opencode, or pi\n`,
     );
     return undefined;
   }
@@ -178,7 +178,7 @@ function printDownHuman(result: RsiDownResult, io: RsiStackIo | undefined): void
 
 const sharedStackOpts = (cmd: Command): Command =>
   cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, or opencode)", "auto")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, opencode, or pi)", "auto")
     .option("--project <id>", "RSI project id", "default_project")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id (default <driver>-local)")
@@ -242,7 +242,7 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
     .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, status, show, review, apply, rollback, stop)")
     .option("--cwd <directory>", "Invoking workspace", process.cwd())
     .option("--legacy", "Use the dedicated Codex project service")
-    .option("--driver <driver>", "Local project source: codex, claude_code or opencode")
+    .option("--driver <driver>", "Local project source: codex, claude_code, opencode or pi")
     .option("--dir <directory>", "Official or Harbor benchmark directory for import")
     .option("--stdin", "Read the JSON request from stdin")
     .option("--read-only", "Open a metadata and scores-only Workbench link")
@@ -260,7 +260,7 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
           input.read_only = true;
         }
         const driver = flags.driver;
-        if (driver !== undefined && driver !== "codex" && driver !== "claude_code" && driver !== "opencode") throw new Error("Invalid project driver.");
+        if (driver !== undefined && driver !== "codex" && driver !== "claude_code" && driver !== "opencode" && driver !== "pi") throw new Error("Invalid project driver.");
         const result = await runProjectCommand({
           legacy: flags.legacy, driver: driver || undefined,
           action, input, cwd: flags.cwd, penguin: flags.penguin, benchmarkDir: flags.dir,

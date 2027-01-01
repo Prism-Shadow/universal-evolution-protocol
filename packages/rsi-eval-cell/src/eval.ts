@@ -318,9 +318,7 @@ type CodexLauncher = { command: string; argsPrefix: string[] };
 
 function localCodexVersion(probe: typeof probeOutput, executable?: CodexLauncher) {
   if (executable) return probe(executable.command, [...executable.argsPrefix, "--version"]);
-  return process.platform === "win32"
-    ? probe("cmd.exe", ["/d", "/c", "codex --version"])
-    : probe("codex", ["--version"]);
+  return probeCodexVersionLine(probe);
 }
 
 /** Resolve a mutable tag once, verify the executable without credentials, then pin the image ID. */
@@ -357,8 +355,22 @@ export function matchedCodexBackend(
   return { ...dockerBackend(id, model, endpoint, expectedModel), imageId: id, runtime: { version, model, ...demo } };
 }
 
+function probeCodexVersionLine(probe: (command: string, args: string[]) => string): string {
+  const configured = process.env.CODEX_BIN?.trim();
+  if (configured) {
+    if (process.platform === "win32" && /\.(cmd|bat)$/i.test(configured)) {
+      return probe(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", configured, "--version"]);
+    }
+    return probe(configured, ["--version"]);
+  }
+  return process.platform === "win32"
+    ? probe("cmd.exe", ["/d", "/c", "codex --version"])
+    : probe("codex", ["--version"]);
+}
+
 function resolveHostCodexExecutable(): { command: string; argsPrefix: string[] } {
-  const candidates = commandCandidates("codex");
+  const configured = process.env.CODEX_BIN?.trim();
+  const candidates = configured ? [configured, ...commandCandidates("codex")] : commandCandidates("codex");
   for (const candidate of candidates) {
     const dir = path.dirname(candidate);
     const scriptCandidates =

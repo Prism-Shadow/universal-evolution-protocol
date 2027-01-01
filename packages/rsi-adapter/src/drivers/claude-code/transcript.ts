@@ -20,6 +20,67 @@ export interface ClaudeSessionFile {
   mtimeMs: number;
   size: number;
   identity: string;
+  kind: "main" | "subagent";
+  parentSessionId?: string;
+}
+
+const SUBAGENT_FILE = /^agent-[A-Za-z0-9._-]{1,194}\.jsonl$/;
+const MAX_JSONL_PER_PROJECT = 10_000;
+
+async function sessionFileOf(
+  filePath: string,
+  sessionId: string,
+  projectDir: string,
+  extra: Pick<ClaudeSessionFile, "kind" | "parentSessionId">,
+): Promise<ClaudeSessionFile | null> {
+  let fileInfo;
+  try {
+    fileInfo = await lstat(filePath, { bigint: true });
+  } catch {
+    return null;
+  }
+  if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) return null;
+  return {
+    sessionId,
+    filePath,
+    projectDir,
+    mtimeMs: Number(fileInfo.mtimeMs),
+    size: Number(fileInfo.size),
+    identity: fileVersion(fileInfo),
+    ...extra,
+  };
+}
+
+export async function listClaudeSubagentFiles(
+  projectDir: string,
+  parentSessionId: string,
+): Promise<{ files: ClaudeSessionFile[]; scanned: boolean; truncated: boolean }> {
+  const subDir = path.join(projectDir, parentSessionId, "subagents");
+  let names: string[];
+  try {
+    const info = await lstat(subDir);
+    if (!info.isDirectory() || info.isSymbolicLink()) return { files: [], scanned: true, truncated: false };
+    names = await readdir(subDir);
+  } catch (error) {
+    const code = error !== null && typeof error === "object" && "code" in error ? String(error.code) : "";
+    if (code === "ENOENT") return { files: [], scanned: true, truncated: false };
+    return { files: [], scanned: false, truncated: false };
+  }
+  const files: ClaudeSessionFile[] = [];
+  let truncated = false;
+  for (const name of names) {
+    if (!SUBAGENT_FILE.test(name)) continue;
+    if (files.length >= MAX_JSONL_PER_PROJECT) {
+      truncated = true;
+      break;
+    }
+    const file = await sessionFileOf(path.join(subDir, name), name.slice(0, -".jsonl".length), projectDir, {
+      kind: "subagent",
+      parentSessionId,
+    });
+    if (file !== null) files.push(file);
+  }
+  return { files, scanned: true, truncated };
 }
 
 export interface ClaudeTranscriptRead {
@@ -54,28 +115,38 @@ export async function discoverClaudeSessions(configDir: string): Promise<ClaudeS
     } catch {
       continue;
     }
+    let counted = 0;
+    const mains: ClaudeSessionFile[] = [];
     for (const name of names) {
       if (!SESSION_FILE.test(name)) continue;
-      const filePath = path.join(projectDir, name);
-      let fileInfo;
-      try {
-        fileInfo = await lstat(filePath, { bigint: true });
-      } catch {
-        continue;
-      }
-      if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) continue;
-      found.push({
-        sessionId: name.slice(0, -".jsonl".length),
-        filePath,
-        projectDir,
-        mtimeMs: Number(fileInfo.mtimeMs),
-        size: Number(fileInfo.size),
-        identity: fileVersion(fileInfo),
+      if (counted >= MAX_JSONL_PER_PROJECT) break;
+      const file = await sessionFileOf(path.join(projectDir, name), name.slice(0, -".jsonl".length), projectDir, {
+        kind: "main",
       });
+      if (file === null) continue;
+      counted += 1;
+      mains.push(file);
+      found.push(file);
+    }
+    for (const main of mains) {
+      const nested = await listClaudeSubagentFiles(projectDir, main.sessionId);
+      for (const file of nested.files) {
+        if (counted >= MAX_JSONL_PER_PROJECT) break;
+        counted += 1;
+        found.push(file);
+      }
     }
   }
   found.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.sessionId < b.sessionId ? -1 : 1));
   return found;
+}
+
+export function claudeEntryMatchesSession(
+  session: ClaudeSessionFile,
+  entrySessionId: string | undefined,
+): boolean {
+  if (entrySessionId === undefined || entrySessionId === session.sessionId) return true;
+  return session.kind === "subagent" && session.parentSessionId === entrySessionId;
 }
 
 export async function claudeFileState(

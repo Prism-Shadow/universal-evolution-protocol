@@ -12,7 +12,7 @@ export type { AmspRecord };
 
 export type RsiProtocolVersion = "v1";
 
-export type HarnessType = "codex" | "claude_code" | "opencode" | "penguin" | "custom";
+export type HarnessType = "codex" | "claude_code" | "opencode" | "penguin" | "pi" | "custom";
 
 export type ConnectionMode = "push" | "pull";
 
@@ -166,6 +166,13 @@ export interface HarnessInfo {
     adapter?: AdapterExtensionInfo;
     /** Explicit defaults of this Harness. The executor must still check the actual run. */
     student_runtime?: { model_id: string; provider?: string; thinking?: string };
+    /** Present when discovery attempted to resolve student defaults. */
+    student_runtime_status?: "configured" | "unresolved";
+    runtime_gaps?: Array<{
+      field: "student_runtime" | "harness_version" | "codex_cell";
+      reason: "unreported" | "source_error" | "unsupported";
+      detail?: { code?: string };
+    }>;
     /** Startup verifies the executable, not the provider response. */
     codex_cell?: { version: string; model: string; demo_config_sha256?: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */

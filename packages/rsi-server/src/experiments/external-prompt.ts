@@ -2,7 +2,7 @@ import { configured, type AlgorithmConfig, type Reproduction } from "./reproduct
 import { ALGORITHM_CATALOG } from "./algorithms.js";
 
 const harnessNames = new Map([
-  ["codex", "Codex CLI"], ["claude_code", "Claude Code"], ["opencode", "OpenCode"], ["penguin", "PenguinHarness"],
+  ["codex", "Codex CLI"], ["claude_code", "Claude Code"], ["opencode", "OpenCode"], ["penguin", "PenguinHarness"], ["pi", "Pi"],
 ]);
 
 // Display labels only. The authorized inputs retain the exact IDs, versions and digests.

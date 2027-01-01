@@ -43,7 +43,7 @@ export interface ControlTokenInput {
 }
 
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const PROJECT_DRIVERS = new Set<HarnessDriverName>(["codex", "claude_code", "opencode"]);
+const PROJECT_DRIVERS = new Set<HarnessDriverName>(["codex", "claude_code", "opencode", "pi"]);
 
 /** Every registered harness name, including slots that are not implemented yet. */
 export type AdapterDriverKind = HarnessDriverName;
@@ -64,6 +64,7 @@ export interface AdapterBindingOptions {
   opencodeDbPath?: string;
   penguinDataDir?: string;
   penguinServerUrl?: string;
+  piAgentDir?: string;
   statusOverlay?: boolean;
   controlTokens?: readonly ControlTokenInput[];
   controlToken?: string;
@@ -142,6 +143,7 @@ export interface AdapterConfig {
   opencodeSkillsDir: string;
   opencodeEvalImage?: string;
   claudeConfigDir: string;
+  piAgentDir: string;
 }
 
 export function resolveConfig(
@@ -183,6 +185,13 @@ export function resolveConfig(
       blankToUndefined(env.CLAUDE_CONFIG_DIR) ??
       defaultClaudeConfigDir(),
   );
+  const piAgentDir = path.resolve(
+    blankToUndefined(options.piAgentDir) ??
+      blankToUndefined(env.RSI_ADAPTER_PI_AGENT_DIR) ??
+      blankToUndefined(env.PI_CODING_AGENT_DIR) ??
+      blankToUndefined(env.PI_AGENT_DIR) ??
+      path.join(os.homedir(), ".pi", "agent"),
+  );
   const penguinServerUrl = blankToUndefined(options.penguinServerUrl ?? env.PENGUIN_SERVER_URL);
   const controlTokens = resolveControlTokens(options, env);
   const trustedProofKeys = resolveTrustedProofKeys(options, env);
@@ -221,7 +230,7 @@ export function resolveConfig(
     options.projectRoot ?? options.worktree ?? env.RSI_ADAPTER_PROJECT_ROOT ?? env.RSI_ADAPTER_WORKTREE,
   );
   if (rawProjectRoot && (!PROJECT_DRIVERS.has(driver) || host !== "127.0.0.1")) {
-    throw new Error("Project mode requires a local Codex, Claude Code, or OpenCode adapter.");
+    throw new Error("Project mode requires a local Codex, Claude Code, OpenCode, or Pi adapter.");
   }
   const resolvedProjectRoot = rawProjectRoot ? realpathSync.native(rawProjectRoot) : undefined;
 
@@ -244,6 +253,7 @@ export function resolveConfig(
     opencodeDataDir: opencode.dataDir,
     claudeConfigDir,
     penguinDataDir,
+    piAgentDir,
     profile,
     projectRoot: resolvedProjectRoot,
   });
@@ -281,7 +291,8 @@ export function resolveConfig(
     projectId:
       options.projectId ??
       (resolvedProjectRoot && managed ? computeWorktreeId(resolvedProjectRoot) : "default_project"),
-    agentId: blankToUndefined(options.agentId),
+    agentId:
+      blankToUndefined(options.agentId) ?? (driver === "penguin" ? "default_agent" : undefined),
     rsiServerUrl: blankToUndefined(options.rsiServerUrl ?? env.RSI_SERVER_URL),
     penguinServerUrl,
     controlTokens,
@@ -290,7 +301,8 @@ export function resolveConfig(
     statusOverlay: options.statusOverlay ?? penguinServerUrl !== undefined,
     connectionModes,
     accessLevel: "white_box",
-    harnessVersion: options.harnessVersion,
+    harnessVersion:
+      blankToUndefined(options.harnessVersion) ?? blankToUndefined(env.RSI_ADAPTER_HARNESS_VERSION),
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
     ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
@@ -312,6 +324,7 @@ export function resolveConfig(
     opencodeDbPath: opencode.dbPath,
     opencodeSkillsDir: opencode.skillsDir,
     opencodeEvalImage: blankToUndefined(options.opencodeEvalImage ?? env.RSI_OPENCODE_EVAL_IMAGE),
+    piAgentDir,
   };
 
   const bindingInputs: AdapterBindingOptions[] = [];
@@ -432,7 +445,7 @@ export function resolveBindingConfig(
 
   const rawProjectRoot = blankToUndefined(input.projectRoot ?? input.worktree);
   if (rawProjectRoot && (!PROJECT_DRIVERS.has(driver) || baseConfig.host !== "127.0.0.1")) {
-    throw new Error("Project mode requires a local Codex, Claude Code, or OpenCode adapter.");
+    throw new Error("Project mode requires a local Codex, Claude Code, OpenCode, or Pi adapter.");
   }
   const projectRoot = rawProjectRoot ? realpathSync.native(rawProjectRoot) : undefined;
   const worktreeId = projectRoot ? computeWorktreeId(projectRoot) : undefined;
@@ -442,12 +455,15 @@ export function resolveBindingConfig(
     opencodeDataDir: opencode.dataDir,
     claudeConfigDir,
     penguinDataDir,
+    piAgentDir: input.piAgentDir !== undefined ? path.resolve(input.piAgentDir) : baseConfig.piAgentDir,
     profile,
     projectRoot,
   });
   const projectId = blankToUndefined(input.projectId) ?? worktreeId ?? baseConfig.projectId ?? "default_project";
   const configRoots = driver === "codex" ? [codexHome] : driver === "claude_code" ? [claudeConfigDir]
-    : driver === "opencode" ? [opencode.dataDir, opencode.configDir, opencode.dbPath] : [penguinDataDir];
+    : driver === "opencode" ? [opencode.dataDir, opencode.configDir, opencode.dbPath]
+    : driver === "pi" ? [input.piAgentDir !== undefined ? path.resolve(input.piAgentDir) : baseConfig.piAgentDir]
+    : [penguinDataDir];
   const configKey = configRoots.map(root => root && normalizePathForHash(existsSync(root) ? realpathSync.native(root) : root));
   const slug = projectRoot && (path.basename(projectRoot).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 48) || "project");
   const bindingHash = createHash("sha256").update(JSON.stringify([driver, configKey, profile, worktreeId, projectId])).digest("hex");
@@ -534,6 +550,7 @@ export function resolveBindingConfig(
     opencodeDbPath: opencode.dbPath,
     opencodeSkillsDir: opencode.skillsDir,
     opencodeEvalImage: blankToUndefined(input.opencodeEvalImage) ?? baseConfig.opencodeEvalImage,
+    piAgentDir: input.piAgentDir !== undefined ? path.resolve(input.piAgentDir) : baseConfig.piAgentDir,
   };
 }
 
@@ -722,6 +739,9 @@ function parseBindingEntry(raw: unknown, label: string): AdapterBindingOptions {
     ...(str("penguinDataDir", "penguin_data_dir") !== undefined
       ? { penguinDataDir: str("penguinDataDir", "penguin_data_dir") }
       : {}),
+    ...(str("piAgentDir", "pi_agent_dir") !== undefined
+      ? { piAgentDir: str("piAgentDir", "pi_agent_dir") }
+      : {}),
     ...(str("penguinServerUrl", "penguin_server_url") !== undefined
       ? { penguinServerUrl: str("penguinServerUrl", "penguin_server_url") }
       : {}),
@@ -810,6 +830,7 @@ function defaultSourceForDriver(
     opencodeDataDir: string;
     claudeConfigDir: string;
     penguinDataDir: string;
+    piAgentDir: string;
     profile?: string;
     projectRoot?: string;
   },
@@ -821,7 +842,15 @@ function defaultSourceForDriver(
   if (driver === "codex") return defaultCodexSourceId(dirs.codexHome, suffix);
   if (driver === "opencode") return defaultOpenCodeSourceId(dirs.opencodeDataDir, suffix);
   if (driver === "claude_code") return defaultClaudeSourceId(dirs.claudeConfigDir, suffix);
+  if (driver === "pi") return defaultPiSourceId(dirs.piAgentDir, suffix);
   return defaultSourceId(dirs.penguinDataDir, suffix);
+}
+
+function defaultPiSourceId(agentDir: string, profile?: string): string {
+  const digest = createHash("sha256")
+    .update(`pi\0${os.hostname()}\0${normalizePathForHash(agentDir)}\0${profile ?? ""}`)
+    .digest("hex");
+  return `pi-${digest.slice(0, 16)}`;
 }
 
 function normalizePathForHash(dirPath: string): string {

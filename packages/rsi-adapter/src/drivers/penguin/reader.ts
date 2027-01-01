@@ -34,6 +34,7 @@ export interface ShardRead {
   droppedLines: number;
   /** The file did not end in a newline, so its last partial line was ignored. */
   tornTail: boolean;
+  missing?: boolean;
 }
 
 export function openWebDb(penguinDataDir: string): DatabaseSync | null {
@@ -129,7 +130,7 @@ export function readJsonlShard(filePath: string): ShardRead {
     text = readFileSync(filePath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { records: [], droppedLines: 0, tornTail: false };
+      return { records: [], droppedLines: 0, tornTail: false, missing: true };
     }
     throw error;
   }

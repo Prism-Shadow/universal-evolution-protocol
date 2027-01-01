@@ -17,6 +17,7 @@ export interface QueueSessionRow {
   rolloutPath: string;
   fileIdentity: string | null;
   byteOffset: number;
+  headPrefixSha256: string | null;
   currentGeneration: number;
   lastRevision: number;
   lastAckedRevision: number;
@@ -138,6 +139,7 @@ export interface CommitCaptureInput {
     rolloutPath: string;
     fileIdentity: string | null;
     byteOffset: number;
+    headPrefixSha256?: string | null;
     currentGeneration: number;
     lastRevision: number;
     lastAckedRevision: number;
@@ -247,6 +249,10 @@ function toSession(r: Row): QueueSessionRow {
     rolloutPath: String(r.rollout_path),
     fileIdentity: r.file_identity === null ? null : String(r.file_identity),
     byteOffset: Number(r.byte_offset),
+    headPrefixSha256:
+      r.head_prefix_sha256 === null || r.head_prefix_sha256 === undefined
+        ? null
+        : String(r.head_prefix_sha256),
     currentGeneration: Number(r.current_generation),
     lastRevision: Number(r.last_revision),
     lastAckedRevision: Number(r.last_acked_revision),
@@ -594,14 +600,15 @@ export function createQueueStore(
         db.prepare(
           `INSERT INTO queue_sessions
              (source_id, session_id, home_ref, rollout_path, file_identity, byte_offset,
-              current_generation, last_revision, last_acked_revision, header_json, workspace,
+              head_prefix_sha256, current_generation, last_revision, last_acked_revision, header_json, workspace,
               started_at, updated_at, capture_state, loss_interval_json, run_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(source_id, session_id) DO UPDATE SET
              home_ref = excluded.home_ref,
              rollout_path = excluded.rollout_path,
              file_identity = excluded.file_identity,
              byte_offset = excluded.byte_offset,
+             head_prefix_sha256 = excluded.head_prefix_sha256,
              current_generation = excluded.current_generation,
              last_revision = excluded.last_revision,
              last_acked_revision = excluded.last_acked_revision,
@@ -618,6 +625,7 @@ export function createQueueStore(
           s.rolloutPath,
           s.fileIdentity,
           s.byteOffset,
+          s.headPrefixSha256 ?? null,
           s.currentGeneration,
           s.lastRevision,
           s.lastAckedRevision,

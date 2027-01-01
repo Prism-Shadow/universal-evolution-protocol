@@ -1,20 +1,16 @@
 /**
- * Read-only view of the current OpenCode database.
+ * Read-only view of OpenCode databases.
  *
- * Confirmed from anomalyco/opencode `packages/core/src/session/sql.ts` (dev): sessions live in
- * `session_v2`, messages in `session_message` (`data` is JSON without `type` and `id`), and
- * assistant content in `session_part` (`data` is one assistant content object). Timestamps are
- * epoch milliseconds.
- *
- * The older JSON tree `~/.local/share/opencode/storage/{session,message,part}` was a one-time
- * migration source. That migration was removed in v1.16.0, so current OpenCode does not read
- * it. This reader does not either. A database that only has the pre-`session_v2` tables is
- * reported as having no sessions rather than parsed against an unconfirmed column list.
+ * 2.x stores sessions in `session_v2` / `session_message` / `session_part`.
+ * 1.x stores them in `session` / `message` / `part`. Mixed databases keep the v2
+ * row when the same session id exists in both tables.
  */
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+
+export type OpenCodeSchema = "v2" | "v1" | "mixed" | "none";
 
 export interface OpenCodeSessionRow {
   id: string;
@@ -42,7 +38,6 @@ export interface OpenCodeMessageRow {
   seq: number;
   timeCreated: number;
   data: unknown;
-  /** The `data` column was not JSON. */
   dropped: boolean;
 }
 
@@ -58,19 +53,32 @@ export interface OpenCodePartRow {
 
 export function openOpenCodeDb(dbPath: string | null): DatabaseSync | null {
   if (dbPath === null || !existsSync(dbPath)) return null;
-  const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-  db.exec("PRAGMA busy_timeout = 5000;");
-  return db;
+  try {
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
+    return db;
+  } catch {
+    return null;
+  }
 }
 
-function hasSessionTable(db: DatabaseSync): boolean {
+function hasTable(db: DatabaseSync, name: string): boolean {
   const row = db
-    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'")
-    .get() as { ok?: number } | undefined;
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(name) as { ok?: number } | undefined;
   return row !== undefined;
 }
 
-function sessionSql(db: DatabaseSync): string {
+export function detectOpenCodeSchema(db: DatabaseSync): OpenCodeSchema {
+  const v2 = hasTable(db, "session_v2");
+  const v1 = hasTable(db, "session");
+  if (v2 && v1) return "mixed";
+  if (v2) return "v2";
+  if (v1) return "v1";
+  return "none";
+}
+
+function sessionSqlV2(db: DatabaseSync): string {
   const cols = db.prepare("PRAGMA table_info(session_v2)").all() as { name?: unknown }[];
   const hasTitle = cols.some((col) => col.name === "title");
   const titleSelect = hasTitle ? "title" : "'' AS title";
@@ -80,75 +88,177 @@ function sessionSql(db: DatabaseSync): string {
   FROM session_v2`;
 }
 
+function sessionSqlV1(db: DatabaseSync): string {
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(session)").all() as { name?: unknown }[]).map((col) =>
+      String(col.name),
+    ),
+  );
+  const col = (name: string, fallback: string) => (cols.has(name) ? name : `${fallback} AS ${name}`);
+  return `SELECT id, ${col("directory", "''")}, ${col("version", "''")}, ${col("title", "''")},
+    ${col("parent_id", "NULL")}, ${col("fork_session_id", "NULL")}, ${col("model", "NULL")},
+    ${col("tokens_input", "0")}, ${col("tokens_output", "0")}, ${col("tokens_reasoning", "0")},
+    ${col("tokens_cache_read", "0")}, ${col("tokens_cache_write", "0")},
+    ${col("time_created", "0")}, ${col("time_updated", "0")}, ${col("time_busy", "NULL")},
+    ${col("time_idle", "NULL")}, ${col("time_archived", "NULL")}
+    FROM session`;
+}
+
 export function listOpenCodeSessions(db: DatabaseSync): OpenCodeSessionRow[] {
-  if (!hasSessionTable(db)) return [];
-  const rows = db.prepare(sessionSql(db)).all() as Record<string, unknown>[];
-  return rows.map(sessionOf);
+  const schema = detectOpenCodeSchema(db);
+  if (schema === "none") return [];
+  const v2 = schema === "v1" ? [] : (db.prepare(sessionSqlV2(db)).all() as Record<string, unknown>[]).map(sessionOf);
+  if (schema === "v2") return v2;
+  const seen = new Set(v2.map((row) => row.id));
+  const v1 = (db.prepare(sessionSqlV1(db)).all() as Record<string, unknown>[])
+    .map(sessionOf)
+    .filter((row) => !seen.has(row.id));
+  return [...v2, ...v1];
 }
 
 export function findOpenCodeSession(db: DatabaseSync, sessionId: string): OpenCodeSessionRow | null {
-  if (!hasSessionTable(db)) return null;
-  const row = db.prepare(`${sessionSql(db)} WHERE id = ?`).get(sessionId) as
-    | Record<string, unknown>
-    | undefined;
-  return row === undefined ? null : sessionOf(row);
+  const schema = detectOpenCodeSchema(db);
+  if (schema === "v2" || schema === "mixed") {
+    const row = db.prepare(`${sessionSqlV2(db)} WHERE id = ?`).get(sessionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (row !== undefined) return sessionOf(row);
+  }
+  if (schema === "v1" || schema === "mixed") {
+    const row = db.prepare(`${sessionSqlV1(db)} WHERE id = ?`).get(sessionId) as
+      | Record<string, unknown>
+      | undefined;
+    if (row !== undefined) return sessionOf(row);
+  }
+  return null;
 }
 
 export function listChildSessionIds(db: DatabaseSync, sessionId: string): string[] {
-  if (!hasSessionTable(db)) return [];
-  const rows = db.prepare("SELECT id FROM session_v2 WHERE parent_id = ?").all(sessionId) as {
-    id?: unknown;
-  }[];
-  return rows.flatMap((row) => (typeof row.id === "string" && row.id !== "" ? [row.id] : []));
+  const ids = new Set<string>();
+  const schema = detectOpenCodeSchema(db);
+  if (schema === "v2" || schema === "mixed") {
+    const rows = db.prepare("SELECT id FROM session_v2 WHERE parent_id = ?").all(sessionId) as {
+      id?: unknown;
+    }[];
+    for (const row of rows) if (typeof row.id === "string" && row.id !== "") ids.add(row.id);
+  }
+  if (schema === "v1" || schema === "mixed") {
+    try {
+      const rows = db.prepare("SELECT id FROM session WHERE parent_id = ?").all(sessionId) as {
+        id?: unknown;
+      }[];
+      for (const row of rows) if (typeof row.id === "string" && row.id !== "") ids.add(row.id);
+    } catch {
+      // Older 1.x databases may omit parent_id.
+    }
+  }
+  return [...ids];
+}
+
+function sessionUsesV2(db: DatabaseSync, sessionId: string): boolean {
+  if (!hasTable(db, "session_v2")) return false;
+  const row = db.prepare("SELECT 1 AS ok FROM session_v2 WHERE id = ?").get(sessionId) as
+    | { ok?: number }
+    | undefined;
+  return row !== undefined;
 }
 
 export function listOpenCodeMessages(db: DatabaseSync, sessionId: string): OpenCodeMessageRow[] {
+  if (sessionUsesV2(db, sessionId) && hasTable(db, "session_message")) {
+    const rows = db
+      .prepare(
+        `SELECT id, type, seq, time_created, data FROM session_message
+          WHERE session_id = ? ORDER BY seq ASC, time_created ASC, id ASC`,
+      )
+      .all(sessionId) as Record<string, unknown>[];
+    return rows.map((row) => {
+      const parsed = parseJson(row.data);
+      return {
+        id: String(row.id),
+        type: String(row.type),
+        seq: Number(row.seq),
+        timeCreated: Number(row.time_created),
+        data: parsed.value,
+        dropped: parsed.dropped,
+      };
+    });
+  }
+  if (!hasTable(db, "message")) return [];
   const rows = db
     .prepare(
-      `SELECT id, type, seq, time_created, data FROM session_message
-        WHERE session_id = ? ORDER BY seq ASC, time_created ASC, id ASC`,
+      `SELECT id, session_id, time_created, data FROM message
+        WHERE session_id = ? ORDER BY time_created ASC, id ASC`,
     )
     .all(sessionId) as Record<string, unknown>[];
-  return rows.map((row) => {
+  return rows.map((row, index) => {
     const parsed = parseJson(row.data);
+    const data = parsed.value;
+    const role =
+      data !== null && typeof data === "object" && !Array.isArray(data)
+        ? (data as { role?: unknown }).role
+        : undefined;
     return {
       id: String(row.id),
-      type: String(row.type),
-      seq: Number(row.seq),
+      type: role === "user" ? "user" : role === "assistant" ? "assistant" : String(role ?? "unknown"),
+      seq: index,
       timeCreated: Number(row.time_created),
-      data: parsed.value,
+      data,
       dropped: parsed.dropped,
     };
   });
 }
 
 export function listOpenCodeParts(db: DatabaseSync, sessionId: string): OpenCodePartRow[] {
-  if (!hasPartTable(db)) return [];
+  if (sessionUsesV2(db, sessionId) && hasTable(db, "session_part")) {
+    const rows = db
+      .prepare(
+        `SELECT message_id, ordinal, type, call_id, time_created, data FROM session_part
+          WHERE session_id = ? ORDER BY message_id ASC, ordinal ASC`,
+      )
+      .all(sessionId) as Record<string, unknown>[];
+    return rows.map((row) => {
+      const parsed = parseJson(row.data);
+      return {
+        messageId: String(row.message_id),
+        ordinal: Number(row.ordinal),
+        type: String(row.type),
+        callId: typeof row.call_id === "string" && row.call_id !== "" ? row.call_id : null,
+        timeCreated: Number(row.time_created),
+        data: parsed.value,
+        dropped: parsed.dropped,
+      };
+    });
+  }
+  if (!hasTable(db, "part")) return [];
   const rows = db
     .prepare(
-      `SELECT message_id, ordinal, type, call_id, time_created, data FROM session_part
-        WHERE session_id = ? ORDER BY message_id ASC, ordinal ASC`,
+      `SELECT id, message_id, session_id, time_created, data FROM part
+        WHERE session_id = ? ORDER BY message_id ASC, time_created ASC, id ASC`,
     )
     .all(sessionId) as Record<string, unknown>[];
+  const ordinalByMessage = new Map<string, number>();
   return rows.map((row) => {
     const parsed = parseJson(row.data);
+    const data = asRecord(parsed.value) ?? {};
+    const messageId = String(row.message_id);
+    const ordinal = ordinalByMessage.get(messageId) ?? 0;
+    ordinalByMessage.set(messageId, ordinal + 1);
+    const callId =
+      (typeof data.callID === "string" && data.callID) ||
+      (typeof data.id === "string" && data.id) ||
+      (typeof row.id === "string" ? row.id : null);
+    if (typeof data.tool === "string" && data.name === undefined) data.name = data.tool;
+    if (typeof callId === "string" && data.id === undefined) data.id = callId;
     return {
-      messageId: String(row.message_id),
-      ordinal: Number(row.ordinal),
-      type: String(row.type),
-      callId: typeof row.call_id === "string" && row.call_id !== "" ? row.call_id : null,
+      messageId,
+      ordinal,
+      type: typeof data.type === "string" ? data.type : "unknown",
+      callId: typeof callId === "string" && callId !== "" ? callId : null,
       timeCreated: Number(row.time_created),
-      data: parsed.value,
+      data,
       dropped: parsed.dropped,
     };
   });
-}
-
-function hasPartTable(db: DatabaseSync): boolean {
-  const row = db
-    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'session_part'")
-    .get() as { ok?: number } | undefined;
-  return row !== undefined;
 }
 
 function sessionOf(row: Record<string, unknown>): OpenCodeSessionRow {
@@ -183,6 +293,11 @@ function parseJson(value: unknown): { value: unknown; dropped: boolean } {
   } catch {
     return { value: null, dropped: true };
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
 }
 
 function textOrNull(value: unknown): string | null {

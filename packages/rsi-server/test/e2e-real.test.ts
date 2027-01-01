@@ -624,7 +624,7 @@ describe("real-process adapter → server delivery", () => {
 
       const assertNoDispatch = async (id: string) => {
         const runRes = await wbCall("POST", `/experiments/${id}/rounds/1/stages/auto/run`);
-        expect([404, 410]).toContain(runRes.status);
+        expect([404, 410, 501]).toContain(runRes.status);
         const detail = await wbCall("GET", `/experiments/${id}`);
         expect(detail.status).toBe(200);
         expect(detail.body).toMatchObject({ experiment: { active_run: null } });

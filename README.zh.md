@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI、Penguin、OpenCode 和 Claude Code 四种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用训练集生成并评测候选，再用测试集决定是否通过门禁。写回需要单独授权。
+**UEP** 是面向不同 Agent Harness 的演化协议栈。独立服务通过 `/v1` 提供 RSI API，内置 Codex CLI、Penguin、OpenCode、Claude Code 和 Pi 五种来源驱动，也可通过只读 Adapter SDK 接入第三方会话。运行时用训练集生成并评测候选，再用测试集决定是否通过门禁。写回需要单独授权。
 
 - [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [本机项目看板](docs/rsi/project-workbench.zh.md)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)

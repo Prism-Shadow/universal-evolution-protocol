@@ -16,7 +16,7 @@ type ProjectOptions = Pick<RsiUpOptions, "adapterBin" | "serverBin"> & {
   benchmarkDir?: string;
   penguin?: boolean;
   legacy?: boolean;
-  driver?: "codex" | "claude_code" | "opencode";
+  driver?: "codex" | "claude_code" | "opencode" | "pi";
 };
 
 async function freePort(): Promise<number> {

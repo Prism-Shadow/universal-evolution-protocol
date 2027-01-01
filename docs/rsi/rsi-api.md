@@ -292,7 +292,7 @@ When the status reader cannot read the host hook file, or cannot parse it as a J
 
 Required fields are `protocol_version`, `source_id`, `harness_type`, `connection_modes`, `access_level`, `capabilities`, and `default_visibility`. `harness_version` is optional. `extensions` is optional.
 
-`protocol_version` is `"v1"`. `harness_type` is `codex`, `claude_code`, `opencode`, `penguin`, or `custom`. `connection_modes` is an array of `push` and `pull`. `access_level` is `white_box`, `gray_box`, or `black_box`.
+`protocol_version` is `"v1"`. `harness_type` is `codex`, `claude_code`, `opencode`, `penguin`, `pi`, or `custom`. `connection_modes` is an array of `push` and `pull`. `access_level` is `white_box`, `gray_box`, or `black_box`.
 
 `capabilities.traces` has `list`, `pull`, `push`, and `source_replay`. `capabilities.skills` has `pull`, `push`, `rollback`, `needs_manual_approval`, `scopes`, and `writable`. `capabilities.hooks` has `install` and `events`. `capabilities.eval` has `run`.
 
@@ -380,7 +380,7 @@ Guards may still return HTTP `404` or `415` with code `invalid_request`.
 
 ## Built-in sources
 
-Built-in drivers are Codex, Claude Code, OpenCode, and Penguin. `harness_type` values are `codex`, `claude_code`, `opencode`, and `penguin`. Custom sources use the [read-only SDK](../../examples/trace-adapter/) and report `harness_type` `custom`.
+Built-in drivers are Codex, Claude Code, OpenCode, Penguin, and Pi. `harness_type` values are `codex`, `claude_code`, `opencode`, `penguin`, and `pi`. Custom sources use the [read-only SDK](../../examples/trace-adapter/) and report `harness_type` `custom`.
 
 Call `GET /v1/info` for the live capability bits. Typical built-in differences:
 

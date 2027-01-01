@@ -252,7 +252,7 @@ function mapSources(
     if (!sourceId || seen.has(sourceId)) continue;
     if (
       activeLocalSourceIds &&
-      /^(?:codex|claude_code|penguin|opencode|custom)-local$/.test(sourceId) &&
+      /^(?:codex|claude_code|penguin|opencode|pi|custom)-local$/.test(sourceId) &&
       !activeLocalSourceIds.has(sourceId)
     ) {
       continue;

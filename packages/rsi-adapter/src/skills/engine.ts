@@ -132,11 +132,20 @@ const lstatOrNull = (target: string) =>
 export function candidateSkillsRoots(skillsDir: string): string[] {
   const primary = path.resolve(skillsDir);
   const parent = path.dirname(primary);
-  if (path.basename(primary) === "skills" && path.basename(parent) === ".codex") {
-    const home = path.dirname(parent);
-    return [primary, path.join(home, ".agents", "skills")];
+  if (path.basename(primary) !== "skills") return [primary];
+  const roots = [primary];
+  if (path.basename(parent) === ".codex" || path.basename(parent) === ".claude") {
+    roots.push(path.join(path.dirname(parent), ".agents", "skills"));
+  } else if (path.basename(parent) === "opencode") {
+    const home = process.env.HOME || process.env.USERPROFILE;
+    if (home) {
+      roots.push(path.join(home, ".claude", "skills"));
+      roots.push(path.join(home, ".agents", "skills"));
+    }
+  } else if (path.basename(parent) === "agent" && path.basename(path.dirname(parent)) === ".pi") {
+    roots.push(path.join(path.dirname(path.dirname(parent)), ".agents", "skills"));
   }
-  return [primary];
+  return [...new Set(roots)];
 }
 
 export async function resolveSkillRoot(skillsDir: string, name: string): Promise<string> {

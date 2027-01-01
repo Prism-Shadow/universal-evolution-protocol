@@ -329,8 +329,12 @@ function emitAssistantItem(
 }
 
 function emitTool(records: AmspRecord[], part: Record<string, unknown>, ts: string): boolean {
-  const callId = typeof part.id === "string" && part.id !== "" ? part.id : null;
-  const name = typeof part.name === "string" && part.name !== "" ? part.name : null;
+  const callId =
+    (typeof part.id === "string" && part.id !== "" ? part.id : null) ??
+    (typeof part.callID === "string" && part.callID !== "" ? part.callID : null);
+  const name =
+    (typeof part.name === "string" && part.name !== "" ? part.name : null) ??
+    (typeof part.tool === "string" && part.tool !== "" ? part.tool : null);
   const state = asRecord(part.state);
   if (callId === null || name === null || state === null || typeof state.status !== "string") {
     records.push(preserved("tool", part, ts));
@@ -347,7 +351,8 @@ function emitTool(records: AmspRecord[], part: Record<string, unknown>, ts: stri
     return true;
   }
   const body = contentText(state.content);
-  const failure = errorMessageOf(state.error) ?? "";
+  const failure =
+    typeof state.error === "string" ? state.error : (errorMessageOf(state.error) ?? "");
   const output = [body, failure].filter((line) => line !== "").join("\n");
   records.push(
     stamp(

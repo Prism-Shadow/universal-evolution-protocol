@@ -54,7 +54,7 @@ export type RsiScenarioId = "verified_push" | "partial_gaps" | "conflict_rollbac
 /** Six closed-loop architecture steps (1 through 6). */
 export type ArchitectureStepId = 1 | 2 | 3 | 4 | 5 | 6;
 
-export type HarnessType = "codex" | "claude_code" | "opencode" | "penguin" | "custom";
+export type HarnessType = "codex" | "claude_code" | "opencode" | "penguin" | "pi" | "custom";
 
 export type ConnectionMode = "push" | "pull";
 

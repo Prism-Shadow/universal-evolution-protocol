@@ -1,7 +1,7 @@
 /**
  * Auto selection prefers Codex, then Claude Code, and otherwise uses Penguin.
  */
-export const HARNESS_DRIVER_NAMES = ["penguin", "codex", "claude_code", "opencode"] as const;
+export const HARNESS_DRIVER_NAMES = ["penguin", "codex", "claude_code", "opencode", "pi"] as const;
 
 export type HarnessDriverName = (typeof HARNESS_DRIVER_NAMES)[number];
 

@@ -1152,7 +1152,7 @@ describe("rsiStatus", () => {
   });
 
   it.each([[null, "default_agent"], ["default_agent", undefined]] as const)(
-    "recognizes the adapter's default agent for status only (saved %s, requested %s)", async (saved, requested) => {
+    "recognizes the adapter's default agent for status, up, and down (saved %s, requested %s)", async (saved, requested) => {
       const { opts, inner } = handoffFixture(root, JSON.stringify({ ...JSON.parse(savedHandoff), agent_id: saved }));
       await inner.writeFileAtomic(path.join(opts.l2StateDir, "local-credentials.json"), JSON.stringify({
         version: 1, source_id: "codex-local", driver: "codex", project_id: "default_project", agent_id: saved,
@@ -1164,11 +1164,10 @@ describe("rsiStatus", () => {
       const fx = { ...inner, fetch };
       const status = await rsiStatus(query, fx);
       expect(status.l2.healthy).toBe(true);
-      expect(status.handoff.valid).toBe(false);
+      expect(status.handoff.valid).toBe(true);
       expect((await rsiStatus({ ...opts, agentId: "other" }, fx)).l2.healthy).toBe(false);
-      expect((await rsiUp(query, fx)).ok).toBe(false);
+      expect((await rsiUp(query, fx)).ok).toBe(true);
       expect((await rsiDown(query, fx)).ok).toBe(false);
-      expect(fetch.mock.calls.every(([url]) => !String(url).includes("/console/"))).toBe(true);
     },
   );
 

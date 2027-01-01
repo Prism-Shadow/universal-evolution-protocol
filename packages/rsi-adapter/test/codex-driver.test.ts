@@ -153,9 +153,11 @@ describe("codex driver", () => {
       expect(res.status).toBe(200);
       return res.json();
     };
-    const initial = await info();
+    const initial = await info() as { harness_version?: string };
     expect(initial).not.toHaveProperty("extensions.student_runtime");
-    expect(initial).not.toHaveProperty("harness_version"); // Historical CLI version is irrelevant.
+    if (initial.harness_version !== undefined) {
+      expect(initial.harness_version).toMatch(/^\d+\.\d+\.\d+/);
+    }
     const file = path.join(config.codexHome, "config.toml");
     writeFileSync(file, [
       'model = "deepseek-flash" # local default',
@@ -180,7 +182,7 @@ describe("codex driver", () => {
       evalAvailable: false,
     });
     expect(cell.harnessVersion).toBe("0.180.0");
-    expect(await cell.studentRuntime()).toBeUndefined();
+    expect(await cell.studentRuntime()).toEqual({ model_id: "another-model" });
   });
 
   it("leaves ambiguous, indirect or placeholder Student configuration unresolved", async () => {

@@ -81,6 +81,7 @@ export async function runPlanVerification(opts: {
   existingExpId?: string;
   models?: { student_model: string };
   supportsConfig?: boolean;
+  runtime?: { provider: string; model_id: string; thinking?: string };
   canvasId?: string;
   round: number;
   mode: VerificationMode;
@@ -146,6 +147,7 @@ export async function runPlanVerification(opts: {
         ...(opts.models?.student_model ? { student_model: opts.models.student_model } : {}),
         gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness',
       } : {}),
+      ...(mode === 'evolve' && opts.runtime ? { runtime: opts.runtime } : {}),
       runs_per_case: runsPerCase,
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
@@ -378,6 +380,8 @@ export default function EnginePlan(props: EnginePlanProps) {
   } = props;
 
   const runtime = session.features.experiment_runtime;
+  const healthInfo = health?.info as { harness_version?: string; extensions?: { student_runtime?: { model_id?: string; provider?: string; thinking?: string }; student_runtime_status?: string } } | undefined;
+  const healthStudent = healthInfo?.extensions?.student_runtime;
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
   const section = target?.target_id.includes('#');
   const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
@@ -388,7 +392,7 @@ export default function EnginePlan(props: EnginePlanProps) {
   const selectedMode = draft.mode === 'comparison' || verificationPolicy === 'auto' ? draft.mode : undefined;
   const mode = fixed?.verification_mode ?? selectedMode ?? defaultMode;
   const external = mode === 'evolve' && isExternalSession(session);
-  const student = fixed?.runtime?.model_id ?? runtime?.student_model?.trim();
+  const student = fixed?.runtime?.model_id ?? healthStudent?.model_id ?? runtime?.student_model?.trim();
   const trainRaw = fixed?.train_runs_per_case?.toString() ?? draft.trainRuns ?? '1';
   const trainRuns = Number(trainRaw);
   const supportsConfig = external && session.features.algorithm_config?.version === 1;
@@ -531,6 +535,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       existingExpId,
       canvasId: props.canvasId,
       ...(student ? { models: { student_model: student } } : {}),
+      ...(student ? { runtime: { provider: healthStudent?.provider ?? 'custom', model_id: student, ...(healthStudent?.thinking ? { thinking: healthStudent.thinking } : {}) } } : {}),
       round,
       mode,
       runsPerCase: runsCheck.value,
@@ -685,8 +690,8 @@ export default function EnginePlan(props: EnginePlanProps) {
           <button type="button" className="rsi-engine-btn" onClick={() => open('bench')}>更改题库</button>
         </div>}
         {mode === 'evolve' && <>
-          <p>由外部 Agent 执行 RSI 优化，沿用当前对话的模型和思考等级。写回前需另行确认。</p>
-          <p>被测模型（Student） · {student || '由服务端配置'}</p>
+          <p>evolve · target_harness · holdout_mean_gt_3pp_v1</p>
+          <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>
         </>}
         <dl className="rsi-engine-specs">
           <div className="rsi-engine-spec">

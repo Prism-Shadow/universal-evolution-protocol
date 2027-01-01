@@ -212,3 +212,34 @@ export function spawnCodex(
 ): ChildProcess {
   return spawn(plan.command, [...plan.argsPrefix, ...args], options);
 }
+
+export interface CodexCliVersion {
+  version: string;
+  raw: string;
+  executable: string;
+}
+
+/** Probe `codex --version` via CODEX_BIN / npm shim resolution. Failures return undefined. */
+export async function probeCodexCliVersion(options?: {
+  explicit?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<CodexCliVersion | undefined> {
+  const env = options?.env ?? process.env;
+  try {
+    const executable = findCodexExecutable(options?.explicit, env);
+    const plan = resolveCodexCommand(executable, { env });
+    const result = spawnSync(plan.command, [...plan.argsPrefix, "--version"], {
+      encoding: "utf8",
+      timeout: options?.timeoutMs ?? 3000,
+      windowsHide: true,
+    });
+    if (result.status !== 0) return undefined;
+    const raw = (result.stdout ?? "").trim().split(/\r?\n/)[0] ?? "";
+    const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(raw)?.[1];
+    if (version === undefined) return undefined;
+    return { version, raw, executable };
+  } catch {
+    return undefined;
+  }
+}

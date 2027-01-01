@@ -73,6 +73,7 @@ import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
 import { configured, parseAlgorithmConfig, type AlgorithmConfig, parseReproduction, studentDefaults, type Reproduction } from "./reproduction.js";
+import { classifyAmspToolOutput, toolCallIdOf } from "@prismshadow/rsi-protocol";
 import { externalReport, externalSettings, recordExternal } from "./external.js";
 import { handoffFor, handoffReport, isExpired, makeHandoff, requireActive, type Handoff } from "./handoff.js";
 import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
@@ -149,6 +150,8 @@ export interface SeedSessionEvidence {
   updated_at: string;
   record_count: number;
   tool_calls: Array<{ name: string; is_error?: boolean; output_preview?: string }>;
+  tool_calls_visible?: boolean;
+  tool_calls_reason?: string;
   messages_tail: Array<{ role: string; text: string }>;
   token_usage?: { input_tokens: number; output_tokens: number };
 }
@@ -778,8 +781,13 @@ export class ExperimentService {
       const ref = state.seed_previews?.find(p => p.session_id === seed.session_id);
       return ref ? [{
         session_id: ref.session_id, digest: ref.digest, stored_revision: ref.stored_revision,
-        record_count: seed.record_count, recent_tool_calls: seed.tool_calls.length,
-        recent_tool_errors: seed.tool_calls.filter(call => call.is_error).length,
+        record_count: seed.record_count,
+        ...(seed.tool_calls_visible === false
+          ? { gaps: [{ domain: "tool_calls", reason: seed.tool_calls_reason ?? "unreported" }] }
+          : {
+              recent_tool_calls: seed.tool_calls.length,
+              recent_tool_errors: seed.tool_calls.filter(call => call.is_error).length,
+            }),
       }] : [];
     });
     return { preview:{...preview,...limits}, manual: base.manual, evidence };
@@ -1007,7 +1015,8 @@ export class ExperimentService {
     const boundInfo = external && source.connectionModes.includes("pull") && source.endpointUrl
       ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined;
     const defaults = studentDefaults(boundInfo);
-    const model = body.runtime?.model_id ?? defaults.model_id ?? profile.model_id;
+    const fallbackModel = source.harnessType === "codex" ? profile.model_id : undefined;
+    const model = body.runtime?.model_id ?? defaults.model_id ?? fallbackModel;
     const inherited = model && model === defaults.model_id ? defaults : undefined;
     const runtime: ProofRuntime = {
       provider: body.runtime?.provider ?? inherited?.provider ?? profile.provider,
@@ -2354,9 +2363,14 @@ export class ExperimentService {
         ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest, info) : null;
       let session;
       let records;
+      let toolCallsVisible = true;
+      let toolCallsReason = "unreported";
       if (live) {
         session = { sessionId, status: live.session.status, startedAt: live.session.started_at, updatedAt: live.session.updated_at };
         records = live.records;
+        const vis = live.session.visibility?.tool_calls;
+        toolCallsVisible = vis === "available" || vis === "partial";
+        toolCallsReason = vis ?? "unreported";
       } else {
         const pins = legacyPins.filter(pin => pin.sessionId === sessionId);
         const revision = ref?.stored_revision ?? pins[0]?.revision;
@@ -2368,6 +2382,9 @@ export class ExperimentService {
         session = { sessionId, status: saved.header.status, startedAt: saved.header.started_at, updatedAt: saved.header.updated_at };
         records = await this.deps.ingest.readSessionRecords(saved.blobSha256);
         if (!records) conflict();
+        const vis = saved.header.visibility?.tool_calls;
+        toolCallsVisible = vis === "available" || vis === "partial";
+        toolCallsReason = vis ?? "unreported";
       }
       const toolCalls: Array<{ name: string; is_error?: boolean; output_preview?: string }> = [];
       const callIndexById = new Map<string, number>();
@@ -2377,7 +2394,7 @@ export class ExperimentService {
       for (const rec of records) {
         const payload = (rec?.payload ?? {}) as unknown as Record<string, unknown>;
         if (rec.type === "model_msg") {
-          const callId = payload.tool_call_id ?? payload.call_id;
+          const callId = toolCallIdOf(payload);
           if (payload.type === "text" && typeof payload.text === "string" && payload.text.trim() !== "") {
             messages.push({
               role: typeof payload.role === "string" ? payload.role : "assistant",
@@ -2393,7 +2410,7 @@ export class ExperimentService {
             }
           } else if (payload.type === "tool_call_output" || payload.type === "tool_result") {
             const idx = typeof callId === "string" ? callIndexById.get(callId) : undefined;
-            const isError = payload.status === "fatal" || payload.is_error === true;
+            const isError = classifyAmspToolOutput(payload).isError;
             const preview =
               typeof payload.output === "string" && payload.output.trim() !== ""
                 ? payload.output.slice(0, 256)
@@ -2410,7 +2427,7 @@ export class ExperimentService {
             }
           }
         } else if (
-          (rec.type === "event_msg" && payload.type === "token_count") ||
+          (rec.type === "event_msg" && (payload.type === "token_count" || payload.type === "token_usage")) ||
           (rec.type as string) === "usage" ||
           (rec.type as string) === "token_usage"
         ) {
@@ -2429,6 +2446,8 @@ export class ExperimentService {
         updated_at: session.updatedAt,
         record_count: records.length,
         tool_calls: toolCalls.slice(-20),
+        tool_calls_visible: toolCallsVisible,
+        tool_calls_reason: toolCallsReason,
         messages_tail: messages.slice(-10),
         ...(inputTokens > 0 || outputTokens > 0
           ? { token_usage: { input_tokens: inputTokens, output_tokens: outputTokens } }

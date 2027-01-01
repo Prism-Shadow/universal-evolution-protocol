@@ -121,7 +121,7 @@ describe("UEP Workbench L3 bridge", () => {
     const requests = vi.fn(async (_url: URL, _init: RequestInit) => Response.json({ ok: true }));
     vi.stubGlobal("fetch", requests);
     const roundPath = "/experiments/exp_1/rounds/2/";
-    for (const action of ["create", "plan", "verify", "pause", "resume", "cancel", "report"]) {
+    for (const action of ["create", "plan", "report"]) {
       const route = action === "create" ? "/verifications" : roundPath + action;
       const method = action === "report" ? "GET" : "POST";
       const body = action === "create"
@@ -136,10 +136,13 @@ describe("UEP Workbench L3 bridge", () => {
       expect(init.body).toBe(body ? JSON.stringify(body) : undefined);
       expect(init.headers).not.toHaveProperty("x-uep-page");
     }
-    for (const suffix of ["verify", "resume", "cancel", "plan"]) {
+    for (const suffix of ["plan"]) {
       expect((await main.handle(req({ path: "/workbench" + roundPath + suffix }))).status).toBe(400);
     }
-    expect(requests).toHaveBeenCalledTimes(7);
+    expect(requests).toHaveBeenCalledTimes(3);
+    for (const suffix of ["verify", "resume", "cancel"]) {
+      expect((await main.handle(req({ method: "POST", path: "/workbench" + roundPath + suffix, body: {} }))).status).toBe(501);
+    }
   });
 
   function savedHandoff() {
@@ -279,7 +282,7 @@ describe("UEP Workbench L3 bridge", () => {
     expect(JSON.stringify(connRes.body)).not.toContain("rsi_console_secret_123");
   });
 
-  it("forwards stage runs and SSE events using console bearer auth and stripping cookies", async () => {
+  it("rejects removed internal stage runs and still forwards SSE events with console bearer auth", async () => {
     const { main } = makeHandler();
     vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
     vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
@@ -287,9 +290,6 @@ describe("UEP Workbench L3 bridge", () => {
     const encoder = new TextEncoder();
     const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
       const target = String(url);
-      if (target.endsWith("/console/v1/experiments/exp_1/rounds/1/stages/auto/run")) {
-        return Response.json({ run_id: "run_99", status: "queued" }, { status: 202 });
-      }
       if (target.endsWith("/console/v1/runs/run_99/events")) {
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
@@ -314,15 +314,8 @@ describe("UEP Workbench L3 bridge", () => {
         body: {},
       }),
     );
-    expect(runRes).toEqual({ status: 202, body: { run_id: "run_99", status: "queued" } });
-
-    const [, runInit] = fetchMock.mock.calls[0]!;
-    expect(runInit?.headers).toMatchObject({
-      authorization: "Bearer rsi_console_env_tok",
-      "content-type": "application/json",
-    });
-    expect(runInit?.headers).not.toHaveProperty("cookie");
-    expect(runInit?.redirect).toBe("error");
+    expect(runRes.status).toBe(501);
+    expect(fetchMock).not.toHaveBeenCalled();
 
     const sseRes = await main.handle(
       req({
@@ -333,6 +326,12 @@ describe("UEP Workbench L3 bridge", () => {
     );
     expect(sseRes.status).toBe(200);
     expect(sseRes.headers?.["content-type"]).toContain("text/event-stream");
+    const [, sseInit] = fetchMock.mock.calls[0]!;
+    expect(sseInit?.headers).toMatchObject({
+      authorization: "Bearer rsi_console_env_tok",
+    });
+    expect(sseInit?.headers).not.toHaveProperty("cookie");
+    expect(sseInit?.redirect).toBe("error");
     const chunks: string[] = [];
     for await (const chunk of sseRes.stream!) {
       chunks.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
@@ -359,10 +358,7 @@ describe("UEP Workbench L3 bridge", () => {
       path: "/workbench/experiments/exp_1/rounds/2/pause",
       body: {},
     }));
-    expect(pauseRes.body).toEqual({
-      url: "http://127.0.0.1:7373/console/v1/experiments/exp_1/rounds/2/pause",
-      method: "POST",
-    });
+    expect(pauseRes.status).toBe(501);
     const importSessRes = await main.handle(req({
       method: "POST",
       path: "/workbench/sessions/import",

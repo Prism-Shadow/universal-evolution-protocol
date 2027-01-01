@@ -499,7 +499,7 @@ function buildCandidateItems(
         rawSummary = "aborted";
       } else if (pType === "compaction_begin" || pType === "compaction_end") {
         rawSummary = pType;
-      } else if (pType === "claude_code_record") {
+      } else if (pType === "claude_code_record" || pType === "pi_record") {
         rawSummary = payload.record ?? payload;
       } else {
         rawSummary = payload;

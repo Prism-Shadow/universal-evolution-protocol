@@ -142,7 +142,7 @@ The [read-only adapter example](../examples/trace-adapter/README.md) explains ho
 
 `HarnessInfo` is the single source of truth for connection capabilities:
 
-- Required fields: `protocol_version: "v1"`, `source_id` (restart-stable host + harness home + profile ID, never `cwd`), `harness_type` (`"codex" | "claude_code" | "opencode" | "penguin" | "custom"`), `connection_modes` (`Array<"push" | "pull">`), `access_level` (`"white_box" | "gray_box" | "black_box"`), `capabilities` (`traces.{list,pull,push,source_replay}`, `skills.{pull,push,rollback,needs_manual_approval,scopes,writable}`, `hooks.{install,events}`, `eval.run`), and `default_visibility`. Optional: `harness_version`.
+- Required fields: `protocol_version: "v1"`, `source_id` (restart-stable host + harness home + profile ID, never `cwd`), `harness_type` (`"codex" | "claude_code" | "opencode" | "penguin" | "pi" | "custom"`), `connection_modes` (`Array<"push" | "pull">`), `access_level` (`"white_box" | "gray_box" | "black_box"`), `capabilities` (`traces.{list,pull,push,source_replay}`, `skills.{pull,push,rollback,needs_manual_approval,scopes,writable}`, `hooks.{install,events}`, `eval.run`), and `default_visibility`. Optional: `harness_version`.
 - Optional `extensions` include implementation identity (`adapter`), local ownership (`binding`), evaluation runtime (`codex_cell`) and target capabilities (`targets`). Ignore unknown extensions.
 - Connections bind to a Project (and optional Workspace/Agent) on the platform; the protocol omits per-request `supported_scopes`. Outbound-only (`["push"]`) adapters attach a `connection` summary on initial `traces.push`.
 - If `traces.source_replay === false`, `hooks.install` rejects `delivery.mode: "native_log"` with `400 invalid_request` and requires `"local_buffer"`.
@@ -327,7 +327,7 @@ All error responses use `{error: {code, message, phase, retryable, repair_hint, 
 
 ### Multi-harness adapters, deployment topologies, and first-round validation
 
-Built-in drivers are Codex, Claude Code, OpenCode, and Penguin. Custom sources use the [read-only SDK](../examples/trace-adapter/) for trace discovery and reads. The Codex version below identifies the initial validation baseline.
+Built-in drivers are Codex, Claude Code, OpenCode, Penguin, and Pi. Custom sources use the [read-only SDK](../examples/trace-adapter/) for trace discovery and reads. The Codex version below identifies the initial validation baseline.
 
 | Harness | Hook style | Session read path | Core adaptation constraints |
 |---|---|---|---|
@@ -336,6 +336,7 @@ Built-in drivers are Codex, Claude Code, OpenCode, and Penguin. Custom sources u
 | **OpenCode** | No hooks (`hooks.install: false`) | SQLite `opencode.db` | Reads and normalizes `opencode.db` with `traces.source_replay: false` and `harness_type: "opencode"`; no session-end hook installer |
 | **Generic HTTP** | Optional per `capabilities` | `/v1` endpoints | Must uphold stable `source_id`, five-domain visibility, and idempotency |
 | **Penguin (native)** | No hooks | Direct AMSP records | `normalization: "native"`, `harness_type: "penguin"`; never fabricates `pending_trust` |
+| **Pi** | No hooks (`hooks.install: false`) | JSONL v3 under the agent sessions directory | Reads session trees, reports `harness_type: "pi"`, and keeps inactive branches as `pi_record` events |
 
 **Deployment topologies.** Default loopback addresses are L3 `127.0.0.1:7373` and L2 `127.0.0.1:7374`. Use a TLS reverse proxy or SSH tunnel across hosts. **Bidirectional (`push` + `pull`)** uses `traces.push` for live increments and inbound `traces.pull`, `skills.*`, and `eval.run`. **Outbound-only (`["push"]`, collection-only)** traverses NAT using `traces.push` with `connection` metadata; platform-initiated pull/push actions stay disabled in the workbench.
 

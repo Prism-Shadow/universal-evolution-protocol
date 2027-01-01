@@ -78,11 +78,12 @@ export function createPenguinStack(
     penguinDataDir: config.penguinDataDir,
     sourceId: config.sourceId,
     projectId,
-    agentId: config.agentId,
+    agentId: config.agentId ?? "default_agent",
     harnessVersion: config.harnessVersion,
     visibility: config.visibility,
     serverUrl: config.penguinServerUrl,
     statusOverlay: config.statusOverlay,
+    backgroundCapture: config.backgroundCapture,
     evalRunner,
     evalAvailable: backend !== null,
   });
