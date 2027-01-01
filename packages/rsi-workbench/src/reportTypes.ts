@@ -365,6 +365,7 @@ export interface TargetReplicaView {
   binding_id: string;
   locator?: string;
   current_version?: BindingVersion;
+  last_rollback_receipt?: WriteReceipt;
   baseline_version?: string;
   live_version?: string | null;
   latest_rsi_version?: string;

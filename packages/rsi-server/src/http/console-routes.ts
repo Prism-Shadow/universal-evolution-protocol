@@ -19,6 +19,7 @@ import {
   type TargetOperationType,
 } from "@prismshadow/rsi-protocol";
 import type { AmspRecord } from "@prismshadow/amsp/records";
+import { isReleaseImport } from "../benchmarks/release-import.js";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import {
@@ -26,6 +27,7 @@ import {
   normalizeTitle,
   previewSession,
   pullValidatedPreview,
+  sessionScan,
   supportsPreview,
   type PreviewRef,
 } from "../client/live-sessions.js";
@@ -33,7 +35,7 @@ import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-clien
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { parseEvalConcurrency } from "../experiments/verification.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
-import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
+import type { ExperimentService, ExperimentState } from "../experiments/engine.js";
 import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
 import { mountHandoff } from "./handoff.js";
 import { rollbackTarget } from "./rollback.js";
@@ -82,7 +84,7 @@ export interface ConsoleDeps {
   ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs" | "ingestPush">;
   adapterClient: AdapterClient;
   benchmarks: BenchmarkStore;
-  experiments: ExperimentEngine;
+  experiments: ExperimentService;
   proofKeys: ProofKeyStore;
   eventBus: RunEventBus;
   masterKey: Buffer;
@@ -143,8 +145,16 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
   if (deps.project || deps.projectRuntime) mountProjectRoutes(app, deps, deps.project);
   if (deps.project) {
-    // Dedicated local services only need session verification, benchmark import and project operations.
+    // Keep dedicated services scoped to the local project, including its external handoff.
     app.use("*", async (c, next) => {
+      const path = c.req.path;
+      const match = /^\/console\/v1\/experiments\/(exp_p_[a-f0-9]{64})\/rounds\/1\/(?:plan|report|handoff(?:\/.*)?)$/.exec(path);
+      if (match) {
+        const exp = repo.getExperiment(match[1]!);
+        if (exp?.state.project && exp.sourceId === deps.project!.binding.sourceId &&
+            exp.projectId === deps.project!.binding.projectId) return next();
+      }
+      if (c.req.method === "GET" && /^\/console\/v1\/handoffs\/[a-f0-9]{32}$/.test(path)) return next();
       if ((c.req.method === "GET" &&
             (["/console/v1/session", "/console/v1/sessions"].includes(c.req.path) ||
              /^\/console\/v1\/sessions\/[^/]+\/[^/]+$/.test(c.req.path))) ||
@@ -156,11 +166,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     });
   }
 
-  if (!deps.project) {
-    app.use("/experiments/:expId/rounds/:round/handoff/*", limitJsonBody);
-    app.post("/experiments/:expId/rounds/:round/handoff", limitJsonBody);
-    mountHandoff(app, deps, requireConsoleAuth(gateDeps, { scope: "experiment:run" }));
-  }
+  const runScope = deps.project ? "project:run" : "experiment:run";
+  app.use("/experiments/:expId/rounds/:round/handoff/*", limitJsonBody);
+  app.post("/experiments/:expId/rounds/:round/handoff", limitJsonBody);
+  mountHandoff(app, deps, requireConsoleAuth(gateDeps, { scope: runScope }));
 
   const recordsOf = async (row: RsiRevisionRow) => {
     const records = await deps.ingest.readSessionRecords(row.blobSha256);
@@ -172,6 +181,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
   app.get("/session", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), (c) => {
     const auth = c.get("consoleAuth");
+    const { model_id: student_model, ...runtime } = deps.experiments.runtimeProfile();
     return c.json({
       token_id: auth.token.tokenId,
       project_id: auth.projectId,
@@ -180,9 +190,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       proof_keys: deps.proofKeys.listPublicKeys(),
       publisher_keys: deps.proofKeys.listPublisherPublicKeys(),
       features: {
-        experiment_stages: deps.experiments.stageAvailability(),
+        execution: "external",
+        algorithm_config: { version: 1 },
+        reproduction: { version: 1, selection: ["strict_train_improvement"] },
         experiment_algorithms: deps.experiments.listAlgorithms(),
-        experiment_runtime: deps.experiments.runtimeProfile(),
+        external_algorithms: deps.experiments.listAlgorithms(),
+        // A shared model_id would also select a Teacher in clients that infer both roles.
+        experiment_runtime: { ...runtime, student_model },
         verification: { version: 1, diagnostic_policy: deps.experiments.diagnosticPolicy() },
       },
     });
@@ -938,8 +952,15 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       fail(400, "invalid_request", "Stored sessions require stored=1 and source_id.");
     }
     const live = sourceId && !stored ? repo.getSource(sourceId) : null;
-    if (!deps.project && live && await supportsPreview(deps.adapterClient, live)) {
-      return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
+    if (!deps.project && live) {
+      try {
+        if (await supportsPreview(deps.adapterClient, live)) {
+          return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
+        }
+      } catch (err) {
+        if (err instanceof ConsoleError || err instanceof RsiError || err instanceof SsrfError) throw err;
+        fail(502, "source_unavailable", "Cannot scan sessions on the selected source.");
+      }
     }
     const page = repo.listSessions({
       projectId: auth.projectId,
@@ -949,9 +970,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       offset,
     });
     const sessions = page.items.map(sessionView);
+    const pagination = { mode: "stored", total: page.total, limit, offset, has_more: offset + sessions.length < page.total };
     if (stored) {
       // The picker only needs display metadata and a stable snapshot reference.
-      return c.json({ total: page.total, limit, offset, sessions: sessions.map(({
+      return c.json({ ...pagination, sessions: sessions.map(({
         source_id, session_id, stored_revision, content_sha256, metadata_sha256,
         title, started_at, updated_at, workspace_name, status,
       }) => ({
@@ -959,7 +981,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         title, started_at, updated_at, workspace_name, status,
       })) });
     }
-    return c.json({ sessions, total: page.total, limit, offset });
+    return c.json({ ...pagination, sessions });
   });
 
   app.post(
@@ -1151,6 +1173,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       for (const sessionId of sessionIds) {
         try {
           if (live) {
+            const before = repo.getSession(source.sourceId, sessionId)?.storedRevision;
             const snapshot = await pullValidatedPreview(deps.adapterClient, source, sessionId);
             const nextTitle = normalizeTitle(snapshot.title) ?? null;
             const nextActiveSkills = snapshot.active_skills ?? null;
@@ -1177,6 +1200,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
                 : existing;
               sessions.push(sessionView(refreshed ?? existing));
             } else {
+              if (existing?.storedRevision !== before) {
+                throw new ConsoleError(409, "session_changed", "Session changed during preview. Review it again.");
+              }
               const revision = (existing?.storedRevision ?? 0) + 1;
               const snapshotPayload: Record<string, unknown> = {
                 ...snapshot,
@@ -1187,12 +1213,16 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               await deps.ingest.ingestPush(source, {
                 protocol_version: "v1",
                 mode: "snapshot",
+                strict: true,
                 source_id: source.sourceId,
                 snapshot: snapshotPayload,
               });
               const stored = repo.getSession(source.sourceId, sessionId);
               if (stored === null) {
                 throw new ConsoleError(500, "internal", "Materialized session could not be loaded.");
+              }
+              if (stored.contentSha256 !== snapshot.content_sha256 || stored.metadataSha256 !== snapshot.metadata_sha256) {
+                throw new ConsoleError(409, "session_changed", "Session changed during save. Review it again.");
               }
               sessions.push(sessionView(stored));
             }
@@ -1316,7 +1346,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ) {
           return c.json({
             ...preview,
-            session: { ...preview.session, stored_revision: stored.storedRevision },
+            session: { ...preview.session, stored_revision: stored.storedRevision,
+              content_sha256: stored.contentSha256, metadata_sha256: stored.metadataSha256 },
           });
         }
         return c.json(preview);
@@ -1379,14 +1410,17 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         return c.json(await deps.benchmarks.importGroups(auth.projectId, body, deps.now().toISOString()));
       }
       const at = deps.now().toISOString();
-      const source = body.format === "workbench_source" ? await deps.benchmarks.prepareWorkbenchSource(body,at) : undefined;
-      if (source && body.preview === true) return c.json(source.preview);
-      const summary = await deps.benchmarks.importBenchmark(
-        auth.projectId,
-        source?.payload ?? body,
-        at,
-        repo.hasExperimentsForBenchmark.bind(repo),
-      );
+      const referenced = repo.hasExperimentsForBenchmark.bind(repo);
+      let summary;
+      if (isReleaseImport(body)) {
+        const result = await deps.benchmarks.importRelease(auth.projectId,auth.token.tokenId,body,at,referenced);
+        if (result.status !== 201) return c.json(result.body,result.status);
+        summary = result.benchmark;
+      } else {
+        const source = body.format === "workbench_source" ? await deps.benchmarks.prepareWorkbenchSource(body,at) : undefined;
+        if (source && body.preview === true) return c.json(source.preview);
+        summary = await deps.benchmarks.importBenchmark(auth.projectId,source?.payload ?? body,at,referenced);
+      }
       recordAudit(repo, deps.now, {
         projectId: auth.projectId,
         sourceId: null,
@@ -1411,6 +1445,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         auth.projectId,
         c.req.param("benchmarkId") ?? "",
       );
+      const locked = repo.lockedHoldoutIds(auth.projectId, detail.benchmark_id, auth.token.tokenId);
+      if (locked.size) {
+        // Retain the partition and counts for the canvas, but no test content or prior results.
+        return c.json({ benchmark: {
+          ...detail, holdout_locked: true, cases: detail.cases.filter(item => !locked.has(item.case_id)), evaluations: [],
+        } });
+      }
       return c.json({ benchmark: detail });
     },
   );
@@ -1423,6 +1464,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const benchmarkId = c.req.param("benchmarkId") ?? "";
       const caseId = c.req.param("caseId") ?? "";
       const detail = await deps.benchmarks.getCaseDetail(auth.projectId, benchmarkId, caseId);
+      if (repo.lockedHoldoutIds(auth.projectId, benchmarkId, auth.token.tokenId).has(caseId)) {
+        fail(403, "holdout_locked", "当前交接尚未冻结版本，独立测试题暂不可读。");
+      }
       const expId = c.req.query("exp_id");
       if (expId === undefined || expId === "") {
         return c.json(detail);
@@ -1542,7 +1586,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           : typeof body.runs_per_case === "number"
             ? body.runs_per_case
             : fail(400, "invalid_request", "runs_per_case must be an integer.");
-      const runtime = parseRuntime(body.runtime);
+      let runtime = parseRuntime(body.runtime);
       const algorithm =
         body.algorithm === undefined ? undefined : requireString(body, "algorithm", fail, 64);
       if (algorithm !== undefined && !isAlgorithmName(algorithm)) {
@@ -1591,18 +1635,29 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const managed = c.req.path.endsWith("/verifications");
       if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
       const verification_mode = managed
-        ? requireEnum(body, "verification_mode", ["evolve", "observe", "comparison"] as const, fail) : undefined;
+        ? requireEnum(body, "verification_mode", ["evolve"] as const, fail) : undefined;
       const canvas = body.canvas_id === undefined ? undefined : requireString(body, "canvas_id", fail, 160);
       if (canvas && (verification_mode !== "evolve" || !/^[\w.:-]+$/.test(canvas))) {
         fail(400, "invalid_request", "A canvas binding requires an evolution plan.");
       }
-      if (body.student_model !== undefined || body.teacher_model !== undefined) {
-        const runtime = deps.experiments.runtimeProfile();
-        if (!runtime || body.student_model !== runtime.model_id || body.teacher_model !== ("optimizer_model_id" in runtime ? runtime.optimizer_model_id : runtime.model_id)) {
-          fail(409, "runtime_mismatch", "教师或学生模型与当前运行配置不一致，请重新核对。");
-        }
+      // A canvas hands the selected plan to the user's Agent. L3 has no model or run endpoint.
+      const external = verification_mode === "evolve";
+      const trainRuns = body.train_runs_per_case === undefined ? 1 : body.train_runs_per_case;
+      if (body.teacher_model !== undefined || (body.execution !== undefined && body.execution !== "external") ||
+          (external ? !canvas || typeof trainRuns !== "number" || !Number.isInteger(trainRuns) || trainRuns < 1 || trainRuns > 50
+            : body.execution !== undefined || body.train_runs_per_case !== undefined)) {
+        fail(400, "invalid_request", "Use external evolution with a canvas and 1–50 training repetitions. The Agent supplies its own Teacher.");
+      }
+      if (body.student_model !== undefined) {
+        const student = requireString(body, "student_model", fail, 128);
+        const expected = runtime?.model_id ?? deps.experiments.runtimeProfile().model_id;
+        if (expected && expected !== student) fail(409, "runtime_mismatch", "Student 与已选计划不一致。");
+        runtime = { ...runtime, model_id: student };
       }
       const created = await deps.experiments.createExperiment(auth, {
+        ...(external ? { execution: "external", train_runs_per_case: Number(trainRuns) } : {}),
+        ...(body.algorithm_config !== undefined ? {algorithm_config:body.algorithm_config} : {}),
+        ...(body.reproduction !== undefined ? {reproduction:body.reproduction} : {}),
         ...(canvas ? { canvas_id: canvas } : {}),
         ...(canvas && body.target_version !== undefined ? { target_version: requireString(body, "target_version", fail, 192) } : {}),
         ...(canvas && body.benchmark_digest !== undefined ? { benchmark_digest: requireString(body, "benchmark_digest", fail, 64) } : {}),
@@ -1661,25 +1716,6 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.post(
-    "/experiments/:expId/rounds/next",
-    limitJsonBody,
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    async (c) => {
-      const auth = c.get("consoleAuth");
-      // Older clients send an empty POST or {}.
-      const body = (await c.req.text()) ? await readJsonObject(c, fail) : {};
-      const round = body.expected_current_round;
-      if (round !== undefined && (typeof round !== "number" || !Number.isSafeInteger(round) || round < 1)) {
-        fail(400, "invalid_request", "expected_current_round must be a positive integer.");
-      }
-      const source = body.expected_source_id === undefined ? undefined :
-        sourceIdValue(requireString(body, "expected_source_id", fail), fail);
-      const experiment = await deps.experiments.startNextRound(auth, c.req.param("expId") ?? "", round, source);
-      return c.json({ experiment });
-    },
-  );
-
   app.get(
     "/experiments/:expId/rounds/:round/timeline",
     requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
@@ -1713,83 +1749,17 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       return c.json(await deps.experiments.roundReport(c.get("consoleAuth"), c.req.param("expId"), round));
     });
 
-  // 独立的所有者操作，不转发给浏览器插件或交接 capability。
-  if (!deps.project) app.post("/experiments/:expId/rounds/:round/repair", limitJsonBody,
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
+  app.post("/experiments/:expId/rounds/:round/plan", limitJsonBody,
+    requireConsoleAuth(gateDeps, { scope: runScope }), async c => {
+      const auth = c.get("consoleAuth");
+      const id = c.req.param("expId");
       const round = parseNonNegativeInt(c.req.param("round") ?? "");
       if (!round) fail(400, "invalid_request", "Expected a positive round.");
-      return c.json(await deps.experiments.controlProject(c.get("consoleAuth"), c.req.param("expId"), "repair",
-        round, await readJsonObject(c, fail)), 202);
+      const input = await readJsonObject(c, fail);
+      return c.json(repo.getExperiment(id)?.state.project
+        ? await projectRound(deps, auth, id, round, input)
+        : await deps.experiments.previewVerification(auth, id, round, input));
     });
-
-  for (const action of ["plan", "verify", "resume", "cancel"] as const) {
-    app.post("/experiments/:expId/rounds/:round/" + action, limitJsonBody,
-      requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
-        const auth = c.get("consoleAuth");
-        const id = c.req.param("expId") ?? "";
-        const round = parseNonNegativeInt(c.req.param("round") ?? "");
-        if (!round) fail(400, "invalid_request", "Expected a positive round.");
-        if (repo.getExperiment(id)?.state.project) {
-          const input = action === "plan" || action === "verify" ? await readJsonObject(c, fail) : {};
-          return c.json(await projectRound(deps, auth, id, round, action, input), action === "verify" ? 202 : 200);
-        }
-        if (action === "resume" || action === "cancel") {
-          return c.json(await deps.experiments.controlProject(auth, id, action, round));
-        }
-        const input = await readJsonObject(c, fail);
-        if (action === "plan") return c.json(await deps.experiments.previewVerification(auth, id, round, input));
-        return c.json(await deps.experiments.startStageRun(auth, id, round, "auto", "first_start", input), 202);
-      });
-  }
-
-  // A distinct path fails closed on older servers that would ignore a new flag.
-  app.on(
-    "POST",
-    ["/experiments/:expId/rounds/:round/start", "/experiments/:expId/rounds/:round/stages/:stage/run"],
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    async (c) => {
-      const auth = c.get("consoleAuth");
-      const round = parseNonNegativeInt(c.req.param("round") ?? "");
-      if (round === null || round < 1) {
-        fail(400, "invalid_request", "round must be a positive integer.");
-      }
-      const stage = c.req.param("stage");
-      if (repo.getExperiment(c.req.param("expId") ?? "")?.state.project) {
-        fail(409, "plan_required", "Confirm the saved project plan before starting.");
-      }
-      const queued = await deps.experiments.startStageRun(
-        auth,
-        c.req.param("expId") ?? "",
-        round,
-        stage ?? "auto",
-        stage === undefined ? "first_start" : "allow_rerun",
-      );
-      return c.json(queued, 202);
-    },
-  );
-
-  app.post(
-    "/experiments/:expId/rounds/:round/pause",
-    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
-    async (c) => {
-      const auth = c.get("consoleAuth");
-      const round = parseNonNegativeInt(c.req.param("round") ?? "");
-      if (round === null || round < 1) {
-        fail(400, "invalid_request", "round must be a positive integer.");
-      }
-      const id = c.req.param("expId") ?? "";
-      if (repo.getExperiment(id)?.state.project) return c.json(await projectRound(deps, auth, id, round, "pause"));
-      if (repo.getExperiment(id)?.state.verification_mode) {
-        return c.json(await deps.experiments.controlProject(auth, id, "pause", round));
-      }
-      const res = deps.experiments.pauseStageRun(
-        auth,
-        c.req.param("expId") ?? "",
-        round,
-      );
-      return c.json(res, 200);
-    },
-  );
 
   const subscribe = (format: (ev: RunEventRecord) => string) => (c: Context<ConsoleEnv>) => {
     const auth = c.get("consoleAuth");
@@ -1887,6 +1857,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         candidateHash: string;
         rolloutStage?: "canary" | "full";
         requestId?: string;
+        manualConfirmation?: string;
         override?: ReturnType<typeof parseDeployOverride>;
       };
       try {
@@ -1899,6 +1870,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           ...(body.request_id === undefined
             ? {}
             : { requestId: requireString(body, "request_id", fail, 256) }),
+          ...(body.manual_confirmation === undefined ? {} : { manualConfirmation: requireString(body, "manual_confirmation", fail, 64) }),
           ...(body.override === undefined ? {} : { override: parseDeployOverride(body.override) }),
         };
       } catch (err) {
@@ -1918,6 +1890,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
 
       const res = await deps.experiments.deployRound(auth, expId, round, {
         candidate_hash: parsed.candidateHash,
+        ...(parsed.manualConfirmation !== undefined ? { manual_confirmation: parsed.manualConfirmation } : {}),
         ...(parsed.rolloutStage !== undefined ? { rollout_stage: parsed.rolloutStage } : {}),
         ...(parsed.requestId !== undefined ? { request_id: parsed.requestId } : {}),
         ...(parsed.override !== undefined ? { override: parsed.override } : {}),
@@ -2015,6 +1988,7 @@ async function checkSourceHealth(
     return {
       ok: true,
       mode: "push" as const,
+      session_scan: { live: false, reason: "pull_unavailable" },
       last_synced_at: latest?.updatedAt ?? null,
       sync_state: latest?.syncState ?? null,
     };
@@ -2023,6 +1997,7 @@ async function checkSourceHealth(
     return {
       ok: false,
       mode: "pull" as const,
+      session_scan: { live: false, reason: "source_unavailable" },
       error: {
         code: "source_unavailable",
         message: "Source is configured for pull but has no endpoint_url.",
@@ -2035,12 +2010,12 @@ async function checkSourceHealth(
   } catch (err) {
     return healthError("pull", err);
   }
-  return { ok: true, mode: "pull" as const, info };
+  return { ok: true, mode: "pull" as const, info, session_scan: sessionScan(source, info) };
 }
 
 function healthError(mode: "pull", err: unknown) {
   const code =
     err instanceof RsiError || err instanceof SsrfError ? err.code : "source_unavailable";
   const message = err instanceof Error ? err.message : String(err);
-  return { ok: false, mode, error: { code, message } };
+  return { ok: false, mode, error: { code, message }, session_scan: { live: false, reason: code } };
 }

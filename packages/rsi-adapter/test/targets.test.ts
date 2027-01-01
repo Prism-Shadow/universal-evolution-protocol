@@ -264,7 +264,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(info.extensions?.targets).toMatchObject({
       version: "1",
       kinds: ["skill", "prompt", "loop", "context_memory"],
-      proof_formats: ["target-proof/1"],
+      proof_formats: ["target-proof/1", "manual-skill/1"],
       eval_bindings: { baseline: true, candidate: true },
       scopes: ["default", "global", "repo:demo", "repo:linked"],
       scoped_subjects: true,
@@ -720,7 +720,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
         baseline_run_ids: ["r1"],
         candidate_run_ids: ["r2"],
         verdict: "pass",
-        expires_at: "2026-12-30T00:00:00.000Z",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       },
       { key_id: "v1", privateKey: verifierKeys.privateKeyPem },
     );

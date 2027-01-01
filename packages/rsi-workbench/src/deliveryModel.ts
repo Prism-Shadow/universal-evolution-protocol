@@ -13,6 +13,8 @@ import type {
 } from './deliveryTypes';
 import { isRoundRolledBack, type ReportStatusView } from './reportModel';
 import type {
+  BindingVersion,
+  WriteReceipt,
   ExperimentDetail,
   ExperimentRoundSummary,
   RoundReport,
@@ -293,6 +295,41 @@ export function evaluateApplyEligibility(
   };
 }
 
+export function sameBindingVersion(a?: BindingVersion, b?: BindingVersion): boolean {
+  return a?.binding_id === b?.binding_id && a?.digest === b?.digest && a?.generation === b?.generation;
+}
+
+// A rollback restores the bytes but advances the generation. Only the server's
+// confirmed rollback receipt can replace the original optimistic lock.
+function rollbackExpectedCurrent(
+  detail: ExperimentDetail, write: WriteReceipt,
+): BindingVersion | undefined {
+  const replica = detail.target_replica;
+  const live = replica?.current_version;
+  const applied = write.applied_version;
+  const binding = write.binding_id;
+  if (!binding || !write.restore_ref || !applied?.digest || applied.binding_id !== binding ||
+      !Number.isSafeInteger(applied.generation) || applied.generation < 0 ||
+      (write.previous_version && write.previous_version.binding_id !== binding) ||
+      (detail.binding_id && detail.binding_id !== binding) ||
+      (replica && (replica.binding_id !== binding || (detail.scope && replica.scope !== detail.scope) ||
+        (detail.target_kind && replica.kind && detail.target_kind !== replica.kind) ||
+        (detail.target_id && replica.target_id !== detail.target_id)))) return;
+
+  // Older servers may not return a replica. Keep the original CAS in that case.
+  if (!live || sameBindingVersion(live, applied)) return applied;
+
+  const last = replica?.last_rollback_receipt;
+  const restored = last?.applied_version;
+  const previous = last?.previous_version;
+  if (last?.binding_id !== binding || !last.restore_ref || last.restore_ref === write.restore_ref ||
+      previous?.binding_id !== binding || !previous.digest || !Number.isSafeInteger(previous.generation) ||
+      previous.generation <= applied.generation || restored?.binding_id !== binding ||
+      !Number.isSafeInteger(restored.generation) || restored.generation !== previous.generation + 1 ||
+      restored.digest !== applied.digest || !sameBindingVersion(live, restored)) return;
+  return restored;
+}
+
 export function evaluateRollbackEligibility(
   detail: ExperimentDetail | null | undefined,
   roundSummary: ExperimentRoundSummary | undefined,
@@ -338,12 +375,15 @@ export function evaluateRollbackEligibility(
     return { allowed: false, mode, restoreRef: null, reason: '缺少恢复点凭证（restore_ref / backup_id）' };
   }
 
-  return {
-    allowed: true,
-    mode,
-    restoreRef,
-    reason: null,
-  };
+  if (useTargetsMode) {
+    const expectedCurrent = detail && roundSummary?.write_receipt &&
+      rollbackExpectedCurrent(detail, roundSummary.write_receipt);
+    if (!expectedCurrent) {
+      return { allowed: false, mode, restoreRef, reason: '当前版本与写回或回滚回执不一致，请刷新并核对目标。' };
+    }
+    return { allowed: true, mode, restoreRef, expectedCurrent, reason: null };
+  }
+  return { allowed: true, mode, restoreRef, reason: null };
 }
 
 export function rollbackRetryLabel(mode: 'targets' | 'skills'): string {
@@ -365,7 +405,11 @@ export function buildRollbackPayload(
       throw new Error('恢复点与写回回执不一致，请刷新报告。');
     }
     const bindingId = receipt.binding_id;
-    const expectedCurrent = receipt.applied_version;
+    const expectedCurrent = rollbackExpectedCurrent(detail, receipt);
+    const confirmed = eligibility.expectedCurrent;
+    if (!expectedCurrent || (confirmed && !sameBindingVersion(confirmed, expectedCurrent))) {
+      throw new Error('回滚前目标版本已变化，请刷新报告并重新确认。');
+    }
 
     return {
       mode: 'targets',

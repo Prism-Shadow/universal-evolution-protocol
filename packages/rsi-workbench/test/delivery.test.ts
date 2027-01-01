@@ -341,8 +341,59 @@ describe('classifyWriteError & timeout receipt reconciliation', () => {
 });
 
 describe('rollback & scope isolation', () => {
+  const applied = { binding_id: 'bind_a', digest: 'A', generation: 2 };
+  const summary = { round: 1, status: 'completed', write_receipt: {
+    binding_id: 'bind_a', restore_ref: 'backup-A', applied_version: applied,
+    previous_version: { ...applied, digest: 'original', generation: 1 },
+  }};
+  function afterRollback(generation = 4) {
+    const restored = { ...applied, generation };
+    return { ...makeDetail().target_replica!, current_version: restored, last_rollback_receipt: {
+      binding_id: 'bind_a', restore_ref: 'backup-B', applied_version: { ...restored },
+      previous_version: { ...applied, digest: 'B', generation: generation - 1 },
+    }};
+  }
+  function check(detail: ExperimentDetail) {
+    const status = deriveReportStatus(detail, makeReport({ applied: true }), summary);
+    return evaluateRollbackEligibility(detail, summary, extractPermissions({ scopes: ['experiment:run', 'skills:rollback'] }), status);
+  }
+
+  it('undoes A after B by using the confirmed restored generation and the original backup', () => {
+    const detail = makeDetail({ target_replica: afterRollback() });
+    const confirmed = check(detail);
+    expect(confirmed.allowed).toBe(true);
+    expect(buildRollbackPayload(detail, summary, confirmed, '', 'key').body).toMatchObject({
+      expected_current: { ...applied, generation: 4 }, restore_ref: 'backup-A', request_id: 'key',
+    });
+    const changed = makeDetail({ target_replica: afterRollback(6) });
+    expect(check(changed).allowed).toBe(true);
+    expect(() => buildRollbackPayload(changed, summary, confirmed, '', 'key')).toThrow(/重新确认/);
+    expect(check(makeDetail({ target_replica: undefined })).expectedCurrent).toEqual(applied);
+  });
+
+  it('rejects live-only changes, cross-binding, stale or malformed rollback receipts', () => {
+    const replica = afterRollback();
+    const last = replica.last_rollback_receipt;
+    const other = { ...replica.current_version, digest: 'other' };
+    for (const override of [
+      { last_rollback_receipt: undefined }, { scope: 'other' }, { binding_id: 'other' }, { target_id: 'other' },
+      { current_version: { ...replica.current_version, generation: 5 } },
+      { current_version: { ...replica.current_version, binding_id: 'other' } },
+      { current_version: other, last_rollback_receipt: { ...last, applied_version: other } },
+      { last_rollback_receipt: { ...last, binding_id: 'other' } },
+      { last_rollback_receipt: { ...last, previous_version: { ...last.previous_version, binding_id: 'other' } } },
+      { last_rollback_receipt: { ...last, previous_version: { ...last.previous_version, generation: 5 } } },
+      { last_rollback_receipt: { ...last, restore_ref: 'backup-A' } },
+    ]) {
+      const detail = makeDetail({ target_replica: { ...replica, ...override } });
+      expect(check(detail).allowed).toBe(false);
+      expect(() => buildRollbackPayload(detail, summary, check(detail), '', 'key')).toThrow();
+    }
+  });
+
   it('builds unified /sources/:id/targets/rollback payload for scoped targets', async () => {
     const detail = makeDetail({
+      target_replica: { ...makeDetail().target_replica!, current_version: { ...applied, digest: 'cand_digest_222' } },
       rounds: [
         {
           round: 1,

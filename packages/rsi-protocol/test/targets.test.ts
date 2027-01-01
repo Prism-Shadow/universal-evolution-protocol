@@ -13,9 +13,11 @@ import {
   extractTemplatePlaceholders,
   generateProofKeyPair,
   RsiError,
+  signManualApproval,
   signPublishGrant,
   signTargetProof,
   validateEvalRunRequest,
+  verifyManualApproval,
   verifyPublishGrant,
   verifyTargetProof,
   type SkillBundle,
@@ -100,6 +102,15 @@ describe("targets/1 domain-separated hashes", () => {
 });
 
 describe("extractMarkdownSections and applyTargetChange", () => {
+  it.each(["", "mode", "rsi:target"])("replaces only the body of an explicit marker containing %j", (body) => {
+    const start = "简介\n<!-- rsi:target:mode -->";
+    const end = "<!-- /rsi:target:mode -->\n";
+    const base = makePromptAsset(start + body + end);
+    expect(extractTargetValue(base, "prompt:system#mode")).toBe(body);
+    const updated = applyTargetChange(base, "prompt:system#mode", { operation: "replace_text", value: "快" });
+    expect(updated.body).toBe(start + "快" + end);
+  });
+
   it("extracts exact byte offsets from SKILL.md and applies replace_text with shifted subsequent sections", () => {
     const md =
       "---\nname: review-helper\n---\n\n## Verify\nCheck tests.\n\n## Output\nReport summary.\n";
@@ -282,6 +293,34 @@ describe("signTargetProof, verifyTargetProof, signPublishGrant, verifyPublishGra
     verdict: "pass",
     expires_at: "2026-12-10T00:00:00.000Z",
   };
+
+  it("binds explicit Skill consent to exactly one request and never treats it as a passing test", () => {
+    const approval = {
+      issuer: "rsi-server", source_id: payload.source_id, agent_id: payload.agent_id, scope: "default",
+      target_id: "skill:review", binding_id: "review", base: { ...payload.base, binding_id: "review" },
+      candidate_digest: payload.candidate_digest, request_id: "manual-1",
+      confirmation_sha256: "b".repeat(64), expires_at: payload.expires_at,
+    };
+    const signer = { key_id: "verifier", privateKey: verifierKeys.privateKeyPem };
+    const ref = signManualApproval(approval, signer);
+    const ctx = { ...approval, now, trusted_keys: { verifier: verifierKeys.publicKeyPem } };
+    expect(verifyManualApproval(ref, ctx).ok).toBe(true);
+    expect(verifyTargetProof(ref, ctx).ok).toBe(false);
+    expect(verifyManualApproval(signTargetProof(payload, signer), ctx).ok).toBe(false);
+    for (const change of [
+      { scope: "project" }, { target_id: "skill:review#body" }, { agent_id: "other" },
+      { binding_id: "other" }, { source_id: "other" }, { request_id: "manual-2" },
+      { candidate_digest: "e".repeat(64) }, { base: { ...approval.base, generation: 3 } },
+      { trusted_keys: undefined, require_signature: false }, { trusted_keys: { verifier: publisherKeys.publicKeyPem } },
+    ]) expect(verifyManualApproval(ref, { ...ctx, ...change }).ok).toBe(false);
+    expect(verifyManualApproval(ref, { ...ctx, now: new Date(approval.expires_at) }))
+      .toMatchObject({ ok: false, code: "ref_expired" });
+    for (const change of [{ confirmation_sha256: "f".repeat(64) }, { verdict: "pass" }]) {
+      expect(verifyManualApproval({ ...ref, approval: { ...approval, ...change } }, ctx).ok).toBe(false);
+    }
+    const wrong = { ...approval, target_id: "prompt:review" };
+    expect(verifyManualApproval(signManualApproval(wrong, signer), { ...ctx, ...wrong }).ok).toBe(false);
+  });
 
   it("signs and verifies a valid target-proof/1 ProofRef and detects tampering or expiry", () => {
     const ref = signTargetProof(payload, {

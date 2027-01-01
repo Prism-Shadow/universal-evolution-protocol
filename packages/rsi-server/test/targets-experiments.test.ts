@@ -1,20 +1,3 @@
-/**
- * targets/1 server-side verification:
- * - inferTargetIdentity derives target_kind, target_id, binding_id, scope, and operation from
- *   either legacy skill_name or canonical target_id (skill, prompt, loop).
- * - ProofKeyStore persists and rotates both verifier and publisher Ed25519 keys; GET /admin/v1/proof-keys
- *   and POST /admin/v1/proof-keys/rotate ({ role: "publisher" }) expose publisher_keys.
- * - Full 4-stage experiment lifecycle (diagnose_eval -> diagnose -> propose -> holdout_eval -> deploy)
- *   for prompt replace_text ("prompt:system#rules") and loop set_parameter ("loop:max_steps")
- *   synthesizes CandidateBinding, issues ProofRef (target-proof/1) and PublishGrant, calls L2
- *   /v1/target-deployments, and records WriteReceipt.
- * - Console routes POST /console/v1/sources/:sourceId/targets/{list,pull,rollback} forward to L2,
- *   automatically discover previous_version.digest from the experiment's WriteReceipt on rollback,
- *   and mint a publisher-signed PublishGrant (action: "rollback").
- */
-import { readFileSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
-import { CODEX_HOME_LAYOUT, runEvaluation } from "@prismshadow/rsi-eval-cell";
 import {
   RsiError,
   computeLoopAssetSha256,
@@ -37,7 +20,7 @@ import type { AdapterClient } from "../src/client/adapter-client.js";
 import { pullScopedSkill } from "../src/experiments/scoped-skill.js";
 import type { RsiSourceRow } from "../src/store/types.js";
 import { inferTargetIdentity } from "../src/experiments/engine.js";
-import { admin, NOW, openStack, fakeExperimentDrivers } from "./helpers.js";
+import { admin, NOW, openStack, archivedRound } from "./helpers.js";
 
 function bearer(token: string, json = false): Record<string, string> {
   return {
@@ -181,7 +164,7 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     });
   });
 
-  it("deploys and rolls back observed prompt actions but refuses an unobserved loop", async () => {
+  it("deploys and rolls back a signed archived prompt but refuses an unobserved loop", async () => {
     const initialPrompt =
       "# System Prompt\n\n## Rules\nFollow instructions for {{task_name}}.\n";
     const initialPromptDigest = computePromptAssetSha256(initialPrompt);
@@ -364,76 +347,6 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     const stack = await openStack(() => NOW, {
       proofKeys,
       adapterClient: mockAdapterClient as AdapterClient,
-      experimentDrivers: {
-        async evaluateSide(ctx) {
-          const scores = await fakeExperimentDrivers().evaluateSide(ctx);
-          if (ctx.experiment.targetKind !== "prompt") return scores;
-          const base = ctx.baseBinding!;
-          const targetId = ctx.experiment.targetId!;
-          for (const item of scores.case_scores) {
-            for (const run of item.runs) {
-              // Exercise the actual isolated layout and dispatch the rendered template to
-              // a deterministic local test process. Do not inject evidence into the result.
-              const prompt = ctx.cases.find((c) => c.case_id === item.case_id)!.statement;
-              const runId = randomUUID();
-              const requestId = randomUUID();
-              let template = "";
-              let rendered = "";
-              let requestFragment = "";
-              const result = await runEvaluation({
-                stateDir: stack.dir,
-                request: {
-                  run_id: runId, case_id: item.case_id, prompt, candidate_skills: [], timeout_s: 10,
-                  subject: ctx.candidateBinding
-                    ? { type: "candidate", candidate: ctx.candidateBinding }
-                    : { type: "baseline", target_id: targetId, base },
-                },
-                subjectContext: { baseAsset: ctx.baseAsset! },
-                backend: {
-                  kind: "bubblewrap",
-                  command({ home }) {
-                    template = readFileSync(CODEX_HOME_LAYOUT.promptFile(home, base.binding_id), "utf8");
-                    rendered = template.replace("{{task_name}}", prompt);
-                    requestFragment = rendered;
-                    return {
-                      command: process.execPath,
-                      args: [
-                        "-e",
-                        `const [id, body, statement] = process.argv.slice(1);
-                         if (!body.includes(statement) || body.includes("{{task_name}}")) process.exit(1);
-                         console.log(JSON.stringify({type:"thread.started",thread_id:id}));
-                         console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:body}}));`,
-                        requestId, requestFragment, prompt,
-                      ],
-                    };
-                  },
-                  observeTarget({ sessionId }) {
-                    if (sessionId !== requestId || rendered === template) return undefined;
-                    return {
-                      kind: "prompt", runId, targetId, recordIndex: 0, modelRequestId: sessionId,
-                      binding: { ...base, digest: computePromptAssetSha256(template) },
-                      renderedSha256: createHash("sha256").update(rendered).digest("hex"),
-                      requestFragmentSha256: createHash("sha256").update(requestFragment).digest("hex"),
-                    };
-                  },
-                },
-              });
-              expect(result.status).toBe("completed");
-              expect(result.final_output).toBe(rendered);
-              expect(result.target_evidence).toEqual(expect.arrayContaining([
-                expect.objectContaining({ coverage: "acted", call_id: requestId, record_index: 0 }),
-              ]));
-              scores.agent_state_version = result.actual_binding!.digest;
-              run.run_id = result.run_id;
-              run.target_run = {
-                actual_binding: result.actual_binding, target_evidence: result.target_evidence,
-                target_evidence_sha256: result.target_evidence_sha256,
-              };
-            }
-          }
-          return scores;
-        },
-      },
     });
     stacks.push(stack);
 
@@ -536,7 +449,7 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     });
     expect(mismatched.status).toBe(409);
 
-    // 2. Create & run prompt replace_text experiment
+    // Restore signed prompt evidence from an archived experiment.
     const expCreateRes = await stack.app.request("/console/v1/experiments", {
       method: "POST",
       headers: bearer(con, true),
@@ -555,21 +468,16 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     expect(createdExp.operation).toBe("replace_text");
     const expId = String(createdExp.exp_id);
 
-    const runRes = await stack.app.request(
-      `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
-      {
-        method: "POST",
-        headers: bearer(con),
-      },
-    );
-    expect(runRes.status).toBe(202);
-    const { run_id: runId } = (await runRes.json()) as { run_id: string };
-    const sseRes = await stack.app.request(`/console/v1/runs/${runId}/events`, {
-      headers: bearer(con),
+    const replacement = "## Rules\nVerify the instructions for {{task_name}}.\n";
+    const updated = "# System Prompt\n\n" + replacement;
+    archivedRound(stack.repo, proofKeys, expId, {
+      base: { binding_id: "system", digest: initialPromptDigest, generation: 1 },
+      baseValue: "## Rules\nFollow instructions for {{task_name}}.\n", candidateValue: replacement,
+      baseAsset: { kind: "prompt", format: "prompt-template/1", digest: initialPromptDigest, body: initialPrompt,
+        sections: extractMarkdownSections(initialPrompt, "system.md") },
+      candidate: { kind: "prompt", format: "prompt-template/1", digest: computePromptAssetSha256(updated), body: updated,
+        sections: extractMarkdownSections(updated, "system.md") },
     });
-    expect(sseRes.status).toBe(200);
-    await sseRes.text();
-
     const overviewRes = await stack.app.request(`/console/v1/experiments/${expId}`, {
       headers: bearer(con),
     });
@@ -869,7 +777,7 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
       { tag: "v1", status: "rolled_back", is_live: false },
     ]);
 
-    // 5. Create & run loop set_parameter experiment
+    // The unobserved archive must fail closed even on manual override.
     const loopCreateRes = await stack.app.request("/console/v1/experiments", {
       method: "POST",
       headers: bearer(con, true),
@@ -883,20 +791,13 @@ describe("targets/1 experiments, dual Ed25519 proofs, and console target routes"
     const loopExpId = String(
       ((await loopCreateRes.json()) as { experiment: Record<string, unknown> }).experiment.exp_id,
     );
-    const loopRunRes = await stack.app.request(
-      `/console/v1/experiments/${loopExpId}/rounds/1/stages/auto/run`,
-      {
-        method: "POST",
-        headers: bearer(con),
-      },
-    );
-    expect(loopRunRes.status).toBe(202);
-    const loopRunId = ((await loopRunRes.json()) as { run_id: string }).run_id;
-    const loopSse = await stack.app.request(`/console/v1/runs/${loopRunId}/events`, {
-      headers: bearer(con),
+    const updatedLoop = { ...initialLoop, max_steps: 14 };
+    archivedRound(stack.repo, proofKeys, loopExpId, {
+      base: { binding_id: "loop_config", digest: initialLoopDigest, generation: 2 },
+      baseValue: 12, candidateValue: 14, unobserved: true,
+      baseAsset: { kind: "loop", format: "loop-config/1", digest: initialLoopDigest, body: initialLoop },
+      candidate: { kind: "loop", format: "loop-config/1", digest: computeLoopAssetSha256(updatedLoop), body: updatedLoop },
     });
-    await loopSse.text();
-
     const loopOverviewRes = await stack.app.request(`/console/v1/experiments/${loopExpId}`, {
       headers: bearer(con),
     });

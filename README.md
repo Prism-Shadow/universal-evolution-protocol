@@ -20,7 +20,7 @@ Letting an AI agent edit its own `SKILL.md` is easy; proving the edit actually i
 
 1. **L1 External Harness** — runs normally with non-blocking observation hooks (`stdout` empty, `exit 0`).
 2. **L2 Thin Adapter** — exposes `/v1` alongside the harness, normalizes native logs/RPC streams into versioned `SessionSnapshot` payloads, persists a local outbound buffer, assigns monotonic `revision` numbers, and enforces an 8-step deterministic `VerificationProof` check before writing Skills.
-3. **L3 RSI Platform** — stores snapshots in physically isolated SQLite tables, freezes and pins Benchmarks, iterates candidate Skill bundle `v1` against baseline `v0` in isolation, and issues cryptographic `VerificationProof` records.
+3. **L3 protocol service** stores snapshots, pins inputs and provides [handoff and reporting APIs](docs/rsi/external-handoff.zh.md). An external Agent runs the chosen algorithm, dispatches the Student, analyzes traces, selects a revision and runs tests. Self-reported results do not grant write access.
 
 ### Five Architectural Invariants
 
@@ -132,7 +132,7 @@ sh docker/rsi-codex-cell/build.sh
 
 L2 advertises `eval.run` according to the backend detected by each driver. Codex uses the image above by default (`RSI_EVAL_IMAGE`). Penguin uses a separate image, `hiyouga/penguinharness:latest` (`RSI_PENGUIN_EVAL_IMAGE`), with no host fallback.
 
-L3 schedules Harbor tasks through Docker. See [importing a Harbor subset](docs/rsi/cli.md#harbor-subsets).
+The external Agent schedules Harbor tasks using its own executor. See [importing a Harbor subset](docs/rsi/cli.md#harbor-subsets).
 
 To run tasks, grading and proposals with the same Codex CLI version as your host, see the [isolated Codex driver](docker/rsi-codex-cell/README.md).
 

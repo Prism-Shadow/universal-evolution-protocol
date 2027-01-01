@@ -19,6 +19,7 @@ export {
   computeBenchmarkContentSha256,
   computeEvaluationId,
   computeLoopAssetSha256,
+  computeManualApprovalSha256,
   computePromptAssetSha256,
   computeProofSha256,
   computePublishGrantSha256,
@@ -31,8 +32,10 @@ export {
   type EvaluationIdInput,
 } from "./hash.js";
 export {
+  signManualApproval,
   signPublishGrant,
   signTargetProof,
+  verifyManualApproval,
   verifyPublishGrant,
   verifyTargetProof,
   verifyVerificationProof,
@@ -56,6 +59,7 @@ export {
   TARGETS_EXTENSION_LIMITS,
 } from "./targets.js";
 export {
+  distinctProofKeys,
   generateProofKeyPair,
   PROOF_KEY_ID_PATTERN,
   PROOF_SIGNATURE_DOMAIN,

@@ -165,9 +165,9 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     "/v1/info",
     requireBindingControl(options, { scope: "control:read", phase: "discovery" }),
     rejectBody("discovery"),
-    (c) => {
+    async (c) => {
       readQuery(c, "discovery", []);
-      return c.json(infoOf(activeBinding(c, options)));
+      return c.json(await infoOf(activeBinding(c, options)));
     },
   );
 
@@ -459,15 +459,20 @@ export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEng
   };
 }
 
-function infoOf(options: AdapterRouteBinding): HarnessInfo {
+async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
   const { driver } = options;
+  const student = await driver.studentRuntime?.();
   const capabilities = capabilitiesForSource(driver, options.targets);
-  // Managed pull-only global bindings have no background capture. Permit
-  // the same read-only, on-demand trace preview as worktree bindings.
-  const workbenchPreview =
-    options.managed === true &&
+  // Retain an existing Codex push binding when switching to on-demand capture.
+  // The background queue must not assign revisions alongside the workbench.
+  const mixedCodex = driver.harnessType === "codex" && !driver.project && !!options.projectId &&
+    options.connectionModes.includes("push") && options.connectionModes.includes("pull") &&
+    driver.backgroundDiscovery === false && capabilities.traces.list;
+  const managedPreview = options.managed === true &&
     (!!driver.project || (options.connectionModes.length === 1 && options.connectionModes[0] === "pull" &&
-      driver.backgroundDiscovery === false)) &&
+      driver.backgroundDiscovery === false));
+  const workbenchPreview =
+    (managedPreview || mixedCodex) &&
     driver.supportsPreviewPull === true &&
     capabilities.traces.pull === true;
   return {
@@ -485,6 +490,7 @@ function infoOf(options: AdapterRouteBinding): HarnessInfo {
         : {}),
       ...(workbenchPreview ? { workbench_preview: true } : {}),
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
+      ...(student ? { student_runtime: student } : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined
         ? { binding: { project_id: options.projectId, agent_id: options.agentId ?? null } }

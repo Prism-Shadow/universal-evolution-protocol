@@ -7,7 +7,7 @@ function isStageSlot(value: string): value is (typeof AUTO_STAGE_ORDER)[number] 
 }
 
 /**
- * Fails every run left queued/running by a previous process, marks its experiment and stage
+ * Fails every unfinished internal run left by a previous process, marks its experiment and stage
  * failed, and appends a terminal `run.failed` event so SSE replay ends instead of hanging.
  */
 export function recoverInterruptedRuns(
@@ -35,7 +35,7 @@ export function recoverInterruptedRuns(
           round.stages[run.stage] = { status: "failed", updated_at: at, error: message };
         } else {
           for (const [name, stage] of Object.entries(round.stages)) {
-            if (stage.status === "running") {
+            if (stage.status === "running" || stage.status === "paused") {
               round.stages[name as (typeof AUTO_STAGE_ORDER)[number]] = {
                 status: "failed",
                 updated_at: at,

@@ -94,6 +94,7 @@ export interface Draft {
   selectedTurns?: Record<string, number>;
   useExistingBank?: boolean;
   mode?: 'evolve' | 'observe' | 'comparison';
+  trainRuns?: string;
   concurrency?: string;
   candidate?: string;
   bankEditor?: {
@@ -109,6 +110,7 @@ export interface Draft {
   benchmark?: Benchmark;
   runs?: string;
   algorithm?: string;
+  algorithmForm?: import('./algorithmConfig').AlgorithmForm;
   evidence?: string[];
 }
 export type DraftUpdate = Draft | ((current: Draft) => Draft);

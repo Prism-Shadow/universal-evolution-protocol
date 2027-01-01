@@ -39,7 +39,6 @@
   "dependencies": {
     "@hono/node-server": "^2.0.5",
     "@prismshadow/amsp": "^0.2.21",
-    "@prismshadow/rsi-eval-cell": "workspace:^",
     "@prismshadow/rsi-protocol": "workspace:^",
     "hono": "4.13.13"
   },

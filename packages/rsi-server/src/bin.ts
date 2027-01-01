@@ -50,7 +50,7 @@ function dataDirOf(flags: Map<string, string>): string | undefined {
 function usage(): string {
   return [
     "usage: penguin-rsi-server <command> [options]",
-    "  serve  [--host <host>] [--port <port>] [--data-dir <dir>] [--experiment-drivers <module>] [--watch-parent-pid <pid>]",
+    "  serve  [--host <host>] [--port <port>] [--data-dir <dir>] [--watch-parent-pid <pid>]",
     "  status [--data-dir <dir>]",
     "  token  [--data-dir <dir>]",
   ].join("\n");
@@ -67,6 +67,10 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
   }
   const { command, flags } = parsed;
   if (command === "serve") {
+    if (flags.has("experiment-drivers")) {
+      io.stderr("RSI is executed by the external Agent. --experiment-drivers is no longer supported.");
+      return 1;
+    }
     const watchParentText = flag(flags, "watch-parent-pid");
     let watchParentPid: number | undefined;
     if (watchParentText !== undefined) {
@@ -85,9 +89,6 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
       ...(flag(flags, "host") !== undefined ? { host: flag(flags, "host") } : {}),
       ...(portText !== undefined ? { port: Number(portText) } : {}),
       ...(dataDirOf(flags) !== undefined ? { dataDir: dataDirOf(flags) } : {}),
-      ...(flag(flags, "experiment-drivers") !== undefined
-        ? { experimentDriversModule: flag(flags, "experiment-drivers") }
-        : {}),
     });
     if (watchParentPid !== undefined) {
       updateServerLock(started.dataDir, { parentPid: watchParentPid });

@@ -1,13 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  applyTargetChange,
-  computeLoopAssetSha256,
-  computePromptAssetSha256,
-  computeSkillBundleSha256,
   computeTargetEvidenceSha256,
-  DOMAIN_NAMES,
-  extractMarkdownSections,
   extractTargetValue,
   RsiError,
   validateAndDecodeSkillBundle,
@@ -28,18 +22,14 @@ import {
   type ProofRuntime,
   type PublishGrant,
   type SkillBundle,
-  type SkillBundleFile,
   type SkillsPushResponse,
   type TargetAsset,
-  type TargetChange,
-  type TargetDescriptor,
   type TargetKind,
   type TargetOperationType,
   type VerificationProof,
   type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import type {
-  BenchmarkCaseSummary,
   BenchmarkSplit,
   BenchmarkStore,
   BenchmarkSummary,
@@ -51,7 +41,6 @@ import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
 import { errorCodeOf, recordAudit, targetReplicaView } from "../http/shared.js";
 import {
-  isParetoImproved,
   issuePublishGrant,
   issueTargetProof,
   targetGateDigest,
@@ -63,15 +52,15 @@ import type { RsiIngestService } from "../service/ingest.js";
 import { sendTargetWrite } from "../service/target-write.js";
 import type { RsiRepo } from "../store/repo.js";
 import type {
-  RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
+  RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow,
 } from "../store/types.js";
-import { BUNDLED_OPTIMIZERS, DEFAULT_EXPERIMENT_ALGORITHM, SKILLOPT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
+import type { ModelCallMetrics } from "../project/recovery.js";
+import { ALGORITHM_CATALOG, DEFAULT_EXPERIMENT_ALGORITHM, SKILLOPT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import {
-  conflict, evaluateProject, markdown, PauseRequested, projectBundle, projectComplete,
-  evaluationPlan, projectLosses, projectPlan, recordedRuntimeIssue, runtimeEvidenceIssue, trialBudget, type EvaluationPlan, type ProjectPlan,
+  conflict, projectComplete,
+  evaluationPlan, projectLosses, projectPlan, runtimeEvidenceIssue, type EvaluationPlan, type ProjectPlan,
 } from "../project/evaluation.js";
 import {
-  evidenceDigest,
   parseEvalConcurrency,
   prepareVerification,
   resolveEvalConcurrency,
@@ -81,20 +70,26 @@ import {
 import { verificationProgress, verificationReport } from "../project/report.js";
 import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
-import type { ModelCallMetrics } from "./model/client.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
-import { handoffFor, makeHandoff, requireActive, type Handoff } from "./handoff.js";
+import { configured, parseAlgorithmConfig, type AlgorithmConfig, parseReproduction, studentDefaults, type Reproduction } from "./reproduction.js";
+import { externalReport, externalSettings, recordExternal } from "./external.js";
+import { handoffFor, handoffReport, isExpired, makeHandoff, requireActive, type Handoff } from "./handoff.js";
+import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
+import { evaluatorGuard } from "./evaluator-profile.js";
 import { trialProgress } from "./trial-progress.js";
-import type { TrialOutcome } from "../project/trial-ledger.js";
-import { repairable, type Attribution } from "./diagnostic-attribution.js";
-import {
-  chooseCandidate, MAX_MODEL_RETRIES, ModelRetriesExhausted, requestModel, validateClusters,
-  type DiagnosticFailure, type RecoveryContext, type RetryFeedback, type TrainingSelection,
-} from "../project/recovery.js";
 
 export type ExperimentStage = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval" | "auto";
 export type StageSlotName = "diagnose_eval" | "diagnose" | "propose" | "holdout_eval";
+
+// Stored diagnostic evidence is read-only. No optimizer runs in the service.
+type Attribution = {
+  kind: string;
+  evidence_refs: string[];
+  hypothesis: string;
+  experiment?: string;
+  preserve: string[];
+};
 
 export interface DiagnosticCluster {
   cluster_id: string;
@@ -147,11 +142,6 @@ export interface SideEvalOutput {
   summary?: string;
 }
 
-export interface EvaluationContext {
-  experiment: RsiExperimentRow;
-  source: RsiSourceRow;
-}
-
 export interface SeedSessionEvidence {
   session_id: string;
   status: string;
@@ -161,61 +151,6 @@ export interface SeedSessionEvidence {
   tool_calls: Array<{ name: string; is_error?: boolean; output_preview?: string }>;
   messages_tail: Array<{ role: string; text: string }>;
   token_usage?: { input_tokens: number; output_tokens: number };
-}
-
-export interface ExperimentDrivers {
-  recheckDemo?: () => { image: string; model: string; timeoutMs: number };
-  /** Read-only readiness check before consuming a fresh round. Custom evaluators opt in. */
-  checkEvaluation?: (ctx: EvaluationContext & { info?: HarnessInfo }) => Promise<void>;
-  evaluateSide: (ctx: EvaluationContext & {
-    round: number;
-    splitName: "diagnostic" | "holdout";
-    side: "baseline" | "candidate";
-    cases: readonly BenchmarkCaseSummary[];
-    skillBundle: SkillBundle | null;
-    baseBinding?: BindingVersion;
-    candidateBinding?: CandidateBinding;
-    baseAsset?: TargetAsset;
-    concurrency?: number;
-    onCaseDone?: (caseId: string, score: number) => void;
-    /** One terminal observation. It is never a substitute for the complete side result. */
-    onTrial?: (outcome: TrialOutcome) => void;
-  }) => Promise<SideEvalOutput>;
-  diagnoseDefects: (ctx: EvaluationContext & {
-    round: number;
-    baselineEval: SideEvalOutput;
-    currentSkill?: string;
-    onModelMetrics?: (metrics?: ModelCallMetrics) => void;
-    seedSessions?: readonly SeedSessionEvidence[];
-    projectExcerpts?: string[];
-    retryFeedback?: RetryFeedback;
-  }) => Promise<{
-    clusters: DiagnosticCluster[];
-    summary: string;
-    input_summary?: string;
-    raw_reply?: string;
-    metrics?: ModelCallMetrics;
-  }>;
-  proposeCandidate: (ctx: EvaluationContext & {
-    round: number;
-    baseBundle: SkillBundle | null;
-    baseAsset?: TargetAsset;
-    baseTarget?: TargetDescriptor;
-    projectExcerpts?: string[];
-    retryFeedback?: RetryFeedback;
-    baseValue?: unknown;
-    preserve?: string[];
-    onModelMetrics?: (metrics?: ModelCallMetrics) => void;
-    clusters: readonly DiagnosticCluster[];
-  }) => Promise<{
-    skill_bundle?: SkillBundle;
-    target_change?: TargetChange;
-    rationale: string;
-    repairs?: ProposalRepair[];
-    input_summary?: string;
-    raw_reply?: string;
-    metrics?: ModelCallMetrics;
-  }>;
 }
 
 export interface ExperimentRoundState {
@@ -233,6 +168,7 @@ export interface ExperimentRoundState {
   base_hash?: string;
   base_binding?: BindingVersion;
   base_asset?: TargetAsset;
+  manual_base?: ManualBase;
   base_value?: unknown;
   base_bundle?: SkillBundle | null;
   candidate_version_num?: number;
@@ -278,21 +214,12 @@ export interface ExperimentRoundState {
   };
 }
 
-interface OptimizerBinding {
-  model_id: string;
-  wire_api: "chat" | "responses";
-  endpoint_digest: string;
-}
-
-function optimizerSummary(optimizer?: OptimizerBinding, runtime?: ProofRuntime) {
-  return optimizer ? {
-    optimizer_model_id: optimizer.model_id,
-    optimizer_wire_api: optimizer.wire_api,
-    ...(runtime && { runtime }),
-  } : {};
-}
-
 export interface ExperimentState {
+  execution?: "external";
+  train_runs_per_case?: number;
+  algorithm_config?: AlgorithmConfig;
+  reproduction?: Reproduction;
+  harness_version?: string;
   canvas_id?: string;
   target_version?: string;
   initial_scoped_binding?: BindingVersion;
@@ -301,12 +228,10 @@ export interface ExperimentState {
   verification_mode?: VerificationMode;
   verifications?: Record<string, EvaluationPlan>;
   handoffs?: Record<number, Handoff>;
-  /** Named diagnose/propose implementation. Missing on experiments created before algorithms existed. */
+  /** Algorithm reference for the receiving Agent. */
   algorithm?: string;
   algorithm_version?: string;
   requested_algorithm?: string;
-  /** Runner binding only. Never store provider URLs, keys or local paths. */
-  isolated_harbor?: { codex_version: string | null; optimizer?: OptimizerBinding };
   /** Baseline Skill bundle supplied directly at experiment creation. */
   seeded_skill_bundle?: SkillBundle;
   /** Stored session IDs supplied as diagnostic evidence for this experiment. */
@@ -363,7 +288,7 @@ function slotMatchesFilter(
   return true;
 }
 
-export interface ExperimentEngineDeps {
+export interface ExperimentServiceDeps {
   repo: RsiRepo;
   ingest?: Pick<RsiIngestService, "readSessionRecords">;
   benchmarks: BenchmarkStore;
@@ -371,31 +296,12 @@ export interface ExperimentEngineDeps {
   adapterClient: AdapterClient;
   eventBus: RunEventBus;
   now: () => Date;
-  /** Process-wide drivers. Algorithm `default` uses these, including an external module when that is how the server was started. */
-  drivers?: Partial<ExperimentDrivers>;
-  defaultTrainingSelection?: TrainingSelection;
-  bundledAlgorithms?: ReadonlySet<string>;
-  moduleVersion?: string;
-  /**
-   * Extra diagnose/propose implementations. Evaluation stays on `drivers`.
-   * A key named `default` is ignored so unspecified experiments keep today's drivers.
-   */
-  algorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   codexModel?: string;
-  isolatedHarbor?: { model: string; codexVersion?: string; optimizer?: OptimizerBinding };
   diagnosticPolicy?: DiagnosticPolicy;
   evalConcurrency?: number;
 }
 
 const MAX_RUNS_PER_CASE = 50;
-
-const VALID_STAGES: readonly ExperimentStage[] = [
-  "diagnose_eval",
-  "diagnose",
-  "propose",
-  "holdout_eval",
-  "auto",
-];
 
 export const AUTO_STAGE_ORDER: readonly StageSlotName[] = [
   "diagnose_eval",
@@ -473,13 +379,6 @@ export function inferTargetIdentity(input: {
   };
 }
 
-const STAGE_REQUIRED_DRIVERS: Record<StageSlotName, readonly (keyof ExperimentDrivers)[]> = {
-  diagnose_eval: ["evaluateSide"],
-  diagnose: ["diagnoseDefects"],
-  propose: ["proposeCandidate", "evaluateSide"],
-  holdout_eval: ["evaluateSide"],
-};
-
 function emptyRoundState(round: number): ExperimentRoundState {
   return {
     round,
@@ -502,139 +401,11 @@ export function markRoundFailed(round: ExperimentRoundState): void {
   delete round.target_proof_ref;
 }
 
-/** Rebuild from the upstream inputs only. Failed or interrupted retries must not retain approval. */
-function prepareStage(
-  state: ExperimentState,
-  round: number,
-  stage: StageSlotName,
-  runId: string,
-): ExperimentRoundState {
-  const key = String(round);
-  const prior = state.rounds[key] ?? emptyRoundState(round);
-  if (shouldArchiveAttempt(prior, stage)) {
-    (state.superseded ??= {})[runId] = prior;
-  }
-  const next = emptyRoundState(round);
-  // Copy only completed upstream stages. Never share mutable stage slots with the archive.
-  for (const slot of AUTO_STAGE_ORDER) {
-    if (slot === stage) break;
-    next.stages[slot] = { ...prior.stages[slot] };
-  }
-  if (stage !== "diagnose_eval") {
-    next.diagnostic_baseline = prior.diagnostic_baseline;
-    next.base_version_num = prior.base_version_num;
-    next.base_version_tag = prior.base_version_tag;
-    next.base_binding = prior.base_binding;
-    next.base_hash = prior.base_hash;
-    next.base_bundle = prior.base_bundle;
-    next.base_asset = prior.base_asset;
-    next.base_value = prior.base_value;
-  }
-  if (stage === "propose" || stage === "holdout_eval") {
-    next.clusters = prior.clusters;
-    next.diagnosis_summary = prior.diagnosis_summary;
-    next.diagnose_input_summary = prior.diagnose_input_summary;
-    next.diagnose_raw_reply = prior.diagnose_raw_reply;
-    next.diagnose_metrics = prior.diagnose_metrics;
-  }
-  if (stage === "holdout_eval") {
-    next.candidate_version_num = prior.candidate_version_num;
-    next.candidate_version_tag = prior.candidate_version_tag;
-    next.candidate_bundle = prior.candidate_bundle;
-    next.candidate_binding = prior.candidate_binding;
-    next.candidate_asset = prior.candidate_asset;
-    next.candidate_value = prior.candidate_value;
-    next.candidate_hash = prior.candidate_hash;
-    next.candidate_diff = prior.candidate_diff;
-    next.propose_rationale = prior.propose_rationale;
-    next.propose_input_summary = prior.propose_input_summary;
-    next.propose_raw_reply = prior.propose_raw_reply;
-    next.propose_repairs = prior.propose_repairs;
-    next.propose_metrics = prior.propose_metrics;
-    next.diagnostic_candidate = prior.diagnostic_candidate;
-  }
-  next.status = "running";
-  state.rounds[key] = next;
-  return next;
-}
-
-/**
- * Archive a round only when this stage would discard work it already recorded.
- * Continuing an auto run into the next stage must not snapshot the upstream result.
- */
-function shouldArchiveAttempt(prior: ExperimentRoundState, stage: StageSlotName): boolean {
-  if (stage === "holdout_eval") return prior.holdout_candidate !== undefined;
-  if (stage === "propose") {
-    return prior.candidate_hash !== undefined || prior.propose_rationale !== undefined;
-  }
-  if (stage === "diagnose") {
-    return prior.diagnosis_summary !== undefined || prior.diagnose_raw_reply !== undefined;
-  }
-  return prior.diagnostic_baseline !== undefined || prior.candidate_hash !== undefined;
-}
-
 function textOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
 /** Only complete, perfect observations can justify stopping without a candidate. */
-function noChangeNeeded(round: ExperimentRoundState, ids: readonly string[], repeats: number): boolean {
-  const baseline = round.diagnostic_baseline;
-  if (round.clusters?.length !== 0 || !ids.length || baseline?.metrics.score !== 100) return false;
-  evidenceScores("diagnostic", ids, repeats)(baseline);
-  return baseline.case_scores.every((item) => item.runs.every((run) => run.score === 100));
-}
-
-/** A problem with performance is recoverable. Incomplete evidence is not. */
-function diagnosticFailure(
-  baseline: SideEvalOutput,
-  candidate: SideEvalOutput,
-  clusters: readonly DiagnosticCluster[],
-  strict = false,
-  gatePolicy: GatePolicy = "score_strict",
-) {
-  const after = new Map(candidate.case_scores.map((item) => [item.case_id, item.score]));
-  const affected = new Set(clusters.flatMap((cluster) => cluster.case_ids));
-  let diagnosed = false;
-  let improved = false;
-  let regressed = false;
-  for (const { case_id, score } of baseline.case_scores) {
-    const current = after.get(case_id);
-    if (current === undefined || !Number.isFinite(current)) {
-      throw new ConsoleError(409, "stage_precondition_failed", "Incomplete or inconsistent diagnostic evidence.");
-    }
-    if (current < score) regressed = true;
-    if (affected.has(case_id) && score < 100) {
-      diagnosed = true;
-      if (current > score) improved = true;
-    }
-  }
-  if (regressed) return "diagnostic_regression";
-  if (diagnosed && !improved) return "diagnosed_cases_not_improved";
-  const progressed = gatePolicy === "pareto"
-    ? isParetoImproved(baseline.metrics, candidate.metrics)
-    : candidate.metrics.score > baseline.metrics.score;
-  if ((strict || gatePolicy === "pareto" || baseline.metrics.score < 100) && !progressed) {
-    return "diagnostic_not_improved";
-  }
-}
-
-export function assertDiagnosticProgress(
-  baseline: SideEvalOutput,
-  candidate: SideEvalOutput,
-  clusters: readonly DiagnosticCluster[],
-  strict = false,
-  gatePolicy: GatePolicy = "score_strict",
-): void {
-  if (diagnosticFailure(baseline, candidate, clusters, strict, gatePolicy)) {
-    throw new ConsoleError(
-      409,
-      "stage_precondition_failed",
-      "Candidate did not improve the diagnosed cases without regressions. Revise it before holdout.",
-    );
-  }
-}
-
 /** Both sides of a comparison share the same session and run ID sets. */
 function evidenceScores(
   split: "diagnostic" | "holdout", ids: readonly string[], repeats: number,
@@ -803,129 +574,6 @@ function checkTargetSides(exp: RsiExperimentRow, round: ExperimentRoundState, sp
     matches(round.holdout_candidate, split.holdout, round.candidate_hash);
 }
 
-function defaultTargetMeta(t: ReturnType<typeof experimentTargetOf>) {
-  if (t.targetKind === "loop") {
-    const param = t.targetId.startsWith("loop:") ? t.targetId.slice("loop:".length) : t.targetId;
-    return {
-      locator: `loop.json#${param}`,
-      operations: [{ type: "set_parameter" as const, schema: { type: "integer" } }],
-    };
-  }
-  if (t.targetKind === "prompt") {
-    const sec = t.targetId.split("#")[1] ?? "body";
-    return {
-      locator: `prompts/${t.bindingId}.md#${sec}`,
-      operations: [{ type: "replace_text" as const, schema: { type: "string" } }],
-    };
-  }
-  if (t.operation === "replace_text") {
-    const sec = t.targetId.split("#")[1] ?? "body";
-    return {
-      locator: `skills/${t.bindingId}/SKILL.md#${sec}`,
-      operations: [{ type: "replace_text" as const, schema: { type: "string" } }],
-    };
-  }
-  return {
-    locator: `skills/${t.bindingId}`,
-    operations: [
-      { type: "bind_artifact" as const, schema: { type: "object", format: "skill-bundle/1" } },
-    ],
-  };
-}
-
-function defaultBaseAsset(exp: RsiExperimentRow): TargetAsset {
-  const t = experimentTargetOf(exp);
-  if (t.targetKind === "prompt") {
-    const defaultBody = [
-      "# Agent System Instructions",
-      "",
-      "## Guardrails",
-      "Verify workspace state and run relevant checks before declaring completion.",
-      "",
-      "## Output Style",
-      "Report conclusions first, followed by concise verification evidence.",
-      "",
-    ].join("\n");
-    return {
-      kind: "prompt",
-      format: "prompt-template/1",
-      digest: computePromptAssetSha256(defaultBody),
-      body: defaultBody,
-      sections: extractMarkdownSections(defaultBody, "system.md"),
-    };
-  }
-  if (t.targetKind === "loop") {
-    const defaultLoop = {
-      "retry.max_attempts": 3,
-      "retry.base_delay_ms": 500,
-      "turn.max_tool_calls": 24,
-    };
-    return {
-      kind: "loop",
-      format: "loop-config/1",
-      digest: computeLoopAssetSha256(defaultLoop),
-      body: defaultLoop,
-    };
-  }
-  const defaultMd = `---\nname: ${t.bindingId}\n---\n\n# ${t.bindingId}\n`;
-  const files: SkillBundleFile[] = [
-    { rel_path: "SKILL.md", encoding: "utf8", content: defaultMd },
-  ];
-  const digest = computeSkillBundleSha256([
-    { rel_path: "SKILL.md", bytes: Buffer.from(defaultMd, "utf8") },
-  ]);
-  const bundle: SkillBundle = {
-    name: t.bindingId,
-    kind: "skill",
-    content_sha256: digest,
-    files,
-  };
-  return {
-    kind: "skill",
-    format: "skill-bundle/1",
-    digest,
-    body: bundle,
-    sections: extractMarkdownSections(defaultMd, "SKILL.md"),
-  };
-}
-
-function diffBundlePaths(
-  before: SkillBundle | null | undefined,
-  after: SkillBundle,
-): { added: string[]; modified: string[]; removed: string[] } {
-  const prevMap = new Map((before?.files ?? []).map((f) => [f.rel_path, f.content]));
-  const nextMap = new Map(after.files.map((f) => [f.rel_path, f.content]));
-  return {
-    added: [...nextMap.keys()].filter((k) => !prevMap.has(k)).sort(),
-    modified: [...nextMap.keys()]
-      .filter((k) => prevMap.has(k) && prevMap.get(k) !== nextMap.get(k))
-      .sort(),
-    removed: [...prevMap.keys()].filter((k) => !nextMap.has(k)).sort(),
-  };
-}
-
-function diffTargetAssets(
-  exp: RsiExperimentRow,
-  beforeAsset: TargetAsset | undefined,
-  afterAsset: TargetAsset,
-): { added: string[]; modified: string[]; removed: string[] } {
-  const t = experimentTargetOf(exp);
-  if (afterAsset.kind === "skill" && afterAsset.format === "skill-bundle/1") {
-    const beforeBundle =
-      beforeAsset?.kind === "skill" && beforeAsset.format === "skill-bundle/1"
-        ? (beforeAsset.body as SkillBundle)
-        : null;
-    return diffBundlePaths(beforeBundle, afterAsset.body as SkillBundle);
-  }
-  if (beforeAsset === undefined) {
-    return { added: [t.targetId], modified: [], removed: [] };
-  }
-  if (beforeAsset.digest !== afterAsset.digest) {
-    return { added: [], modified: [t.targetId], removed: [] };
-  }
-  return { added: [], modified: [], removed: [] };
-}
-
 function runIdsOf(side: SideEvalOutput): string[] {
   const ids: string[] = [];
   for (const cs of side.case_scores) {
@@ -936,153 +584,40 @@ function runIdsOf(side: SideEvalOutput): string[] {
   return ids;
 }
 
-function toScoreboardCases(caseScores: SideEvalOutput["case_scores"]) {
-  return caseScores.map((c) => ({
-    case: c.case_id,
-    score: c.score,
-    cost: c.cost,
-    durationMs: c.duration_ms,
-    runs: c.runs.map((r) => ({
-      score: r.score,
-      cost: r.cost,
-      durationMs: r.duration_ms,
-      sessionId: r.session_id,
-    })),
-  }));
-}
-
-function coverageWarningsOf(source: RsiSourceRow, coverage?: ProofDataCoverage): string[] {
-  const warnings: string[] = [];
-  if (!source.connectionModes.includes("pull")) {
-    warnings.push(
-      "push_only_source: online pull/push/rollback disabled; export proof-bundle instead.",
-    );
-  }
-  for (const domain of DOMAIN_NAMES) {
-    const state = source.defaultVisibility[domain];
-    if (state !== "available") {
-      warnings.push(`source_visibility:${domain}:${state}`);
-    }
-  }
-  if (coverage !== undefined) {
-    for (const domain of ["messages", "tool_calls"] as const) {
-      if (coverage.domains[domain].available !== coverage.sessions) {
-        warnings.push(`coverage_incomplete:${domain}`);
-      }
-    }
-  }
-  return [...new Set(warnings)];
-}
-
 interface DeployRoundBody {
+  manual_confirmation?: string;
   candidate_hash: string;
   rollout_stage?: "canary" | "full";
   request_id?: string;
   override?: { reason: string; acknowledged_regressions?: string[] };
 }
 
-export class ExperimentEngine {
-  private readonly drivers: Partial<ExperimentDrivers>;
-  private readonly algorithms: Readonly<Record<string, Partial<ExperimentDrivers>>>;
-  private readonly inFlightRuns = new Set<Promise<void>>();
-  private readonly pauseControls = new Map<string, { requested: boolean; record: () => void }>();
+/** Owns plan snapshots, authorization, reports and existing proof-backed writes. */
+export class ExperimentService {
   private readonly expTails = new Map<string, Promise<void>>();
-  private readonly pausedExpIds = new Set<string>();
 
-  constructor(private readonly deps: ExperimentEngineDeps) {
-    this.drivers = deps.drivers ?? {};
-    this.algorithms = deps.algorithms ?? {};
-  }
+  private readonly checkEvaluator = evaluatorGuard();
 
-  /** `default` is the process drivers. Other names replace only diagnose and propose. */
-  private driversForName(name: string): Partial<ExperimentDrivers> {
-    if (name === DEFAULT_EXPERIMENT_ALGORITHM) return this.drivers;
-    const named = Object.hasOwn(this.algorithms, name) ? this.algorithms[name] : undefined;
-    if (named === undefined) {
-      throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${name}".`);
+  constructor(private readonly deps: ExperimentServiceDeps) {}
+
+  // This is a reference supplied to the external Agent, never a module to load.
+  resolveOptimizer(name: string) {
+    if (!isAlgorithmName(name) || name === DEFAULT_EXPERIMENT_ALGORITHM) {
+      throw new ConsoleError(400, "invalid_request", "Select a named external algorithm.");
     }
-    return {
-      ...this.drivers,
-      ...(typeof named.diagnoseDefects === "function"
-        ? { diagnoseDefects: named.diagnoseDefects }
-        : {}),
-      ...(typeof named.proposeCandidate === "function"
-        ? { proposeCandidate: named.proposeCandidate }
-        : {}),
-    };
-  }
-
-  private driversFor(row: RsiExperimentRow): Partial<ExperimentDrivers> {
-    return this.driversForName(this.algorithmOf(row));
-  }
-
-  private bundledOptimizer(name: string) {
-    return this.deps.bundledAlgorithms?.has(name)
-      ? BUNDLED_OPTIMIZERS[name as keyof typeof BUNDLED_OPTIMIZERS] : undefined;
-  }
-
-  private optimizer(name: string, target?: ReturnType<typeof experimentTargetOf>) {
-    const wholeSkill = !target || (target.targetKind === "skill" && target.operation === "bind_artifact" &&
-      target.targetId.startsWith("skill:") && !target.targetId.includes("#"));
-    if (name === DEFAULT_EXPERIMENT_ALGORITHM && wholeSkill && this.deps.bundledAlgorithms?.has(SKILLOPT_EXPERIMENT_ALGORITHM)) {
-      name = SKILLOPT_EXPERIMENT_ALGORITHM;
-    }
-    if (typeof name !== "string" || !isAlgorithmName(name) ||
-        (name !== DEFAULT_EXPERIMENT_ALGORITHM && !Object.hasOwn(this.algorithms, name))) {
-      throw new ConsoleError(400, "invalid_request", `Unknown experiment algorithm "${name}".`);
-    }
-    const bundled = this.bundledOptimizer(name);
-    if (bundled && target && (!bundled.supported_target_kinds.includes(target.targetKind) ||
-        !bundled.supported_operations.includes(target.operation) || (target.operation === "bind_artifact" && !wholeSkill))) {
-      throw new ConsoleError(409, "unsupported_capability", `${name} cannot optimize this target operation.`);
-    }
-    const processDriver = name === DEFAULT_EXPERIMENT_ALGORITHM || this.algorithms[name] === this.drivers;
-    const version = bundled?.version ?? (processDriver ? this.deps.moduleVersion : undefined) ?? "unversioned";
-    const selection: TrainingSelection = bundled?.selection ??
-      (name === DEFAULT_EXPERIMENT_ALGORITHM ? this.deps.defaultTrainingSelection ?? "strict" : "strict");
-    return { name, version, selection };
-  }
-
-  resolveOptimizer(name = DEFAULT_EXPERIMENT_ALGORITHM) {
-    const resolved = this.optimizer(name);
-    if (!this.availabilityOf(this.driversForName(resolved.name)).auto) {
-      throw new ConsoleError(501, "unsupported_capability", `Optimizer ${resolved.name} is unavailable.`);
-    }
-    return resolved;
-  }
-
-  private requireDriver<K extends keyof ExperimentDrivers>(
-    exp: RsiExperimentRow,
-    name: K,
-  ): ExperimentDrivers[K] {
-    const driver = this.driversFor(exp)[name];
-    if (typeof driver !== "function") {
-      throw new ConsoleError(
-        501,
-        "unsupported_capability",
-        `Experiment driver "${name}" is not configured on this server.`,
-      );
-    }
-    return driver as ExperimentDrivers[K];
+    const entry = Object.hasOwn(ALGORITHM_CATALOG, name)
+      ? ALGORITHM_CATALOG[name as keyof typeof ALGORITHM_CATALOG] : undefined;
+    return { name, version: entry?.version ?? "unversioned" };
   }
 
   runtimeProfile() {
-    const model = this.deps.codexModel ?? this.deps.isolatedHarbor?.model;
-    if (!model) return undefined;
-    return {
-      runner: this.deps.codexModel ? "codex-cell" : "harbor",
-      ...(process.env.RSI_CODEX_DEMO === "1" ? { expected_model: process.env.RSI_CODEX_DEMO_EXPECTED_MODEL } : {}),
-      provider: "openai",
-      model_id: model,
-      codex_version: this.deps.isolatedHarbor?.codexVersion,
-      ...optimizerSummary(this.deps.isolatedHarbor?.optimizer),
-      thinking: this.deps.codexModel ? ["medium"] : ["low", "medium", "high", "xhigh"],
-    };
+    return { runner: "external", provider: "custom", model_id: this.deps.codexModel };
   }
 
   private async pullVerifiedSkill(
     row: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion,
     action: "experiment" | "publish" = "experiment",
+    boundInfo?: HarnessInfo,
   ) {
     const identity = experimentTargetOf(row);
     const { scope, bindingId, targetId, operation } = identity;
@@ -1090,7 +625,7 @@ export class ExperimentEngine {
     if (!source.connectionModes.includes("pull") || !source.endpointUrl) {
       throw new ConsoleError(409, "unsupported_capability", "A live Skill binding is required.");
     }
-    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    const info = boundInfo ?? await getBoundAdapterInfo(this.deps.adapterClient, source);
     const ext = info.extensions?.targets;
     if (scope !== "default" || !verificationTarget(identity, row.skillName) ||
         ext?.version !== "1" || !ext.kinds.includes("skill") ||
@@ -1121,45 +656,7 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "unsupported_capability", "The requested Skill operation is unavailable.");
     }
     if (section) checkSkillSection(asset, targetId);
-    return { ...pulled, target_value: extractTargetValue(asset, targetId) };
-  }
-
-  private async assertRuntime(row: RsiExperimentRow, source: RsiSourceRow): Promise<void> {
-    if (row.state.algorithm_version !== undefined) {
-      const name = this.algorithmOf(row);
-      const current = name === DEFAULT_EXPERIMENT_ALGORITHM || Object.hasOwn(this.algorithms, name)
-        ? this.optimizer(name, experimentTargetOf(row)) : undefined;
-      if (!current || current.name !== name || current.version !== row.state.algorithm_version) {
-        throw new ConsoleError(409, "unsupported_capability", "Restore the optimizer used to create this experiment.");
-      }
-    }
-    const profile = this.runtimeProfile();
-    const binding = this.stateOf(row).isolated_harbor;
-    if (binding && (profile?.runner !== "harbor" || binding.codex_version !== (profile.codex_version ?? null))) {
-      throw new ConsoleError(409, "unsupported_capability", "Restore the isolated Harbor runner used to create this experiment.");
-    }
-    if (binding && !projectPlan(row)?.comparison && row.state.verification_mode !== "comparison" &&
-        !isDeepStrictEqual(binding.optimizer, this.deps.isolatedHarbor?.optimizer)) {
-      throw new ConsoleError(409, "unsupported_capability", "Restore the optimizer model used to create this experiment.");
-    }
-    if (projectPlan(row) && !profile && await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId)) {
-      throw new ConsoleError(409, "unsupported_capability", "Project Harbor checks require the isolated runner.");
-    }
-    if (!profile) return;
-    const { runtime } = row;
-    if (runtime.model_id !== profile.model_id || runtime.provider !== profile.provider ||
-        !profile.thinking.includes(runtime.thinking)) {
-      throw new ConsoleError(400, "invalid_request", "Runtime differs from the configured evaluation runner.");
-    }
-    const harbor = await this.deps.benchmarks.readHarborConfig(row.projectId, row.benchmarkId);
-    if (profile.runner === "codex-cell" && harbor) {
-      throw new ConsoleError(409, "unsupported_capability", "Harbor uses its own runner outside the Codex cell.");
-    }
-    if (profile.runner === "harbor" && (!binding || !harbor || source.harnessType !== "codex" ||
-        row.evalEnvironment !== "target_harness" || (row.targetKind ?? "skill") !== "skill" ||
-        (row.operation ?? "bind_artifact") !== "bind_artifact")) {
-      throw new ConsoleError(409, "unsupported_capability", "The isolated Harbor runner requires a Harbor benchmark and a Codex Skill.");
-    }
+    return { ...pulled, manual: ext.proof_formats.includes("manual-skill/1"), target_value: extractTargetValue(asset, targetId) };
   }
 
   private async pullStandardSkillTarget(
@@ -1167,13 +664,14 @@ export class ExperimentEngine {
     source: RsiSourceRow,
     target: ReturnType<typeof experimentTargetOf>,
     expected?: BindingVersion,
+    boundInfo?: HarnessInfo,
   ) {
     if (!source.connectionModes.includes("pull") || !source.endpointUrl ||
         typeof this.deps.adapterClient.getInfo !== "function" ||
         typeof this.deps.adapterClient.pullTarget !== "function") {
       return undefined;
     }
-    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    const info = boundInfo ?? await getBoundAdapterInfo(this.deps.adapterClient, source);
     const ext = info.extensions?.targets;
     if (ext?.version !== "1" ||
         (Array.isArray(ext.kinds) && !ext.kinds.includes("skill")) ||
@@ -1207,10 +705,11 @@ export class ExperimentEngine {
         !liveTarget.operations.some(op => op.type === target.operation)) {
       throw new ConsoleError(409, "unsupported_capability", "The requested Skill operation is unavailable.");
     }
-    return { version: base, bundle: asset.body as SkillBundle };
+    return { version: base, bundle: asset.body as SkillBundle,
+      manual: ext.proof_formats?.includes("manual-skill/1") ? { target: liveTarget, asset } : undefined };
   }
 
-  private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion) {
+  private async verificationBase(exp: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion, info?: HarnessInfo) {
     const target = experimentTargetOf(exp);
     if (!verificationTarget(target, exp.skillName)) {
       throw new ConsoleError(409, "unsupported_capability", "Choose a Skill or one of its editable sections.");
@@ -1218,17 +717,18 @@ export class ExperimentEngine {
     const seed = this.stateOf(exp).seeded_skill_bundle;
     if (target.scope !== "default" || needsTargetBinding(exp)) {
       const live = target.scope === "default"
-        ? await this.pullVerifiedSkill(exp, source, expected)
+        ? await this.pullVerifiedSkill(exp, source, expected, "experiment", info)
         : await this.scopedBase(exp, source, expected);
       if (!live.asset.body || (seed && seed.content_sha256 !== live.asset.digest)) conflict();
       return { version: live.binding_version, bundle: live.asset.body as SkillBundle,
         strict: target.scope !== "default" || exp.state.strict_skill === true,
+        manual: live.manual ? { target: live.target, asset: live.asset } : undefined,
         ...(isSkillSection(target) ? {section: live.asset} : {}) };
     }
-    const standardTarget = await this.pullStandardSkillTarget(exp, source, target, expected);
+    const standardTarget = await this.pullStandardSkillTarget(exp, source, target, expected, info);
     if (standardTarget) {
       if (seed && seed.content_sha256 !== standardTarget.version.digest) conflict();
-      return { version: standardTarget.version, bundle: standardTarget.bundle, strict: false };
+      return { ...standardTarget, strict: false };
     }
     // A legacy Skills adapter has a digest but no binding generation. Never manufacture
     // a strict binding, infer a different target, or fall back to a stale replica.
@@ -1242,34 +742,67 @@ export class ExperimentEngine {
         (expected && (expected.binding_id !== exp.skillName ||
           expected.digest !== decoded.content_sha256 || expected.generation !== 0)) ||
         (seed && seed.content_sha256 !== decoded.content_sha256)) conflict();
-    return { version: { binding_id: exp.skillName, digest: decoded.content_sha256, generation: 0 }, bundle, strict: false };
+    return { version: { binding_id: exp.skillName, digest: decoded.content_sha256, generation: 0 }, bundle, strict: false, manual: undefined };
   }
 
-  private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>) {
+  private async consolePlan(exp: RsiExperimentRow, source: RsiSourceRow, input: Record<string, unknown>, info?: HarnessInfo) {
     const state = this.stateOf(exp);
-    if (!state.verification_mode || state.project) conflict();
+    if (!state.verification_mode) conflict();
     if (input.algorithm !== undefined && input.algorithm !== state.algorithm && input.algorithm !== state.requested_algorithm) conflict();
     const expected = exp.currentRound === 1 ? state.initial_scoped_binding : undefined;
-    const base = await this.verificationBase(exp, source, expected);
-    const seeds = await this.loadSeedSessions(source, exp);
+    const [base, seeds] = await Promise.all([
+      this.verificationBase(exp, source, expected, info),
+      this.loadSeedSessions(source, exp, info),
+    ]);
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
-    return prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
-      this.deps.benchmarks, base, seeds, input, this.trainingSelection(exp));
+    const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
+      this.deps.benchmarks, base, seeds, input, source.harnessType,
+      state.execution === "external" && !state.reproduction ? resolveEvalConcurrency(undefined, this.deps.evalConcurrency) : undefined);
+    // The plan request may choose a different concurrency from the creation request.
+    const limits = preview.execution === "external" ? this.checkEvaluator?.(exp,preview) : undefined;
+    const schedule = limits?.default_schedule;
+    if (schedule && preview.train_runs_per_case) {
+      const unit = preview.diagnostic * preview.train_runs_per_case;
+      const tests = 2 * preview.holdout * preview.runs_per_case;
+      preview.trial_budget = {estimated_train:unit * schedule.estimated_train_versions,
+        max_train:unit * schedule.max_train_versions,estimated_test:tests,max_test:tests};
+      preview.estimated_trials = preview.trial_budget.estimated_train + tests;
+      preview.max_trials = preview.trial_budget.max_train + tests;
+    }
+    // Bind the visible resource ceiling and default schedule to the reviewed plan.
+    if (limits) {
+      preview.plan_id = createHash("sha256").update(JSON.stringify([preview.plan_id, limits])).digest("hex");
+    }
+    // Only the reviewed training evidence is eligible. Keep message and tool text out of the handoff.
+    const evidence = seeds.flatMap(seed => {
+      const ref = state.seed_previews?.find(p => p.session_id === seed.session_id);
+      return ref ? [{
+        session_id: ref.session_id, digest: ref.digest, stored_revision: ref.stored_revision,
+        record_count: seed.record_count, recent_tool_calls: seed.tool_calls.length,
+        recent_tool_errors: seed.tool_calls.filter(call => call.is_error).length,
+      }] : [];
+    });
+    return { preview:{...preview,...limits}, manual: base.manual, evidence };
   }
 
   async previewVerification(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
+    return (await this.checkedPlan(auth, expId, round, input)).preview;
+  }
+
+  private async checkedPlan(auth: ConsoleAuthContext, expId: string, round: number, input: Record<string, unknown>) {
     const exp = this.assertExperimentOwned(auth, expId);
     const source = this.experimentSource(auth, exp);
     if (exp.currentRound !== round || !exp.state.verification_mode) conflict();
     this.assertNoActiveRun(expId, round);
-    await this.assertRuntime(exp, source);
-    if (exp.scope === "default" && source.connectionModes.includes("pull") && source.endpointUrl) {
-      const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    // Share discovery only within this request. The handoff must recheck the previewed plan.
+    const info = exp.scope === "default" && source.connectionModes.includes("pull") && source.endpointUrl
+      ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined;
+    if (info) {
       const strict = info.extensions?.targets?.strict_writes === true;
       if (exp.state.strict_skill !== undefined && exp.state.strict_skill !== strict) conflict();
       exp.state.strict_skill = strict;
     }
-    return (await this.consolePlan(exp, source, input)).preview;
+    return this.consolePlan(exp, source, input, info);
   }
 
   private matchesHandoff(row: RsiExperimentRow, plan: EvaluationPlan, run: RsiExperimentRunRow) {
@@ -1336,12 +869,16 @@ export class ExperimentEngine {
     const events = run?.events as RunEventRecord[] | undefined;
     const stage = events?.findLast(e => e.event === "stage.started")?.data;
     const archived = run && plan ? state.superseded?.[run.runId] : undefined;
-    const status = this.isPausing(expId) && run?.status === "running" ? "pausing" : run?.status ?? "pending";
     const task = handoffFor(row, round);
+    const now = this.deps.now();
+    const status = run?.status ?? (isExpired(task, now) ? "expired" : "pending");
     const owner = !task || task.owner === auth.token.tokenId;
     const review = owner && auth.scopes.includes("experiment:run") && (!state.project || auth.scopes.includes("project:preview"));
+    const external = task && handoffReport(row, task, now, review);
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     const rolledBack = this.wasRolledBack(row, round);
+    const manual = external && !rolledBack
+      ? manualReview(this.deps, auth, row, round, current.manual_base) : undefined;
     const meanGate = row.gatePolicy === "holdout_mean_gt_3pp_v1";
     const valid = meanGate && !!run && status === "completed" && !!plan && this.matchesHandoff(row, plan, run) &&
       this.validMeanProof(row, current, plan, split);
@@ -1354,7 +891,6 @@ export class ExperimentEngine {
         trial_progress: trialProgress(plan, row.runsPerCase, !!events?.some(e => e.event === "diagnostic.retry")),
       } : {}),
       ...(plan?.comparison ? {} : { algorithm: this.algorithmOf(row), algorithm_version: state.algorithm_version }),
-      ...optimizerSummary(state.isolated_harbor?.optimizer),
       exp_id: expId, round, run_id: run?.runId, status, result: rolledBack ? "rolled_back" : current.status, error: run?.error?.code,
       stage: stage?.stage, attempt: stage?.attempt,
       pause_reason: status === "paused" ? events?.at(-1)?.data.reason : undefined,
@@ -1365,6 +901,13 @@ export class ExperimentEngine {
       completed: plan?.completed, max_trials: plan?.limit, gate: current.gate_status, reasons: review ? current.gate_reasons ?? [] : [],
       proof_issued: !!(current.verification_proof || current.target_proof_ref), applied: !!current.deployed && !rolledBack,
       ...(rolledBack ? { rolled_back: true } : {}),
+      ...externalSettings(row),
+      ...(manual?.pending ? { pending_manual_apply: manual.pending } :
+        manual && !current.deployed ? { manual_apply: manual.offer } : {}),
+      ...(external ? {external_report:external, plan_id:task?.plan_id, status:external.status, result:external.status, stage:external.stage,
+        completed:external.trial_progress.scored, trial_progress:external.trial_progress,
+        max_trials:external.trial_progress.planned, can_apply:false, proof_valid:false,
+        ...(current.write_receipt ? { write_receipt: current.write_receipt, result: rolledBack ? "rolled_back" : "deployed" } : {})} : {}),
     };
   }
 
@@ -1393,6 +936,10 @@ export class ExperimentEngine {
       seed_session_ids?: readonly string[];
       seed_previews?: PreviewRef[];
       verification_mode?: VerificationMode;
+      execution?: "external";
+      train_runs_per_case?: number;
+      algorithm_config?: unknown;
+      reproduction?: unknown;
     },
     project?: ProjectPlan,
   ): Promise<Record<string, unknown>> {
@@ -1401,7 +948,17 @@ export class ExperimentEngine {
       auth.projectId,
       body.benchmark_id,
     );
-    const runsPerCase = body.runs_per_case ?? Math.max(2, benchmark.manifest.runs ?? 2);
+    const external = body.verification_mode === "evolve";
+    if (body.execution !== undefined && (!external || body.execution !== "external")) conflict();
+    const reproduction = body.reproduction === undefined ? undefined : parseReproduction(body.reproduction);
+    const algorithmConfig = body.algorithm_config === undefined ? undefined : parseAlgorithmConfig(body.algorithm_config);
+    if ((reproduction && algorithmConfig) || (!external && (reproduction || algorithmConfig))) {
+      throw new ConsoleError(400,"invalid_request","普通模式使用 algorithm_config，严格模式只填写 reproduction。");
+    }
+    const trainRuns = body.train_runs_per_case ?? 1;
+    if (external && (!body.canvas_id || body.verification_mode !== "evolve" || project ||
+        !Number.isInteger(trainRuns) || trainRuns < 1 || trainRuns > 50)) conflict();
+    const runsPerCase = body.runs_per_case ?? (external ? 3 : Math.max(2, benchmark.manifest.runs ?? 2));
     if (!Number.isInteger(runsPerCase) || runsPerCase < 2 || runsPerCase > MAX_RUNS_PER_CASE) {
       throw new ConsoleError(
         400,
@@ -1413,6 +970,16 @@ export class ExperimentEngine {
       body.concurrency ?? body.eval_concurrency,
       project?.concurrency,
     );
+    if (external && this.checkEvaluator) {
+      this.checkEvaluator({
+        projectId: auth.projectId, sourceId: source.sourceId,
+        benchmarkId: benchmark.benchmark_id, benchmarkContentSha256: benchmark.content_sha256,
+      }, {
+        algorithm:body.algorithm, algorithm_config:algorithmConfig, reproduction,
+        train_runs_per_case: trainRuns, runs_per_case: runsPerCase,
+        concurrency: concurrency ?? resolveEvalConcurrency(undefined, this.deps.evalConcurrency),
+      });
+    }
     if (benchmark.split.diagnostic.length === 0 || benchmark.split.holdout.length === 0) {
       throw new ConsoleError(
         409,
@@ -1426,23 +993,37 @@ export class ExperimentEngine {
     }
     const profile = this.runtimeProfile();
     const gatePolicy: GatePolicy = body.gate_policy ?? "score_strict";
-    const meanGate = gatePolicy === "holdout_mean_gt_3pp_v1";
-    const evalEnv = body.eval_environment ?? (this.deps.codexModel && !meanGate ? "platform_mirror" : "target_harness");
-    if (meanGate && (body.verification_mode !== "evolve" || this.diagnosticPolicy() === "observe" ||
-        evalEnv !== "target_harness" || this.deps.isolatedHarbor)) {
-      throw new ConsoleError(409, "unsupported_capability", "This gate requires live target evaluation in evolve mode.");
-    }
+    const evalEnv = body.eval_environment ?? "target_harness";
+    if (external && evalEnv !== "target_harness") conflict();
     const identity = inferTargetIdentity(body);
     const comparison = !!project?.comparison || body.verification_mode === "comparison";
     const requested = body.algorithm ?? DEFAULT_EXPERIMENT_ALGORITHM;
-    const optimizer = comparison ? undefined : this.optimizer(requested, identity);
+    if (external && requested === DEFAULT_EXPERIMENT_ALGORITHM) {
+      throw new ConsoleError(400, "invalid_request", "Select a named algorithm for the external Teacher.");
+    }
+    const optimizer = comparison || requested === DEFAULT_EXPERIMENT_ALGORITHM ? undefined : this.resolveOptimizer(requested);
     if (project?.algorithm && (project.algorithm !== optimizer?.name || project.algorithmVersion !== optimizer.version)) conflict();
     const algorithm = optimizer?.name ?? DEFAULT_EXPERIMENT_ALGORITHM;
+    const boundInfo = external && source.connectionModes.includes("pull") && source.endpointUrl
+      ? await getBoundAdapterInfo(this.deps.adapterClient, source) : undefined;
+    const defaults = studentDefaults(boundInfo);
+    const model = body.runtime?.model_id ?? defaults.model_id ?? profile.model_id;
+    const inherited = model && model === defaults.model_id ? defaults : undefined;
     const runtime: ProofRuntime = {
-      provider: body.runtime?.provider ?? profile?.provider ?? "custom",
-      model_id: body.runtime?.model_id ?? profile?.model_id ?? "default-model",
-      thinking: body.runtime?.thinking ?? "medium",
+      provider: body.runtime?.provider ?? inherited?.provider ?? profile.provider,
+      model_id: model ?? (external ? "unresolved" : "external"),
+      thinking: body.runtime?.thinking ?? inherited?.thinking ?? (external ? "unresolved" : "medium"),
     };
+    const harnessVersion = defaults.harness_version;
+    if (reproduction && (!configured(model) || !configured(runtime.thinking) || concurrency === undefined)) {
+      throw new ConsoleError(400,"invalid_reproduction","复现需确认被测模型、思考强度与并发上限。");
+    }
+    if (external && !configured(model)) {
+      throw new ConsoleError(409, "student_unresolved", "请先确认被测 Agent 的实际模型，再创建实验。");
+    }
+    if (reproduction && harnessVersion && reproduction.harness_version !== harnessVersion) {
+      throw new ConsoleError(409,"reproduction_mismatch","被测 Harness 版本与复现配置不一致。");
+    }
 
     if (body.verification_mode) {
       if (project || !verificationTarget(identity, identity.skillName) ||
@@ -1481,7 +1062,7 @@ export class ExperimentEngine {
     const seedIds = [...new Set((body.seed_session_ids ?? []).map(id => id.trim()).filter(Boolean))];
     const seedPreviews: PreviewRef[] = [];
     if (seedIds.length) {
-      const live = await supportsPreview(this.deps.adapterClient, source);
+      const live = await supportsPreview(this.deps.adapterClient, source, boundInfo);
       if (live && (!body.seed_previews || seedIds.length !== body.seed_previews.length)) {
         throw new ConsoleError(409, "preview_required", "Preview each selected session first.");
       }
@@ -1491,7 +1072,7 @@ export class ExperimentEngine {
         if (body.seed_previews && !ref) conflict();
         if (live) {
           if (!ref || ref.stored_revision !== undefined) conflict();
-          await previewSession(this.deps.adapterClient, source, session_id, ref.digest);
+          await previewSession(this.deps.adapterClient, source, session_id, ref.digest, boundInfo);
           seedPreviews.push(ref);
         } else if (ref) {
           if (ref.stored_revision === undefined) conflict();
@@ -1515,10 +1096,12 @@ export class ExperimentEngine {
       auth.projectId, source.sourceId, source.agentId, body.canvas_id, identity, body.target_version,
       benchmark.benchmark_id, benchmark.content_sha256, seedPreviews, body.verification_mode, gatePolicy,
       evalEnv, runtime, algorithm, optimizer?.version, runsPerCase, concurrency, seededSkillBundle?.content_sha256,
+      ...(external ? ["external", trainRuns] : []),
+      ...(algorithmConfig ? [algorithmConfig] : []),
+      ...(reproduction ? [reproduction] : []), ...(harnessVersion ? [harnessVersion] : []),
     ])).digest("base64url").slice(0, 24) : undefined;
     const expId = project ? "exp_p_" + project.id : binding ? "exp_w_" + binding : `exp_${randomBytes(10).toString("base64url")}`;
     if (project && (project.benchmarkDigest !== benchmark.content_sha256 ||
-      project.limit !== trialBudget(project.split, runsPerCase, !!project.recovery).max_trials ||
       JSON.stringify(project.split.diagnostic) !== JSON.stringify(benchmark.split.diagnostic) ||
       JSON.stringify(project.split.holdout) !== JSON.stringify(benchmark.split.holdout))) conflict();
     const nowIso = this.deps.now().toISOString();
@@ -1532,17 +1115,14 @@ export class ExperimentEngine {
     const state: ExperimentState = {
       algorithm,
       ...(binding ? { canvas_id: body.canvas_id, target_version: body.target_version } : {}),
+      ...(external ? { execution: "external" as const, train_runs_per_case: trainRuns } : {}),
+      ...(algorithmConfig ? {algorithm_config:algorithmConfig} : {}),
+      ...(reproduction ? {reproduction} : {}), ...(harnessVersion ? {harness_version: harnessVersion} : {}),
       ...(optimizer ? { algorithm_version: optimizer.version, requested_algorithm: project?.requestedAlgorithm ?? requested } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
       project,
       ...(body.verification_mode ? { verification_mode: body.verification_mode } : {}),
-      ...(this.deps.isolatedHarbor
-        ? { isolated_harbor: {
-            codex_version: this.deps.isolatedHarbor.codexVersion ?? null,
-            ...(!comparison && this.deps.isolatedHarbor.optimizer && { optimizer: this.deps.isolatedHarbor.optimizer }),
-          } }
-        : {}),
       ...(seededSkillBundle !== undefined ? { seeded_skill_bundle: seededSkillBundle } : {}),
       ...(seedIds.length ? { seed_session_ids: seedIds, seed_previews: seedPreviews } : {}),
       rounds: { "1": round1 },
@@ -1574,7 +1154,6 @@ export class ExperimentEngine {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-    await this.assertRuntime(row, source);
     const overview = { ...this.buildOverview(row, source, benchmark.split), latest_run: null };
     row.etag = computeEtag(overview);
     if (project && this.deps.repo.getExperiment(expId)) conflict();
@@ -1631,53 +1210,16 @@ export class ExperimentEngine {
     return { ...overview, etag: saved.etag };
   }
 
-  private availabilityOf(drivers: Partial<ExperimentDrivers>): Record<ExperimentStage, boolean> {
-    const stages = {} as Record<StageSlotName, boolean>;
-    for (const stage of AUTO_STAGE_ORDER) {
-      stages[stage] = STAGE_REQUIRED_DRIVERS[stage].every(
-        (name) => typeof drivers[name] === "function",
-      );
-    }
-    return {
-      ...stages,
-      auto: AUTO_STAGE_ORDER.every((stage) => stages[stage]),
-    };
-  }
-
-  /** The stages this server can actually run with the drivers it was given. */
-  stageAvailability(): Record<ExperimentStage, boolean> {
-    return this.availabilityOf(this.drivers);
-  }
-
-  private trainingSelection(exp: RsiExperimentRow): TrainingSelection {
-    if (exp.gatePolicy === "pareto" || exp.state.verification_mode === "comparison") return "strict";
-    return this.optimizer(this.algorithmOf(exp), experimentTargetOf(exp)).selection;
-  }
-
   diagnosticPolicy(): DiagnosticPolicy {
     return this.deps.diagnosticPolicy ?? "auto";
   }
 
-  evalConcurrency(row?: RsiExperimentRow, round?: number): number {
-    return resolveEvalConcurrency(row ? { experiment: row, round } : undefined, this.deps.evalConcurrency);
-  }
-
   listAlgorithms() {
-    const recommended = this.optimizer(DEFAULT_EXPERIMENT_ALGORITHM).name;
-    const extra = Object.keys(this.algorithms)
-      .filter((name) => name !== DEFAULT_EXPERIMENT_ALGORITHM && isAlgorithmName(name))
-      .sort();
-    return [DEFAULT_EXPERIMENT_ALGORITHM, ...extra].map((name) => {
-      const resolved = this.optimizer(name);
-      const bundled = this.bundledOptimizer(name);
-      return {
-        name, display_name: bundled?.display_name ?? name, version: resolved.version,
-        recommended: name === recommended, stages: this.availabilityOf(this.driversForName(name)),
-        ...(bundled ? { requires_model: true, required_evidence: ["case_scores"],
-          supported_operations: bundled.supported_operations,
-          supported_target_kinds: bundled.supported_target_kinds } : {}),
-      };
-    });
+    return Object.entries(ALGORITHM_CATALOG).map(([name, spec]) => ({
+      name, ...spec, recommended: name === SKILLOPT_EXPERIMENT_ALGORITHM, execution: "external" as const,
+      // The canvas can generate an automatic handoff for this algorithm. No local stages are exposed.
+      stages: { auto: true },
+    }));
   }
 
   listExperiments(auth: ConsoleAuthContext, project?: { sourceId: string; cwd: string }): Array<Record<string, unknown>> {
@@ -1687,6 +1229,7 @@ export class ExperimentEngine {
     });
     return rows.filter(row => !project || (row.sourceId === project.sourceId && projectPlan(row)?.cwd === project.cwd)).map((row) => ({
       exp_id: row.expId,
+      ...(row.state.canvas_id ? { canvas_id: row.state.canvas_id } : {}),
       ...(project ? { path: projectPlan(row)?.target.path } : {}),
       project_id: row.projectId,
       source_id: row.sourceId,
@@ -1700,11 +1243,11 @@ export class ExperimentEngine {
       scope: row.scope ?? "default",
       operation: row.operation ?? "bind_artifact",
       current_round: row.currentRound,
+      ...externalSettings(row),
       active_run_id: row.activeRunId,
-      status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
+      status: this.displayStatus(row, row.currentRound, row.status),
       algorithm: this.algorithmOf(row),
       algorithm_version: row.state.algorithm_version,
-      ...optimizerSummary((row.state as Partial<ExperimentState>).isolated_harbor?.optimizer, row.runtime),
       updated_at: row.updatedAt,
     }));
   }
@@ -2014,70 +1557,94 @@ export class ExperimentEngine {
     });
   }
 
-  async startNextRound(
-    auth: ConsoleAuthContext,
-    expId: string,
-    expectedCurrentRound?: number,
-    expectedSourceId?: string,
-  ): Promise<Record<string, unknown>> {
-    return this.withExperimentLock(expId, async () => {
-      const row = this.assertExperimentOwned(auth, expId);
-      this.experimentSource(auth, row);
-      if (expectedSourceId !== undefined && expectedSourceId !== row.sourceId) {
-        throw new ConsoleError(409, "binding_conflict", "The experiment source has changed.");
-      }
-      // A second queued request must compare against the round saved by the first.
-      if (expectedCurrentRound !== undefined && expectedCurrentRound !== row.currentRound) {
-        throw new ConsoleError(409, "round_conflict", "The current round has changed. Refresh the experiment.");
-      }
-      this.assertNoActiveRun(expId);
-      const state = this.stateOf(row);
-      if (projectPlan(row)) conflict();
-      const nextRound = row.currentRound + 1;
-      state.rounds[String(nextRound)] = emptyRoundState(nextRound);
-      const nowIso = this.deps.now().toISOString();
-      row.currentRound = nextRound;
-      row.status = "ready";
-      row.state = state as unknown as Record<string, unknown>;
-      const saved = await this.saveExperiment(row, nowIso);
-      return (await this.getExperimentOverview(auth, saved.expId)).overview;
-    });
-  }
-
   async updateHandoff(auth: ConsoleAuthContext, expId: string, round: number,
-    action: "create" | "authorize" | "revoke" | "claim", input: Record<string, unknown>) {
+    action: "create" | "authorize" | "revoke" | "claim", input: Record<string, unknown>,
+    verifyProject?: () => Promise<Record<string, unknown>>) {
     return this.withExperimentLock(expId, async () => {
       const row = this.assertExperimentOwned(auth, expId);
       const state = this.stateOf(row);
       const prior = state.handoffs?.[round];
-      if (row.currentRound !== round || state.project || (prior && prior.owner !== auth.token.tokenId)) conflict();
+      if (row.currentRound !== round || (prior && prior.owner !== auth.token.tokenId)) conflict();
+      if (state.project && (!auth.token.scopes.includes("project:run") || !auth.token.scopes.includes("project:preview"))) {
+        throw new ConsoleError(403, "permission_denied", "Project preview and run permissions are required.");
+      }
       this.assertNoActiveRun(expId, round);
       const now = this.deps.now();
       if (action === "create") {
-        if (typeof input.canvas_id !== "string" || Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency"].includes(k))) conflict();
+        const project = state.project;
+        if (project) {
+          // Recheck the saved directory, evidence, algorithm and budget inside the
+          // experiment lock. Never convert an old internal run or fixed comparison.
+          if (!verifyProject || project.comparison || !project.algorithm || project.rolledBack ||
+              project.recovery || project.completed || this.deps.repo.listRoundRuns(expId, round).length ||
+              input.plan_id !== project.id || (input.concurrency !== undefined && input.concurrency !== project.concurrency)) conflict();
+          const checked = await verifyProject();
+          if (checked.plan_id !== project.id || checked.mode !== "evolve") conflict();
+          state.execution = "external";
+          state.verification_mode = "evolve";
+          state.train_runs_per_case = row.runsPerCase;
+          if (project.runtime.codex_version) state.harness_version = project.runtime.codex_version;
+          row.state = state as unknown as Record<string, unknown>;
+        }
+        if (state.execution !== "external" || (input.execution !== undefined && input.execution !== state.execution) || typeof input.canvas_id !== "string" ||
+            Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency", "execution"].includes(k))) conflict();
         if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
-        const preview = await this.previewVerification(auth, expId, round, { concurrency: input.concurrency });
+        const { preview, manual, evidence } = project
+          ? await this.consolePlan(row, this.experimentSource(auth, row), {concurrency: project.concurrency})
+          : await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
+        if (project) preview.plan_id = project.id;
         const { digest, generation } = preview.target.version;
         if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
-        if (prior && prior.status !== "revoked" && Date.parse(prior.expires_at) > now.getTime()) {
+        if (prior && prior.status !== "revoked" && !isExpired(prior, now)) {
           if (prior.plan_id !== preview.plan_id || prior.canvas_id !== input.canvas_id) conflict();
           return prior;
         }
-        (state.handoffs ??= {})[round] = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
-          this.experimentSource(auth, row).harnessType);
+        const next: Handoff = makeHandoff(row, preview, input.canvas_id, auth.token.tokenId, now,
+          this.experimentSource(auth, row).harnessType, evidence);
+        if (prior?.executor || prior?.resumed) {
+          // Renew only the capability. Never reset scores, candidates or a frozen test split.
+          if (!prior.external || !isExpired(prior, now) || prior.plan_id !== preview.plan_id ||
+              prior.canvas_id !== input.canvas_id || prior.external.before !== preview.before) conflict();
+          next.external = { ...prior.external, inputs: next.external!.inputs };
+          next.resumed = true;
+          row.status = "created";
+        }
+        row.splitLocked = true;
+        // Preserve the checked bundle privately. The Teacher only supplies replacement text.
+        state.rounds[round]!.manual_base = manual;
+        if (preview.reproduction) state.reproduction = preview.reproduction;
+        (state.handoffs ??= {})[round] = next;
       } else {
         if (!prior || prior.handoff_id !== input.handoff_id || prior.plan_id !== input.plan_id) conflict();
-        if (action === "revoke") prior.status = "revoked";
-        else {
+        if (action === "revoke") {
+          if (prior.external?.completed) throw new ConsoleError(409, "handoff_inactive", "实验已完成，不能撤销交接。");
+          prior.status = "revoked";
+          if (prior.external && (prior.executor || prior.resumed)) row.status = "cancelled";
+        } else {
           requireActive(prior, now);
-          if (action === "authorize" && prior.status === "pending") prior.status = "authorized";
+          if (action === "authorize" && prior.status === "pending") {
+            // Pending prompts can predate the evaluator configuration. Never interrupt a claimed run.
+            if (prior.external) {
+              const limits = this.checkEvaluator?.(row, prior.external.inputs);
+              if (prior.executor_concurrency !== limits?.executor_concurrency ||
+                  !isDeepStrictEqual(prior.default_schedule,limits?.default_schedule)) {
+                throw new ConsoleError(409,"unsupported_capability","执行器配置已变化，请重新核对计划。");
+              }
+            }
+            prior.status = "authorized";
+          }
           if (action === "claim") {
             if (prior.status === "pending" || typeof input.executor !== "string" ||
                 (prior.executor && prior.executor !== input.executor)) conflict();
             prior.status = "claimed";
             prior.executor = input.executor;
             prior.claimed_at ??= now.toISOString();
+            if (prior.external && !prior.external.completed) {
+              // Renewing a capability resets its TTL, never the experiment clock.
+              prior.external.started_at ??= prior.claimed_at;
+              row.status = externalReport(row, prior.external).status;
+            }
           }
         }
       }
@@ -2087,290 +1654,22 @@ export class ExperimentEngine {
     });
   }
 
-  async startStageRun(
-    auth: ConsoleAuthContext,
-    expId: string,
-    round: number,
-    stage: string,
-    mode: "allow_rerun" | "first_start" = "allow_rerun",
-    confirmation?: Record<string, unknown>,
-    executor?: string,
-  ): Promise<{ run_id: string; status: "queued" }> {
+  async recordExternalReport(auth: ConsoleAuthContext, expId: string, round: number, task: Handoff, payload: unknown) {
     return this.withExperimentLock(expId, async () => {
-      if (!VALID_STAGES.includes(stage as ExperimentStage)) {
-        throw new ConsoleError(400, "invalid_request", `Unknown experiment stage ${stage}.`);
-      }
       const row = this.assertExperimentOwned(auth, expId);
-      const handoff = handoffFor(row, round);
-      if (handoff || executor || (process.env.RSI_CODEX_DEMO === "1" && row.gatePolicy === "holdout_mean_gt_3pp_v1")) {
-        if (!handoff || !executor || handoff.status !== "claimed" || handoff.executor !== executor ||
-            handoff.owner !== auth.token.tokenId || confirmation?.plan_id !== handoff.plan_id) conflict();
-        requireActive(handoff, this.deps.now());
-      }
-      const source = this.experimentSource(auth, row);
-      await this.assertRuntime(row, source);
-      if (!Number.isInteger(round) || round < 1 || round > row.currentRound) {
-        throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
-      }
-
-      if (!!row.state.verification_mode !== !!confirmation) conflict();
-      if ((projectPlan(row) || confirmation) && (mode !== "first_start" || stage !== "auto")) conflict();
-      const current = this.stateOf(row).rounds[String(round)];
-      // An early failure can leave every stage pending. Check run history under the same
-      // lock as insertion so a retried Skill call cannot replace a completed or failed run.
-      this.assertNoActiveRun(expId, mode === "first_start" ? round : undefined);
-      if (mode === "first_start" && (
-        round !== row.currentRound || current?.status !== "pending" ||
-        AUTO_STAGE_ORDER.some((slot) => current.stages[slot]?.status !== "pending")
-      )) {
-        throw new ConsoleError(409, "stage_precondition_failed", "Only a new current round can start.");
-      }
-      if (current?.deployed) {
-        throw new ConsoleError(409, "stage_precondition_failed", "Start a new round after deployment.");
-      }
-      if (current?.status === "no_change" && (stage === "propose" || stage === "holdout_eval")) {
-        throw new ConsoleError(409, "stage_precondition_failed", "No diagnosed change to evaluate.");
-      }
-
-      // Fail closed before creating a run row: without a real driver there is nothing to execute.
-      const stagesToRun: readonly StageSlotName[] =
-        stage === "auto" ? AUTO_STAGE_ORDER : [stage as StageSlotName];
-      const drivers = this.driversFor(row);
-      const comparing = !!projectPlan(row)?.comparison || row.state.verification_mode === "comparison";
-      for (const stageToRun of stagesToRun) {
-        for (const driverName of STAGE_REQUIRED_DRIVERS[stageToRun]) {
-          if (comparing && driverName !== "evaluateSide") continue;
-          if (typeof drivers[driverName] !== "function") {
-            throw new ConsoleError(
-              501,
-              "unsupported_capability",
-              `Experiment driver "${driverName}" is not configured on this server.`,
-            );
-          }
-        }
-      }
-
-      await this.loadCurrentBenchmark(row);
-      const identity = experimentTargetOf(row);
-      const negotiateSkill = identity.scope === "default" && identity.targetKind === "skill" &&
-        (identity.operation === "bind_artifact" || (row.state.verification_mode && isSkillSection(identity))) &&
-        (stage === "auto" || stage === "diagnose_eval");
-      const info = (mode === "first_start" || negotiateSkill) &&
-        source.connectionModes.includes("pull") && source.endpointUrl &&
-        typeof this.deps.adapterClient.getInfo === "function"
-        ? await getBoundAdapterInfo(this.deps.adapterClient, source)
-        : undefined;
-      if (negotiateSkill) {
-        const strict = info?.extensions?.targets?.strict_writes === true;
-        if (row.state.strict_skill !== undefined && row.state.strict_skill !== strict) {
-          throw new ConsoleError(409, "unsupported_capability", "Skill write policy changed. Start a new experiment.");
-        }
-        row.state.strict_skill = strict;
-      }
-      if (mode === "first_start") {
-        const hasSeededBundle = Boolean(current?.base_bundle ?? this.stateOf(row).seeded_skill_bundle);
-        if (!isUnifiedTargetExperiment(row) && !hasSeededBundle && info?.capabilities?.skills?.pull === false) {
-          throw new ConsoleError(409, "unsupported_capability", "The source cannot read Skills.");
-        }
-        await drivers.checkEvaluation?.({ experiment: row, source, info });
-      }
-
-      if (confirmation) {
-        const { plan } = await this.consolePlan(row, source, confirmation);
-        if (confirmation.plan_id !== plan.id || confirmation.max_trials !== plan.limit) conflict();
-        const state = this.stateOf(row);
-        (state.verifications ??= {})[round] = plan;
-        row.state = state as unknown as Record<string, unknown>;
-      }
-      if (negotiateSkill && !confirmation) await this.saveExperiment(row, this.deps.now().toISOString());
-      const runId = `run_${randomBytes(10).toString("base64url")}`;
-      const nowIso = this.deps.now().toISOString();
-      this.pausedExpIds.delete(row.expId);
-      const runRow: RsiExperimentRunRow = {
-        runId,
-        expId: row.expId,
-        projectId: row.projectId,
-        round,
-        stage,
-        status: "queued",
-        events: [],
-        result: null,
-        error: null,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      if (handoff) requireActive(handoff, this.deps.now());
-      if (confirmation) this.deps.repo.checkpointProject(row, runRow);
-      else this.deps.repo.upsertExperimentRun(runRow);
-
-      this.dispatch(runRow, auth);
-      return { run_id: runId, status: "queued" as const };
-    });
-  }
-
-  pauseStageRun(
-    auth: ConsoleAuthContext,
-    expId: string,
-    round: number,
-  ): { exp_id: string; round: number; status: "pause_requested" | "idle" } {
-    const row = this.assertExperimentOwned(auth, expId);
-    if (!Number.isInteger(round) || round < 1 || round > row.currentRound) {
-      throw new ConsoleError(400, "invalid_request", `Invalid experiment round ${round}.`);
-    }
-    const active = this.deps.repo
-      .listExperimentRuns(expId)
-      .find((r) => r.round === round && (r.status === "queued" || r.status === "running"));
-    if (!active) {
-      return { exp_id: expId, round, status: "idle" };
-    }
-    this.pausedExpIds.add(expId);
-    return { exp_id: expId, round, status: "pause_requested" };
-  }
-
-  private assertNotPaused(expId: string): void {
-    if (this.pausedExpIds.has(expId)) {
-      this.pausedExpIds.delete(expId);
-      throw new ConsoleError(409, "run_paused", "实验已按请求暂停，可随时点击继续运行。");
-    }
-  }
-
-  private dispatch(run: RsiExperimentRunRow, auth: ConsoleAuthContext, resume = false): void {
-    const task = this.executeStageRun(run, auth, run.stage as ExperimentStage, resume)
-      .catch(() => undefined)
-      .finally(() => { this.inFlightRuns.delete(task); });
-    this.inFlightRuns.add(task);
-  }
-
-  isPausing(expId: string): boolean { return this.pauseControls.get(expId)?.requested === true; }
-
-  private async checkDiagnosisRepair(auth: ConsoleAuthContext, exp: RsiExperimentRow, plan: EvaluationPlan,
-    run: RsiExperimentRunRow, input: Record<string, unknown>) {
-    const state = this.stateOf(exp);
-    const h = handoffFor(exp, run.round);
-    const current = state.rounds[run.round];
-    const recovery = plan.recovery;
-    const events = run.events as RunEventRecord[];
-    const timeout = "Isolated Codex returned no model response (timeout).";
-    const denied = (): never => { throw new ConsoleError(409, "repair_unavailable", "仅允许原所有者修复一次严格 Codex 演示的首次教师诊断超时。请核对原任务、证据及运行环境。"); };
-    if (process.env.RSI_CODEX_DEMO !== "1" || state.project || state.verification_mode !== "evolve" ||
-        exp.evalEnvironment !== "target_harness" || exp.gatePolicy !== "holdout_mean_gt_3pp_v1" || !state.strict_skill ||
-        !plan.requireRuntimeEvidence || plan.gatePolicy !== exp.gatePolicy || !plan.expectedModel ||
-        plan.expectedModel !== process.env.RSI_CODEX_DEMO_EXPECTED_MODEL || exp.runtime.thinking !== "medium" ||
-        !h || h.owner !== auth.token.tokenId || h.status !== "claimed" || h.executor !== `skill:${h.handoff_id}` ||
-        h.exp_id !== exp.expId || h.round !== run.round || h.plan_id !== plan.id || h.max_trials !== plan.limit ||
-        input.handoff_id !== h.handoff_id || input.run_id !== run.runId || input.plan_id !== plan.id ||
-        Object.keys(input).some(k => !["handoff_id", "run_id", "plan_id", "teacher_timeout_ms"].includes(k)) ||
-        run.projectId !== exp.projectId || run.expId !== exp.expId || run.status !== "failed" || exp.status !== "failed" ||
-        run.error?.code !== "experiment_failed" || run.error.message !== timeout || run.result ||
-        events[0]?.event !== "run.started" || events[0].data.token_id !== h.owner || events.at(-1)?.event !== "run.failed" ||
-        events.at(-1)?.data.message !== timeout || events.some(e => e.event === "diagnose.repair" || e.event === "diagnostic.retry") ||
-        this.pauseControls.has(exp.expId) || this.deps.repo.listRoundRuns(exp.expId, run.round).length !== 1 ||
-        !current || current.status !== "failed" || current.stages.diagnose_eval.status !== "completed" ||
-        current.stages.diagnose.status !== "failed" || current.stages.diagnose.error !== timeout ||
-        current.stages.propose.status !== "pending" || current.stages.holdout_eval.status !== "pending" ||
-        current.diagnosis_summary || current.clusters || current.diagnose_raw_reply || current.candidate_hash || current.candidate_bundle ||
-        current.candidate_binding || current.candidate_asset || current.diagnostic_candidate || current.holdout_candidate ||
-        current.holdout_baseline || current.gate_status || current.verification_proof || current.target_proof_ref ||
-        current.publish_grant || current.deployed || current.write_receipt || current.legacy_push || state.superseded?.[run.runId] ||
-        !recovery || recovery.exhausted || recovery.policy === "observe" || recovery.attempts.length ||
-        recovery.retries.length >= MAX_MODEL_RETRIES || recovery.retries.length !== 0 || recovery.calls?.length !== 1 ||
-        plan.partial || plan.evaluationFailure || plan.comparison || !current.diagnostic_baseline ||
-        !isDeepStrictEqual(current.base_binding, plan.target.version) || current.base_hash !== plan.target.version.digest ||
-        !checkTargetSides(exp, current, plan.split, true) || recordedRuntimeIssue(plan, exp.runtime)) return denied();
-    this.assertNoActiveRun(exp.expId);
-    const call = recovery.calls[0]!;
-    const baseline = current.diagnostic_baseline;
-    const trials = plan.trials ?? [];
-    if (call.stage !== "diagnose" || call.outcome !== "model_error" || call.attempt !== 1 || call.retry !== 0 ||
-        plan.completed !== plan.split.diagnostic.length * exp.runsPerCase || plan.completed >= plan.limit ||
-        !trials.every(t => t.status === "scored" && !t.failure && t.side === "baseline" && t.split === "diagnostic" &&
-          t.attempt === 0 && t.version === current.base_hash && !!t.evidence_digest) ||
-        baseline.case_scores.some(item => item.runs.some(r => !trials.some(t => t.case_id === item.case_id &&
-          t.trial_id === r.run_id && t.session_id === r.session_id && t.score === r.score && t.evidence_digest === r.target_run?.target_evidence_sha256)))) return denied();
-    evidenceScores("diagnostic", plan.split.diagnostic, exp.runsPerCase)(baseline);
-    const source = this.experimentSource(auth, exp);
-    const drivers = this.driversFor(exp);
-    if (source.harnessType !== "codex" || !drivers.recheckDemo || !drivers.checkEvaluation || !drivers.diagnoseDefects ||
-        !drivers.proposeCandidate || !drivers.evaluateSide) return denied();
-    const runtime = drivers.recheckDemo();
-    if (runtime.model !== exp.runtime.model_id || runtime.timeoutMs !== input.teacher_timeout_ms ||
-        runtime.timeoutMs <= call.duration_ms || trials.some(t => t.runtime_evidence?.image_id !== runtime.image)) return denied();
-    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
-    await drivers.checkEvaluation({ experiment: exp, source, info });
-    const fresh = await this.consolePlan(exp, source, { concurrency: plan.concurrency });
-    if (fresh.plan.id !== plan.id || fresh.plan.limit !== plan.limit || fresh.preview.max_model_retries !== MAX_MODEL_RETRIES ||
-        !isDeepStrictEqual(fresh.plan.target, plan.target) || !isDeepStrictEqual(fresh.plan.split, plan.split) ||
-        !isDeepStrictEqual(fresh.plan.taskDigests, plan.taskDigests) || fresh.preview.before !== markdown(current.base_bundle)) return denied();
-    return recovery;
-  }
-
-  async controlProject(auth: ConsoleAuthContext, expId: string, action: "pause" | "resume" | "cancel" | "repair", round = 1,
-    input: Record<string, unknown> = {}) {
-    return this.withExperimentLock(expId, async () => {
-      const exp = this.assertExperimentOwned(auth, expId);
-      const plan = evaluationPlan(exp, round);
-      if (round !== exp.currentRound || (projectPlan(exp) && round !== 1)) conflict();
-      const run = this.deps.repo.listRoundRuns(expId, round)[0];
-      if (!plan || !run || run.stage !== "auto") conflict();
-      if (action === "cancel") {
-        if (run.status !== "paused") conflict();
-        const ts = this.deps.now().toISOString();
-        exp.status = run.status = "cancelled";
-        this.stateOf(exp).rounds[round]!.status = "cancelled";
-        run.updatedAt = ts;
-        this.deps.eventBus.resume(run.runId, run.events as RunEventRecord[]);
-        run.events.push(this.deps.eventBus.emit(run.runId, "run.cancelled", { actor: auth.actor }, ts));
-        this.deps.repo.checkpointProject(exp, run);
-        this.deps.eventBus.complete(run.runId);
-        await this.saveExperiment(exp, ts);
-      } else if (action === "pause") {
-        if (run.status === "running") {
-          const control = this.pauseControls.get(expId);
-          if (!control) conflict();
-          if (!control.requested) control.record();
-          control.requested = true;
-        } else if (run.status !== "paused") conflict();
-      } else if (action === "repair" || run.status === "paused") {
-        const repair = action === "repair" ? await this.checkDiagnosisRepair(auth, exp, plan, run, input) : undefined;
-        if ((run.events.at(-1) as RunEventRecord | undefined)?.data.reason === "evaluation_unconfirmed") conflict();
-        if (exp.gatePolicy === "holdout_mean_gt_3pp_v1" && (plan.gatePolicy !== exp.gatePolicy ||
-            !!plan.requireRuntimeEvidence !== (process.env.RSI_CODEX_DEMO === "1") ||
-            (plan.requireRuntimeEvidence && (!plan.expectedModel || plan.expectedModel !== process.env.RSI_CODEX_DEMO_EXPECTED_MODEL)))) conflict();
-        const source = this.experimentSource(auth, exp);
-        await this.assertRuntime(exp, source);
-        const bench = await this.loadCurrentBenchmark(exp);
-        if (plan.limit !== trialBudget(plan.split, exp.runsPerCase, !!plan.recovery).max_trials ||
-            plan.completed > plan.limit || plan.completed < 0 || plan.benchmarkDigest !== bench.content_sha256 ||
-            run.events.filter(e => (e as RunEventRecord).event === "case.completed").length * exp.runsPerCase !== plan.completed) conflict();
-        if (projectPlan(exp)) await this.scopedBase(exp, source);
-        else {
-          if (exp.scope === "default" && source.connectionModes.includes("pull") && source.endpointUrl) {
-            const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
-            if ((info.extensions?.targets?.strict_writes === true) !== exp.state.strict_skill) conflict();
-          }
-          const seeds = await this.loadSeedSessions(source, exp);
-          if (evidenceDigest(seeds) !== plan.evidenceDigest) conflict();
-          await this.verificationBase(exp, source, plan.target.version);
-        }
-        if (repair) {
-          this.assertNoActiveRun(expId);
-          const ts = this.deps.now().toISOString();
-          repair.retries.push({ stage: "diagnose", attempt: 1, reason: "model_unavailable" });
-          // 原 run.failed 与 model_error 保留，持久化后才允许新的教师调用。
-          run.events.push({ seq: run.events.length + 1, ts, event: "diagnose.repair", data: {
-            stage: "diagnose", attempt: 1, retry: repair.retries.length, actor: auth.actor,
-            reason: "model_unavailable", teacher_timeout_ms: input.teacher_timeout_ms,
-          } });
-          run.updatedAt = ts;
-          run.error = null;
-          run.status = "queued";
-          exp.status = "running";
-          this.deps.repo.checkpointProject(exp, run);
-        }
-        this.deps.eventBus.resume(run.runId, run.events as RunEventRecord[]);
-        this.dispatch(run, auth, true);
-      } else if (run.status !== "running") conflict();
-      return { run_id: run.runId, status: this.isPausing(expId) ? "pausing" : run.status };
+      const h = handoffFor(row, round);
+      if (!h?.external || row.currentRound !== round || row.state.execution !== "external" ||
+          h.owner !== auth.token.tokenId || h.handoff_id !== task.handoff_id || h.plan_id !== task.plan_id ||
+          h.status !== "claimed" || h.executor !== auth.actor) conflict();
+      const now = this.deps.now();
+      requireActive(h, now);
+      const complete = h.external.completed;
+      recordExternal(row, h.external, payload, now);
+      const report = externalReport(row, h.external);
+      if (complete) return report;
+      row.status = report.status;
+      await this.saveExperiment(row, now.toISOString());
+      return report;
     });
   }
 
@@ -2378,16 +1677,8 @@ export class ExperimentEngine {
     const plan = projectPlan(exp);
     const target = experimentTargetOf(exp);
     if (plan && (target.scope !== plan.target.scope || target.targetId !== plan.target.target_id)) conflict();
-    try {
-      return await pullScopedSkill(this.deps.adapterClient, source, target, plan?.target.version ?? expected,
-        "experiment", plan ? plan.worktreeId ?? exp.projectId : undefined);
-    } catch (error) {
-      // Only discovery is safe to retry. Never replay a submitted evaluation on disconnect.
-      if (plan && exp.status === "running" && error instanceof RsiError && error.code === "source_unavailable") {
-        throw new PauseRequested("adapter_offline");
-      }
-      throw error;
-    }
+    return pullScopedSkill(this.deps.adapterClient, source, target, plan?.target.version ?? expected,
+      "experiment", plan ? plan.worktreeId ?? exp.projectId : undefined);
   }
 
   getRunForSubscriber(
@@ -2442,7 +1733,8 @@ export class ExperimentEngine {
   ): Promise<{
     push: SkillsPushResponse;
     write_receipt?: WriteReceipt;
-    proof_sha256: string;
+    proof_sha256?: string;
+    verified?: false;
     gate_decision: string;
   }> {
     return this.withExperimentLock(expId, async () => {
@@ -2466,10 +1758,32 @@ export class ExperimentEngine {
   ): Promise<{
     push: SkillsPushResponse;
     write_receipt?: WriteReceipt;
-    proof_sha256: string;
+    proof_sha256?: string;
+    verified?: false;
     gate_decision: string;
   }> {
     const source = this.experimentSource(auth, row);
+    if (row.state.execution === "external") {
+      if (!body.manual_confirmation || body.override || body.rollout_stage === "canary" || this.wasRolledBack(row, round)) conflict();
+      const current = this.stateOf(row).rounds[round];
+      if (!current) conflict();
+      try {
+        return await applyManualSkill(this.deps, auth, row, current, source, body, now => this.saveExperiment(row, now));
+      } catch (error) {
+        const snapshot = current.manual_base;
+        if (!(error instanceof RsiError) || error.code !== "binding_conflict" || !snapshot ||
+            current.deployed || row.state.project) throw error;
+        const live = await this.verificationBase(row, source).catch(() => undefined);
+        const original = snapshot.target.current_version;
+        if (!live?.manual || live.version.digest !== original.digest || live.version.binding_id !== original.binding_id ||
+            live.version.generation <= (snapshot.reviewGeneration ?? original.generation) ||
+            live.manual.target.locator !== snapshot.target.locator) throw error;
+        snapshot.reviewGeneration = live.version.generation;
+        await this.saveExperiment(row, this.deps.now().toISOString());
+        throw new ConsoleError(409, "binding_conflict", "Skill 内容与基线一致，但版本已更新。请刷新报告，重新核对并确认写回。");
+      }
+    }
+    if (body.manual_confirmation !== undefined) conflict();
     const benchmark = await this.loadCurrentBenchmark(row, round);
     const state = this.stateOf(row);
     const split = state.split ?? benchmark.split;
@@ -3024,418 +2338,7 @@ export class ExperimentEngine {
     };
   }
 
-  hasActiveRuns(): boolean { return this.inFlightRuns.size > 0; }
-
-  async flushActiveRuns(): Promise<void> {
-    if (this.inFlightRuns.size === 0) return;
-    await Promise.allSettled([...this.inFlightRuns]);
-  }
-
-  private async executeStageRun(
-    runRow: RsiExperimentRunRow,
-    auth: ConsoleAuthContext,
-    requestedStage: ExperimentStage,
-    resume = false,
-  ): Promise<void> {
-    let project = this.deps.repo.getExperiment(runRow.expId) ?? undefined;
-    if (project && !evaluationPlan(project, runRow.round)) project = undefined;
-    let retry = runRow.events.some(e => (e as RunEventRecord).event === "diagnostic.retry");
-    const emit = (event: string, data: Record<string, unknown>) => {
-      const ts = this.deps.now().toISOString();
-      if (event === "diagnostic.retry") retry = true;
-      const plan = project && evaluationPlan(project, runRow.round);
-      if (project && plan && event !== "model.call") {
-        data = { ...data, trial_progress: trialProgress(plan, project.runsPerCase, retry) };
-      }
-      const rec = this.deps.eventBus.emit(runRow.runId, event, data, ts);
-      runRow.events.push(rec);
-      runRow.updatedAt = ts;
-      if (project && ["case.completed", "trial.recorded", "model.call", "model.retry", "diagnostic.retry"].includes(event)) {
-        this.deps.repo.checkpointProject(project, runRow);
-      } else this.deps.repo.upsertExperimentRun(runRow);
-    };
-
-    try {
-      runRow.status = "running";
-      this.pauseControls.set(runRow.expId, {
-        requested: false, record: () => emit("run.pause_requested", { run_id: runRow.runId }),
-      });
-      emit(resume ? "run.resumed" : "run.started", {
-        run_id: runRow.runId,
-        exp_id: runRow.expId,
-        round: runRow.round,
-        stage: requestedStage,
-        actor: auth.actor,
-        token_id: auth.token.tokenId,
-      });
-
-      const pending: StageSlotName[] = requestedStage === "auto" ? [...AUTO_STAGE_ORDER] : [requestedStage];
-
-      while (pending.length) {
-        const stage = pending.shift()!;
-        this.assertNotPaused(runRow.expId);
-        const exp = this.assertExperimentOwned(auth, runRow.expId);
-        const state = this.stateOf(exp);
-        const plan = evaluationPlan(exp, runRow.round);
-        if (plan) project = exp;
-        let roundState: ExperimentRoundState | undefined;
-        try {
-          const source = this.experimentSource(auth, exp);
-          const benchmark = await this.deps.benchmarks.getBenchmarkDetail(
-            exp.projectId,
-            exp.benchmarkId,
-          );
-          this.assertBenchmarkCurrent(exp, benchmark.content_sha256);
-          const split = state.split ?? benchmark.split;
-          const prior = state.rounds[String(runRow.round)];
-          if (resume && prior?.stages[stage].status === "completed") continue;
-          roundState = resume && prior?.stages[stage].status === "running"
-            ? prior : prepareStage(state, runRow.round, stage, runRow.runId);
-          exp.state = state as unknown as Record<string, unknown>;
-
-          roundState.stages[stage] = {
-            status: "running",
-            updated_at: this.deps.now().toISOString(),
-          };
-          if (stage === "diagnose_eval") exp.splitLocked = true;
-          exp.status = "running";
-          await this.saveExperiment(exp, this.deps.now().toISOString());
-          const recovery = plan?.recovery;
-          const previous = state.superseded?.[runRow.runId];
-          const correction = recovery ? {
-            recovery, previous, emit, pausing: () => this.isPausing(exp.expId),
-            recorded: () => emit("model.call", { stage, attempt: recovery.attempts.length + 1 }),
-          } : undefined;
-          emit("stage.started", { exp_id: exp.expId, round: runRow.round, stage,
-            ...(recovery && (stage === "diagnose" || stage === "propose") ? { attempt: recovery.attempts.length + 1 } : {}) });
-          if (this.isPausing(exp.expId)) throw new PauseRequested();
-          let verification: UpdateTargetVersionVerificationInput | undefined;
-          if (stage === "diagnose_eval") {
-            await this.runDiagnoseEvalStage(exp, source, benchmark, split, roundState, emit);
-          } else if (stage === "holdout_eval") {
-            verification = await this.runHoldoutEvalStage(exp, source, benchmark, split, roundState, emit);
-          } else {
-            let issue: DiagnosticFailure | undefined;
-            try {
-              if (stage === "diagnose") {
-                await this.runDiagnoseStage(exp, source, roundState, correction);
-              } else {
-                await this.runProposeStage(exp, source, benchmark, split, roundState, emit, correction);
-                issue = this.checkDiagnostics(exp, roundState, split);
-              }
-            } catch (err) {
-              if (!recovery || !(err instanceof ModelRetriesExhausted)) throw err;
-              recovery.exhausted = err.reason;
-            }
-            // A valid diagnosis can identify only non-Skill issues. Do not invent a proposal or
-            // spend a format retry. Observation may still use the already scored first attempt.
-            const reportOnly = stage === "diagnose" && correction && !correction.recovery.exhausted &&
-              roundState.clusters?.length && !roundState.clusters.some(repairable);
-            const observed = reportOnly && recovery?.policy === "observe" && previous?.diagnostic_candidate
-              ? previous : undefined;
-            if (reportOnly && !observed) {
-              roundState.status = exp.status = "diagnosis_only";
-              roundState.stages.diagnose = { status: "completed", updated_at: this.deps.now().toISOString() };
-              roundState.stages.propose = { status: "skipped" };
-              roundState.stages.holdout_eval = { status: "skipped" };
-              await this.saveExperiment(exp, this.deps.now().toISOString());
-              emit("stage.completed", { exp_id: exp.expId, round: runRow.round, stage, result: "diagnosis_only" });
-              break;
-            }
-            if (correction && (stage === "propose" || correction.recovery.exhausted || observed)) {
-              const choice = observed ? { action: "select" as const, candidate: observed }
-                : chooseCandidate(correction, roundState, issue);
-              if (choice.action !== "select" || choice.candidate !== roundState) {
-                roundState.status = "diagnostic_rejected";
-                roundState.stages[stage] = { status: "completed", updated_at: this.deps.now().toISOString() };
-                if (stage === "diagnose") roundState.stages.propose = { status: "skipped" };
-                roundState.stages.holdout_eval = { status: "skipped" };
-              }
-              if (choice.action === "retry") {
-                // Checkpoint the rewind before calling another model. Reuse the original baseline.
-                prepareStage(state, runRow.round, "diagnose", runRow.runId);
-                emit("diagnostic.retry", { stage, attempt: 2, reason: choice.reason });
-                pending.unshift("diagnose", "propose");
-                continue;
-              }
-              if (choice.action === "reject") {
-                roundState.gate_status = "rejected";
-                roundState.gate_reasons = [choice.reason];
-                roundState.status = exp.status = "gate_rejected";
-                await this.saveExperiment(exp, this.deps.now().toISOString());
-                emit("stage.completed", { exp_id: exp.expId, round: runRow.round, stage, gate_status: "rejected" });
-                break;
-              }
-              if (choice.candidate !== roundState) {
-                state.superseded![runRow.runId] = roundState;
-                roundState = choice.candidate;
-                state.rounds[String(runRow.round)] = roundState;
-                roundState.stages.holdout_eval = { status: "pending" };
-                if (stage === "diagnose") pending.shift(); // already have a scored proposal
-              }
-              const { scope, targetId } = experimentTargetOf(exp);
-              const target = this.deps.repo.getTarget(source.sourceId, scope, targetId);
-              if (isUnifiedTargetExperiment(exp) && (!target || target.liveAssetDigest !== roundState.base_hash ||
-                  target.liveGeneration !== roundState.base_binding?.generation)) conflict();
-              this.recordUnifiedCandidate(exp, source, roundState, target ?? undefined);
-            }
-          }
-          this.assertNotPaused(runRow.expId);
-          roundState.stages[stage] = {
-            status: "completed",
-            updated_at: this.deps.now().toISOString(),
-          };
-          roundState.status =
-            stage === "holdout_eval"
-              ? roundState.gate_status === "approved"
-                ? "awaiting_deploy"
-                : "gate_rejected"
-              : `${stage}_done`;
-          if (stage === "holdout_eval" && (plan?.comparison ||
-              (recovery?.policy === "observe" && !roundState.gate_status))) roundState.status = "compared";
-          exp.status = stage === "holdout_eval" ? roundState.status : "ready";
-          if (stage === "diagnose" && !plan?.comparison && noChangeNeeded(roundState, split.diagnostic, exp.runsPerCase)) {
-            roundState.status = exp.status = "no_change";
-            roundState.stages.propose = { status: "skipped" };
-            roundState.stages.holdout_eval = { status: "skipped" };
-          }
-          exp.state = state as unknown as Record<string, unknown>;
-          await this.saveExperiment(exp, this.deps.now().toISOString());
-          // Publish verification only after the completed holdout has been saved.
-          if (verification) {
-            this.deps.repo.updateTargetVersionVerification(verification);
-            const proof = roundState.verification_proof;
-            if (proof) emit("proof.issued", {
-              exp_id: exp.expId, round: runRow.round,
-              proof_sha256: proof.proof_sha256, gate_decision: proof.gate_decision,
-            });
-          }
-          emit("stage.completed", {
-            exp_id: exp.expId,
-            round: runRow.round,
-            stage,
-            gate_status: roundState.gate_status,
-          });
-          if (roundState.status === "no_change") break;
-        } catch (err) {
-          if (err instanceof PauseRequested && plan && roundState) {
-            exp.status = "paused";
-            await this.saveExperiment(exp, this.deps.now().toISOString());
-            runRow.status = "paused";
-            emit("run.paused", { stage, reason: err.message || "user" });
-            return;
-          }
-          // A failed read before prepareStage must not replace a previous attempt.
-          if (!roundState) {
-            roundState = state.rounds[String(runRow.round)];
-            if (roundState?.stages[stage].status !== "pending") throw err;
-          }
-          const isPaused = err instanceof ConsoleError && err.code === "run_paused";
-          const message = err instanceof Error ? err.message : String(err);
-          roundState.stages[stage] = isPaused
-            ? {
-                status: "pending",
-                updated_at: this.deps.now().toISOString(),
-              }
-            : {
-                status: "failed",
-                updated_at: this.deps.now().toISOString(),
-                error: message,
-              };
-          if (isPaused) {
-            roundState.status = "paused";
-          } else {
-            markRoundFailed(roundState);
-          }
-          exp.status = isPaused ? "ready" : "failed";
-          exp.state = state as unknown as Record<string, unknown>;
-          await this.saveExperiment(exp, this.deps.now().toISOString());
-          throw err;
-        }
-      }
-
-      const finalExp = this.deps.repo.getExperiment(runRow.expId)!;
-      const finalRound = this.stateOf(finalExp).rounds[String(runRow.round)]!;
-      runRow.status = "completed";
-      runRow.result = {
-        round: runRow.round,
-        round_status: finalRound.status,
-        gate_status: finalRound.gate_status ?? null,
-        candidate_hash: finalRound.candidate_hash ?? null,
-        proof_sha256: finalRound.verification_proof?.proof_sha256 ?? null,
-      };
-      emit("run.completed", {
-        run_id: runRow.runId,
-        exp_id: runRow.expId,
-        round: runRow.round,
-        stage: requestedStage,
-        ...runRow.result,
-      });
-    } catch (err) {
-      const code =
-        err instanceof RsiError || err instanceof ConsoleError ? err.code : "experiment_failed";
-      const message = err instanceof Error ? err.message : String(err);
-      runRow.status = "failed";
-      runRow.error = { code, message };
-      emit("run.failed", {
-        run_id: runRow.runId,
-        exp_id: runRow.expId,
-        round: runRow.round,
-        stage: requestedStage,
-        code,
-        message,
-        actor: auth.actor,
-        token_id: auth.token.tokenId,
-      });
-    } finally {
-      this.pauseControls.delete(runRow.expId);
-      if (runRow.status !== "paused") this.deps.eventBus.complete(runRow.runId);
-    }
-  }
-
-  private async runDiagnoseEvalStage(
-    exp: RsiExperimentRow,
-    source: RsiSourceRow,
-    benchmark: Awaited<ReturnType<BenchmarkStore["getBenchmarkDetail"]>>,
-    split: BenchmarkSplit,
-    roundState: ExperimentRoundState,
-    emit: (event: string, data: Record<string, unknown>) => void,
-  ): Promise<void> {
-    const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
-    if (diagCases.length === 0) {
-      throw new ConsoleError(
-        409,
-        "stage_precondition_failed",
-        "The diagnostic split has no cases.",
-      );
-    }
-    const seededBundle = this.stateOf(exp).seeded_skill_bundle ?? null;
-    const targetInfo = experimentTargetOf(exp);
-    const plan = evaluationPlan(exp, roundState.round);
-    if (targetInfo.scope !== "default" || needsTargetBinding(exp)) {
-      const initial = plan?.target.version ?? (roundState.round === 1 ? this.stateOf(exp).initial_scoped_binding : undefined);
-      const live = targetInfo.scope !== "default"
-        ? await this.scopedBase(exp, source, initial)
-        : await this.pullVerifiedSkill(exp, source, initial);
-      if (seededBundle && seededBundle.content_sha256 !== live.asset.digest) {
-        throw new ConsoleError(409, "binding_conflict", "Seeded Skill differs from the live binding.");
-      }
-      const { liveVersion } = this.deps.repo.syncTargetFromHarness({
-        sourceId: source.sourceId, projectId: exp.projectId, agentId: source.agentId,
-        descriptor: live.target, asset: live.asset, targetValue: live.target_value,
-        at: this.deps.now().toISOString(),
-      });
-      roundState.base_version_num = liveVersion.versionNum;
-      roundState.base_version_tag = liveVersion.versionTag;
-      roundState.base_bundle = live.asset.body as SkillBundle | null;
-      roundState.base_hash = live.asset.digest;
-      roundState.base_asset = live.asset;
-      roundState.base_binding = live.binding_version;
-      roundState.base_value = live.target_value;
-    } else if (plan) {
-      const { version, bundle } = await this.verificationBase(exp, source, plan.target.version);
-      roundState.base_binding = version;
-      roundState.base_hash = version.digest;
-      roundState.base_bundle = bundle;
-      roundState.base_asset = { kind: "skill", format: "skill-bundle/1", digest: version.digest, body: bundle };
-      roundState.base_value = markdown(bundle);
-      roundState.base_version_tag = "v0";
-      roundState.base_version_num = 0;
-    } else if (roundState.base_version_tag === undefined) {
-      const storedLive = this.deps.repo.getTargetVersion(
-        source.sourceId,
-        targetInfo.scope,
-        targetInfo.targetId,
-        "live",
-      );
-      if (storedLive !== null) {
-        roundState.base_version_num = storedLive.versionNum;
-        roundState.base_version_tag = storedLive.versionTag;
-        roundState.base_hash = storedLive.assetDigest;
-        roundState.base_binding = {
-          binding_id: storedLive.bindingId,
-          digest: storedLive.assetDigest,
-          generation: storedLive.harnessGeneration ?? 1,
-        };
-        if (storedLive.asset !== null) {
-          roundState.base_asset = storedLive.asset;
-          roundState.base_value =
-            storedLive.targetValue ?? extractTargetValue(storedLive.asset, targetInfo.targetId);
-        }
-      } else if (seededBundle !== null) {
-        roundState.base_bundle = seededBundle;
-        roundState.base_hash = seededBundle.content_sha256;
-        roundState.base_version_num = 0;
-        roundState.base_version_tag = "v0";
-      } else {
-        roundState.base_version_num = 0;
-        roundState.base_version_tag = "v0";
-      }
-    }
-    const baseEval = plan ? (await evaluateProject(this.requireDriver(exp, "evaluateSide"),
-      { experiment: exp, source, cases: diagCases, concurrency: this.evalConcurrency(exp, roundState.round) }, roundState, "diagnose_eval",
-      () => this.isPausing(exp.expId), emit)).baseline! : await this.requireDriver(exp, "evaluateSide")({
-      experiment: exp,
-      source,
-      round: roundState.round,
-      splitName: "diagnostic",
-      side: "baseline",
-      cases: diagCases,
-      skillBundle: roundState.base_bundle ?? seededBundle,
-      ...(roundState.base_binding ? { baseBinding: roundState.base_binding } : {}),
-      ...(roundState.base_asset ? { baseAsset: roundState.base_asset } : {}),
-      concurrency: this.evalConcurrency(exp, roundState.round),
-      onCaseDone: (caseId, score) => {
-        emit("case.completed", {
-          round: roundState.round,
-          stage: "diagnose_eval",
-          case_id: caseId,
-          score,
-        });
-        this.assertNotPaused(exp.expId);
-      },
-    });
-    if (targetInfo.scope !== "default" && baseEval.agent_state_version !== roundState.base_hash) {
-      throw new ConsoleError(409, "binding_conflict", "Diagnostic baseline differs from the scoped Skill.");
-    }
-    if (plan?.recovery) evidenceScores("diagnostic", split.diagnostic, exp.runsPerCase)(baseEval);
-    roundState.diagnostic_baseline = baseEval;
-
-    await this.deps.benchmarks.appendEvaluation(exp.projectId, exp.benchmarkId, {
-      time: this.deps.now().toISOString(),
-      agentId: source.agentId,
-      version: baseEval.agent_state_version,
-      provider: exp.runtime.provider,
-      modelId: exp.runtime.model_id,
-      thinkingLevel: exp.runtime.thinking,
-      summaryTitle: baseEval.summary_title ?? `Diagnostic baseline round ${roundState.round}`,
-      summary: baseEval.summary,
-      score: baseEval.metrics.score,
-      cost: baseEval.metrics.cost_usd ?? null,
-      durationMs: baseEval.metrics.duration_ms ?? 0,
-      cases: toScoreboardCases(baseEval.case_scores),
-    });
-
-    // Pin any matching stored revisions for auditability & GC immunity.
-    for (const cs of baseEval.case_scores) {
-      for (const r of cs.runs) {
-        const stored = this.deps.repo.getSession(source.sourceId, r.session_id);
-        if (stored !== null) {
-          this.deps.repo.pinRevision({
-            pinId: `pin_${randomBytes(10).toString("base64url")}`,
-            sourceId: source.sourceId,
-            sessionId: stored.sessionId,
-            revision: stored.storedRevision,
-            contentSha256: stored.contentSha256,
-            benchmarkId: exp.benchmarkId,
-            createdAt: this.deps.now().toISOString(),
-          });
-        }
-      }
-    }
-  }
-
-  private async loadSeedSessions(source: RsiSourceRow, exp: RsiExperimentRow): Promise<SeedSessionEvidence[]> {
+  private async loadSeedSessions(source: RsiSourceRow, exp: RsiExperimentRow, info?: HarnessInfo): Promise<SeedSessionEvidence[]> {
     const out: SeedSessionEvidence[] = [];
     const { sourceId } = source;
     const { seed_session_ids: ids, seed_previews: previews } = this.stateOf(exp);
@@ -3448,7 +2351,7 @@ export class ExperimentEngine {
       const ref = previews?.find(item => item.session_id === sessionId);
       if (previews && !ref) conflict();
       const live = ref && ref.stored_revision === undefined
-        ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest) : null;
+        ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest, info) : null;
       let session;
       let records;
       if (live) {
@@ -3474,6 +2377,7 @@ export class ExperimentEngine {
       for (const rec of records) {
         const payload = (rec?.payload ?? {}) as unknown as Record<string, unknown>;
         if (rec.type === "model_msg") {
+          const callId = payload.tool_call_id ?? payload.call_id;
           if (payload.type === "text" && typeof payload.text === "string" && payload.text.trim() !== "") {
             messages.push({
               role: typeof payload.role === "string" ? payload.role : "assistant",
@@ -3484,13 +2388,12 @@ export class ExperimentEngine {
             toolCalls.push({
               name: typeof payload.name === "string" && payload.name.trim() !== "" ? payload.name : "tool",
             });
-            if (typeof payload.call_id === "string" && payload.call_id !== "") {
-              callIndexById.set(payload.call_id, idx);
+            if (typeof callId === "string" && callId !== "") {
+              callIndexById.set(callId, idx);
             }
-          } else if (payload.type === "tool_result") {
-            const idx =
-              typeof payload.call_id === "string" ? callIndexById.get(payload.call_id) : undefined;
-            const isError = payload.is_error === true;
+          } else if (payload.type === "tool_call_output" || payload.type === "tool_result") {
+            const idx = typeof callId === "string" ? callIndexById.get(callId) : undefined;
+            const isError = payload.status === "fatal" || payload.is_error === true;
             const preview =
               typeof payload.output === "string" && payload.output.trim() !== ""
                 ? payload.output.slice(0, 256)
@@ -3535,698 +2438,7 @@ export class ExperimentEngine {
     return out;
   }
 
-  private async runDiagnoseStage(
-    exp: RsiExperimentRow,
-    source: RsiSourceRow,
-    roundState: ExperimentRoundState,
-    correction?: RecoveryContext,
-  ): Promise<void> {
-    if (roundState.diagnostic_baseline === undefined) {
-      throw new ConsoleError(
-        409,
-        "stage_precondition_failed",
-        "Run diagnose_eval before diagnose.",
-      );
-    }
-    const seedIds = this.stateOf(exp).seed_session_ids;
-    const seedSessions =
-      seedIds !== undefined && seedIds.length > 0
-        ? await this.loadSeedSessions(source, exp)
-        : undefined;
-    const plan = evaluationPlan(exp, roundState.round);
-    if (plan?.evidenceDigest && evidenceDigest(seedSessions ?? []) !== plan.evidenceDigest) conflict();
-    if (plan?.comparison) {
-      roundState.clusters = [];
-      roundState.diagnosis_summary = "Fixed version comparison";
-      return;
-    }
-    const baselineEval = roundState.diagnostic_baseline;
-    const diagnosis = await requestModel(correction, "diagnose", async (retryFeedback, onModelMetrics) => {
-      const result = await this.requireDriver(exp, "diagnoseDefects")({
-        projectExcerpts: projectPlan(exp)?.excerpts.map(e => e.text),
-        experiment: exp, source, round: roundState.round, baselineEval, retryFeedback, onModelMetrics,
-        ...(correction ? { currentSkill: markdown(roundState.base_bundle) } : {}),
-        ...(seedSessions !== undefined && seedSessions.length > 0 ? { seedSessions } : {}),
-      });
-      if (result.metrics) onModelMetrics(result.metrics);
-      if (correction) validateClusters(result.clusters, baselineEval);
-      return result;
-    });
-    roundState.clusters = diagnosis.clusters;
-    roundState.diagnosis_summary = diagnosis.summary;
-    roundState.diagnose_input_summary = textOrUndefined(diagnosis.input_summary);
-    roundState.diagnose_raw_reply = textOrUndefined(diagnosis.raw_reply);
-    roundState.diagnose_metrics = diagnosis.metrics;
-    roundState.comparability_warnings = coverageWarningsOf(
-      source,
-      roundState.diagnostic_baseline.data_coverage,
-    );
-  }
-
-  private async runProposeStage(
-    exp: RsiExperimentRow,
-    source: RsiSourceRow,
-    benchmark: Awaited<ReturnType<BenchmarkStore["getBenchmarkDetail"]>>,
-    split: BenchmarkSplit,
-    roundState: ExperimentRoundState,
-    emit: (event: string, data: Record<string, unknown>) => void,
-    correction?: RecoveryContext,
-  ): Promise<void> {
-    if (roundState.clusters === undefined) {
-      throw new ConsoleError(409, "stage_precondition_failed", "Run diagnose before propose.");
-    }
-    const onCaseDone = (caseId: string, score: number) => {
-      emit("case.completed", {
-        round: roundState.round,
-        stage: "propose",
-        side: "candidate",
-        case_id: caseId,
-        score,
-      });
-      this.assertNotPaused(exp.expId);
-    };
-    const targetInfo = experimentTargetOf(exp);
-    const unified = isUnifiedTargetExperiment(exp);
-
-    const plan = evaluationPlan(exp, roundState.round);
-    const evaluateProposal = async () => {
-      const cases = benchmark.cases.filter(c => split.diagnostic.includes(c.case_id));
-      const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"), { experiment: exp, source, cases, concurrency: this.evalConcurrency(exp, roundState.round) },
-        roundState, "propose", () => this.isPausing(exp.expId), emit);
-      roundState.diagnostic_candidate = result.candidate;
-    };
-    if (plan && roundState.candidate_binding) return evaluateProposal();
-    if (unified || plan) {
-      let baseTarget: TargetDescriptor | undefined;
-      let baseAsset: TargetAsset | undefined;
-      let baseValue: unknown;
-      let baseBinding: BindingVersion = {
-        binding_id: targetInfo.bindingId,
-        digest: "absent",
-        generation: 0,
-      };
-      if (targetInfo.scope !== "default") {
-        if (!roundState.base_binding || !roundState.base_asset ||
-            roundState.base_asset.digest !== roundState.base_binding.digest ||
-            roundState.diagnostic_baseline?.agent_state_version !== roundState.base_binding.digest) {
-          throw new ConsoleError(409, "binding_conflict", "Missing scoped diagnostic baseline.");
-        }
-        const pulled = await this.scopedBase(exp, source, roundState.base_binding);
-        baseTarget = pulled.target;
-        baseBinding = roundState.base_binding;
-        baseAsset = roundState.base_asset;
-        baseValue = roundState.base_value;
-      } else if (needsTargetBinding(exp)) {
-        if (!roundState.base_binding) {
-          throw new ConsoleError(409, "stage_precondition_failed", "Run strict Skill diagnosis first.");
-        }
-        const live = await this.pullVerifiedSkill(exp, source, roundState.base_binding);
-        baseTarget = live.target;
-        baseAsset = live.asset;
-        baseValue = live.target_value;
-        baseBinding = live.binding_version;
-      } else if (plan) {
-        if (!roundState.base_binding || !roundState.base_asset) conflict();
-        await this.verificationBase(exp, source, plan.target.version);
-        baseAsset = roundState.base_asset;
-        baseBinding = roundState.base_binding;
-        baseValue = roundState.base_value;
-      } else if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
-        try {
-          const pulled = await this.deps.adapterClient.pullTarget(source, {
-            ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-            target_id: targetInfo.targetId,
-            scope: targetInfo.scope,
-          });
-          baseTarget = pulled.target;
-          baseAsset = pulled.asset;
-          baseValue = pulled.target_value;
-          baseBinding = pulled.binding_version;
-        } catch (err) {
-          if (
-            !(err instanceof RsiError) ||
-            (String(err.code) !== "target_not_found" && String(err.code) !== "skill_not_found")
-          ) {
-            throw err;
-          }
-        }
-      }
-      const effectiveBaseAsset = baseAsset ?? defaultBaseAsset(exp);
-      if (baseValue === undefined) {
-        baseValue = extractTargetValue(effectiveBaseAsset, targetInfo.targetId);
-      }
-      const baseBundle =
-        effectiveBaseAsset.kind === "skill" && effectiveBaseAsset.format === "skill-bundle/1"
-          ? (effectiveBaseAsset.body as SkillBundle)
-          : null;
-
-      const section = isSkillSection(targetInfo);
-      const proposed: Awaited<ReturnType<ExperimentDrivers["proposeCandidate"]>> = plan?.comparison
-        ? section
-          ? { rationale: "Fixed section comparison", target_change: { operation: "replace_text", value: plan.comparison } }
-          : { rationale: "Fixed version comparison", skill_bundle: projectBundle(baseBundle!, plan.comparison) }
-        : await requestModel(correction, "propose", async (retryFeedback, onModelMetrics) => {
-          const result = await this.requireDriver(exp, "proposeCandidate")({
-            projectExcerpts: projectPlan(exp)?.excerpts.map(e => e.text),
-            experiment: exp, source, round: roundState.round, retryFeedback, onModelMetrics,
-            baseBundle, baseAsset: effectiveBaseAsset,
-            ...(baseTarget !== undefined ? { baseTarget } : {}),
-            baseValue, clusters: correction ? roundState.clusters!.filter(repairable) : roundState.clusters!,
-            ...(correction ? { preserve: [...new Set(roundState.clusters!.flatMap(c => c.attribution?.preserve ?? []))] } : {}),
-          });
-          if (result.metrics) onModelMetrics(result.metrics);
-          if (!plan) return result;
-          if (!baseBundle) conflict();
-          if (section) {
-            const change = result.target_change;
-            if (change?.operation !== "replace_text" || typeof change.value !== "string" || !change.value.trim()) {
-              throw new RsiError("skill_invalid_format", "Expected replacement text for the selected section.", { phase: "push" });
-            }
-            const next = applyTargetChange(effectiveBaseAsset, targetInfo.targetId, change);
-            if (next.digest === baseBinding.digest || next.digest === correction?.previous?.candidate_hash) {
-              throw new RsiError("skill_invalid_format", "Unchanged section candidate.", {
-                phase: "push", details: { reason: "unchanged_skill" },
-              });
-            }
-            return result;
-          }
-          const text = markdown(result.skill_bundle);
-          if (!text?.trim()) throw new RsiError("skill_invalid_format", "No proposed SKILL.md.", { phase: "push" });
-          const bundle = projectBundle(baseBundle, text);
-          if (bundle.content_sha256 === correction?.previous?.candidate_hash) {
-            throw new RsiError("skill_invalid_format", "Repeated failed candidate.", {
-              phase: "push", details: { reason: "unchanged_skill" },
-            });
-          }
-          return { ...result, skill_bundle: bundle };
-        });
-
-      let targetChange: TargetChange;
-      if (plan && !section) {
-        targetChange = { operation: "bind_artifact", value: proposed.skill_bundle! };
-      } else if (proposed.target_change !== undefined) {
-        targetChange = proposed.target_change;
-      } else if (proposed.skill_bundle !== undefined) {
-        targetChange = {
-          operation: "bind_artifact",
-          value: proposed.skill_bundle,
-        };
-      } else {
-        throw new RsiError(
-          "skill_invalid_format",
-          "The proposal driver returned neither target_change nor skill_bundle.",
-          { phase: "push" },
-        );
-      }
-
-      if ((exp.state.strict_skill || plan) && targetChange.operation !== targetInfo.operation) {
-        throw new ConsoleError(409, "unsupported_capability", "The proposal does not match the confirmed operation.");
-      }
-      const opSpec = baseTarget?.operations.find((op) => op.type === targetChange.operation);
-      const nextAsset = applyTargetChange(
-        effectiveBaseAsset,
-        targetInfo.targetId,
-        targetChange,
-        opSpec,
-      );
-      const nextValue = extractTargetValue(nextAsset, targetInfo.targetId);
-      const candidateBinding: CandidateBinding = {
-        target_id: targetInfo.targetId,
-        binding_id: targetInfo.bindingId,
-        base: baseBinding,
-        change: targetChange,
-        candidate_digest: nextAsset.digest,
-      };
-      const candidateBundle =
-        nextAsset.kind === "skill" && nextAsset.format === "skill-bundle/1"
-          ? (nextAsset.body as SkillBundle)
-          : undefined;
-
-      roundState.base_bundle = baseBundle;
-      roundState.base_hash = baseBinding.digest;
-      roundState.base_binding = baseBinding;
-      roundState.base_asset = effectiveBaseAsset;
-      roundState.base_value = baseValue;
-      if (candidateBundle !== undefined) {
-        roundState.candidate_bundle = candidateBundle;
-      }
-      roundState.candidate_binding = candidateBinding;
-      roundState.candidate_asset = nextAsset;
-      roundState.candidate_value = nextValue;
-      roundState.candidate_hash = nextAsset.digest;
-      roundState.candidate_diff = diffTargetAssets(exp, baseAsset, nextAsset);
-      roundState.propose_rationale = proposed.rationale;
-      roundState.propose_input_summary = textOrUndefined(proposed.input_summary);
-      roundState.propose_raw_reply = textOrUndefined(proposed.raw_reply);
-      roundState.propose_repairs = proposed.repairs;
-      roundState.propose_metrics = proposed.metrics;
-
-      // Retries share a single target-version row. Record it only once the candidate is frozen.
-      if (!correction) this.recordUnifiedCandidate(exp, source, roundState, baseTarget);
-      if (plan) return evaluateProposal();
-      const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
-      if (diagCases.length === 0) {
-        throw new ConsoleError(
-          409,
-          "stage_precondition_failed",
-          "The diagnostic split has no cases.",
-        );
-      }
-      roundState.diagnostic_candidate = await this.requireDriver(exp, "evaluateSide")({
-        onCaseDone,
-        experiment: exp,
-        source,
-        round: roundState.round,
-        splitName: "diagnostic",
-        side: "candidate",
-        cases: diagCases,
-        skillBundle: candidateBundle ?? null,
-        baseBinding,
-        candidateBinding,
-        baseAsset: effectiveBaseAsset,
-        concurrency: this.evalConcurrency(exp, roundState.round),
-      });
-      return;
-    }
-
-    let baseBundle: SkillBundle | null =
-      roundState.base_bundle ?? this.stateOf(exp).seeded_skill_bundle ?? null;
-    if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
-      try {
-        const pulled = await this.deps.adapterClient.pullSkills(source, {
-          ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-          names: [exp.skillName],
-        });
-        baseBundle = pulled.skills.find((s) => s.name === exp.skillName) ?? baseBundle;
-      } catch (err) {
-        // A missing skill is the only pull failure that means "no baseline"; auth, connectivity
-        // and protocol failures must fail the stage instead of silently degrading to absent.
-        if (!(err instanceof RsiError) || String(err.code) !== "skill_not_found") {
-          throw err;
-        }
-      }
-    }
-    const baseHash = baseBundle === null ? "absent" : baseBundle.content_sha256;
-    if (this.deps.isolatedHarbor && roundState.diagnostic_baseline?.agent_state_version !== baseHash) {
-      throw new ConsoleError(409, "stage_precondition_failed", "The Skill changed since diagnosis. Run diagnose_eval again.");
-    }
-    const baseBinding: BindingVersion = {
-      binding_id: targetInfo.bindingId,
-      digest: baseHash,
-      generation: 0,
-    };
-    const proposed = await this.requireDriver(exp, "proposeCandidate")({
-      experiment: exp,
-      source,
-      round: roundState.round,
-      baseBundle,
-      clusters: roundState.clusters,
-    });
-    if (proposed.skill_bundle === undefined) {
-      throw new RsiError("skill_invalid_format", "Proposed Skill bundle is missing.", {
-        phase: "push",
-      });
-    }
-    const decoded = validateAndDecodeSkillBundle(proposed.skill_bundle);
-    if (!decoded.ok || decoded.name !== exp.skillName) {
-      throw new RsiError(
-        "skill_invalid_format",
-        `Proposed Skill bundle failed validation: ${decoded.ok ? "name_mismatch" : decoded.reason}.`,
-        { phase: "push" },
-      );
-    }
-
-    const candidateBinding: CandidateBinding = {
-      target_id: targetInfo.targetId,
-      binding_id: targetInfo.bindingId,
-      base: baseBinding,
-      change: {
-        operation: "bind_artifact",
-        value: proposed.skill_bundle,
-      },
-      candidate_digest: decoded.content_sha256,
-    };
-
-    const baseSkillMd = baseBundle?.files.find(
-      (f) => f.rel_path === "SKILL.md" && f.encoding === "utf8",
-    );
-    const effectiveBaseAsset: TargetAsset =
-      baseBundle !== null
-        ? {
-            kind: "skill",
-            format: "skill-bundle/1",
-            digest: baseHash,
-            body: baseBundle,
-            ...(baseSkillMd !== undefined
-              ? { sections: extractMarkdownSections(baseSkillMd.content, "SKILL.md") }
-              : {}),
-          }
-        : {
-            kind: "skill",
-            format: "skill-bundle/1",
-            digest: "absent",
-            body: null,
-          };
-    const candSkillMd = proposed.skill_bundle.files.find(
-      (f) => f.rel_path === "SKILL.md" && f.encoding === "utf8",
-    );
-    const nextAsset: TargetAsset = {
-      kind: "skill",
-      format: "skill-bundle/1",
-      digest: decoded.content_sha256,
-      body: proposed.skill_bundle,
-      ...(candSkillMd !== undefined
-        ? { sections: extractMarkdownSections(candSkillMd.content, "SKILL.md") }
-        : {}),
-    };
-    const fallbackMeta = defaultTargetMeta(targetInfo);
-    const recorded = this.deps.repo.recordExperimentCandidateVersion({
-      sourceId: source.sourceId,
-      projectId: exp.projectId,
-      agentId: source.agentId,
-      scope: targetInfo.scope,
-      targetId: targetInfo.targetId,
-      bindingId: targetInfo.bindingId,
-      kind: targetInfo.targetKind,
-      locator: fallbackMeta.locator,
-      operations: fallbackMeta.operations,
-      capabilities: {
-        observe: true,
-        experiment: true,
-        publish: source.connectionModes.includes("pull"),
-        rollback: source.connectionModes.includes("pull"),
-      },
-      baseDigest: baseHash,
-      baseGeneration: baseBinding.generation,
-      baseAsset: effectiveBaseAsset,
-      baseValue: baseSkillMd?.content ?? null,
-      candidateAsset: nextAsset,
-      candidateValue: candSkillMd?.content ?? proposed.skill_bundle,
-      change: candidateBinding.change,
-      rationale: proposed.rationale,
-      expId: exp.expId,
-      round: roundState.round,
-      baselineScore: roundState.diagnostic_baseline?.metrics.score ?? null,
-      at: this.deps.now().toISOString(),
-    });
-
-    roundState.base_version_num = recorded.baseVersion.versionNum;
-    roundState.base_version_tag = recorded.baseVersion.versionTag;
-    roundState.base_bundle = baseBundle;
-    roundState.base_hash = baseHash;
-    roundState.base_binding = baseBinding;
-    roundState.base_asset = effectiveBaseAsset;
-    roundState.base_value = baseSkillMd?.content ?? null;
-    roundState.candidate_version_num = recorded.candidateVersion.versionNum;
-    roundState.candidate_version_tag = recorded.candidateVersion.versionTag;
-    roundState.candidate_bundle = proposed.skill_bundle;
-    roundState.candidate_binding = candidateBinding;
-    roundState.candidate_asset = nextAsset;
-    roundState.candidate_value = candSkillMd?.content ?? proposed.skill_bundle;
-    roundState.candidate_hash = decoded.content_sha256;
-    roundState.candidate_diff = diffBundlePaths(baseBundle, proposed.skill_bundle);
-    roundState.propose_rationale = proposed.rationale;
-    roundState.propose_input_summary = textOrUndefined(proposed.input_summary);
-    roundState.propose_raw_reply = textOrUndefined(proposed.raw_reply);
-    roundState.propose_repairs = proposed.repairs;
-    roundState.propose_metrics = proposed.metrics;
-
-    const diagCases = benchmark.cases.filter((c) => split.diagnostic.includes(c.case_id));
-    if (diagCases.length === 0) {
-      throw new ConsoleError(
-        409,
-        "stage_precondition_failed",
-        "The diagnostic split has no cases.",
-      );
-    }
-    roundState.diagnostic_candidate = await this.requireDriver(exp, "evaluateSide")({
-      onCaseDone,
-      experiment: exp,
-      source,
-      round: roundState.round,
-      splitName: "diagnostic",
-      side: "candidate",
-      cases: diagCases,
-      skillBundle: proposed.skill_bundle,
-      baseBinding,
-      candidateBinding,
-      concurrency: this.evalConcurrency(exp, roundState.round),
-    });
-  }
-
-  private recordUnifiedCandidate(
-    exp: RsiExperimentRow, source: RsiSourceRow, roundState: ExperimentRoundState,
-    baseTarget?: Pick<TargetDescriptor, "locator" | "operations" | "capabilities">,
-  ) {
-    const targetInfo = experimentTargetOf(exp);
-    const fallbackMeta = defaultTargetMeta(targetInfo);
-    const recorded = this.deps.repo.recordExperimentCandidateVersion({
-      sourceId: source.sourceId,
-      projectId: exp.projectId,
-      agentId: source.agentId,
-      scope: targetInfo.scope,
-      targetId: targetInfo.targetId,
-      bindingId: targetInfo.bindingId,
-      kind: targetInfo.targetKind,
-      locator: baseTarget?.locator ?? fallbackMeta.locator,
-      operations: baseTarget?.operations ?? fallbackMeta.operations,
-      capabilities: baseTarget?.capabilities ?? {
-        observe: true,
-        experiment: true,
-        publish: source.connectionModes.includes("pull"),
-        rollback: source.connectionModes.includes("pull"),
-      },
-      baseDigest: roundState.base_binding!.digest,
-      baseGeneration: roundState.base_binding!.generation,
-      baseAsset: roundState.base_asset!,
-      baseValue: roundState.base_value,
-      candidateAsset: roundState.candidate_asset!,
-      candidateValue: roundState.candidate_value,
-      change: roundState.candidate_binding!.change,
-      rationale: roundState.propose_rationale!,
-      expId: exp.expId,
-      round: roundState.round,
-      baselineScore: roundState.diagnostic_baseline?.metrics.score ?? null,
-      at: this.deps.now().toISOString(),
-    });
-
-    roundState.base_version_num = recorded.baseVersion.versionNum;
-    roundState.base_version_tag = recorded.baseVersion.versionTag;
-    roundState.candidate_version_num = recorded.candidateVersion.versionNum;
-    roundState.candidate_version_tag = recorded.candidateVersion.versionTag;
-  }
-
-  private checkDiagnostics(exp: RsiExperimentRow, round: ExperimentRoundState, split: BenchmarkSplit) {
-    const before = round.diagnostic_baseline;
-    const after = round.diagnostic_candidate;
-    const plan = evaluationPlan(exp, round.round);
-    const strict = !!plan || this.deps.diagnosticPolicy === "require_improvement";
-    if (!strict && (exp.gatePolicy !== "score_strict" ||
-        !before?.case_scores.some((item) => item.runs.some((run) => run.diagnostic)))) return;
-    if (!before || !after) {
-      throw new ConsoleError(409, "stage_precondition_failed", "Both diagnostic evaluations are required.");
-    }
-    if (strict) {
-      const previous = plan?.recovery ? Object.values(this.stateOf(exp).superseded ?? {}).filter(r => r.round === round.round) : [];
-      const scores = evidenceScores("diagnostic", split.diagnostic, exp.runsPerCase,
-        previous.map(attempt => attempt.diagnostic_candidate));
-      scores(before);
-      scores(after);
-    }
-    if (plan?.recovery?.selection === "aggregate" && exp.gatePolicy !== "pareto") {
-      return after.metrics.score > before.metrics.score ? undefined : "diagnostic_not_improved";
-    }
-    if (plan?.recovery) return diagnosticFailure(before, after, round.clusters ?? [], true, exp.gatePolicy);
-    if (!plan?.comparison) assertDiagnosticProgress(before, after, round.clusters ?? [], strict, exp.gatePolicy);
-  }
-
-  private async runHoldoutEvalStage(
-    exp: RsiExperimentRow,
-    source: RsiSourceRow,
-    benchmark: Awaited<ReturnType<BenchmarkStore["getBenchmarkDetail"]>>,
-    split: BenchmarkSplit,
-    roundState: ExperimentRoundState,
-    emit: (event: string, data: Record<string, unknown>) => void,
-  ): Promise<UpdateTargetVersionVerificationInput> {
-    if (
-      roundState.stages.propose.status !== "completed" ||
-      roundState.candidate_hash === undefined ||
-      (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined)
-    ) {
-      throw new ConsoleError(409, "stage_precondition_failed", "Run propose before holdout_eval.");
-    }
-    // Also check saved candidates before a manual holdout or a resumed run.
-    const diagnosticRejection = this.checkDiagnostics(exp, roundState, split);
-    const plan = evaluationPlan(exp, roundState.round);
-    const recovery = plan?.recovery;
-    if (recovery) {
-      const selected = recovery.attempts.find(a => a.candidate_hash === roundState.candidate_hash);
-      if (!selected || selected.reason !== diagnosticRejection ||
-          (diagnosticRejection && recovery.policy !== "observe")) conflict();
-    }
-    const holdoutCases = benchmark.cases.filter((c) => split.holdout.includes(c.case_id));
-    if (holdoutCases.length === 0) {
-      throw new ConsoleError(409, "stage_precondition_failed", "The holdout split has no cases.");
-    }
-
-    const scoped = experimentTargetOf(exp);
-    if (scoped.scope !== "default") {
-      if (!roundState.base_binding || roundState.base_asset?.digest !== roundState.base_binding.digest) {
-        throw new ConsoleError(409, "binding_conflict", "Missing scoped holdout baseline.");
-      }
-      await this.scopedBase(exp, source, roundState.base_binding);
-    } else if (needsTargetBinding(exp)) {
-      if (!roundState.base_binding) {
-        throw new ConsoleError(409, "binding_conflict", "Missing strict Skill holdout baseline.");
-      }
-      await this.pullVerifiedSkill(exp, source, roundState.base_binding);
-    } else if (plan) {
-      await this.verificationBase(exp, source, plan.target.version);
-    }
-    const evaluate = async (side: "baseline" | "candidate") => this.requireDriver(exp, "evaluateSide")({
-      experiment: exp,
-      source,
-      round: roundState.round,
-      splitName: "holdout",
-      side,
-      cases: holdoutCases,
-      skillBundle: (side === "baseline" ? roundState.base_bundle : roundState.candidate_bundle) ?? null,
-      ...(roundState.base_binding !== undefined ? { baseBinding: roundState.base_binding } : {}),
-      ...(side === "candidate" && roundState.candidate_binding !== undefined
-        ? { candidateBinding: roundState.candidate_binding }
-        : {}),
-      ...(roundState.base_asset !== undefined ? { baseAsset: roundState.base_asset } : {}),
-      concurrency: this.evalConcurrency(exp, roundState.round),
-      onCaseDone: (caseId, score) => {
-        emit("case.completed", { round: roundState.round, stage: "holdout_eval", side, case_id: caseId, score });
-        this.assertNotPaused(exp.expId);
-      },
-    });
-    // Independent Harbor homes allow both frozen versions to run in the same time window.
-    // Always drain both jobs before releasing the run lock, even when one fails.
-    let baseOut: SideEvalOutput;
-    let candOut: SideEvalOutput;
-    if (plan) {
-      const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"),
-        { experiment: exp, source, cases: holdoutCases, concurrency: this.evalConcurrency(exp, roundState.round) }, roundState, "holdout_eval",
-        () => this.isPausing(exp.expId), emit);
-      baseOut = result.baseline!;
-      candOut = result.candidate!;
-      if (!projectComplete(plan, exp.runsPerCase)) conflict();
-    } else if (this.deps.isolatedHarbor) {
-      const [base, candidate] = await Promise.allSettled([evaluate("baseline"), evaluate("candidate")]);
-      if (base.status === "rejected") throw base.reason;
-      if (candidate.status === "rejected") throw candidate.reason;
-      baseOut = base.value;
-      candOut = candidate.value;
-    } else {
-      baseOut = await evaluate("baseline");
-      candOut = await evaluate("candidate");
-    }
-
-    // A failed final comparison must not erase earlier, paired regressions.
-    roundState.holdout_baseline = baseOut;
-    roundState.holdout_candidate = candOut;
-    const comparisons = compareHoldout(baseOut, candOut, split.holdout, exp.runsPerCase, roundState,
-      recovery ? Object.values(this.stateOf(exp).superseded ?? {}).filter(r => r.round === roundState.round) : [],
-      exp.gatePolicy === "holdout_mean_gt_3pp_v1");
-    roundState.holdout_binding = holdoutBinding(exp, source, roundState, split.holdout);
-    roundState.case_comparisons = comparisons;
-
-    const nowIso = this.deps.now().toISOString();
-    await this.deps.benchmarks.appendEvaluation(exp.projectId, exp.benchmarkId, {
-      time: nowIso,
-      agentId: source.agentId,
-      version: candOut.agent_state_version,
-      provider: exp.runtime.provider,
-      modelId: exp.runtime.model_id,
-      thinkingLevel: exp.runtime.thinking,
-      summaryTitle: candOut.summary_title ?? `Holdout candidate round ${roundState.round}`,
-      summary: candOut.summary,
-      score: candOut.metrics.score,
-      cost: candOut.metrics.cost_usd ?? null,
-      durationMs: candOut.metrics.duration_ms ?? 0,
-      cases: toScoreboardCases(candOut.case_scores),
-    });
-
-    const targetInfo = experimentTargetOf(exp);
-    const baseHash = roundState.base_hash ?? "absent";
-    const baseBinding: BindingVersion = roundState.base_binding ?? {
-      binding_id: targetInfo.bindingId,
-      digest: baseHash,
-      generation: 0,
-    };
-    if (plan?.comparison || recovery?.policy === "observe") {
-      roundState.regressions = comparisons.filter(c => c.candidate_score < c.baseline_score);
-      roundState.delta = { score: candOut.metrics.score - baseOut.metrics.score };
-      delete roundState.verification_proof;
-      delete roundState.target_proof_ref;
-      if (diagnosticRejection) roundState.gate_status = "rejected";
-      else delete roundState.gate_status;
-      roundState.gate_reasons = [diagnosticRejection ?? (plan?.comparison ? "comparison_only" : "observation_only")];
-      return {
-        sourceId: source.sourceId, scope: targetInfo.scope, targetId: targetInfo.targetId,
-        expId: exp.expId, round: roundState.round, approved: false, proofSha256: null,
-        baselineScore: baseOut.metrics.score, candidateScore: candOut.metrics.score,
-        deltaScore: roundState.delta.score, at: nowIso,
-      };
-    }
-    const runtimeIssue = runtimeEvidenceIssue(plan, exp.runtime);
-    if (runtimeIssue || !hasTargetEvidence(exp, roundState, split)) {
-      roundState.gate_status = "inconclusive";
-      roundState.gate_reasons = [runtimeIssue ?? "target_execution_unconfirmed"];
-      roundState.delta = { score: candOut.metrics.score - baseOut.metrics.score };
-      roundState.regressions = comparisons.filter(c => c.candidate_score < c.baseline_score);
-      delete roundState.verification_proof;
-      delete roundState.target_proof_ref;
-      return {
-        sourceId: source.sourceId, scope: targetInfo.scope, targetId: targetInfo.targetId,
-        expId: exp.expId, round: roundState.round, approved: false,
-        baselineScore: baseOut.metrics.score, candidateScore: candOut.metrics.score,
-        deltaScore: candOut.metrics.score - baseOut.metrics.score, proofSha256: null, at: nowIso,
-      };
-    }
-    const { issued, targetIssued } = this.issueRoundProofs(
-      exp, source, benchmark, baseBinding, roundState.candidate_hash, baseOut, candOut, comparisons,
-    );
-
-    roundState.delta = issued.delta;
-    roundState.regressions = issued.regressions;
-    roundState.pareto_improved = issued.pareto_improved;
-    roundState.comparability_warnings = [
-      ...coverageWarningsOf(source, candOut.data_coverage),
-      ...(issued.ok ? [] : issued.reasons),
-    ];
-
-    if (issued.ok) {
-      roundState.gate_status = "approved";
-      roundState.gate_reasons = [];
-      roundState.verification_proof = issued.proof;
-      if (targetIssued?.ok) {
-        roundState.target_proof_ref = targetIssued.proof_ref;
-      }
-    } else {
-      roundState.gate_status = "rejected";
-      roundState.gate_reasons = issued.reasons;
-      delete roundState.verification_proof;
-      delete roundState.target_proof_ref;
-    }
-
-    return {
-      sourceId: source.sourceId,
-      scope: targetInfo.scope,
-      targetId: targetInfo.targetId,
-      expId: exp.expId,
-      round: roundState.round,
-      approved: issued.ok,
-      baselineScore: baseOut.metrics.score,
-      candidateScore: candOut.metrics.score,
-      deltaScore: issued.delta.score,
-      proofSha256: issued.ok ? issued.proof.proof_sha256 : null,
-      at: nowIso,
-    };
-  }
-
+  // Only for an explicit override of an existing, attested evaluation.
   private issueRoundProofs(
     exp: RsiExperimentRow,
     source: RsiSourceRow,
@@ -4286,6 +2498,7 @@ export class ExperimentEngine {
     if (!targetIssued.ok) return { issued: targetIssued };
     return { issued, targetIssued };
   }
+
 
   /**
    * Serializes state-mutating operations per experiment. Tails never reject, so a failed
@@ -4424,10 +2637,15 @@ export class ExperimentEngine {
     return benchmark;
   }
 
+  private displayStatus(row: RsiExperimentRow, round: number, fallback: string) {
+    if (this.wasRolledBack(row, round)) return "rolled_back";
+    return isExpired(handoffFor(row, round), this.deps.now()) ? "expired" : fallback;
+  }
+
   // Keep the original deployment and its receipt intact as historical evidence.
   private wasRolledBack(row: RsiExperimentRow, round: number): boolean {
     const state = row.state as Partial<ExperimentState>;
-    if (state.project) return round === 1 && !!state.project.rolledBack;
+    if (state.project?.rolledBack) return round === 1;
     const roundState = state.rounds?.[round];
     const restoreRef =
       roundState?.write_receipt?.restore_ref ??
@@ -4450,10 +2668,11 @@ export class ExperimentEngine {
       ...(raw.requested_algorithm ? { requested_algorithm: raw.requested_algorithm } : {}),
       ...(typeof raw.concurrency === "number" ? { concurrency: raw.concurrency } : {}),
       ...(raw.project ? { project: raw.project } : {}),
+      ...(raw.canvas_id ? {canvas_id:raw.canvas_id, target_version:raw.target_version} : {}),
+      ...externalSettings(row),
       ...(raw.verification_mode ? { verification_mode: raw.verification_mode } : {}),
       ...(raw.verifications ? { verifications: raw.verifications } : {}),
       ...(raw.handoffs ? { handoffs: raw.handoffs } : {}),
-      ...(raw.isolated_harbor ? { isolated_harbor: raw.isolated_harbor } : {}),
       ...(raw.initial_scoped_binding ? { initial_scoped_binding: raw.initial_scoped_binding } : {}),
       ...(raw.strict_skill !== undefined ? { strict_skill: raw.strict_skill } : {}),
       ...(raw.seeded_skill_bundle ? { seeded_skill_bundle: raw.seeded_skill_bundle } : {}),
@@ -4497,8 +2716,8 @@ export class ExperimentEngine {
       .sort((a, b) => a.round - b.round)
       .map((r) => ({
         round: r.round,
-        status: this.wasRolledBack(row, r.round) ? "rolled_back"
-          : state.verification_mode && row.currentRound === r.round && row.status === "paused" ? "paused" : r.status,
+        status: this.displayStatus(row, r.round,
+          state.verification_mode && row.currentRound === r.round && row.status === "paused" ? "paused" : r.status),
         stages: r.stages,
         ...(state.project?.recovery ? {
           diagnostic_attempts: state.project.recovery.attempts,
@@ -4603,17 +2822,15 @@ export class ExperimentEngine {
         write_receipt: r.write_receipt ?? null,
         deployed: r.deployed ?? null,
       }));
-    const storedTarget = this.deps.repo.getTarget(
-      row.sourceId,
-      targetInfo.scope,
-      targetInfo.targetId,
-    );
+    const replica = this.deps.repo.getTarget(row.sourceId, targetInfo.scope, targetInfo.targetId);
+    const storedTarget = replica?.projectId === row.projectId && replica.agentId === row.agentId ? replica : null;
     const storedVersions =
       storedTarget !== null
         ? this.deps.repo.listTargetVersions(row.sourceId, targetInfo.scope, targetInfo.targetId)
         : undefined;
     return {
       exp_id: row.expId,
+      ...(state.canvas_id ? { canvas_id: state.canvas_id } : {}),
       project_id: row.projectId,
       source_id: row.sourceId,
       agent_id: row.agentId,
@@ -4628,13 +2845,14 @@ export class ExperimentEngine {
       scope: targetInfo.scope,
       operation: targetInfo.operation,
       ...(storedTarget !== null
-        ? { target_replica: targetReplicaView(storedTarget, storedVersions) }
+        ? { target_replica: { ...targetReplicaView(storedTarget, storedVersions),
+            last_rollback_receipt: this.deps.repo.lastRollbackReceipt(storedTarget) } }
         : {}),
       eval_environment: row.evalEnvironment,
       runs_per_case: row.runsPerCase,
+      ...externalSettings(row),
       ...(state.concurrency !== undefined ? { concurrency: state.concurrency } : {}),
       runtime: row.runtime,
-      ...optimizerSummary(state.isolated_harbor?.optimizer),
       gate_policy: row.gatePolicy,
       algorithm: this.algorithmOf(row),
       algorithm_version: row.state.algorithm_version,
@@ -4642,7 +2860,7 @@ export class ExperimentEngine {
       split_locked: row.splitLocked,
       split,
       current_round: row.currentRound,
-      status: this.wasRolledBack(row, row.currentRound) ? "rolled_back" : row.status,
+      status: this.displayStatus(row, row.currentRound, row.status),
       ...(state.project ? { verification_mode: state.project.comparison ? "comparison" :
         state.project.recovery?.policy === "observe" ? "observe" : "evolve" }
         : state.verification_mode ? { verification_mode: state.verification_mode } : {}),

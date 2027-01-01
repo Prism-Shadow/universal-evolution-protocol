@@ -1,3 +1,4 @@
+import { isConfig, readConfig, toForm } from './algorithmConfig';
 import type { Draft, SessionItem, SessionRef } from './contract';
 import { isStored, MAX_SELECTED_SESSIONS, sessionKey } from './sessionTasks';
 
@@ -32,7 +33,8 @@ export function draftReferences(draft: Draft) {
     allocation: draft.evidence?.length ? undefined : draft.reservedExpId,
     independent: draft.useExistingBank,
     notice: draft.pendingNoticeBenchmark?.benchmark_id ?? draft.pendingBenchmarkId ?? draft.restoredBenchmarkId,
-    runs: draft.runs, algorithm: draft.algorithm, mode: draft.mode, concurrency: draft.concurrency,
+    ...(readConfig(draft.algorithmForm) && {algorithmConfig:readConfig(draft.algorithmForm)}),
+    trainRuns: draft.trainRuns, runs: draft.runs, algorithm: draft.algorithm, mode: draft.mode, concurrency: draft.concurrency,
     sessions: imports?.filter(isStored).map(row => pointer(row, row.turn ?? 0)),
     selected: draft.selectedSessions?.map(row => pointer(row, draft.selectedTurns?.[sessionKey(row)])),
   };
@@ -131,7 +133,9 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
     draft.reservedExpId = refs.allocation;
   }
   if (typeof refs.notice === 'string' && refs.notice) draft.restoredBenchmarkId = refs.notice;
+  if (typeof refs.trainRuns === 'string') draft.trainRuns = refs.trainRuns;
   if (typeof refs.runs === 'string') draft.runs = refs.runs;
+  if (isConfig(refs.algorithmConfig)) draft.algorithmForm = toForm(refs.algorithmConfig);
   if (typeof refs.algorithm === 'string') draft.algorithm = refs.algorithm;
   if (typeof refs.concurrency === 'string') draft.concurrency = refs.concurrency;
   if (refs.mode === 'observe' || refs.mode === 'comparison' || refs.mode === 'evolve') draft.mode = refs.mode;

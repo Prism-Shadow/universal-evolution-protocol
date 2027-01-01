@@ -1,12 +1,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Hono, MiddlewareHandler } from "hono";
-import { handoffFor, requireActive, type Handoff } from "../experiments/handoff.js";
+import { readiness } from "../experiments/reproduction.js";
+import { evaluationInputs, externalReport, skipTests, testCandidateIds } from "../experiments/external.js";
+import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type Handoff } from "../experiments/handoff.js";
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
+import { projectRound } from "../project/console-round.js";
 import { bearerToken } from "./gate.js";
 import { readJsonObject } from "./shared.js";
 
 const path = "/experiments/:expId/rounds/:round/handoff";
+const terminal = (status?: string) => status === "completed" || status === "failed" ? status : undefined;
 function fail(status: number, code: string, message: string): never { throw new ConsoleError(status, code, message); }
 
 export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: MiddlewareHandler<ConsoleEnv>) {
@@ -20,16 +24,27 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     return item;
   };
   const view = (item: Handoff) => {
-    const { owner: _, ...fields } = item;
+    const { owner: _, external, ...fields } = item;
     const run = repo.getRunSummary(item.exp_id, item.round);
-    if (!item.handoff_skill) {
+    if (!external || !item.handoff_skill) {
       // 旧交接仅提供定位和查单信息，不下发旧指令或补发启动权。
       return { exp_id: item.exp_id, round: item.round, plan_id: item.plan_id, handoff_id: item.handoff_id,
         canvas_id: item.canvas_id, expires_at: item.expires_at, read_only: true, status: run?.status ?? "expired", run_id: run?.run_id };
     }
-    return { ...fields, status: run?.status ?? (item.status !== "revoked" && Date.parse(item.expires_at) <= now().getTime()
-      ? "expired" : item.status), run_id: run?.run_id };
+    const time = now();
+    const report = handoffReport(repo.getExperiment(item.exp_id)!, item, time, true);
+    const expires_at = activeUntil(item);
+    return { ...fields, expires_at, ...(report ? {external_report:report} : {}),
+      status: terminal(report?.status) ?? run?.status ?? (isExpired(item, time) ? "expired" : item.status),
+      run_id: run?.run_id };
   };
+  app.get("/handoffs/:handoffId", owner, c => {
+    const id = c.req.param("handoffId");
+    const binding = /^[a-f0-9]{32}$/.test(id) && repo.findHandoffBinding(id, c.get("consoleAuth").token);
+    if (!binding) fail(404, "not_found", "未找到交接。");
+    c.header("Cache-Control", "no-store");
+    return c.json(binding);
+  });
   app.get(path, owner, async c => {
     const h = lookup(c.req.param("expId")!, Number(c.req.param("round")));
     if (h.owner !== c.get("consoleAuth").token.tokenId) fail(404, "not_found", "未找到交接。");
@@ -52,7 +67,8 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
         c.header("Cache-Control", "no-store");
         return c.json({ ...view(h), capability: capability(h) });
       }
-      return c.json(view(await experiments.updateHandoff(auth, id, round, action, input)));
+      const verifyProject = () => projectRound(deps, auth, id, round);
+      return c.json(view(await experiments.updateHandoff(auth, id, round, action, input, verifyProject)));
     });
   }
   app.post(path + "/skill/:action", async c => {
@@ -64,37 +80,48 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     if (!supplied || !/^[a-f0-9]{64}$/.test(supplied) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(capability(h)))) {
       fail(403, "permission_denied", "交接身份未核实。");
     }
+    const input = await readJsonObject(c, fail);
+    // Read slots and the freeze decision from one snapshot after the request body arrives.
+    const row = action === "inputs" ? repo.getExperiment(id) : null;
+    if (action === "inputs") {
+      const current = row && handoffFor(row, round);
+      if (!current || current.handoff_id !== h.handoff_id) fail(409, "handoff_inactive", "交接已失效。");
+      h = current;
+    }
     requireActive(h, now());
     const token = repo.getToken(h.owner);
     if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= now().getTime()) ||
-        !token.scopes.includes("experiment:run")) fail(403, "permission_denied", "授权已失效。");
-    const input = await readJsonObject(c, fail);
+        !token.scopes.includes(deps.project ? "project:run" : "experiment:run")) fail(403, "permission_denied", "授权已失效。");
     if (input.handoff_id !== h.handoff_id || input.plan_id !== h.plan_id ||
-        Object.keys(input).some(k => k !== "handoff_id" && k !== "plan_id")) fail(409, "plan_mismatch", "只能操作已确认的计划。");
+        Object.keys(input).some(k => k !== "handoff_id" && k !== "plan_id" &&
+          !(h.external && action === "report" && k === "report") &&
+          !(h.external && action === "inputs" && k === "evaluation"))) fail(409, "plan_mismatch", "只能操作已确认的计划。");
     const executor = `skill:${h.handoff_id}`;
     const auth = { token, projectId: token.projectId, agentId: token.agentId ?? null, actor: executor, scopes: ["experiment:observe"] };
-    if (action !== "claim" && action !== "start" && action !== "status" && action !== "recheck") {
-      fail(403, "permission_denied", "不支持此操作。");
+    if (h.external && (action === "inputs" || action === "report")) {
+      if (h.status !== "claimed" || h.executor !== executor) fail(409, "claim_required", "请先领取交接。");
+      const binding = { exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id };
+      c.header("Cache-Control", "no-store");
+      if (action === "inputs" && row) {
+        const split = row.state.split as { diagnostic:string[]; holdout:string[] };
+        return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before,
+          ...(input.evaluation !== undefined ? { evaluation: evaluationInputs(row, h.external, input.evaluation) } : {}),
+          preflight: readiness(h.external.inputs.student, true, h.external.preflight), training_case_ids:split.diagnostic,
+          ...(h.external.final_side ? {...(skipTests(h.external) ? {test_skipped_reason:"no_training_improvement"} : {test_case_ids:split.holdout}),test_candidate_ids:testCandidateIds(h.external), final_side:h.external.final_side,final_candidate_id:h.external.final_candidate_id} : {})}});
+      }
+      const report = await experiments.recordExternalReport(auth,id,round,h,input.report);
+      return c.json({...binding, status:terminal(report.status) ?? h.status, external_report:report});
+    }
+    if (action !== "claim" && action !== "status" && action !== "recheck") {
+      fail(403, "permission_denied", "Execution belongs to the external Agent.");
     }
     if (action === "claim" && h.status !== "claimed") {
       h = await experiments.updateHandoff(auth, id, round, "claim", { ...input, executor });
     }
-    if (action === "start") {
-      if (h.executor !== executor || h.status !== "claimed") fail(409, "claim_required", "请先领取交接。");
-      if (!repo.getRunSummary(id, round)) {
-        try {
-          await experiments.startStageRun(auth, id, round, "auto", "first_start",
-            { plan_id: h.plan_id, max_trials: h.max_trials, concurrency: h.concurrency }, executor);
-        } catch {
-          if (!repo.getRunSummary(id, round)) fail(409, "start_unconfirmed", "未确认启动，请核对原计划和依赖，禁止重发。");
-        }
-      }
-    }
-    const { status, run_id } = view(h);
-    const report = run_id ? await experiments.roundReport(auth, id, round) : undefined;
-    return c.json({ exp_id: id, round, plan_id: h.plan_id, handoff_id: h.handoff_id, status, run_id,
-      seq: report?.seq, stage: report?.stage, trial_progress: report?.trial_progress, gate: report?.gate,
-      ...(status === "failed" || status === "paused" ? { issue: report?.pause_reason === "evaluation_unconfirmed"
-        ? "evaluation_unconfirmed" : "inspect_in_workbench", actions: ["status", "recheck"] } : {}) });
+    if (!h.external) fail(409, "handoff_inactive", "No external handoff.");
+    const report = h.executor ? externalReport(repo.getExperiment(id)!,h.external) : undefined;
+    return c.json({ exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id, execution:"external",
+      status:terminal(report?.status) ?? h.status,
+      ...(report ? {external_report:report} : {}) });
   });
 }

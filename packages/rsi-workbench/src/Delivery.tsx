@@ -29,6 +29,7 @@ import {
   refreshedWrite,
   resolveConfirmationTargetInfo,
   rollbackRetryLabel,
+  sameBindingVersion,
   stableDeployRequestId,
   stableRollbackRequestId,
   writeFailure,
@@ -411,7 +412,8 @@ function RoundDelivery(props: PanelProps) {
   const canStartWrite = ready && !pendingDeploy && !pendingRollback && !needsReadback;
   const deployMatches = !retained && ready && applyEligibility.allowed && pendingDeploy?.candidateHash === applyEligibility.candidateHash;
   const rollbackMatches = ready && rollbackEligibility.allowed &&
-    pendingRollback?.restoreRef === rollbackEligibility.restoreRef && pendingRollback?.mode === rollbackEligibility.mode;
+    pendingRollback?.restoreRef === rollbackEligibility.restoreRef && pendingRollback?.mode === rollbackEligibility.mode &&
+    sameBindingVersion(pendingRollback.expectedCurrent, rollbackEligibility.expectedCurrent);
   const help = {
     host: effectiveHost, overview,
     driver: detail ? targetInfo.driver : overview.sources.find(s => s.source_id === experiment?.source_id)?.driver,
@@ -519,6 +521,7 @@ function RoundDelivery(props: PanelProps) {
       round: activeRound,
       restoreRef: rollbackEligibility.restoreRef,
       mode: rollbackEligibility.mode,
+      expectedCurrent: rollbackEligibility.expectedCurrent,
       message: null,
       lastCheckedAt: null,
     });
@@ -532,7 +535,7 @@ function RoundDelivery(props: PanelProps) {
       const payload = buildRollbackPayload(
         detail,
         roundSummary,
-        rollbackEligibility,
+        { ...rollbackEligibility, expectedCurrent: state.expectedCurrent },
         rollbackReason,
         state.requestId,
       );
@@ -1429,6 +1432,9 @@ function RoundDelivery(props: PanelProps) {
             </button>
           ) : null}
 
+          {statusView.isApplied && !statusView.isRolledBack && rollbackEligibility.reason && (
+            <span className="rsi-delivery__hint">{rollbackEligibility.reason}</span>
+          )}
           {!applyEligibility.allowed && applyEligibility.reason ? (
             <span className="rsi-delivery__hint">{applyEligibility.reason}</span>
           ) : null}
@@ -1528,6 +1534,7 @@ function RoundDelivery(props: PanelProps) {
           <p className="rsi-confirm-dialog__description">
             将恢复第 {pendingRollback.round} 轮写入前的文件。如果文件已有其他更改，回滚会停止。
           </p>
+          {ready && !rollbackMatches && <p role="alert">回滚条件已变化，请取消并重新核对目标版本。</p>}
           <details className="rsi-confirm-dialog__technical">
             <summary>恢复点与请求信息</summary>
             <div>来源 {targetInfo.driver} · {targetInfo.scope} · {targetInfo.bindingId}</div>
