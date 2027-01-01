@@ -61,7 +61,7 @@ export const zh = {
     copyPrompt: "复制 Adapter 提示词",
     copied: "已复制",
     agentPrompt: (specUrl: string) =>
-      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 先实现只读接入，使用 @prismshadow/rsi-adapter/sdk 提供 GET /v1/info、GET /v1/traces 和 GET /v1/traces/{session_id}。仅声明实际支持的能力。按需扩展 traces.push、hooks、skills、targets/1 和异步评测。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。L3 接收端绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. 如需写回，skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
+      `请先阅读 PRFC-0028（RSI API v1 规范）：${specUrl}，然后为目标 Agent Harness 实现一个符合 /v1 协议的薄 Adapter。\n\n接入与实现要求：\n1. 先实现只读接入，使用 @prismshadow/rsi-adapter/sdk 提供 GET /v1/info、GET /v1/traces 和 GET /v1/traces/{session_id}。仅声明实际支持的能力。按需扩展 traces.push、hooks、skills、targets/1 和异步评测。\n2. 仅使用 Bearer Token + JSON（按 control 与 ingest scope 分权）。接收端绑定 127.0.0.1:7373，Adapter 绑定 127.0.0.1:7374。\n3. 使用跨重启稳定的 source_id（严禁使用 cwd），由单实例单调递增分配 revision 并计算 content_sha256 与 metadata_sha256。\n4. 严格区分五域四态 visibility（available / partial / unavailable / unknown）；unknown 或 unavailable 必须省略对应字段并附 Gap，严禁派生为 0 或 []。\n5. 如需写回，skills.push 仅允许 mode="merge" 且 backup_before_write=true，先执行 VerificationProof 8 步校验与 base_hashes 乐观锁校验，再通过 staging 备份与原子 rename 写入。`,
 
     player: {
       label: "协议闭环回放",
@@ -136,17 +136,17 @@ export const zh = {
       },
       lanes: {
         harness: {
-          title: "L1 外部 Harness",
+          title: "外部 Harness",
           subtitle: "Codex CLI / Penguin / 自定义",
           note: "观察型 Hook 空 stdout 且 exit 0，主流程零阻塞",
         },
         adapter: {
-          title: "L2 薄 Adapter 边界",
+          title: "薄 Adapter 边界",
           subtitle: "暴露 /v1 契约",
           note: "持久化本地队列、分配单调 revision、执行 8 步 Proof 校验",
         },
         platform: {
-          title: "L3 RSI 内部平台",
+          title: "RSI 内部平台",
           subtitle: "rsi_* 独立表空间与隔离评测",
           note: "冻结 Benchmark、离线迭代 v1、签发 VerificationProof",
         },
@@ -212,11 +212,11 @@ export const zh = {
         ariaLabel: "RSI API v1 三层解耦与 6 步闭环动态架构图",
         pause: "暂停流动",
         play: "播放流动",
-        l1Title: "L1 外部 Harness",
+        l1Title: "外部 Harness",
         l1Badge: "照常运行，零阻塞采集",
-        l2Title: "L2 Adapter 翻译层",
+        l2Title: "Adapter 翻译层",
         l2Badge: "薄适配：只翻译，不改写",
-        l3Title: "L3 内部自进化平台",
+        l3Title: "内部自进化平台",
         l3Badge: "采集、冻结、优化、验证",
         harnessRuntime: {
           title: "Harness 运行",
@@ -666,8 +666,8 @@ export const zh = {
             gate_decision: "放行结论：approved（自动）或 override_by_user（人工确认）。",
             override: "人工放行审批记录（审批人、时间、原因与已确认回归），自动放行时为 null。",
             candidate_hashes: "候选 Skill 名称到摘要映射，须与 skills[] 一一对应。",
-            signature: "可选的 L3 Ed25519 签名块；提供了受信公钥时 Adapter 必须验签。",
-            "signature.key_id": "签名所用 L3 公钥的稳定标识。",
+            signature: "可选的服务端 Ed25519 签名块；提供了受信公钥时 Adapter 必须验签。",
+            "signature.key_id": "签名所用服务端公钥的稳定标识。",
             "signature.value":
               '对 "rsi-proof-sig-v1\\0" || proof_sha256 的 base64url Ed25519 签名。',
           },
@@ -786,10 +786,10 @@ export const zh = {
       step1: {
         title: "选择连接拓扑并声明能力",
         subtitle:
-          "L3 RSI Server 绑定 127.0.0.1:7373，L2 Adapter 绑定 127.0.0.1:7374，使用 Bearer Token + JSON 通信；跨机部署必须走 TLS 反向代理或 SSH 隧道，禁止裸露公网。",
+          "RSI Server 绑定 127.0.0.1:7373，Adapter 绑定 127.0.0.1:7374，使用 Bearer Token + JSON 通信；跨机部署必须走 TLS 反向代理或 SSH 隧道，禁止裸露公网。",
         modesLabel: "连接方向",
         bindLabel: "默认地址",
-        securityNote: "L3 推送使用 ingest 令牌，L2 访问使用 control 令牌。只读 SDK 仅支持 pull。请为示例单独设置 RSI_CONTROL_TOKEN，并确保 7374 端口空闲。",
+        securityNote: "会话推送使用 ingest 令牌，Adapter 访问使用 control 令牌。只读 SDK 仅支持 pull。请为示例单独设置 RSI_CONTROL_TOKEN，并确保 7374 端口空闲。",
         topologies: {
           bidirectional: {
             name: "双向可达（push + pull）",

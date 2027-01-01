@@ -57,7 +57,7 @@ export const en: Strings = {
     copyPrompt: "Copy adapter prompt",
     copied: "Copied",
     agentPrompt: (specUrl: string) =>
-      `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /v1 for the target agent harness.\n\nRequirements:\n1. Start with @prismshadow/rsi-adapter/sdk for read-only GET /v1/info, GET /v1/traces and GET /v1/traces/{session_id}. Advertise only supported capabilities. Add traces.push, hooks, skills, targets/1 or asynchronous evaluation as needed.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes). The L3 server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. If writeback is supported, restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
+      `Read the PRFC-0028 RSI API v1 specification at ${specUrl}, then implement a thin adapter exposing /v1 for the target agent harness.\n\nRequirements:\n1. Start with @prismshadow/rsi-adapter/sdk for read-only GET /v1/info, GET /v1/traces and GET /v1/traces/{session_id}. Advertise only supported capabilities. Add traces.push, hooks, skills, targets/1 or asynchronous evaluation as needed.\n2. Authenticate with Bearer Token + JSON only (separate control and ingest scopes). The server binds 127.0.0.1:7373 and the adapter binds 127.0.0.1:7374.\n3. Use a restart-stable source_id (never cwd), assign monotonic revision numbers from a single writer, and compute content_sha256 and metadata_sha256.\n4. Enforce five-domain, four-state visibility (available / partial / unavailable / unknown); omit unavailable or unknown fields with a Gap entry and never coerce unknown to 0 or [].\n5. If writeback is supported, restrict skills.push to mode="merge" and backup_before_write=true, running the 8-step VerificationProof check and base_hashes optimistic lock before staging backup and atomic rename.`,
 
     player: {
       label: "Protocol loop replay",
@@ -132,17 +132,17 @@ export const en: Strings = {
       },
       lanes: {
         harness: {
-          title: "L1 External Harness",
+          title: "External Harness",
           subtitle: "Codex CLI / Penguin / Custom",
           note: "Observation hooks emit empty stdout and exit 0 with zero blocking",
         },
         adapter: {
-          title: "L2 Thin Adapter Boundary",
+          title: "Thin Adapter Boundary",
           subtitle: "Exposes /v1 contract",
           note: "Persists local buffer, assigns monotonic revision, runs 8-step Proof checks",
         },
         platform: {
-          title: "L3 RSI Platform",
+          title: "RSI Platform",
           subtitle: "Isolated rsi_* tables & eval runner",
           note: "Pins Benchmark, iterates v1 offline, signs VerificationProof",
         },
@@ -212,11 +212,11 @@ export const en: Strings = {
         ariaLabel: "RSI API v1 three-layer decoupled architecture and 6-step loop diagram",
         pause: "Pause flow",
         play: "Play flow",
-        l1Title: "L1 External Harness",
+        l1Title: "External Harness",
         l1Badge: "Non-blocking runtime",
-        l2Title: "L2 Thin Adapter",
+        l2Title: "Thin Adapter",
         l2Badge: "Translate only, never rewrite",
-        l3Title: "L3 RSI Platform",
+        l3Title: "RSI Platform",
         l3Badge: "Collect, freeze, optimize, verify",
         harnessRuntime: {
           title: "Harness runtime",
@@ -716,8 +716,8 @@ export const en: Strings = {
               "Manual approval metadata when overridden, or null when approved automatically.",
             candidate_hashes: "Map of skill name to bundle hash matching the skills[] request.",
             signature:
-              "Optional L3 Ed25519 signature block; adapters must verify it when trusted keys are configured.",
-            "signature.key_id": "Stable identifier of the L3 public key used to sign.",
+              "Optional server Ed25519 signature block; adapters must verify it when trusted keys are configured.",
+            "signature.key_id": "Stable identifier of the server public key used to sign.",
             "signature.value":
               'Base64url Ed25519 signature over "rsi-proof-sig-v1\\0" || proof_sha256.',
           },
@@ -844,11 +844,11 @@ export const en: Strings = {
       step1: {
         title: "Choose deployment topology and declare capabilities",
         subtitle:
-          "The L3 RSI server binds 127.0.0.1:7373 and the L2 adapter binds 127.0.0.1:7374, using Bearer Token + JSON. Cross-host links must use a TLS reverse proxy or SSH tunnel.",
+          "The RSI server binds 127.0.0.1:7373 and the adapter binds 127.0.0.1:7374, using Bearer Token + JSON. Cross-host links must use a TLS reverse proxy or SSH tunnel.",
         modesLabel: "Connection modes",
         bindLabel: "Default bind",
         securityNote:
-          "Use ingest tokens for L3 pushes and control tokens for L2 access. The read-only SDK supports pull only. Set a dedicated RSI_CONTROL_TOKEN and leave port 7374 free for the SDK example.",
+          "Use ingest tokens for trace pushes and control tokens for adapter access. The read-only SDK supports pull only. Set a dedicated RSI_CONTROL_TOKEN and leave port 7374 free for the SDK example.",
         topologies: {
           bidirectional: {
             name: "Bidirectional (push + pull)",

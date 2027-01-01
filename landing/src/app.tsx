@@ -1,3 +1,4 @@
+import { HomePage } from "./pages/home";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { SiteLocaleProvider, SiteLocaleScope, SiteThemeProvider } from "./ui";
 import { setStringsLocale } from "./lib/strings";
@@ -15,12 +16,19 @@ export function App() {
               <Header />
               <main className="flex-1">
                 <Routes>
-                  <Route path="/" element={<RsiApiPage />} />
-                  <Route path="/rsi-api" element={<RsiApiPage />} />
+                  <Route path="/" element={<HomePage />} />
+                  <Route
+                    path="/rsi-api"
+                    element={
+                      <>
+                        <RsiApiPage />
+                        <Footer />
+                      </>
+                    }
+                  />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </main>
-              <Footer />
             </div>
           </BrowserRouter>
         </SiteLocaleScope>
