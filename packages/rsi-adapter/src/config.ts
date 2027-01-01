@@ -7,6 +7,8 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readF
 import os from "node:os";
 import path from "node:path";
 import {
+  DOMAIN_NAMES,
+  DOMAIN_STATES,
   PROOF_KEY_ID_PATTERN,
   type AccessLevel,
   type ConnectionMode,
@@ -594,6 +596,34 @@ export function loadAdapterBindingsFile(
   return parseAdapterBindingsJson(raw, `${sourceLabel} (${resolved})`);
 }
 
+const VISIBILITY_FIELDS = ["visibility", "default_visibility", "defaultVisibility"] as const;
+
+function parseBindingVisibility(entry: Record<string, unknown>, label: string): VisibilityMap | undefined {
+  // Presence matters. A null or conflicting declaration must not fall back to
+  // the adapter's potentially broader default.
+  const fields = VISIBILITY_FIELDS.filter((name) => Object.hasOwn(entry, name));
+  const field = fields[0];
+  if (field === undefined) return undefined;
+  if (fields.length !== 1) throw new Error(`${label} must use only one visibility field.`);
+  const value = entry[field];
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label}.${field} must be a visibility map.`);
+  }
+  const declared = value as Partial<VisibilityMap>;
+  const visibility = {} as VisibilityMap;
+  for (const domain of DOMAIN_NAMES) {
+    const state = declared[domain];
+    if (!Object.hasOwn(declared, domain) || state === undefined || !DOMAIN_STATES.includes(state)) {
+      throw new Error(`${label}.${field}.${domain} must be one of ${DOMAIN_STATES.join(", ")}.`);
+    }
+    visibility[domain] = state;
+  }
+  if (Object.keys(declared).length !== DOMAIN_NAMES.length) {
+    throw new Error(`${label}.${field} must contain only ${DOMAIN_NAMES.join(", ")}.`);
+  }
+  return visibility;
+}
+
 export function parseAdapterBindingsJson(
   raw: string,
   sourceLabel = "bindings",
@@ -619,6 +649,9 @@ export function parseAdapterBindingsJson(
         : undefined,
   );
   if (Array.isArray(obj.bindings)) {
+    if (VISIBILITY_FIELDS.some((field) => Object.hasOwn(obj, field))) {
+      throw new Error(`${sourceLabel} must set visibility on each binding.`);
+    }
     return {
       ...(projectInstance !== undefined ? { projectInstance } : {}),
       bindings: obj.bindings.map((entry, idx) =>
@@ -662,6 +695,7 @@ function parseBindingEntry(raw: unknown, label: string): AdapterBindingOptions {
   };
   const driverRaw = str("driver");
   const driver = driverRaw !== undefined ? parseDriverKind(driverRaw) : undefined;
+  const visibility = parseBindingVisibility(entry, label);
 
   let controlTokens: ControlTokenInput[] | undefined;
   const rawTokens = entry.controlTokens ?? entry.control_tokens;
@@ -758,6 +792,7 @@ function parseBindingEntry(raw: unknown, label: string): AdapterBindingOptions {
       ? { rsiServerUrl: str("rsiServerUrl", "rsi_server_url") }
       : {}),
     ...(connectionModes !== undefined ? { connectionModes } : {}),
+    ...(visibility !== undefined ? { visibility } : {}),
     ...(bool("strictWrites", "strict_writes") !== undefined
       ? { strictWrites: bool("strictWrites", "strict_writes") }
       : {}),

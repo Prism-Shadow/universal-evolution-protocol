@@ -162,6 +162,7 @@ export interface CommitCaptureInput {
 export interface QueueStore {
   runInTransaction<T>(work: () => T): T;
   getSession(sourceId: string, sessionId: string): QueueSessionRow | null;
+  lastLocalRevision(sourceId: string, sessionId: string): number;
   listSessions(sourceId: string, filter?: { workspace?: string }): QueueSessionRow[];
   updateSessionCursor(
     sourceId: string,
@@ -195,6 +196,7 @@ export interface QueueStore {
     sourceId: string,
     nowIso: string,
     limit?: number,
+    accept?: (revision: QueueRevisionRow) => boolean,
   ): QueueRevisionRow[];
   commitCapture(input: CommitCaptureInput): void;
   markRevisionAcked(sourceId: string, sessionId: string, revision: number, at: string): void;
@@ -344,6 +346,17 @@ export function createQueueStore(
         .prepare("SELECT * FROM queue_sessions WHERE source_id = ? AND session_id = ?")
         .get(sourceId, sessionId) as Row | undefined;
       return row === undefined ? null : toSession(row);
+    },
+
+    lastLocalRevision(sourceId, sessionId) {
+      // Manual native pulls and push-once share a sequence with background
+      // capture. A direct revision may have advanced while the queue was offline.
+      const row = db.prepare(`SELECT MAX(revision) AS latest FROM (
+        SELECT last_revision AS revision FROM queue_sessions WHERE source_id = ? AND session_id = ?
+        UNION ALL
+        SELECT revision FROM adapter_revisions WHERE source_id = ? AND session_id = ?
+      )`).get(sourceId, sessionId, sourceId, sessionId) as Row;
+      return Number(row.latest ?? 0);
     },
 
     listSessions(sourceId, filter) {
@@ -571,7 +584,8 @@ export function createQueueStore(
       return row === undefined ? null : toRevision(row);
     },
 
-    listNextDeliverableRevisions(sourceId, nowIso, limit = 50) {
+    listNextDeliverableRevisions(sourceId, nowIso, limit = 50, accept) {
+      if (limit <= 0) return [];
       const rows = db
         .prepare(
           `SELECT q.*
@@ -590,8 +604,16 @@ export function createQueueStore(
             ORDER BY q.next_attempt_at ASC, q.session_id ASC, q.revision ASC
             LIMIT ?`,
         )
-        .all(sourceId, nowIso, limit) as Row[];
-      return rows.map(toRevision);
+        .iterate(sourceId, nowIso, accept ? -1 : limit);
+      // Preserve per-session order. An older policy may hold back the first
+      // revision of some sessions, which must not exhaust this pass's allowance.
+      const pending: QueueRevisionRow[] = [];
+      for (const row of rows) {
+        const revision = toRevision(row);
+        if (!accept || accept(revision)) pending.push(revision);
+        if (pending.length >= limit) break;
+      }
+      return pending;
     },
 
     commitCapture(input) {

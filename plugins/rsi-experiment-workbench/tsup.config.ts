@@ -8,7 +8,7 @@ const shared = {
   sourcemap: true,
   splitting: false,
   external: [/^node:/, ...builtinModules],
-  noExternal: [/^@prismshadow\//, "hono", "@hono/node-server", "commander"],
+  noExternal: [/^@prismshadow\//, "hono", "@hono/node-server", "commander", "smol-toml"],
 };
 
 export default defineConfig([

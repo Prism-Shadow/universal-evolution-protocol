@@ -23,16 +23,13 @@ import {
   readClaudeTranscript,
   type ClaudeSessionFile,
 } from "../claude-code/transcript.js";
-import { iso } from "../opencode/normalize.js";
+import { rolloutEvents } from "./rollout-messages.js";
+import { groupOpenCodeParts, iso, openCodeUserText } from "../opencode/normalize.js";
 import { ClaudeTitleTracker } from "../title.js";
-import {
-  findOpenCodeSession,
-  listOpenCodeMessages,
-  listOpenCodeParts,
-  listOpenCodeSessions,
-  openOpenCodeDb,
-} from "../opencode/reader.js";
-import { discoverPiSessions, readPiTranscript } from "../pi/transcript.js";
+import { domainVisible } from "../trace-visibility.js";
+import { openCodeHeads, openCodeTranscript } from "../opencode/store.js";
+import { discoverPiSessions, readPiSession } from "../pi/transcript.js";
+import { piMessageText } from "../pi/normalize.js";
 import {
   discoverRolloutFiles,
   listDiscoveredRollouts,
@@ -185,16 +182,6 @@ function cleanUserText(raw: string): string {
     );
 }
 
-function codexUserText(payload: Record<string, unknown>): string {
-  if (payload.type !== "message" || payload.role !== "user" || !Array.isArray(payload.content)) {
-    return "";
-  }
-  const text = payload.content
-    .flatMap((p) => (p?.type === "input_text" && typeof p.text === "string" ? [p.text] : []))
-    .join("\n");
-  return cleanUserText(text);
-}
-
 function claudeUserText(entry: Record<string, unknown>): string {
   if (entry.type !== "user" || entry.isMeta === true || entry.promptSource === "system") return "";
   const message = isRecord(entry.message) ? entry.message : undefined;
@@ -231,6 +218,12 @@ export interface ClaudeSessionHead {
   startedAt: string;
   updatedAt: string;
   title?: string;
+}
+
+export function uniqueClaudeHeads(heads: ClaudeSessionHead[]): ClaudeSessionHead[] {
+  const counts = new Map<string, number>();
+  for (const { session } of heads) counts.set(session.sessionId, (counts.get(session.sessionId) ?? 0) + 1);
+  return heads.filter(({ session }) => counts.get(session.sessionId) === 1);
 }
 
 async function readWindow(
@@ -375,7 +368,7 @@ export async function verifyClaudeSessionFull(
   if (!safeTranscriptFile(session.filePath) || session.size > MAX_PREVIEW_BYTES) return null;
   let read;
   try {
-    read = await readClaudeTranscript(session.filePath);
+    read = await readClaudeTranscript(session.filePath, session.identity);
   } catch {
     return null;
   }
@@ -439,16 +432,13 @@ export function codexEntriesMovedOrInvalid(
   const parentId =
     typeof head.payload.parent_thread_id === "string" ? head.payload.parent_thread_id : undefined;
   for (const entry of entries.slice(1)) {
+    if (entry.type === "session_meta" || entry.type === "turn_context") {
+      const cwd = entry.payload.cwd ?? entry.payload.workspace;
+      if (cwd !== undefined && cwd !== workspace) return true;
+    }
     if (entry.type === "session_meta") {
       const id = entry.payload.id ?? entry.payload.session_id;
       if (id === sessionId || (parentId !== undefined && id === parentId)) continue;
-      return true;
-    }
-    if (
-      entry.type === "turn_context" &&
-      entry.payload.cwd !== undefined &&
-      entry.payload.cwd !== workspace
-    ) {
       return true;
     }
   }
@@ -457,6 +447,8 @@ export function codexEntriesMovedOrInvalid(
 
 export function opencodeMessageMoved(data: unknown, expectedDir: string): boolean {
   if (!isRecord(data)) return false;
+  const cwd = isRecord(data.path) ? data.path.cwd : undefined;
+  if (typeof cwd === "string" && cwd && cwd !== expectedDir) return true;
   if (typeof data.cwd === "string" && data.cwd !== "" && data.cwd !== expectedDir) return true;
   if (typeof data.directory === "string" && data.directory !== "" && data.directory !== expectedDir) {
     return true;
@@ -624,14 +616,15 @@ export class WorktreeProject {
   }
 
   /** Discovery path: reads bounded head metadata only (`<= 64 KiB`). */
-  async claudeSessionHeads(): Promise<ClaudeSessionHead[]> {
+  async claudeSessionHeads(sessionId?: string, includeChildren = false): Promise<ClaudeSessionHead[]> {
     const projectsRoot = claudeProjectsDir(this.config.claudeConfigDir);
     if (lstatSync(projectsRoot, { throwIfNoEntry: false })?.isSymbolicLink()) return [];
-    const discovered = await discoverClaudeSessions(this.config.claudeConfigDir);
+    const discovered = await discoverClaudeSessions(this.config.claudeConfigDir, {
+      sessionId, mainOnly: !includeChildren,
+    });
     const allowed = new Map<string, boolean>();
     const out: ClaudeSessionHead[] = [];
     for (const session of discovered) {
-      if (session.kind === "subagent") continue;
       if (!safeTranscriptFile(session.filePath, projectsRoot)) continue;
       const head = await readClaudeSessionHead(session);
       if (head === null || head.workspace === null) continue;
@@ -652,52 +645,27 @@ export class WorktreeProject {
           ? 1
           : 0;
     });
-    return out;
+    return uniqueClaudeHeads(out);
   }
 
-  /** Discovery path: queries `session_v2` columns only without reading `session_message` or `session_part`. */
-  opencodeSessionHeads(): Array<{
-    sessionId: string;
-    workspace: string;
-    startedAt: string;
-    updatedAt: string;
-  }> {
-    const dbPath = this.config.opencodeDbPath;
-    if (dbPath === null || !safeTranscriptFile(dbPath)) return [];
-    const db = openOpenCodeDb(dbPath);
-    if (db === null) return [];
-    try {
-      const allowed = new Map<string, boolean>();
-      const rows = listOpenCodeSessions(db);
-      const items: Array<{
-        sessionId: string;
-        workspace: string;
-        startedAt: string;
-        updatedAt: string;
-      }> = [];
-      for (const row of rows) {
-        if (!row.directory) continue;
-        if (!allowed.has(row.directory)) {
-          allowed.set(row.directory, inside(this.root, row.directory));
-        }
-        if (!allowed.get(row.directory)) continue;
-        items.push({
-          sessionId: row.id,
-          workspace: row.directory,
-          startedAt: iso(row.timeCreated),
-          updatedAt: iso(row.timeUpdated),
-        });
-      }
-      items.sort((a, b) => {
-        const aMs = Date.parse(a.updatedAt);
-        const bMs = Date.parse(b.updatedAt);
-        if (aMs !== bMs) return aMs > bMs ? -1 : 1;
-        return a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0;
-      });
-      return items;
-    } finally {
-      db.close();
-    }
+  /** Read session metadata only. A catalog request never loads transcript bodies. */
+  opencodeSessionHeads() {
+    const allowed = new Map<string, boolean>();
+    const rows = openCodeHeads({
+      dbPath: this.config.opencodeDbPath,
+      dataDir: this.config.opencodeDataDir,
+      accepts: (row) => {
+        if (!allowed.has(row.directory)) allowed.set(row.directory, inside(this.root, row.directory));
+        return allowed.get(row.directory)!;
+      },
+    });
+    return rows.map((row) => ({
+      sessionId: row.id,
+      workspace: row.directory,
+      startedAt: iso(row.timeCreated),
+      updatedAt: iso(row.timeUpdated),
+    })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
+      (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
   }
 
   private async listProjectSessions(
@@ -727,9 +695,7 @@ export class WorktreeProject {
       };
     }
     if (this.config.driver === "pi") {
-      const all = (await discoverPiSessions(this.config.piAgentDir)).filter(
-        (item) => item.cwd !== null && inside(this.root, item.cwd),
-      );
+      const all = await discoverPiSessions(this.config.piAgentDir, (dir) => this.containsWorkspace(dir));
       const filtered = all.filter(
         (item) => range === "tree" || key(path.resolve(item.cwd!)) === key(current),
       );
@@ -836,6 +802,11 @@ export class WorktreeProject {
   }
 
   async excerpts(body: Record<string, unknown>): Promise<ProjectExcerpt[]> {
+    if (!domainVisible(this.config.visibility, "messages")) {
+      throw new RsiError("permission_denied", "This source does not expose messages.", {
+        phase: "pull_traces",
+      });
+    }
     const { cwd, range } = queryOf(this.root, body);
     if (typeof body.session_id !== "string" || !body.session_id) invalid();
     if (this.config.driver === "claude_code") {
@@ -876,9 +847,9 @@ export class WorktreeProject {
       throw missing();
     }
     const result: ProjectExcerpt[] = [];
-    for (const entry of read.entries.slice(1)) {
-      if (entry.type !== "response_item") continue;
-      const text = codexUserText(entry.payload);
+    for (const { entry, prompt } of rolloutEvents(read.entries)) {
+      if (!prompt) continue;
+      const text = cleanUserText(prompt);
       if (!text) continue;
       const turn = result.length + 1;
       result.push({
@@ -907,9 +878,8 @@ export class WorktreeProject {
   ): Promise<ProjectExcerpt[]> {
     const projectsRoot = claudeProjectsDir(this.config.claudeConfigDir);
     if (lstatSync(projectsRoot, { throwIfNoEntry: false })?.isSymbolicLink()) throw missing();
-    const discovered = await discoverClaudeSessions(this.config.claudeConfigDir);
-    const session = discovered.find((s) => s.sessionId === sessionId);
-    if (!session || !safeTranscriptFile(session.filePath)) throw missing();
+    const session = (await this.claudeSessionHeads(sessionId))[0]?.session;
+    if (!session || !safeTranscriptFile(session.filePath, projectsRoot)) throw missing();
     if (session.size > MAX_PREVIEW_BYTES) {
       throw new RsiError("payload_too_large", "Session too large to preview.", {
         phase: "pull_traces",
@@ -951,52 +921,36 @@ export class WorktreeProject {
     cwd: string,
     range: "directory" | "tree",
   ): ProjectExcerpt[] {
-    const dbPath = this.config.opencodeDbPath;
-    if (dbPath === null || !safeTranscriptFile(dbPath)) throw missing();
-    if (lstatSync(dbPath).size > MAX_PREVIEW_BYTES) {
-      throw new RsiError("payload_too_large", "Session too large to preview.", {
-        phase: "pull_traces",
+    const transcript = openCodeTranscript({
+      dbPath: this.config.opencodeDbPath,
+      dataDir: this.config.opencodeDataDir,
+      accepts: (row) => inside(this.root, row.directory) &&
+        (range !== "directory" || cwd === relative(this.root, row.directory)),
+    }, sessionId);
+    if (!transcript) throw missing();
+    const { row, messages, parts } = transcript;
+    if (parts.some((part) => part.dropped)) throw missing();
+    const directory = relative(this.root, row.directory);
+    const partsByMessage = groupOpenCodeParts(parts);
+    const result: ProjectExcerpt[] = [];
+    for (const msg of messages) {
+      if (msg.dropped || opencodeMessageMoved(msg.data, row.directory)) throw missing();
+      if (msg.type !== "user") continue;
+      const prompt = openCodeUserText(msg.data, partsByMessage.get(msg.id) ?? []);
+      const text = cleanUserText(prompt.text);
+      if (!text) continue;
+      const ts = iso(msg.timeCreated);
+      const turn = result.length + 1;
+      result.push({
+        session_id: row.id,
+        cwd: directory,
+        turn,
+        digest: hash(this.config.sourceId, row.id, directory, String(turn), ts, text),
+        text: text.slice(0, 2000),
+        truncated: text.length > 2000,
       });
     }
-    const db = openOpenCodeDb(dbPath);
-    if (db === null) throw missing();
-    try {
-      const row = findOpenCodeSession(db, sessionId);
-      if (!row || !row.directory || !inside(this.root, row.directory)) throw missing();
-      const directory = relative(this.root, row.directory);
-      if (range === "directory" && cwd !== directory) throw missing();
-      const messages = listOpenCodeMessages(db, sessionId);
-      const parts = listOpenCodeParts(db, sessionId);
-      const partsByMessage = new Map<string, typeof parts>();
-      for (const part of parts) {
-        const list = partsByMessage.get(part.messageId) ?? [];
-        list.push(part);
-        partsByMessage.set(part.messageId, list);
-      }
-      const result: ProjectExcerpt[] = [];
-      for (const msg of messages) {
-        if (msg.dropped || opencodeMessageMoved(msg.data, row.directory)) throw missing();
-        if (msg.type !== "user") continue;
-        const msgParts = partsByMessage.get(msg.id) ?? [];
-        if (msgParts.some((p) => p.dropped)) throw missing();
-        const rawText = extractOpenCodeUserText(msg.data, msgParts);
-        const text = cleanUserText(rawText);
-        if (!text) continue;
-        const ts = iso(msg.timeCreated);
-        const turn = result.length + 1;
-        result.push({
-          session_id: row.id,
-          cwd: directory,
-          turn,
-          digest: hash(this.config.sourceId, row.id, directory, String(turn), ts, text),
-          text: text.slice(0, 2000),
-          truncated: text.length > 2000,
-        });
-      }
-      return result.slice(-50);
-    } finally {
-      db.close();
-    }
+    return result.slice(-50);
   }
 
   private async piExcerpts(
@@ -1004,30 +958,22 @@ export class WorktreeProject {
     cwd: string,
     range: "directory" | "tree",
   ): Promise<ProjectExcerpt[]> {
-    const item = (await discoverPiSessions(this.config.piAgentDir)).find((row) => row.sessionId === sessionId);
+    const sessions = await discoverPiSessions(this.config.piAgentDir, (dir) => this.containsWorkspace(dir));
+    const item = sessions.find((row) => row.sessionId === sessionId);
     if (item === undefined || item.cwd === null || !inside(this.root, item.cwd)) throw missing();
     const directory = relative(this.root, item.cwd);
     if (range === "directory" && cwd !== directory) throw missing();
     if (item.size > MAX_PREVIEW_BYTES) {
       throw new RsiError("payload_too_large", "Session too large to preview.", { phase: "pull_traces" });
     }
-    const read = await readPiTranscript(item.filePath);
-    if (read.droppedLines > 0 || read.tornTail) throw missing();
+    const read = await readPiSession(item, true);
+    if (!read || !this.containsWorkspace(item.cwd)) throw missing();
     const result: ProjectExcerpt[] = [];
-    for (const entry of read.entries) {
-      if (!isRecord(entry) || entry.type !== "message") continue;
+    for (const { record: entry } of read.tree.active) {
+      if (entry.type !== "message") continue;
       const message = isRecord(entry.message) ? entry.message : entry;
       if (message.role !== "user") continue;
-      const text =
-        typeof message.text === "string"
-          ? message.text
-          : Array.isArray(message.content)
-            ? message.content
-                .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
-                .filter(Boolean)
-                .join("\n")
-            : "";
-      const cleaned = cleanUserText(text);
+      const cleaned = cleanUserText(piMessageText(message));
       if (!cleaned) continue;
       const ts = typeof entry.timestamp === "string" ? entry.timestamp : EPOCH;
       const turn = result.length + 1;
@@ -1042,25 +988,6 @@ export class WorktreeProject {
     }
     return result.slice(-50);
   }
-}
-
-function extractOpenCodeUserText(
-  data: unknown,
-  parts: ReadonlyArray<{ type: string; data: unknown }>,
-): string {
-  if (isRecord(data) && typeof data.text === "string" && data.text !== "") {
-    return data.text;
-  }
-  const collected: string[] = [];
-  for (const part of parts) {
-    if (part.type === "text") {
-      if (typeof part.data === "string") collected.push(part.data);
-      else if (isRecord(part.data) && typeof part.data.text === "string") {
-        collected.push(part.data.text);
-      }
-    }
-  }
-  return collected.join("\n");
 }
 
 export { WorktreeProject as CodexProject };

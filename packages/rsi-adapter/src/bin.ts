@@ -283,7 +283,15 @@ async function serve(flags: Flags): Promise<void> {
 }
 
 async function pushOnce(flags: Flags): Promise<void> {
-  const config = resolveConfig(optionsFrom(flags));
+  const base = resolveConfig(optionsFrom(flags));
+  const config = base.bindings === undefined
+    ? base
+    : base.bindings.find((binding) => binding.sourceId === base.sourceId);
+  if (!config || config.projectRoot || !config.connectionModes.includes("push")) {
+    throw new RsiError("permission_denied", "push-once requires a push-enabled, non-project source.", {
+      phase: "push_traces",
+    });
+  }
   if (config.rsiServerUrl === undefined || config.ingestToken === undefined) {
     throw new Error("push-once needs RSI_SERVER_URL and RSI_INGEST_TOKEN.");
   }

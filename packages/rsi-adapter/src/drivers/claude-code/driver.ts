@@ -3,7 +3,7 @@
  * `<config>/skills`, install Stop / SessionEnd hooks in user settings.json, and run
  * `claude -p` only inside a probed Docker image.
  */
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import type {
   HarnessCapabilities,
@@ -27,23 +27,24 @@ import type {
   TargetRoots,
 } from "../types.js";
 import type { EvalRunner } from "../codex/eval-runner.js";
+import { domainVisible, filterNativeEvents, restrictTraceVisibility, visibleTraceItem } from "../trace-visibility.js";
 import {
   matchesWorkspaceFilter,
   readClaudeSessionHead,
   safeTranscriptFile,
+  uniqueClaudeHeads,
   verifyClaudeSessionFull,
   WorktreeProject,
   type ClaudeSessionHead,
 } from "../codex/project.js";
 import type { ClaudeHooks } from "./hooks.js";
 import { applyClaudeSubagentScan, normalizeClaudeTranscript } from "./normalize.js";
-import { claudeSkillsDir } from "./paths.js";
+import { claudeProjectsDir, claudeSkillsDir } from "./paths.js";
 import { claudeStudentRuntime, probeClaudeHarnessVersion } from "./student-runtime.js";
 import {
-  claudeFileState,
   discoverClaudeSessions,
   listClaudeSubagentFiles,
-  readClaudeTranscript,
+  type ClaudeSessionFile,
 } from "./transcript.js";
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -143,14 +144,13 @@ export class ClaudeCodeDriver implements HarnessDriver {
     if (this.project) {
       heads = await this.project.claudeSessionHeads();
     } else {
-      const discovered = await discoverClaudeSessions(this.options.config.claudeConfigDir);
+      const discovered = await discoverClaudeSessions(this.options.config.claudeConfigDir, { mainOnly: true });
       const loaded: ClaudeSessionHead[] = [];
       for (const session of discovered) {
-        if (session.kind === "subagent") continue;
         const head = await readClaudeSessionHead(session);
         if (head !== null) loaded.push(head);
       }
-      heads = loaded;
+      heads = uniqueClaudeHeads(loaded);
     }
 
     if (req.workspace !== undefined) {
@@ -178,7 +178,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
       ...(item.workspace !== null ? { workspace: item.workspace } : {}),
     }));
     return {
-      sessions: listed,
+      sessions: listed.map((item) => visibleTraceItem(item, this.options.config.visibility)),
       page,
       page_size: pageSize,
       has_more: from + pageSize < heads.length,
@@ -200,87 +200,66 @@ export class ClaudeCodeDriver implements HarnessDriver {
       throw new RsiError("invalid_request", "session_id is required.", { phase: "pull_traces" });
     }
 
-    const cacheKey = (version: string) => version + ":" + JSON.stringify(config.visibility);
-    if (!isPreview) {
-      const existing = db.queue.getSession(config.sourceId, req.session_id);
-      if (existing !== null && existsSync(existing.rolloutPath)) {
-        const state = await claudeFileState(existing.rolloutPath);
-        if (
-          state !== null &&
-          state.size === existing.byteOffset &&
-          cacheKey(state.identity) === existing.fileIdentity
-        ) {
-          const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
-          if (snapshot !== null) return { snapshot };
-        }
-      }
-    }
-
-    const sessions = await discoverClaudeSessions(config.claudeConfigDir);
-    const session = sessions.find((item) => item.sessionId === req.session_id);
-    if (session !== undefined && session.size > 64 * 1024 * 1024) {
+    const hidden = () => new RsiError("session_not_found", "No matching Claude Code transcript.", {
+      phase: "pull_traces",
+    });
+    const allowChildren = domainVisible(config.visibility, "subagents");
+    const candidates = this.project
+      ? (await this.project.claudeSessionHeads(req.session_id, allowChildren)).map((head) => head.session)
+      : await discoverClaudeSessions(config.claudeConfigDir, { sessionId: req.session_id, mainOnly: !allowChildren });
+    const session = candidates[0];
+    const projectsRoot = claudeProjectsDir(config.claudeConfigDir);
+    if (!session || candidates.length !== 1 || !safeTranscriptFile(session.filePath, projectsRoot)) throw hidden();
+    if (session.size > 64 * 1024 * 1024) {
       throw new RsiError("payload_too_large", "This Session is beyond what one pull may carry.", {
         phase: "pull_traces",
       });
     }
-    if (session === undefined || (isPreview && !safeTranscriptFile(session.filePath))) {
-      throw new RsiError(
-        "session_not_found",
-        `No Claude Code transcript for session ${req.session_id}.`,
-        { phase: "pull_traces" },
-      );
+    if (this.project && session.parentSessionId) {
+      const parent = (await this.project.claudeSessionHeads(session.parentSessionId))[0]?.session;
+      if (parent?.projectDir !== session.projectDir) throw hidden();
     }
 
-    let entries: unknown[];
-    let droppedLines: number;
-    let tornTail: boolean;
-    let byteOffset: number;
-    let identity: string;
-    if (this.project || isPreview) {
-      const verified = await verifyClaudeSessionFull(session);
-      if (
-        verified === null ||
-        verified.invalidSessionId ||
-        verified.moved ||
-        (this.project &&
-          (verified.workspace === null || !this.project.containsWorkspace(verified.workspace)))
-      ) {
-        throw new RsiError(
-          "session_not_found",
-          `No Claude Code transcript for session ${req.session_id}.`,
-          { phase: "pull_traces" },
-        );
-      }
-      entries = verified.entries;
-      droppedLines = verified.droppedLines;
-      tornTail = verified.tornTail;
-      byteOffset = verified.byteOffset;
-      identity = verified.identity;
-    } else {
-      const read = await readClaudeTranscript(session.filePath);
-      entries = read.entries;
-      droppedLines = read.droppedLines;
-      tornTail = read.tornTail;
-      byteOffset = read.byteOffset;
-      identity = read.identity;
-    }
-
-    const scanned = session.kind === "subagent"
+    // A child can arrive, disappear, or change attribution without touching the
+    // parent file. Check the child index before serving a cached parent snapshot.
+    const scanned = !allowChildren || session.kind === "subagent"
       ? { files: [], scanned: true, truncated: false }
       : await listClaudeSubagentFiles(session.projectDir, session.sessionId);
-    const normalized = applyClaudeSubagentScan(
+    const readable: ClaudeSessionFile[] = [];
+    for (const file of scanned.files) {
+      if (!file.size || file.size > 64 * 1024 * 1024 || !safeTranscriptFile(file.filePath, projectsRoot)) continue;
+      const head = await readClaudeSessionHead(file);
+      if (head && (!this.project || this.project.containsWorkspace(head.workspace))) readable.push(file);
+    }
+    scanned.files = readable;
+    const fileIdentity = createHash("sha256").update(JSON.stringify([
+      session.identity, session.parentSessionId, config.visibility, scanned.scanned, scanned.truncated,
+      readable.map((file) => file.sessionId).sort(),
+    ])).digest("hex");
+    if (!isPreview) {
+      const existing = db.queue.getSession(config.sourceId, req.session_id);
+      if (existing?.rolloutPath === session.filePath && existing.byteOffset === session.size &&
+          existing.fileIdentity === fileIdentity) {
+        const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
+        if (snapshot !== null) return { snapshot };
+      }
+    }
+
+    const verified = await verifyClaudeSessionFull(session);
+    if (!verified || verified.invalidSessionId || (isPreview && verified.moved) ||
+        (this.project && !this.project.containsWorkspace(verified.workspace))) throw hidden();
+    const { entries, droppedLines, tornTail, byteOffset } = verified;
+    const normalized = filterNativeEvents(applyClaudeSubagentScan(
       normalizeClaudeTranscript(entries, session.sessionId, {
         droppedLines,
         tornTail,
-      }),
+      }, config.visibility),
       scanned,
-    );
+      config.visibility,
+    ), config.visibility);
     const startedAt = normalized.startedAt ?? new Date(session.mtimeMs).toISOString();
     const updatedAt = normalized.updatedAt ?? new Date(session.mtimeMs).toISOString();
-    const visibility = { ...normalized.visibility };
-    for (const domain of Object.keys(visibility) as (keyof typeof visibility)[]) {
-      if (config.visibility[domain] !== "available") visibility[domain] = config.visibility[domain];
-    }
+    const visibility = restrictTraceVisibility(normalized.visibility, config.visibility);
 
     if (isPreview) {
       const snapshot = previewSessionSnapshot({
@@ -312,7 +291,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
         integrity: { dropped_lines: normalized.droppedLines, torn_tail: normalized.tornTail },
         homeRef: config.claudeConfigDir,
         rolloutPath: session.filePath,
-        fileIdentity: cacheKey(identity),
+        fileIdentity,
         byteOffset,
         records: normalized.records,
       });
@@ -348,7 +327,7 @@ export class ClaudeCodeDriver implements HarnessDriver {
       integrity: { dropped_lines: normalized.droppedLines, torn_tail: normalized.tornTail },
       homeRef: config.claudeConfigDir,
       rolloutPath: session.filePath,
-      fileIdentity: cacheKey(identity),
+      fileIdentity,
       byteOffset,
       records: normalized.records,
       captureState: "active",

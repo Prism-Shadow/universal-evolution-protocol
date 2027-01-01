@@ -39,6 +39,7 @@ import type { CodexThreadData } from "./app-server.js";
 import type { RolloutRawEntry } from "./rollout.js";
 import { withSkillUsageEvidence } from "./skill-evidence.js";
 import { canonicalizeTurnItem } from "./turn-item.js";
+import { rolloutEvents } from "./rollout-messages.js";
 
 export const CODEX_NORMALIZER_VERSION = "codex-0.172.0-v1";
 const MAX_GENERATED_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -84,6 +85,7 @@ export interface NormalizedCodexSession {
 
 export interface NormalizeOptions {
   sourceId?: string;
+  policy?: VisibilityMap;
   provider?: string;
   modelId?: string;
   readableChildIds?: ReadonlySet<string>;
@@ -209,8 +211,9 @@ class NormalizerContext {
   readonly omitted: OmittedItemDiagnostic[] = [];
   readonly childMap = new Map<string, ChildRef>();
   readonly emittedChildIds = new Set<string>();
-  readonly emittedToolCallIds = new Set<string>();
-  readonly emittedToolOutputCallIds = new Set<string>();
+  private readonly calls = new Map<string, number>();
+  private readonly outputs = new Map<string, { index: number; output: string; status: ToolStatus; images?: string[] }>();
+  private unpaired = false;
   private lastSessionTokenSig: string | null = null;
   private hasExplicitMissingCallId = false;
 
@@ -275,17 +278,22 @@ class NormalizerContext {
     }
   }
 
-  emitToolCall(name: string, argumentsJson: string, callId: string, ts: string): void {
-    this.emittedToolCallIds.add(callId);
-    this.records.push(
-      stamp(
-        toolCall({
-          name,
-          arguments: argumentsJson,
-          toolCallId: callId,
-        }),
-        ts,
-      ),
+  finishTurn(): void {
+    if (this.calls.size !== this.outputs.size ||
+        [...this.calls.keys()].some((id) => !this.outputs.has(id))) this.unpaired = true;
+    this.calls.clear();
+    this.outputs.clear();
+  }
+
+  emitToolCall(name: string, args: string, callId: string, ts: string, native = false): void {
+    const previous = this.calls.get(callId);
+    if (previous !== undefined && !native) return;
+    // Prefer the exact original tool name and arguments over a CLI summary.
+    const index = previous ?? this.records.length;
+    this.calls.set(callId, index);
+    this.records[index] = stamp(
+      toolCall({ name, arguments: args, toolCallId: callId }),
+      this.records[index]?.timestamp ?? ts,
     );
   }
 
@@ -296,18 +304,20 @@ class NormalizerContext {
     ts: string,
     images?: string[],
   ): void {
-    if (this.emittedToolOutputCallIds.has(callId)) return;
-    this.emittedToolOutputCallIds.add(callId);
-    this.records.push(
-      stamp(
-        toolCallOutput({
-          toolCallId: callId,
-          output,
-          status,
-          ...(images !== undefined && images.length > 0 ? { images } : {}),
-        }),
-        ts,
-      ),
+    const previous = this.outputs.get(callId);
+    if (previous) {
+      // A native output can supply text missing in item_completed. A transport
+      // acknowledgement must never turn a failed execution into a success.
+      if (previous.status === "fatal" || status === "completed") status = previous.status;
+      output = previous.output || output;
+      images = previous.images ?? images;
+      if (output === previous.output && status === previous.status && images === previous.images) return;
+    }
+    const index = previous?.index ?? this.records.length;
+    this.outputs.set(callId, { index, output, status, images });
+    this.records[index] = stamp(
+      toolCallOutput({ toolCallId: callId, output, status, ...(images?.length ? { images } : {}) }),
+      this.records[index]?.timestamp ?? ts,
     );
   }
 
@@ -335,15 +345,9 @@ class NormalizerContext {
   }
 
   buildResult(): NormalizedCodexSession {
-    let unpairedCall = false;
-    for (const id of this.emittedToolCallIds) {
-      if (!this.emittedToolOutputCallIds.has(id)) {
-        unpairedCall = true;
-        break;
-      }
-    }
+    this.finishTurn();
     const gaps: VisibilityGap[] = [];
-    const hasToolGap = this.hasExplicitMissingCallId || unpairedCall;
+    const hasToolGap = this.hasExplicitMissingCallId || this.unpaired;
     const toolCallsVis: VisibilityMap["tool_calls"] = hasToolGap ? "partial" : "available";
     if (hasToolGap) {
       gaps.push({
@@ -367,7 +371,7 @@ class NormalizerContext {
         raw_log: "available",
       },
       gaps,
-    });
+    }, this.options.policy);
   }
 }
 
@@ -408,6 +412,7 @@ export function normalizeThreadSnapshot(
       ctx.emitTokenCount(turn.tokenUsage, endTs, turn.id);
     }
     ctx.records.push(stamp(taskEnd(), endTs));
+    ctx.finishTurn();
   }
 
   const normalized = ctx.buildResult();
@@ -455,60 +460,6 @@ export function backfillRolloutTokenCounts(
   };
 }
 
-function collectStructuredMessageCounts(entries: readonly RolloutRawEntry[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  const bump = (role: string, text: string): void => {
-    const key = `${role}\0${text}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  };
-  for (const entry of entries) {
-    if (entry.type === "response_item") {
-      if (nonEmptyStr(entry.payload.type) === "message") {
-        const role = nonEmptyStr(entry.payload.role);
-        const content = Array.isArray(entry.payload.content) ? entry.payload.content : [];
-        if (role === "user" || role === "assistant") {
-          for (const part of content) {
-            if (isRecord(part) && typeof part.text === "string") bump(role, part.text);
-          }
-        }
-      } else {
-        extractStructuredMessageKeys(entry.payload, bump);
-      }
-    } else if (entry.type === "thread_item") {
-      extractStructuredMessageKeys(entry.payload, bump);
-    } else if (
-      entry.type === "event_msg" &&
-      nonEmptyStr(entry.payload.type) === "item_completed" &&
-      isRecord(entry.payload.item)
-    ) {
-      extractStructuredMessageKeys(entry.payload.item, bump);
-    }
-  }
-  return counts;
-}
-
-function extractStructuredMessageKeys(
-  item: Record<string, unknown>,
-  bump: (role: string, text: string) => void,
-): void {
-  const canonical = canonicalizeTurnItem(item);
-  const t = nonEmptyStr(canonical.type);
-  if (t === "userMessage" && Array.isArray(canonical.content)) {
-    for (const part of canonical.content) {
-      if (
-        isRecord(part) &&
-        (part.type === "text" || part.type === "input_text" || part.type === "output_text") &&
-        typeof part.text === "string"
-      ) {
-        bump("user", part.text);
-      }
-    }
-  } else if (t === "agentMessage") {
-    const txt = nonEmptyStr(canonical.text) ?? nonEmptyStr(canonical.message);
-    if (txt !== undefined) bump("assistant", txt);
-  }
-}
-
 export function normalizeRolloutEntries(
   entries: readonly RolloutRawEntry[],
   sessionId: string,
@@ -544,7 +495,6 @@ export function normalizeRolloutEntries(
     }
   }
 
-  const structuredMsgCounts = collectStructuredMessageCounts(entries);
   const ctx = new NormalizerContext(metaSessionId, options);
   ctx.records.push(
     stamp(
@@ -562,7 +512,12 @@ export function normalizeRolloutEntries(
     ),
   );
 
-  for (const entry of entries) {
+  let previousTurn = 0;
+  for (const { entry, turn } of rolloutEvents(entries)) {
+    if (previousTurn !== turn) {
+      ctx.finishTurn();
+      previousTurn = turn;
+    }
     if (entry.type === "session_meta" || entry.type === "turn_context") {
       continue;
     }
@@ -570,20 +525,8 @@ export function normalizeRolloutEntries(
     if (entry.type === "event_msg") {
       const evType = nonEmptyStr(entry.payload.type) ?? "";
       if (evType === "user_message" && typeof entry.payload.message === "string") {
-        const key = `user\0${entry.payload.message}`;
-        const dup = structuredMsgCounts.get(key) ?? 0;
-        if (dup > 0) {
-          structuredMsgCounts.set(key, dup - 1);
-          continue;
-        }
         ctx.records.push(stamp(userText(entry.payload.message), ts));
       } else if (evType === "agent_message" && typeof entry.payload.message === "string") {
-        const key = `assistant\0${entry.payload.message}`;
-        const dup = structuredMsgCounts.get(key) ?? 0;
-        if (dup > 0) {
-          structuredMsgCounts.set(key, dup - 1);
-          continue;
-        }
         ctx.records.push(stamp(assistantText(entry.payload.message), ts));
       } else if (evType === "task_started") {
         ctx.records.push(stamp(taskBegin(), ts));
@@ -603,10 +546,6 @@ export function normalizeRolloutEntries(
       } else if (evType === "exec_command_end") {
         const callId = nonEmptyStr(entry.payload.call_id) ?? nonEmptyStr(entry.payload.callId);
         if (callId !== undefined) {
-          const failed =
-            entry.payload.status === "failed" ||
-            (typeof entry.payload.exit_code === "number" && entry.payload.exit_code !== 0) ||
-            (typeof entry.payload.exitCode === "number" && entry.payload.exitCode !== 0);
           ctx.emitToolOutputOnce(
             callId,
             typeof entry.payload.aggregated_output === "string"
@@ -614,7 +553,7 @@ export function normalizeRolloutEntries(
               : typeof entry.payload.output === "string"
                 ? entry.payload.output
                 : "",
-            failed ? "fatal" : "completed",
+            mapToolStatus(entry.payload.status, entry.payload.exit_code ?? entry.payload.exitCode),
             ts,
           );
         }
@@ -684,7 +623,7 @@ function normalizeResponseItem(
         : typeof payload.input === "string"
           ? payload.input
           : JSON.stringify(payload.arguments ?? payload.input ?? {});
-    ctx.emitToolCall(name, args, callId, ts);
+    ctx.emitToolCall(name, args, callId, ts, true);
     return;
   }
   if (kind === "function_call_output" || kind === "custom_tool_call_output") {
@@ -696,7 +635,7 @@ function normalizeResponseItem(
     ctx.emitToolOutputOnce(
       callId,
       safeSerialize(payload.output),
-      mapToolStatus(payload.status ?? "completed", payload.exitCode),
+      mapToolStatus(payload.status, payload.exit_code ?? payload.exitCode),
       ts,
     );
     return;

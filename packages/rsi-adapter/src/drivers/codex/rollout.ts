@@ -62,10 +62,10 @@ function statIdentity(stat: { dev: number | bigint; ino: number | bigint }): str
 /** The identity and size a repeat pull compares against the stored cursor, without reading bytes. */
 export async function rolloutFileState(
   filePath: string,
-): Promise<{ identity: string; size: number } | null> {
+): Promise<{ identity: string; size: number; modified: string } | null> {
   try {
     const info = await fsStat(filePath, { bigint: true });
-    return { identity: statIdentity(info), size: Number(info.size) };
+    return { identity: statIdentity(info), size: Number(info.size), modified: `${info.mtimeNs}:${info.ctimeNs}` };
   } catch {
     return null;
   }

@@ -20,40 +20,47 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 export function resolvePiTree(entries: readonly unknown[]): PiTreeResolution {
   let headerId: string | null = null;
+  let version = 0;
+  let brokenParent = false;
   const nodes: PiTreeNode[] = [];
   entries.forEach((entry, index) => {
     const rec = asRecord(entry);
     if (rec === null) return;
-    if (rec.type === "session" && typeof rec.id === "string") {
-      headerId = rec.id;
+    if (rec.type === "session") {
+      if (typeof rec.id === "string") headerId = rec.id;
+      if (typeof rec.version === "number") version = rec.version;
       return;
     }
-    if (typeof rec.id !== "string" || rec.id === "") return;
+    const hasId = typeof rec.id === "string" && rec.id !== "";
+    // v1 is a linear log. Generate stable identities only in memory, as Pi's
+    // migration does, without rewriting the user's session.
+    if (!hasId && version >= 2) {
+      brokenParent = true;
+      return;
+    }
     nodes.push({
-      id: rec.id,
-      parentId: typeof rec.parentId === "string" && rec.parentId !== "" ? rec.parentId : null,
+      id: hasId ? rec.id as string : `legacy:${index}`,
+      parentId: !hasId ? nodes.at(-1)?.id ?? null :
+        typeof rec.parentId === "string" && rec.parentId !== "" ? rec.parentId : null,
       timestamp: typeof rec.timestamp === "string" ? rec.timestamp : "",
       index,
       record: rec,
     });
   });
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const children = new Map<string, PiTreeNode[]>();
-  let brokenParent = false;
+  if (byId.size !== nodes.length) brokenParent = true;
+  const parents = new Set<string>();
   for (const node of nodes) {
     const parent = node.parentId;
-    if (parent !== null && parent !== headerId && !byId.has(parent)) brokenParent = true;
-    const key = parent ?? "";
-    const list = children.get(key) ?? [];
-    list.push(node);
-    children.set(key, list);
+    if (parent === null || parent === headerId) continue;
+    const previous = byId.get(parent);
+    if (!previous || previous.index >= node.index) brokenParent = true;
+    parents.add(parent);
   }
-  const leaves = nodes.filter((node) => !(children.get(node.id)?.length));
-  leaves.sort((a, b) => {
-    if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? 1 : -1;
-    return b.index - a.index;
-  });
-  const leaf = leaves[0];
+  // Native Pi rebuilds its active leaf in append order. A clock correction
+  // must not revive an abandoned branch. Keep the legacy unversioned ordering.
+  const leaf = version >= 2 ? nodes.at(-1) : nodes.filter((node) => !parents.has(node.id))
+    .sort((a, b) => a.timestamp === b.timestamp ? b.index - a.index : a.timestamp < b.timestamp ? 1 : -1)[0];
   const activeIds = new Set<string>();
   const active: PiTreeNode[] = [];
   if (leaf !== undefined) {

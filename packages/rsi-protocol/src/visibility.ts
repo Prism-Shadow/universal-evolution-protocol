@@ -129,11 +129,18 @@ export function filterSnapshotByVisibility(snapshot: SessionSnapshot): SessionSn
   });
 
   const header: SnapshotHeader = { ...rest, visibility };
+  // Titles can be copied from the user's first message. Relationships must not
+  // remain visible in one direction after the other has been suppressed.
+  if (!visible("messages")) delete header.title;
   if (!visible("raw_log")) {
     delete header.workspace;
     delete header.raw_path;
   }
-  if (!visible("subagents")) delete header.child_sessions;
+  if (!visible("subagents")) {
+    delete header.child_sessions;
+    delete header.parent_session_id;
+    delete header.forked_from_id;
+  }
   const partialWithoutEvidence =
     visibility.skill_usage === "partial" &&
     (header.active_skills?.length ?? 0) === 0 &&
