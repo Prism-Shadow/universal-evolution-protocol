@@ -13,6 +13,7 @@ export {
 } from "./lock.js";
 export { startRsiServer, type RunningRsiServer, type StartRsiServerOptions } from "./server.js";
 export { createRsiApp, type RsiAppDeps } from "./http/app.js";
+export { localSourcePaths } from "./http/local-sources.js";
 export { SESSIONS_IMPORT_MAX_BYTES, TRACES_PUSH_MAX_BYTES, v1ErrorResponse } from "./http/edge.js";
 export {
   CONSOLE_SCOPES,

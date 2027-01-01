@@ -31,6 +31,8 @@ export {
   rsiDown,
   rsiStatus,
   rsiUp,
+  discoverLocalSources,
+  type LocalDiscovery,
   writeOwnerOnlyAtomic,
   driverSettingOptions,
   isHarnessDriverName,

@@ -105,12 +105,14 @@ Agent 按版本在本地 `report.md` 记录配置、训练观察、修改依据�
 
 ## 七步调用流程
 
-表中工作台短路径以 `/console/v1` 开头。Adapter 的 `/v1` 使用独立授权。连接、审核与回滚由画布发起，交接授权只供本次实验执行。
+工作台默认发现本机来源。核对全局与项目范围并选择「确认连接全部」后，工作台才连接清单中的来源。暂不连接时仍可使用画布。确认仅适用于当前清单，不会自动扫描、评测或写回。
+
+表中工作台短路径以 `/console/v1` 开头。Adapter 的 `/v1` 使用独立授权。交接授权只供本次实验执行。
 
 | 步骤 | 用户操作和对应调用 |
 | --- | --- |
-| ① 连接 Agent | 打开面板，通过 `GET /session`、`GET /sources` 读取可选来源，选定后保存到画布 |
-| ② 连接适配器 | 用户点击连接或检查，`GET /sources/{source_id}/health` 查看连接和扫描能力。需要采集 Hook 时，经单独确认后才使用 `POST /v1/hooks` 安装，`GET /v1/hooks` 查看状态 |
+| ① 选择 Harness | 打开面板，通过 `GET /session`、`GET /sources` 读取可选来源，选定后保存到画布 |
+| ② 检查连接器 | 用户点击「检查连接」，`GET /sources/{source_id}/health` 查看连接和扫描能力。需要采集 Hook 时，经单独确认后才使用 `POST /v1/hooks` 安装，`GET /v1/hooks` 查看状态 |
 | ③ 选择优化目标 | `POST /sources/{source_id}/targets/preview` 列举和预览。确定目标和版本后，`POST /sources/{source_id}/targets/import` 带 `backup=true` 保存备份 |
 | ④ 选择历史对话 | 进入面板，确认扫描后调用 `GET /sessions`，用 `GET /sessions/{source_id}/{session_id}` 预览。确认所选会话后 `POST /sessions/materialize` 保存快照 |
 | ⑤ 选择 Benchmark | 确认历史对话后，`GET /benchmarks` 复用题库，或用 `POST /benchmarks/import` 导入。通过 `GET /benchmarks/{benchmark_id}` 确认版本和划分 |

@@ -73,8 +73,8 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
             title: "Auto-start local stack",
             titleZh: "自动启动本地栈",
             description:
-              "When on, starts the bundled RSI stack in the background after you save these settings (and on plugin boot when already enabled).",
-            descriptionZh: "开启后，保存本页设置时（及插件启动且已开启时）在后台启动内置 RSI 栈。",
+              "Starts the local workbench in the background on save and plugin startup. Sources connect after you review and confirm them.",
+            descriptionZh: "开启后，保存设置或启动插件时会在后台启动本机工作台。来源须经你核对确认后才会连接。",
             default: false,
           },
           driver: {
@@ -84,8 +84,8 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
             options: [
               {
                 value: "auto",
-                title: "Auto (Codex CLI if available, else Penguin)",
-                titleZh: "自动（优先 Codex CLI，否则 Penguin）",
+                title: "Auto (discover all local sources, connect after confirmation)",
+                titleZh: "自动（发现全部本机来源，确认后连接）",
               },
               { value: "codex", title: "Codex CLI", titleZh: "Codex CLI" },
               { value: "penguin", title: "PenguinHarness", titleZh: "PenguinHarness" },
@@ -141,8 +141,8 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
         id: "rsi-experiment-workbench.cli.up",
         key: "rsi.up",
         summary: {
-          en: "Start or attach to the local RSI stack (idempotent)",
-          zh: "启动或附着本机 RSI 栈（幂等）",
+          en: "Start the local workbench. Review and confirm sources there to connect.",
+          zh: "启动本机工作台，在工作台核对来源并确认连接。",
         },
         access: "member",
         requiresProjectListing: true,

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { collectOfficialBenchmarkFiles, openBrowser, realEffects, rsiDown, rsiUp } from '../packages/rsi-stack/dist/index.js';
 
 const { values: args, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(
-  ['root', 'codex-home', 'project-dir', 'base-url', 'expected-model', 'benchmark', 'split', 'l3-port', 'l2-port', 'exp', 'round'].map(k => [k, { type: 'string' }])) });
+  ['root', 'codex-home', 'project-dir', 'base-url', 'expected-model', 'benchmark', 'split', 'l3-port', 'l2-port', 'exp', 'round', 'confirm-sources'].map(k => [k, { type: 'string' }])) });
 const [action] = positionals;
 const image = 'rsi-codex-cell:0.180.0';
 const model = 'deepseek-flash';
@@ -89,15 +89,18 @@ async function main() {
     if (action === 'doctor') return;
     if (action === 'connect') {
       check(saved && existsSync(handoffFile), '请先用原 --root 打开工作台。');
-      const stack = await rsiUp({...opts, panelOnly:false}, effects);
+      const confirmedDiscovery = args['confirm-sources'];
+      check(/^[a-f0-9]{64}$/.test(confirmedDiscovery ?? ''), '请先用 panel 核对清单，再使用 connect --confirm-sources 和本次清单版本。');
+      const stack = await rsiUp({...opts, panelOnly:false, confirmedDiscovery}, effects);
       check(stack.ok && stack.l2.healthy, stack.detail || '未连接原 Adapter。');
       return print({connected:true, started_experiment:false});
     }
     if (!saved) writeFileSync(file, JSON.stringify(config), { flag:'wx', mode:0o600 });
     const stack = await rsiUp(opts, effects);
     check(stack.ok, stack.detail || '独立面板未就绪。');
-    if (action === 'open') await openBrowser(stack, 1);
-    return print({ panel:stack.l3_url, l2:'请在节点②显式连接', handoff_file:handoffFile, started_experiment:false });
+    if (action === 'open') await openBrowser(stack, 1, opts);
+    return print({ panel:stack.l3_url, discovery:stack.discovery, l2:'核对来源后在工作台确认，或用 connect --confirm-sources 加本次清单版本',
+      handoff_file:handoffFile, started_experiment:false });
   }
   check(saved, '请先 open。');
   const handoff = json(handoffFile);

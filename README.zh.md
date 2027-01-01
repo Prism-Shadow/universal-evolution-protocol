@@ -73,7 +73,7 @@ pnpm build
 
 ### 从当前项目改进一份 Skill
 
-在 Penguin 的 **UEP 工作台设置** 中点击 **选择本机项目**。回到工作台，展开 **其他已授权来源**，点击对应来源读取项目 Skill。使用已构建的仓库时，可运行 `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project` 获取浏览器链接。只读查看专用 Codex 项目时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
+在 Penguin 的 **UEP 工作台设置** 中点击 **选择本机项目**。核对本机全局与项目来源，点击 **确认连接全部**。回到画布后，再选择本次使用的来源、检查连接和扫描 Skill。使用已构建的仓库时，可运行 `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project` 获取浏览器链接。只读查看专用 Codex 项目时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
 
 ### 1. PenguinHarness（UEP工作台）
 
@@ -85,7 +85,7 @@ pnpm build
 
 ### 2. 独立运行（无需 Penguin 主服务）
 
-在已构建的仓库运行 `node skills/uep/scripts/uep.mjs panel`，只打开面板。要指定已授权的专用 Codex 来源，可加 `--codex-home /绝对路径`。连接和扫描分别在画布上确认。
+在已构建的仓库运行 `node skills/uep/scripts/uep.mjs panel`，面板默认发现本机的全局来源，包括 Codex、Claude Code、OpenCode、Pi 和 Penguin。使用 `project open` 可同时发现项目来源。先核对清单中的全局与项目范围，再点 **确认连接全部**。选 **暂不连接** 仍可使用工作台，之后可点 **查看本机来源**。指定专用 Codex 来源可加 `--codex-home /绝对路径`。连接后仍需分别确认扫描、备份、评测和写回。
 
 构建后可双击 `packages/rsi-stack/UEP Workbench.command`（macOS）或 `UEP Workbench.cmd`（Windows）。也可以在 Penguin 设置中点击 **在浏览器中打开工作台**。独立页面不加载 Penguin 助手。浏览器链接包含一次性凭据，不要分享。详见[选择项目与设置并发](docs/rsi/project-workbench.zh.md)。
 
@@ -97,7 +97,7 @@ node packages/rsi-stack/dist/bin.js open --choose --concurrency 2
 node packages/rsi-stack/dist/bin.js status
 ```
 
-栈就绪后可执行 `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`。`--driver auto` 会探测 `codex --version`，无 Codex 时回退 Penguin 驱动。外部 Harness 可通过 `node skills/uep/scripts/uep.mjs list` 查看本机实验。脚本需要 Node.js 24。`--no-install-hooks` 仍允许本机会话同步。
+栈就绪后可执行 `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill`。在终端运行 `uep-rsi up` 先显示本机来源。核对后，在同一条命令末尾添加 `--confirm-sources <本次清单版本>`，连接全部列出的来源。外部 Harness 可通过 `node skills/uep/scripts/uep.mjs list` 查看本机实验。脚本需要 Node.js 24。显式启动单一驱动时，`--no-install-hooks` 仍允许本机会话同步。
 
 ## 工作区包
 
@@ -106,7 +106,7 @@ node packages/rsi-stack/dist/bin.js status
 | `packages/rsi-protocol` | `@prismshadow/rsi-protocol` | 协议类型、RFC 8785 JCS、域分离哈希、8 步 Proof 验证 |
 | `packages/rsi-eval-cell` | `@prismshadow/rsi-eval-cell` | Docker `codex exec` 评测 cell 共享逻辑 |
 | `packages/rsi-server` | `@prismshadow/rsi-server` | L3 `rsi-server`，`/v1/traces/push`、`/admin/v1/*`、`/console/v1/*` |
-| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 Adapter，Codex、Claude Code、OpenCode 与 Penguin 驱动，Skill 写回引擎 |
+| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 Adapter，Codex、Claude Code、OpenCode、Pi 与 Penguin 驱动，Skill 写回引擎 |
 | `packages/rsi-stack` | `@prismshadow/rsi-stack` | `uep-rsi` CLI：`up` / `status` / `down` / `benchmark import` |
 | `plugins/rsi-experiment-workbench` | `@penguinharness/rsi-experiment-workbench` | PenguinHarness 插件、`penguin rsi`、工作台 UI |
 

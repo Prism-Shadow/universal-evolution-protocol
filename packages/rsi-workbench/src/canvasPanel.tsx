@@ -75,6 +75,7 @@ function NodeDialog({
   saveError, finishStep, expandDetails,
   refreshError,
   localConnection,
+  localSourceActions,
   api,
   overview,
   canvasId,
@@ -222,7 +223,7 @@ function NodeDialog({
           <div className="row panel-head-left">
             <SvgIcon id={NODE_ART_ID[node]} size={18} />
             <div className="panel-titles">
-              <strong>{node==='engine'?'⑥ 自进化引擎':node==='delivery'?'⑦ 应用结果':node === 'agent' ? '① 选择 Harness' : node === 'bench' ? '⑤ 导入 Benchmark' : node === 'skill' ? '③ 选择优化目标' : node === 'sessions' ? '④ 选择历史会话' : '② 安装连接器'}</strong>
+              <strong>{node==='engine'?'⑥ 自进化引擎':node==='delivery'?'⑦ 应用结果':node === 'agent' ? '① 选择 Harness' : node === 'bench' ? '⑤ 导入 Benchmark' : node === 'skill' ? '③ 选择优化目标' : node === 'sessions' ? '④ 选择历史会话' : '② 检查连接器'}</strong>
               <span>
                 {canvasName === '未命名实验' && !experiment ? '' : canvasName}
                 {experiment ? ` · 第 ${round} 轮` : ''}
@@ -248,6 +249,7 @@ function NodeDialog({
           <Panel
             finishStep={()=>{ if (!closing.current) (expandDetails??finishStep)?.(); }}
             localConnection={localConnection}
+            localSourceActions={localSourceActions}
             scanSkills={scanSkills}
             scanSessions={scanSessions}
             generateBench={generateBench}
@@ -280,7 +282,7 @@ function NodeDialog({
           <span role="status">{scanText(frame, false)}</span>
           {frame.ready && frame.target==='bench' && <button type="button" className="scan-reveal" onClick={discovery.reveal}>查看结果</button>}
           {!(frame.target === 'bench' && frame.ready) &&
-            <button type="button" className="tool scan-cancel" aria-label={frame.target === 'bench' ? '取消生成' : frame.target === 'agent' ? '取消选择' : frame.target === 'adapter' ? '停止等待连接' : '取消扫描'} onClick={dismiss}>
+            <button type="button" className="tool scan-cancel" aria-label={frame.target === 'bench' ? '取消生成' : frame.target === 'agent' ? '取消选择' : frame.target === 'adapter' ? '停止检查连接' : '取消扫描'} onClick={dismiss}>
               <SvgIcon id="close" size={15} />
             </button>}
         </div>

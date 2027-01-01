@@ -1,0 +1,57 @@
+.local-discovery {
+  width: min(540px, calc(100vw - 28px));
+  max-width: none;
+  max-height: min(680px, calc(100dvh - 28px));
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .18);
+  border-radius: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.local-discovery[open] { display: flex; flex-direction: column; gap: 14px; }
+.local-discovery::backdrop { background: rgba(12, 14, 20, .36); }
+.local-discovery header, .local-discovery li, .local-discovery footer,
+.local-discovery-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.local-discovery h2 { font-size: 19px; letter-spacing: -.02em; }
+.local-discovery header span, .local-discovery code { color: var(--sub); font-size: 12px; }
+.local-discovery ul {
+  margin: 0;
+  padding: 0 14px;
+  min-height: 78px;
+  overflow: auto;
+  list-style: none;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--back);
+}
+.local-discovery li { padding: 8px 0; }
+.local-discovery li + li { border-top: 1px solid var(--line); }
+.local-discovery li div { display: flex; align-items: baseline; min-width: 0; flex-wrap: wrap; gap: 2px 10px; }
+.local-discovery li code { min-width: 0; }
+.local-discovery li span { flex: none; padding: 2px 8px; font-size: 12px; border-radius: 6px; background: var(--surface-3); }
+.local-discovery li[data-scope=project] span { background: var(--apricot); color: var(--hot); }
+.local-discovery li small, .local-discovery [role=alert] { color: var(--hot); }
+.local-discovery footer { justify-content: flex-end; flex-wrap: wrap; }
+.local-discovery button { min-height: 42px; padding: 8px 16px; border-radius: 10px; }
+.local-discovery button:not(.primary) { border-color: var(--stroke); }
+.local-discovery button:not(.primary):hover:enabled { background: var(--back); }
+.local-discovery-banner { color: var(--sub); background: var(--surface); border-color: var(--line); }
+.local-discovery-banner .banner-retry { flex: none; min-height: 30px; color: var(--ink); border-color: var(--stroke); }
+.local-discovery-actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+.local-discovery-actions small { width: 100%; }
+@media (max-width: 480px) {
+  .local-discovery[open] { gap: 10px; }
+  .local-discovery button { flex: 1; padding-inline: 8px; min-height: 44px; }
+  .local-discovery-banner .banner-retry { min-height: 36px; }
+}
+@media (max-height: 480px) {
+  .local-discovery[open] { padding: 12px 16px; gap: 8px; }
+  .local-discovery h2 { font-size: 17px; }
+  .local-discovery ul { min-height: 54px; }
+}

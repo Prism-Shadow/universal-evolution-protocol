@@ -48,19 +48,12 @@ export function resolveOpenCodeLocations(input: OpenCodeLocationInput = {}): Ope
       blank(env.OPENCODE_CONFIG_DIR) ??
       path.join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "opencode"),
   );
-  const dbPath = resolveDbPath(
-    dataDir,
-    blank(input.dbPath) ?? blank(env.RSI_ADAPTER_OPENCODE_DB) ?? blank(env.OPENCODE_DB),
-  );
+  // A configured database defines the connection boundary, even before its first write.
+  const override = blank(input.dbPath) ?? blank(env.RSI_ADAPTER_OPENCODE_DB) ?? blank(env.OPENCODE_DB);
   return {
     dataDir,
     configDir,
-    dbPath:
-      dbPath === null
-        ? null
-        : existsSync(dbPath)
-          ? dbPath
-          : findChannelDb(dataDir),
+    dbPath: override === undefined ? findChannelDb(dataDir) : resolveDbPath(dataDir, override),
     skillsDir: path.join(configDir, "skills"),
     configFiles: ["opencode.json", "opencode.jsonc"]
       .map((name) => path.join(configDir, name))
@@ -87,8 +80,7 @@ function findChannelDb(dataDir: string): string | null {
   return preferred;
 }
 
-function resolveDbPath(dataDir: string, override: string | undefined): string | null {
-  if (override === undefined) return path.join(dataDir, "opencode.db");
+function resolveDbPath(dataDir: string, override: string): string | null {
   if (override === ":memory:") return null;
   return path.isAbsolute(override) ? override : path.join(dataDir, override);
 }

@@ -16,6 +16,7 @@ import {
   type SessionReadOptions,
 } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchStack } from "./config.js";
+import { sanitizeStackJson } from "./routes.js";
 
 type StackGetter = () => RsiWorkbenchStack;
 
@@ -30,12 +31,12 @@ function parseDriver(
   if (raw === undefined) return undefined;
   const parsed = parseDriverPreference(raw);
   if (parsed === undefined) {
-    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, or opencode\n`);
+    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, opencode, or pi\n`);
     return null;
   }
   if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
     ctx.stderr.write(
-      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, or opencode\n`,
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, opencode, or pi\n`,
     );
     return null;
   }
@@ -92,7 +93,6 @@ function stackOptionsFromCommand(
     ...(typeof opts.l3DataDir === "string" ? { l3DataDir: opts.l3DataDir } : {}),
     ...(typeof opts.l2StateDir === "string" ? { l2StateDir: opts.l2StateDir } : {}),
     ...(typeof opts.codexHome === "string" ? { codexHome: opts.codexHome } : {}),
-    ...(opts.installHooks === true ? { installHooks: true } : {}),
     ...(opts.installHooks === false ? { installHooks: false } : {}),
     ...(typeof opts.handoffFile === "string" ? { handoffFile: opts.handoffFile } : {}),
   };
@@ -104,7 +104,7 @@ function asCommand(program: CliCommandProgram): Command {
 
 function attachStackOptions(cmd: Command): Command {
   return cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, or opencode)")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, opencode, or pi)")
     .option("--project <id>", "RSI project id")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id")
@@ -121,7 +121,7 @@ export function createRsiUpCommand(getStack: StackGetter, hooks?: RsiCliTestHook
   return {
     register(command, ctx) {
       attachStackOptions(asCommand(command))
-        .option("--install-hooks", "Install Codex hooks when driver resolves to codex")
+        .option("--install-hooks", "Unsupported for managed workbench connections")
         .option("--no-install-hooks", "Skip Codex hook installation")
         .action(async (opts: Record<string, unknown>) => {
           const partial = stackOptionsFromCommand(opts, ctx);
@@ -129,14 +129,23 @@ export function createRsiUpCommand(getStack: StackGetter, hooks?: RsiCliTestHook
             ctx.exit(2);
             return;
           }
+          if (opts.installHooks === true) {
+            ctx.stderr.write("The managed workbench does not install hooks. Review connections in UEP Workbench.\n");
+            ctx.exit(2);
+            return;
+          }
           const stack = hooks?.stack ?? getStack();
           const result = await stack.up({ watchParentPid: undefined, ...partial });
           if (opts.json === true) {
-            ctx.stdout.write(`${JSON.stringify(result)}\n`);
+            ctx.stdout.write(`${JSON.stringify(sanitizeStackJson(result))}\n`);
           } else if (!result.ok) {
             ctx.stderr.write(`RSI stack did not come up: ${result.detail ?? "unknown error"}\n`);
           } else {
             ctx.stdout.write(`L3 ${result.l3_url} (${result.l3.status})\n`);
+            if (result.discovery && !result.l2.healthy) {
+              ctx.stdout.write("Review and confirm the local sources in UEP Workbench.\n");
+              return;
+            }
             ctx.stdout.write(`L2 ${result.l2_url} (${result.l2.status})\n`);
             ctx.stdout.write(
               `source ${result.source_id} · project ${result.project_id} · driver ${result.driver}\n`,

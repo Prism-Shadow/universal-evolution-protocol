@@ -231,8 +231,8 @@ export function HomePage() {
           </div>
           <p className="preview-note">
             {zh
-              ? "交互演示 · 外部执行和人工写回仍在评审，演示不会修改文件。"
-              : "Interactive demo · External execution and manual updates are under review. No files are changed."}{" "}
+              ? "交互演示 · 连接来源、授权评测和写回分别确认。演示不会修改文件。"
+              : "Interactive demo · Connection, evaluation and updates each need approval. No files are changed."}{" "}
             <a href={REPO_URL + "/pull/91"}>#91 ↗</a>
           </p>
         </div>

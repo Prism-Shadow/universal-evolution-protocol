@@ -44,8 +44,8 @@ export function Start() {
         </div>
         <p className="note">
           {zh
-            ? "五种助手的统一接入仍在评审，当前以本机连接器实际支持的功能为准。"
-            : "Unified support for these five agents is under review. Check the capabilities of your local connector."}{" "}
+            ? "工作台默认发现本机来源。核对清单后点“确认连接全部”，也可以暂不连接。请勿分享一次性启动链接。"
+            : "The Workbench discovers local sources. Review the list, then confirm all connections or skip for now. Keep the one-time link private."}{" "}
           <a href={REPO_URL + "/pull/96"}>#96 →</a>
         </p>
         <div className="start">
@@ -57,8 +57,8 @@ export function Start() {
                   ? "克隆 UEP 仓库后，用 Node.js 24 和 pnpm 9.15.0 在仓库根目录运行。"
                   : "Clone UEP and run these commands at the repository root with Node.js 24 and pnpm 9.15.0."
                 : zh
-                  ? "在 Penguin 应用中心安装工作台插件后，启动服务并检查状态。"
-                  : "Install the Workbench plugin in Penguin App Center, then start the service and check its status."}
+                  ? "在 Penguin 应用中心安装工作台插件，启动服务并检查状态，再打开工作台确认来源。"
+                  : "Install the plugin in Penguin App Center. Start the service, check its status, then open the Workbench to review sources."}
             </p>
             <a
               className="start__link"

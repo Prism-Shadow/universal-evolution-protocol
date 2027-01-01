@@ -34,7 +34,6 @@ export interface SessionFeatures {
     endpoint?: string;
     provider?: string;
     model_id?: string;
-    student_model?: string;
     ready?: boolean;
     available?: boolean;
     reason?: string;

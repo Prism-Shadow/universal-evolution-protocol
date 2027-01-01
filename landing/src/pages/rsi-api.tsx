@@ -98,8 +98,8 @@ export function RsiApiPage() {
           />
           <p>
             {t(
-              "接收端默认监听 127.0.0.1:7373。POST /v1/traces/push 使用绑定来源的 ingest 令牌和 traces:push 权限。/console/v1 另用控制台凭据。切勿在 Prompt 中传递凭据。",
-              "The receiver listens on 127.0.0.1:7373 by default. POST /v1/traces/push requires a source-bound ingest token with traces:push. Use separate console credentials for /console/v1. Keep credentials out of prompts.",
+              "接收端默认监听 127.0.0.1:7373。POST /v1/traces/push 使用绑定来源的 ingest 令牌和 traces:push 权限。/console/v1 另用控制台凭据。切勿在 Prompt 中传递凭据。为 SDK 示例单独配置控制令牌。跨机连接请使用 TLS 反向代理或 SSH 隧道。",
+              "The receiver listens on 127.0.0.1:7373 by default. POST /v1/traces/push requires a source-bound ingest token with traces:push. Use separate console credentials for /console/v1. Keep credentials out of prompts. Give SDK examples their own control token. Use a TLS reverse proxy or an SSH tunnel between machines.",
             )}
           </p>
         </section>
@@ -123,8 +123,8 @@ POST /console/v1/benchmarks/import`}
           />
           <p>
             {t(
-              "五种连接器的统一接入仍在",
-              "Unified connector support is tracked in",
+              "本机来源需用户确认后才连接。支持的连接器见",
+              "Connecting local sources requires confirmation. See the connectors in",
             )}{" "}
             <a href={REPO_URL + "/pull/96"}>#96 ↗</a> · Penguin / Codex / Claude
             Code / OpenCode / Pi
@@ -133,8 +133,8 @@ POST /console/v1/benchmarks/import`}
         <section id="plan">
           <span className="edition">
             {t(
-              "以下交接、上报及人工写回接口待合并",
-              "Handoff, reporting and manual deployment below are proposed",
+              "交接、上报及人工写回接口",
+              "Handoff, reporting and manual updates",
             )}{" "}
             · <a href={REPO_URL + "/pull/91"}>#91 ↗</a>
           </span>

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import pkg from "../package.json" with { type: "json" };
 import {
   chooseWorkspace,
+  discoverLocalSources,
   openBrowser,
   importBenchmarkDir,
   readSession,
@@ -240,20 +241,21 @@ export class RsiStackService implements RsiWorkbenchStack {
   }
 
   async openLocalBrowser() {
-    const result = await this.up({ installHooks: false });
+    const options = this.mergeOptions({ installHooks: false });
+    const result = await this.up(options);
     if (!result.ok) throw new Error("Local stack unavailable.");
     if (await isLegacyWorkbench(result, this.fx.fetch)) {
       throw Object.assign(new Error("The local server is hosting the legacy workbench."), { code: "legacy_workbench" });
     }
-    await openBrowser(result, this.settings().concurrency);
+    await openBrowser(result, this.settings().concurrency, options);
   }
 
-  async chooseProject() {
-    const cwd = await chooseWorkspace();
-    if (!cwd) return null;
-    const result = await this.up({ cwd, installHooks: false });
-    if (!result.ok || !result.bound_sources?.length) throw new Error("Project registration failed.");
-    return result.bound_sources;
+  chooseWorkspace() {
+    return chooseWorkspace();
+  }
+
+  discoverLocalSources(cwd?: string) {
+    return discoverLocalSources(this.mergeOptions({ cwd, installHooks: false }), this.fx);
   }
 
   async up(overrides?: Partial<RsiUpOptions>): Promise<RsiUpResult> {
@@ -263,6 +265,11 @@ export class RsiStackService implements RsiWorkbenchStack {
     }
     const run = (async () => {
       const merged = this.mergeOptions(overrides);
+      // A dedicated project runner has a different authorization flow. Never
+      // fall back to the unmanaged launcher from a Penguin page.
+      if (this.fx.env.RSI_LOCAL_PROJECT_ID || !merged.managed || merged.projectDriver) {
+        throw new Error("A managed local workbench is required.");
+      }
       const s = this.settings();
       const fxWithConcurrency: RsiStackEffects = {
         ...this.fx,
@@ -281,7 +288,7 @@ export class RsiStackService implements RsiWorkbenchStack {
       try {
         result = await rsiUp(merged, fxWithConcurrency);
         if (
-          !result.ok &&
+          merged.confirmedDiscovery && !result.ok &&
           !result.l3.healthy &&
           result.l3.status === "not_started" &&
           !result.l2.healthy &&
@@ -414,7 +421,8 @@ export class RsiStackService implements RsiWorkbenchStack {
 
   async status(overrides?: Partial<RsiUpOptions>): Promise<RsiStatusResult> {
     const generation = ++this.statusGeneration;
-    const result = await rsiStatus(this.mergeOptions(overrides), this.fx);
+    // Settings, auto-start and browser launch only need service health.
+    const result = await rsiStatus(this.mergeOptions({ ...overrides, panelOnly: true }), this.fx);
     const notice = await checkLocalDesktop(result, this.fx).catch(() => undefined);
     if (generation === this.statusGeneration) {
       this.cached = result;

@@ -7,6 +7,7 @@ import { parseSession } from './engine-metrics';
 import { draftReferences } from './draftStorage';
 import { targetKey } from './selection';
 import { sourceLabel, targetLabel } from './skillCatalog';
+import { localDiscovery } from './localDiscovery';
 import { sessionPage } from './sessionTasks';
 import Engine from './Engine';
 import Delivery from './Delivery';
@@ -54,7 +55,6 @@ function Steps(p: PanelProps) {
   const [choice, choose] = useState('');
   const [driver, chooseDriver]=useState('');
   const sources=overview.sources.filter(s=>s.driver===driver);
-  const connected=useRef(false);
   const [scope, setScope] = useState(draft.catalog?.scannedScope ?? '');
   const [filter, search] = useState('');
   const [list, show] = useState<Target[] | undefined>(draft.catalog?.scannedScope!==undefined ? draft.catalog.skills.filter(t=>t.source_id===source?.source_id) : undefined);
@@ -97,8 +97,8 @@ function Steps(p: PanelProps) {
   if (experiment || (saved && !editing)) return <section className="desktop-tools step-form">
     <strong role="status">{experiment ? '本轮配置已冻结' : '已保存'}</strong>
     <p>{source && sourceLabel(source)}</p>
-    {node === 'agent' && <p>已选择来源，{connector ? '已确认连接器' : '下一步请确认连接器'}。</p>}
-    {node === 'adapter' && <p>已连接 · {connector?.name ?? 'Adapter'} · 版本 {connector?.version ?? '未提供'}</p>}
+    {node === 'agent' && <p>已选择来源，{connector ? '已检查连接器' : '下一步请检查连接器'}。</p>}
+    {node === 'adapter' && <p>检查通过 · {connector?.name ?? 'Adapter'} · 版本 {connector?.version ?? '未提供'}</p>}
     {node === 'skill' && <><p>{target?.path ?? target?.target_id} · {target?.scope}</p><details><summary>查看备份</summary>
       <p>{target?.version}</p><p>{target?.backup_ref ?? '历史记录未提供引用'}</p></details><p>下一步确认历史会话。</p></>}
     {node === 'sessions' && <><p>{history === 'skipped' ? '本轮未使用历史会话' : `已选 ${rows.length} 条会话，下一步选择测试题库。`}</p>
@@ -114,7 +114,8 @@ function Steps(p: PanelProps) {
       <button className="primary" onClick={() => open(null)}>返回画布</button></footer>
   </section>;
   if (node === 'agent') return <section className="desktop-tools step-form">
-    <small>请选择专用项目。本步只保存来源，不安装或扫描。</small>
+    <small>选择一个已连接的来源用于本次实验。本步只保存来源，不安装或扫描。</small>
+    {p.localSourceActions}
     <div className="harness-grid">{drivers.map(([kind,name])=>{
       const available=overview.sources.filter(s=>s.driver===kind);
       return <button key={kind} data-driver={kind} aria-pressed={kind===driver} onClick={()=>{chooseDriver(kind);choose('');}}>
@@ -122,7 +123,9 @@ function Steps(p: PanelProps) {
         {name}<small>{available.length ? `${available.length} 个来源` : '添加来源'}</small>
       </button>;
     })}</div>
-    {driver && !sources.length && <SourceSetup key={driver} driver={driver} refresh={p.refresh}/>}
+    {driver && !sources.length && (localDiscovery(overview)?.sources.some(item => item.driver === driver)
+      ? <p>此驱动有待连接的来源。请点「查看本机来源」，核对清单后再确认连接。</p>
+      : <SourceSetup key={driver} driver={driver} refresh={p.refresh}/>)}
     {sources.length>1 && sources.map(s=><label key={s.source_id}><input type="radio" name="source" checked={choice===s.source_id} onChange={()=>choose(s.source_id)}/>{sourceLabel(s)}</label>)}
     {selected && <div><strong>{sourceLabel(selected)}</strong><p>项目 {selected.project_id ?? session.project_id ?? '未提供'} · Agent {selected.agent_id ?? session.agent_id ?? '未提供'}</p>
       {selected.codex_home && <details><summary>专用 CODEX_HOME</summary><code>{selected.codex_home}</code></details>}</div>}
@@ -134,25 +137,12 @@ function Steps(p: PanelProps) {
   </section>;
   if (!source) return <p role="alert">请先选择 Harness。</p>;
   if (node === 'adapter') {
-    const connect = () => void discovery?.run('adapter',async signal=>{
+    const checkConnection = () => void discovery?.run('adapter',async signal=>{
       fail('');
-      const lookup = async () => {
-        const current = await api<PanelProps['overview']>('/canvas/overview',undefined,signal);
-        signal.throwIfAborted();
-        const row = current.sources.find(s=>s.source_id===source.source_id && s.driver===source.driver);
-        if (!row || (source.project_id && row.project_id && source.project_id!==row.project_id)) throw new Error('来源已变化，请返回重新选择。');
-        return row;
-      };
-      let actual=await lookup();
-      if (actual.pending_connection && !connected.current) {
-        if (actual.driver!=='codex') throw new Error('当前宿主不支持直接连接，请使用本机启动命令。');
-        const result=await api<{ok:boolean}>(`${path}/connect`,{},signal);
-        signal.throwIfAborted();
-        if (!result.ok) throw new Error('连接未完成，请核对项目。');
-        connected.current=true;
-        actual=await lookup();
-      }
-      if (actual.pending_connection) throw new Error('来源尚未就绪，请稍后重试检查。');
+      const current = await api<PanelProps['overview']>('/canvas/overview',undefined,signal);
+      signal.throwIfAborted();
+      const actual = current.sources.find(s=>s.source_id===source.source_id && s.driver===source.driver);
+      if (!actual || (source.project_id && actual.project_id && source.project_id!==actual.project_id)) throw new Error('来源已变化，请返回重新选择。');
       const health=await api<SourceHealthResponse>(`${path}/health`,undefined,signal);
       signal.throwIfAborted();
       const info=health.info;
@@ -168,16 +158,16 @@ function Steps(p: PanelProps) {
           connector:{sourceId:actual.source_id,driver:actual.driver,version,name}});
         p.refresh();
       }};
-    }).catch(e=>fail(e instanceof Error?e.message:'连接失败，请重试。'));
+    }).catch(e=>fail(e instanceof Error?e.message:'检查失败，请重试。'));
     return <section className="desktop-tools step-form">
       <strong>{sourceLabel(source)}</strong>
-      <p>{source.pending_connection?'使用内置 Adapter 连接专用项目。':'检查现有连接与读取权限。'}不安装 Hook，不扫描资产。</p>
+      <p>仅检查现有连接的健康状态和读取权限。不安装 Hook，不扫描资产。</p>
       <details><summary>连接范围与权限</summary><p>{[source.project_id,source.agent_id].filter(Boolean).join(' · ')}</p>
         {source.codex_home && <code>{source.codex_home}</code>}<p>仅限当前来源的 Skill 和会话。</p></details>
       {status}
       {error && <details><summary>本机接入帮助</summary><SourceSetup driver={source.driver} refresh={p.refresh}/></details>}
-      <footer>{cancel}<button className="primary" disabled={!!busy} onClick={connect}>
-        {error?'重试':source.driver==='codex'?'连接 Codex CLI':'连接'}
+      <footer>{cancel}<button className="primary" disabled={!!busy} onClick={checkConnection}>
+        {error?'重试检查':'检查连接'}
       </button></footer>
     </section>;
   }

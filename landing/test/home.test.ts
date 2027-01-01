@@ -24,6 +24,8 @@ it.each(["zh", "en"] as const)(
     expect(page.match(/id="step-\d"/g)).toHaveLength(6);
     expect(page).toContain(locale === "zh" ? "以上为演示数据" : "Illustrative data only");
     expect(page).toContain("skills/uep/scripts/uep.mjs panel");
+    expect(page).toContain(locale === "zh" ? "确认连接全部" : "confirm all connections");
+    expect(page).toContain(locale === "zh" ? "暂不连接" : "skip for now");
     expect(page).toContain('href="' + import.meta.env.BASE_URL + 'rsi-api"');
     expect(page).not.toMatch(/已上线|自动拦下|\bL[23]\b|api\.html/);
   },

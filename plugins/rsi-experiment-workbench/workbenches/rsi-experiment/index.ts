@@ -6,6 +6,7 @@ import path from "node:path";
 import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/plugin";
 import { buildCanvasOverview } from "./overview.js";
 import { projectConnections } from "./projects.js";
+import { localSourceAccess, localSources, ownerPage, type LocalSourceService, type WorkbenchCaller } from "./local-sources.js";
 
 // Penguin injects the host described by this workbench's manifest. Keep the
 // required surface small so the bridge and the test host use the same contract.
@@ -492,6 +493,10 @@ async function resolveL3Config(stateDir: string): Promise<ResolvedConfig> {
     };
   }
 
+  // A malformed or inaccessible saved connection still takes precedence.
+  // Never treat it as a choice to switch back to the local workbench.
+  const savedAbsent = await lstat(savedPath).then(() => false, (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+  if (!savedAbsent) return { config: null, source: "saved", error: "Saved connection could not be read." };
   const envUrl = process.env.PENGUIN_RSI_L3_URL?.trim() ?? "";
   const envToken = process.env.PENGUIN_RSI_CONSOLE_TOKEN?.trim() ?? "";
   if (envUrl !== "" || envToken !== "") {
@@ -873,14 +878,11 @@ function publicConnectionView(resolved: ResolvedConfig) {
   };
 }
 
-interface EmbeddedStackHandle {
+interface EmbeddedStackHandle extends LocalSourceService {
   openLocalBrowser?: () => Promise<void>;
   workbenchNotice?: (l3Url?: string) => { textZh: string } | undefined;
   localWorkbenchNotice?: (l3Url: string) => Promise<{ textZh: string } | undefined>;
-  defaultUpOptions?: () => { serverBin?: string };
-  chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
-  up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   acquireLease?: (clientId: string) => void;
   releaseLease?: (clientId: string) => void;
 }
@@ -926,11 +928,13 @@ function sanitizeStackResponse(value: unknown): unknown {
   if (!isPlainObject(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (k === "console_token" || k === "ingest_token" || k === "control_token") continue;
+    if (k === "discovery" || k === "console_token" || k === "ingest_token" || k === "control_token") continue;
     out[k] = sanitizeStackResponse(v);
   }
   return out;
 }
+
+const LOCAL_REVIEW_HELP = "当前 Penguin 未提供可核验的页面身份。请在本机打开「设置 → 插件 → UEP工作台」，点击「在浏览器中打开工作台」或「选择本机项目」，核对来源后确认连接。";
 
 const AGENT_GUIDE = [
   "你是 UEP工作台内置实验 Agent。普通问答直接回答。需要数据或执行任务时，由页面代为调用以下工具。",
@@ -951,6 +955,7 @@ export default {
         // Only address sessions created by this workbench instance. A client must never
         // be able to pass an arbitrary project session ID to run() or sessionResult().
         const projects = projectConnections();
+        const local = localSources();
         const reviewed = new Map<string, { digest: string; stored_revision?: number }>();
         const pageSelections = new Map<string, UiSelection>();
         const chats = new Map<string, { sessionId: string; touched: number; starting: boolean }>();
@@ -1031,7 +1036,7 @@ export default {
           api: {
             main: {
               async handle(request: WorkbenchRequest): Promise<WorkbenchResponse> {
-                const caller = (request as { caller?: { role?: string; via?: string; sessionId?: string; projectId?: string; agentId?: string } }).caller;
+                const caller = (request as { caller?: WorkbenchCaller }).caller;
                 if (caller !== undefined && (caller?.role !== "owner" || caller?.via !== "human")) {
                   return errorResponse(
                     403,
@@ -1053,6 +1058,7 @@ export default {
 
                 const page = headers["x-uep-client"];
                 const pageId = page && /^[a-zA-Z0-9_-]{8,96}$/.test(page) ? page : undefined;
+                const owner = !host.localConsole && ownerPage(caller, pageId);
                 const readSelection = () => pageId ? pageSelections.get(pageId) : readSafeJsonFile(selectionFile);
                 if (host.localConsole) {
                   if (route === "/connection" || route === "/connection/use-local") {
@@ -1069,12 +1075,19 @@ export default {
                 }
 
                 if (request.method === "POST" && route === "/stack/open-browser") {
+                  if (!owner) return errorResponse(403, "permission_denied", LOCAL_REVIEW_HELP);
                   if (!isPlainObject(request.body) || Object.keys(request.body).length) {
                     return errorResponse(400, "invalid_request", "只支持打开本机工作台。");
                   }
+                  const connection = await resolveL3Config(stateDir);
+                  if (connection.disconnected || connection.source === "saved" || connection.source === "env") {
+                    return errorResponse(409, "not_local", "请先在连接设置中切换到本机 RSI。");
+                  }
                   try {
                     const stack = await resolveEmbeddedStackService();
-                    if (!stack?.openLocalBrowser) return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
+                    if (!stack?.openLocalBrowser || !stack.discoverLocalSources) {
+                      return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
+                    }
                     await stack.openLocalBrowser();
                     const notice = stack.workbenchNotice?.();
                     return { status: 200, body: { ok: true, ...(notice && { warning: notice.textZh }) } };
@@ -1086,23 +1099,37 @@ export default {
                   }
                 }
 
-                if (route === "/workspaces/choose" && request.method === "POST") {
-                  if (host.localConsole || !isPlainObject(request.body) || Object.keys(request.body).length) {
+                if (route === "/workspaces/choose" || route === "/sources/connect") {
+                  if (!owner || request.method !== "POST") {
+                    return errorResponse(403, "permission_denied", "请在已授权的本机 Penguin 工作台中操作。");
+                  }
+                  if (route === "/workspaces/choose" && (!isPlainObject(request.body) || Object.keys(request.body).length)) {
                     return errorResponse(403, "permission_denied", "请通过 Penguin 的系统目录选择器添加项目。");
                   }
                   const connection = await resolveL3Config(stateDir);
-                  if (connection.source === "saved" || connection.source === "env" || connection.disconnected) {
+                  if (connection.source !== "local_handoff" || !connection.config) {
+                    local.forget(owner);
                     return errorResponse(409, "not_local", "请先在连接设置中切换到本机 RSI。");
                   }
-                  try {
-                    const stack = await resolveEmbeddedStackService();
-                    if (!stack?.chooseProject) return errorResponse(503, "picker_unavailable", "当前插件未加载目录选择器。请完全退出 Penguin 后重新打开。");
-                    // The page owns its heartbeat and may have closed during registration.
-                    const sources = await stack.chooseProject();
-                    return { status: 200, body: { cancelled: sources === null, sources: sources ?? [] } };
-                  } catch {
-                    return errorResponse(502, "workspace_failed", "未能添加项目。请检查目录权限；若刚更新插件，请完全退出 Penguin 后重新打开。");
-                  }
+                  // Re-read both the handoff and the session at confirmation. A
+                  // directory picker may have been open during a Console change.
+                  const authorize = async (afterProjectUp = false) => {
+                    try {
+                      const current = await resolveL3Config(stateDir);
+                      if (current.source !== "local_handoff" || !current.config ||
+                          current.config.l3_url !== connection.config?.l3_url ||
+                          (!afterProjectUp && current.config.console_token !== connection.config.console_token)) return;
+                      const stack = await resolveEmbeddedStackService();
+                      if (!stack?.discoverLocalSources) return;
+                      const result = await callL3Json(current.config, "GET", "/session", { timeoutMs: STATE_TIMEOUT_MS });
+                      if (result.status === 200) {
+                        return await localSourceAccess(stack, resolveLocalHandoffPath(), current.config, result.payload);
+                      }
+                    } catch { /* Never reveal handoff details or fall back to a different stack. */ }
+                  };
+                  return route === "/workspaces/choose"
+                    ? local.choose(owner, authorize)
+                    : local.connect(owner, request.body, authorize);
                 }
 
                 if (route === "/projects" || route.startsWith("/projects/")) {
@@ -1127,8 +1154,15 @@ export default {
                     return { status: 200, body: { ok: true } };
                   }
                   if (route === "/stack/release") {
+                    if (owner && clientId === pageId) local.forget(owner);
                     if (clientId) stackSvc.releaseLease?.(clientId);
                     return { status: 200, body: { ok: true } };
+                  }
+                  if ("confirmedDiscovery" in body || "confirmed" in body || "revision" in body) {
+                    return errorResponse(400, "invalid_request", "请在来源清单中确认连接。");
+                  }
+                  if (!stackSvc.discoverLocalSources) {
+                    return errorResponse(503, "stack_unavailable", "请更新并重启 Penguin 的工作台插件。");
                   }
                   if (clientId) stackSvc.acquireLease?.(clientId);
                   const res = await stackSvc.up();
@@ -1142,6 +1176,8 @@ export default {
                   };
                 }
 
+                // Switching Console invalidates any review attached to this page.
+                if (owner && request.method === "POST" && route.startsWith("/connection/")) local.forget(owner);
                 // Connection management routes (available even before L3 is configured)
                 if (request.method === "GET" && route === "/connection") {
                   const resolved = await resolveL3Config(stateDir);
@@ -1295,7 +1331,7 @@ export default {
                   const localUrl = !host.localConsole && resolved.source === "local_handoff" && resolved.config?.l3_url;
                   const embedded = localUrl ? await resolveEmbeddedStackService() : null;
                   const notice = localUrl ? await embedded?.localWorkbenchNotice?.(localUrl) : undefined;
-                  return buildCanvasOverview({
+                  const response = await buildCanvasOverview({
                     resolved,
                     hostCaller: host.localConsole ? undefined : caller,
                     workbenchNotice: notice?.textZh,
@@ -1305,11 +1341,27 @@ export default {
                     callL3Read: (cfg, consolePath, timeoutMs) =>
                       callL3Json(cfg, "GET", consolePath, { timeoutMs: timeoutMs ?? STATE_TIMEOUT_MS }),
                   });
+                  if (!host.localConsole && !owner && !resolved.disconnected &&
+                      (!resolved.source || resolved.source === "local_handoff") &&
+                      isPlainObject(response.body) && isPlainObject(response.body.session)) {
+                    response.body.session.local_discovery_notice = LOCAL_REVIEW_HELP;
+                  }
+                  if (owner && localUrl && resolved.config && isPlainObject(response.body)) {
+                    try {
+                      const access = await localSourceAccess(embedded, resolveLocalHandoffPath(), resolved.config, response.body.session);
+                      if (access) response.body.local_discovery = local.overview(owner, access);
+                      else local.forget(owner);
+                    } catch {
+                      // Discovery is optional. Keep existing read-only data available.
+                      local.forget(owner);
+                    }
+                  } else if (owner) local.forget(owner);
+                  return response;
                 }
 
                 if (request.method === "GET" && route === "/workspaces") {
                   const local = !resolved.disconnected && (!resolved.source || resolved.source === "local_handoff");
-                  const result = { local, picker: local && !host.localConsole, workspaces: [] as Array<{
+                  const result = { local, picker: local && Boolean(owner), workspaces: [] as Array<{
                     id: string; name: string; driver: string; tree: string;
                   }> };
                   if (!local || !resolved.config) return { status: 200, body: result };

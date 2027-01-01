@@ -49,7 +49,13 @@ In `workbenches`, `pluginVersion` for `rsi-experiment` records the package versi
 
 ## Open the desktop workbench
 
-Open **UEP Workbench** in Penguin. Use **在浏览器打开** to open the same workspace in a browser. External agents can run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.
+Open **UEP Workbench** in Penguin. Use **在浏览器打开** to open a private page in your local browser. You can also run `uep-rsi open --cwd .` from the project directory. Keep links containing one-time tickets private.
+
+On the first visit, choose **查看本机来源** and check each driver's scope. Global sources can include content outside the current project. To include a local project, use **选择项目目录** in Penguin. Alternatively, **Choose a local project** in the plugin settings opens the system folder picker and then displays a new review in your local browser. Cancelling the picker leaves connections unchanged.
+
+Choose **确认连接全部** to store local connection settings and credentials, connect the listed sources and recheck existing connections. Choose **暂不连接** to keep using the workbench without connecting them. Confirmation never installs hooks, scans Skills or sessions, starts evaluations or authorizes writes. Refresh and review again if the list changes. If some sources are unavailable, check those drivers and folders before retrying.
+
+In Penguin, the project owner must confirm on the same local page with `experiment:read` and `sources:manage` permissions. A review cannot be transferred to another tab, a saved connection or an environment-configured server. If an older host cannot supply the caller identity, update Penguin or use the local browser entry in the plugin settings.
 
 On your first visit to an empty canvas, **新手引导** highlights seven controls in turn. Click **下一步** or use the arrow keys to browse. Click an available highlighted node to act on it. Browsing alone never starts a scan, evaluation, or write. Click **跳过** or press Esc to dismiss the tour and prevent it from reopening automatically.
 
@@ -57,8 +63,8 @@ Choose **新手引导** in the sidebar to resume at the current step. Open **用
 
 If the local service is disconnected, click **连接本机工作台** in the guide or the **连接 Agent** panel. After dismissing the desktop notice, use **接入 Agent** on the canvas to reopen the panel.
 
-1. Open **连接 Agent**. Choose the Harness and an authorized source, then confirm.
-2. Open **安装连接器**. Review the Adapter, hook and scope before connecting. Existing components stay in place.
+1. Open **选择 Harness** and select one of the connected sources for this experiment.
+2. Check the Adapter and read permissions for the selected source in the connector step.
 3. Open **选择优化目标** and click **开始扫描**. Once the scan finishes, click **查看目标** to preview the Skill and confirm its backup.
 4. Open **选择历史会话**. Scan on demand or reuse approved snapshots. Preview and save only selected records. Training evidence needs separate consent. Saving unlocks step 5.
 5. Open **导入 Benchmark**. Choose a saved suite, paste a public GitHub repository or folder URL under **手动导入**, or pick a local ZIP or folder. **让 Agent 导入** copies a prompt for Penguin to preview the source. Confirm the counts and split before saving. Harbor tasks with a `task.toml`, `instruction.md` and `rubric.md` support text grading. Incomplete rubrics produce a draft. Import never executes repository scripts.
@@ -86,15 +92,15 @@ After **导出 Proof Bundle**, check the browser's downloads. If no file appears
 Run this example from the UEP repository root.
 
 ```bash
-penguin rsi up          # start / attach (uses Settings defaults)
+penguin rsi up          # start or reuse the local L3 workbench service
 penguin rsi status
 penguin rsi benchmark import benchmarks/public/demo-codex-skill
 penguin rsi down        # stop when finished
 ```
 
-Settings → Plugins → **UEP Workbench** controls the same stack (auto-start, driver, ports, project id) and offers **Start / Stop / Refresh** actions.
+Settings → Plugins → **UEP Workbench** controls auto-start, driver, ports and project ID. Auto mode discovers all available local sources. Selecting a driver limits discovery to that driver. Auto-start, the Start action and `penguin rsi up` start or reuse the local L3 service. It is normal for L2 to remain stopped until the first connection is confirmed. Existing adapters can continue running. Refresh checks service and handoff status without scanning local sessions.
 
-For signed-in users, `GET /api/rsi-workbench/version` returns just the `plugin_version` loaded by Penguin. `GET /api/rsi-workbench/stack/status` also checks local services. Older processes may omit `l3.version` or `l2.version`. Start and stop the stack with `POST …/stack/up` and `POST …/stack/down`.
+For signed-in users, `GET /api/rsi-workbench/version` returns just the `plugin_version` loaded by Penguin. `GET /api/rsi-workbench/stack/status` also checks local services. Older processes may omit `l3.version` or `l2.version`. Start and stop the stack with `POST …/stack/up` and `POST …/stack/down`. These lifecycle routes cannot confirm a source list.
 
 ## Development
 

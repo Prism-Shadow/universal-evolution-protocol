@@ -808,7 +808,7 @@ export function computeNodeStates(
   const src = resolveSource(canvas, overview, exp);
   const { connector, target, benchmark } = canvas.draft;
   const fault = isSessionFault(overview, src);
-  const connected = !!src && !src.pending_connection && !fault && connector?.sourceId === src.source_id && connector.driver === src.driver;
+  const connected = !!src && !fault && connector?.sourceId === src.source_id && connector.driver === src.driver;
   const backedUp = connected && !!target?.version && !!target.backup_ref && target.source_id === src?.source_id;
   const historyReady = backedUp && hasSavedSessions(canvas.draft);
   const ready = historyReady && !!benchmark && !benchmark.draft_only;
@@ -870,11 +870,11 @@ export function computeNodeContent(
     case 'agent':
       return {title: '① 连接 Agent', detail: src ? `已选择 ${driverName(src)}` : overview.session.connected === false ? '请先连接本机服务' : '选择机器、项目和目标 Agent', action: '选择 Harness'};
     case 'adapter':
-      return {title: '② 安装连接器', detail: !src ? '等待选择 Harness' : exp && isAppliedStatus(exp.status) && canvas.round===exp.current_round && canvas.draft.write?.expId===exp.exp_id && canvas.draft.write.round===canvas.round && canvas.draft.write.verifiedVersion
-        ? `已写回 · ${canvas.draft.write.verifiedVersion.split(':')[0]?.slice(0,8)}:${canvas.draft.write.verifiedVersion.split(':').at(-1)}` : connected ? `已连接 ${driverName(src)}` : '等待连接', action: '查看连接器'};
+      return {title: '② 检查连接器', detail: !src ? '等待选择 Harness' : exp && isAppliedStatus(exp.status) && canvas.round===exp.current_round && canvas.draft.write?.expId===exp.exp_id && canvas.draft.write.round===canvas.round && canvas.draft.write.verifiedVersion
+        ? `已写回 · ${canvas.draft.write.verifiedVersion.split(':')[0]?.slice(0,8)}:${canvas.draft.write.verifiedVersion.split(':').at(-1)}` : connected ? `已检查 ${driverName(src)}` : '等待检查', action: '查看连接器'};
     case 'skill': {
       const name = target?.target_id ?? exp?.target_id;
-      return {title: '③ 选择优化目标', detail: !connected ? '等待确认连接器' : name && (target?.backup_ref || exp)
+      return {title: '③ 选择优化目标', detail: !connected ? '等待检查连接器' : name && (target?.backup_ref || exp)
         ? `${target?.backup_ref ? '已备份' : '已选'} ${targetLabel(name)}` : canvas.draft.catalog?.scannedScope!==undefined ? `已发现 ${canvas.draft.catalog.skills.length} 个 Skill` : '尚未扫描', action: '查看目标'};
     }
     case 'sessions':

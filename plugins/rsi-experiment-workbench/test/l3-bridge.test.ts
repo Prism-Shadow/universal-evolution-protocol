@@ -1555,6 +1555,9 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
       platform: "linux",
       env: { RSI_ADMIN_TOKEN: "adm_tok", RSI_EXPERIMENT_MODEL: "gpt-5" },
       isCodexAvailable: () => true,
+      isOpenCodeAvailable: () => false,
+      isPiAvailable: () => false,
+      isPenguinAvailable: () => false,
       now: () => new Date(nowMs),
       sleep: async (ms: number) => {
         nowMs += ms;
@@ -1634,7 +1637,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
           return Response.json({
             project_id: "default_project",
             agent_id: null,
-            scopes: ["experiment:read"],
+            scopes: ["experiment:read", "sources:manage"],
           });
         }
         if (target.includes("/console/v1/sources/codex-local/health")) {
@@ -1657,6 +1660,21 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
       service: new RsiStackService(config, fx),
     };
   }
+
+  it("starts only L3 and leaves the adapter and its lock alone until confirmation", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "rsi-review-home-"));
+    tempDirs.push(home);
+    const lock = path.join(home, ".penguin", "rsi-adapter", "codex-local", "adapter.lock");
+    const harness = makeInMemoryFx({ home, initialFiles: { [lock]: "44444\n" } });
+    const reads = vi.spyOn(harness.fx, "fetch");
+    const service = new RsiStackService({get: () => ({}), watch: () => () => {}}, harness.fx);
+    const result = await service.up();
+    expect(result).toMatchObject({ok:true, l2:{status:"not_started"}, discovery:{sources:[{source_id:"codex-local"}]}});
+    expect(harness.killedPids).toEqual([]);
+    expect(harness.files.get(lock)).toBe("44444\n");
+    expect(harness.wasSpawned()).toEqual({ spawnedServer: true, spawnedAdapter: false });
+    expect(reads.mock.calls.map(([url])=>String(url)).join(" ")).not.toMatch(/\/sessions|\/sources\//);
+  });
 
   it("clears stale adapter.lock when L2 port is down and retries rsiUp without killing unrelated PIDs", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "rsi-fake-home-stale-"));
@@ -1683,7 +1701,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
       },
     });
 
-    const result = await harness.service.up();
+    const result = await harness.service.up({ confirmedDiscovery: harness.service.discoverLocalSources().revision });
     expect(result.ok).toBe(true);
     expect(harness.killedPids).toEqual([]);
     expect(harness.files.get(lockPath)).toBe("");
@@ -1721,7 +1739,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
       },
     });
 
-    const result = await harness.service.up();
+    const result = await harness.service.up({ confirmedDiscovery: harness.service.discoverLocalSources().revision });
     expect(result.ok).toBe(true);
     expect(harness.killedPids).toEqual([55555]);
     expect(harness.files.get(lockPath)).toBe("");
@@ -1743,7 +1761,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
       },
     });
 
-    const result = await harness.service.up();
+    const result = await harness.service.up({ confirmedDiscovery: harness.service.discoverLocalSources().revision });
     expect(result.ok).toBe(false);
     expect(harness.killedPids).toEqual([]);
     expect(harness.files.get(lockPath)).toBe("66666\n");
@@ -1817,47 +1835,6 @@ it('keeps local concurrency separate from repeats and attaches only the reviewed
 });
 
 describe("本机项目目录选择器", () => {
-  it("页面在目录登记期间关闭时，完成登记不会重新申请租约", async () => {
-    const { main, dir } = makeHandler();
-    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "handoff.json"));
-    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
-    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
-    const clientId = "picker-page";
-    const post = (route: string, body: unknown) => main.handle(req({
-      path: "/workbench/" + route, method: "POST", headers: { "x-uep-client": clientId }, body,
-    }));
-    const acquireLease = vi.fn();
-    const releaseLease = vi.fn();
-    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", {
-      up: vi.fn(), openLocalBrowser: vi.fn(), acquireLease, releaseLease,
-      chooseProject: async () => {
-        await post("stack/release", { clientId });
-        return ["codex:demo:1"];
-      },
-    });
-    await post("stack/heartbeat", { clientId });
-    expect((await post("workspaces/choose", {})).body).toEqual({ cancelled: false, sources: ["codex:demo:1"] });
-    expect(releaseLease).toHaveBeenCalledWith(clientId);
-    expect(acquireLease).toHaveBeenCalledExactlyOnceWith(clientId);
-  });
-
-  it("只允许宿主选择目录，取消时不登记，不接受网页传入的路径", async () => {
-    const { main, dir } = makeHandler();
-    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "handoff.json"));
-    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
-    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
-    const chooseProject = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(["codex:demo:1"]);
-    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), chooseProject, openLocalBrowser: vi.fn() });
-    const choose = (body: unknown) => main.handle(req({ path: "/workbench/workspaces/choose", method: "POST", body }));
-    expect((await choose({ cwd: "/" })).status).toBe(403);
-    expect(chooseProject).not.toHaveBeenCalled();
-    expect((await choose({})).body).toEqual({ cancelled: true, sources: [] });
-    expect((await choose({})).body).toEqual({ cancelled: false, sources: ["codex:demo:1"] });
-    writeFileSync(path.join(dir,"l3-config.json"), JSON.stringify({ l3_url:"https://example.org", console_token:"fixture" }));
-    expect((await choose({})).status).toBe(409);
-    expect(chooseProject).toHaveBeenCalledTimes(2);
-  });
-
   it("只展示本机登记且当前 Console 有权限的来源，不返回凭据和目录路径", async () => {
     const { main, dir } = makeHandler();
     vi.stubEnv("RSI_SERVER_HOME", dir);
@@ -1870,7 +1847,7 @@ describe("本机项目目录选择器", () => {
     writeFileSync(path.join(dir,"adapter-bindings.json"),JSON.stringify({bindings}),{mode:0o600});
     vi.stubGlobal("fetch",vi.fn(async () => Response.json({sources:[{source_id:"one"},{source_id:"unregistered"}]})));
     const response = await main.handle(req({path:"/workbench/workspaces"}));
-    expect(response.body).toEqual({local:true,picker:true,workspaces:[{id:"one",name:"示例",driver:"codex",tree:"tree_1"}]});
+    expect(response.body).toEqual({local:true,picker:false,workspaces:[{id:"one",name:"示例",driver:"codex",tree:"tree_1"}]});
   });
 });
 
@@ -1887,6 +1864,7 @@ it("切换本机插件链接后复用原配置，启动新目录的服务", asyn
       return {
         defaultUpOptions: () => ({serverBin: fileURLToPath(new URL('./rsi-server-bin.js', import.meta.url))}),
         up: async () => ({ok: true, starts: ++starts, concurrency: cfg.get().concurrency}),
+        discoverLocalSources: () => ({sources:[]}),
         openLocalBrowser: async () => {},
       };
     }
@@ -1914,7 +1892,7 @@ it("explains an unmanaged local launch without exposing unrelated stack errors o
   const down = vi.fn();
   const up = vi.fn().mockResolvedValueOnce({ ok: false, code: "managed_server_required" })
     .mockResolvedValueOnce({ ok: false, detail: "Cannot verify the managed server." });
-  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up, down, openLocalBrowser: vi.fn() });
+  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up, down, openLocalBrowser: vi.fn(), discoverLocalSources: vi.fn() });
   const connect = () => main.handle(req({ method: "POST", path: "/workbench/stack/up", body: {} }));
   expect(await connect()).toMatchObject({ status: 502, body: {
     error: { code: "managed_server_required", message: expect.stringContaining("uep-rsi up") },
@@ -1924,16 +1902,23 @@ it("explains an unmanaged local launch without exposing unrelated stack errors o
 });
 
 it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权链接", async () => {
-  const { main } = makeHandler();
+  const { main, dir } = makeHandler();
+  vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "handoff.json"));
+  vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+  vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
   const openLocalBrowser = vi.fn().mockResolvedValue("private-ticket");
-  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), openLocalBrowser });
-  const launch = (body: unknown) => main.handle(req({ method: "POST", path: "/workbench/stack/open-browser", body }));
+  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), openLocalBrowser, discoverLocalSources: vi.fn() });
+  const launch = (body: unknown) => main.handle({
+    ...req({method:"POST", path:"/workbench/stack/open-browser", body, headers:{"x-uep-client":"browser-tab"}}),
+    caller:{role:"owner",via:"human",userId:"owner"},
+  } as WorkbenchRequest);
+  expect((await main.handle(req({method:"POST",path:"/workbench/stack/open-browser",body:{}}))).status).toBe(403);
   expect((await launch({ url: "https://example.org" })).status).toBe(400);
   expect(openLocalBrowser).not.toHaveBeenCalled();
   expect(await launch({})).toMatchObject({ status: 200, body: { ok: true } });
   expect(openLocalBrowser).toHaveBeenCalledTimes(1);
   vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", {
-    up: vi.fn(), openLocalBrowser, workbenchNotice: () => ({ textZh: "请等实验结束后再重启" }),
+    up: vi.fn(), openLocalBrowser, discoverLocalSources: vi.fn(), workbenchNotice: () => ({ textZh: "请等实验结束后再重启" }),
   });
   expect(await launch({})).toMatchObject({ status: 200, body: { ok: true, warning: "请等实验结束后再重启" } });
   openLocalBrowser.mockRejectedValueOnce(Object.assign(new Error("private-ticket"), { code: "legacy_workbench" }));
@@ -1973,6 +1958,7 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
         disconnected: false,
         handoff_available: false,
         host: "penguin",
+        local_discovery_notice: expect.stringContaining("选择本机项目"),
         source: null,
         l3_url: null,
         scopes: [],

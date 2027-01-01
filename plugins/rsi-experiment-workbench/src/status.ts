@@ -17,8 +17,13 @@ function healthSummary(status: RsiStatusResult | null, notice?: { text: string; 
   const l3 = tierHealthy(status.l3.healthy);
   const l2 = tierHealthy(status.l2.healthy);
   const handoffOk = status.handoff.present && status.handoff.valid;
-  if (l3 === "ok" && l2 === "ok" && handoffOk) {
+  if (l3 === "ok" && handoffOk) {
     if (notice) return { state: "attention", ...notice };
+    if (l2 !== "ok") return {
+      state: "ready",
+      text: "The local workbench is ready. Review and confirm sources to connect an adapter.",
+      textZh: "本机工作台已就绪。请在工作台核对并确认要连接的来源。",
+    };
     return {
       state: "ready",
       text: "Local L3/L2 RSI stack is up and handoff is valid.",
@@ -55,7 +60,8 @@ export function createRsiWorkbenchStatus(
       const stack = getStack();
       const status = stack.cachedStatus();
       const summary = healthSummary(status, stack.workbenchNotice?.());
-      const driver = status?.driver ?? stack.settings().driver;
+      const active = status?.l2.healthy === true;
+      const driver = active ? status.driver : stack.settings().driver;
       return {
         summary,
         checks: [
@@ -72,7 +78,8 @@ export function createRsiWorkbenchStatus(
             id: "l2",
             label: "L2 rsi-adapter",
             labelZh: "L2 rsi-adapter",
-            state: status === null ? "unknown" : tierHealthy(status.l2.healthy),
+            state: status === null || (!status.l2.healthy && summary.state === "ready")
+              ? "unknown" : tierHealthy(status.l2.healthy),
             ...(status?.l2.port !== null && status?.l2.port !== undefined
               ? { details: `port ${status.l2.port}`, detailsZh: `端口 ${status.l2.port}` }
               : {}),
@@ -92,8 +99,8 @@ export function createRsiWorkbenchStatus(
           },
           {
             id: "driver",
-            label: "Active driver",
-            labelZh: "当前驱动",
+            label: active ? "Primary driver" : "Discovery preference",
+            labelZh: active ? "主驱动" : "发现范围",
             state: "ok",
             details: driver,
             detailsZh: driver,
@@ -125,8 +132,8 @@ export function createRsiWorkbenchStatus(
       if (settings.autoStart) {
         notices.push({
           tone: "muted" as const,
-          text: "Auto-start is on: the plugin starts the local RSI stack when settings are saved.",
-          textZh: "已开启自动启动：保存设置后插件会在后台启动本地 RSI 栈。",
+          text: "Auto-start launches the local workbench. You choose when to connect sources.",
+          textZh: "已开启自动启动。插件只启动本机工作台，确认清单后才连接来源。",
         });
       }
       return notices;
@@ -138,15 +145,15 @@ export function createRsiWorkbenchStatus(
           id: "start",
           title: "Start RSI Stack",
           titleZh: "启动本地 RSI 栈",
-          description: "Starts or attaches to bundled L3 rsi-server and L2 rsi-adapter on this machine.",
-          descriptionZh: "在本机启动或附着到内置 L3 rsi-server 与 L2 rsi-adapter。",
+          description: "Start or reuse the local L3 server. Review sources in the workbench before connecting.",
+          descriptionZh: "启动或复用本机 L3 服务。在工作台核对来源清单后再连接。",
         },
         {
           id: "choose-workspace",
           title: "Choose a local project",
           titleZh: "选择本机项目",
-          description: "Choose a project on this desktop to make its Skills available in the workbench.",
-          descriptionZh: "在这台电脑上选择项目，授权工作台访问它的 Skill。",
+          description: "Choose a local folder and review the proposed sources in your browser before connecting.",
+          descriptionZh: "选择本机目录，在浏览器核对待连接的来源。确认后才连接。",
         },
         {
           id: "open-browser",
@@ -180,20 +187,21 @@ export function createRsiWorkbenchStatus(
           if (action === "choose-workspace" && !cwd) {
             return { ok: true, message: "No project selected.", messageZh: "未选择项目。" };
           }
-          const result = await stack.up({ installHooks: false, ...(cwd ? { cwd } : {}) });
+          const options = stack.mergeOptions({ installHooks: false, ...(cwd ? { cwd } : {}) });
+          const result = await stack.up(options);
           if (!result.ok) throw new Error("Stack unavailable.");
-          if (action === "open-browser" && await isLegacyWorkbench(result)) {
+          if (await isLegacyWorkbench(result)) {
             return {
               ok: false,
               message: "The local server still serves the old workbench. Once all runs finish, restart the local RSI stack and try again.",
               messageZh: "本机服务仍在提供旧版工作台。请在实验结束后重启本地 RSI 栈，再打开浏览器。",
             };
           }
-          if (action === "open-browser") await desktop.openBrowser(result, stack.settings().concurrency);
+          await desktop.openBrowser(result, stack.settings().concurrency, options);
           await stack.refreshStatus();
           const notice = stack.workbenchNotice?.(result.l3_url);
           if (notice) return { ok: true, message: notice.text, messageZh: notice.textZh };
-          return cwd ? { ok: true, message: "Project connected.", messageZh: "已连接本机项目。" }
+          return cwd ? { ok: true, message: "Review the project sources in your browser.", messageZh: "请在浏览器中核对项目来源并确认连接。" }
             : { ok: true, message: "Workbench opened.", messageZh: "已打开独立工作台。" };
         } catch {
           return { ok: false, message: "Check your local desktop and stack.", messageZh: "请检查本机桌面与服务状态。" };
@@ -205,7 +213,7 @@ export function createRsiWorkbenchStatus(
         const notice = result.ok && stack.workbenchNotice?.(result.l3_url);
         if (notice) return { ok: true, message: notice.text, messageZh: notice.textZh };
         return result.ok
-          ? { ok: true, message: "Local RSI stack is up.", messageZh: "本地 RSI 栈已启动。" }
+          ? { ok: true, message: "Open the local workbench to review sources.", messageZh: "本机服务已启动，请打开工作台核对来源。" }
           : {
               ok: false,
               message: result.detail ?? "Failed to start local RSI stack.",
