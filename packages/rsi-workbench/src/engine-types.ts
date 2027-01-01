@@ -321,7 +321,12 @@ export interface TrialProgress {
 }
 
 export interface VerificationReport {
-  external_report?: {status: string; test_skipped_reason?: string; trial_progress?: {scored:number; planned:number}};
+  external_report?: {
+    status: string;
+    test_skipped_reason?: string;
+    budget_status?: 'exceeded' | 'incompatible';
+    trial_progress?: {scored:number; planned:number; recorded?:number; max_trials?:number};
+  };
   plan_id?: string;
   can_apply?: boolean;
   seq?: number;

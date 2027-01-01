@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { ConsoleError } from "../http/console-auth.js";
 import type { RsiExperimentRow } from "../store/types.js";
-import { externalReport, type ExternalRecord } from "./external.js";
+import { externalReport, withinProjectBudget, type ExternalRecord } from "./external.js";
 import { configured, splitDigest } from "./reproduction.js";
 import { externalPrompt } from "./external-prompt.js";
 import type { prepareVerification } from "./verification.js";
@@ -9,7 +10,7 @@ import type { prepareVerification } from "./verification.js";
 // Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
   source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
-  digest: "b8f85533b58a6183a2b8139cb8e6ca012e51724dc94f5523c4f46e920f8a2499",
+  digest: "6f181da4df1747f1507d566fc30547ebd741f7fc090de51c601b71931be549cc",
 } as const;
 
 export interface Handoff {
@@ -28,6 +29,7 @@ export interface Handoff {
   status: "pending" | "authorized" | "claimed" | "revoked";
   prompt: string;
   estimated_trials?: number;
+  dynamic_trials?: boolean;
   max_trials?: number;
   executor_concurrency?: number;
   default_schedule?: import("./evaluator-profile.js").DefaultSchedule;
@@ -52,7 +54,13 @@ export function activeUntil(item: Handoff) {
     : item.expires_at;
 }
 
-function active(item: Handoff, now: Date) {
+function active(item: Handoff, now: Date, row?: RsiExperimentRow) {
+  // Pre-upgrade project handoffs lacked a fixed budget. Reissue and require
+  // authorization again, preserving any previously admitted work.
+  if (row?.state.project && (!item.external || item.max_trials !== item.external.inputs.max_trials ||
+      item.dynamic_trials !== false || item.estimated_trials !== item.max_trials ||
+      !isDeepStrictEqual(item.trial_budget, item.external.inputs.trial_budget) ||
+      !withinProjectBudget(row, item.external))) return false;
   const skill = item.handoff_skill;
   // A claimed pre-upgrade run must still use its original, exactly pinned client.
   const previousClaim = item.status === "claimed" && !!item.claimed_at && !item.external?.inputs.algorithm_config &&
@@ -64,19 +72,19 @@ function active(item: Handoff, now: Date) {
 
 // Read the same deadline for console views and the executor. An expired claim
 // stops further reporting but cannot invalidate an already completed result.
-export function isExpired(item: Handoff | undefined, now: Date) {
-  return !!item?.external && !item.external.completed && item.status !== "revoked" && !active(item, now);
+export function isExpired(item: Handoff | undefined, now: Date, row?: RsiExperimentRow) {
+  return !!item?.external && !item.external.completed && item.status !== "revoked" && !active(item, now, row);
 }
 
 export function handoffReport(row: RsiExperimentRow, item: Handoff, now: Date, review: boolean) {
   if (!item.external || (!item.executor && !item.resumed)) return;
   const result = externalReport(row, item.external, review);
-  if (isExpired(item, now)) return { ...result, status: "expired" };
+  if (isExpired(item, now, row)) return { ...result, status: "expired" };
   return !item.executor && item.status !== "revoked" ? { ...result, status: item.status } : result;
 }
 
-export function requireActive(item: Handoff, now: Date) {
-  if (!active(item, now)) {
+export function requireActive(item: Handoff, now: Date, row?: RsiExperimentRow) {
+  if (!active(item, now, row)) {
     throw new ConsoleError(409, "handoff_inactive", "交接已失效，请重新核对计划。");
   }
 }
@@ -112,7 +120,7 @@ export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<t
     ...limits,
     ...(preview.reproduction ? { reproduction:preview.reproduction } : {}),
     grader: preview.reproduction?.grader ?? "benchmark", runtime: row.evalEnvironment, gate_policy: row.gatePolicy,
-    concurrency: preview.concurrency, estimated_trials: preview.estimated_trials, dynamic_trials: true,
+    concurrency: preview.concurrency, estimated_trials: preview.estimated_trials, dynamic_trials: preview.dynamic_trials,
     ...(evidence.length ? { seed_evidence: evidence } : {}),
     handoff_skill: handoffSkill, execution: "external" as const,
     train_runs_per_case: preview.train_runs_per_case, runs_per_case: row.runsPerCase,
@@ -120,7 +128,7 @@ export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<t
   return {
     handoff_skill: handoffSkill, handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound,
     plan_id: preview.plan_id, owner, status: "pending", execution: "external", prompt: externalPrompt(inputs),
-    ...limits, ...(preview.reproduction && {reproduction:preview.reproduction}), diagnostic_policy: preview.diagnostic_policy,
+    ...limits, dynamic_trials: preview.dynamic_trials, ...(preview.reproduction && {reproduction:preview.reproduction}), diagnostic_policy: preview.diagnostic_policy,
     external: { before: preview.before, inputs, trials: {} }, estimated_trials: preview.estimated_trials,
     concurrency: preview.concurrency, expires_at: new Date(now.getTime() + 30 * 60_000).toISOString(),
   } satisfies Handoff;

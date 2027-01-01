@@ -192,9 +192,22 @@ function evaluationInputs(inputs, query) {
   return { split, side, candidate_id, skill_text, case_ids, repetitions, recorded };
 }
 
-function externalReceipt(result) {
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+function budgetFields(plan) {
+  const budget = plan.trial_budget;
+  return {
+    estimated_trials: count(plan.estimated_trials), max_trials: count(plan.max_trials),
+    dynamic_trials: typeof plan.dynamic_trials === "boolean" ? plan.dynamic_trials : undefined,
+    trial_budget: budget && Object.fromEntries(["estimated_train","estimated_test","max_train","max_test"]
+      .map(key => [key, count(budget[key])])),
+    executor_concurrency: count(plan.executor_concurrency),
+  };
+}
+
+function externalReceipt(result, plan = result) {
   const { exp_id, round, status, execution = "external", external_report: report } = result;
-  const fields = { exp_id, round, status, execution };
+  // Keep the established status receipt for dynamic Console workflows.
+  const fields = { exp_id, round, status, execution, ...(plan.dynamic_trials === false && budgetFields(plan)) };
   if (!report) return fields;
   const { stage, trial_progress, final_side, final_candidate_id, verified } = report;
   const metrics = ["duration_ms", "n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost"];
@@ -210,6 +223,12 @@ function externalReceipt(result) {
   const scores = pair => pair && ({ baseline: summary(pair.baseline), candidate: summary(pair.candidate) });
   const { improved, regressed, unchanged, mean_delta } = report;
   return { ...fields, external_report: {
+    ...(["exceeded","incompatible"].includes(report.budget_status) && {
+      budget_status:report.budget_status,
+      budget_warning: report.budget_status === "exceeded"
+        ? "Recorded answers exceed the approved budget. No new trials or writes are allowed."
+        : "Existing records do not match the approved budget. No new trials or writes are allowed.",
+    }),
     ...(report.test_skipped_reason === "no_training_improvement" && {test_skipped_reason:report.test_skipped_reason}),
     status: report.status, stage, final_side, final_candidate_id, verified, train: scores(report.train),
     preflight: report.preflight, started_at: report.started_at,
@@ -224,7 +243,8 @@ function externalReceipt(result) {
       candidate_id, parent_id, accepted, decision_reason, train: summary(train),
       ...(report.status === "completed" && {test: summary(test)}),
     })),
-    trial_progress: { scored: trial_progress?.scored, planned: trial_progress?.planned, invalid: trial_progress?.invalid },
+    trial_progress: { scored: count(trial_progress?.scored), planned: count(trial_progress?.planned),
+      recorded: count(trial_progress?.recorded), max_trials: count(trial_progress?.max_trials), invalid: count(trial_progress?.invalid) },
     ...(report.status === "completed" && {
       test: scores(report.test), improved, regressed, unchanged, mean_delta,
       completed_at: report.completed_at, elapsed_ms: report.elapsed_ms, summary: report.summary,
@@ -540,7 +560,7 @@ async function main() {
         local_evaluator: body.evaluation ? undefined : localEvaluator(file, session.project_id, inputs),
         local_algorithm:localAlgorithm(result.inputs.reproduction?.implementation_sha256) };
     }
-    return externalReceipt(result);
+    return externalReceipt(result, item);
   }
   const algorithms = (session.features?.external_algorithms ?? []).map((a) => a.name);
   if (action === "list") {
@@ -626,7 +646,8 @@ async function main() {
       plan_id: plan.plan_id, target_id: plan.target.target_id, version: plan.target.version.digest,
       benchmark_id: plan.benchmark_id, diagnostic: plan.diagnostic, holdout: plan.holdout,
       runs_per_case: plan.runs_per_case, train_runs_per_case: plan.train_runs_per_case,
-      concurrency: plan.concurrency, estimated_trials: plan.estimated_trials, dynamic_trials: plan.dynamic_trials,
+      concurrency: plan.concurrency, ...budgetFields(plan),
+      algorithm_config: plan.algorithm_config, default_schedule: plan.default_schedule,
     };
   }
   if (deploying) {

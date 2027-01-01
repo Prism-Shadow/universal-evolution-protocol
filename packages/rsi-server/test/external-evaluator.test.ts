@@ -186,6 +186,86 @@ it("never redispatches a replacement after an interruption or a second failure",
   expect(answers.size).toBe(91);
 });
 
+it("can regrade a missing replacement without dispatching a third answer", async () => {
+  const {driver,batch,answers} = fixture();
+  const input = batch();
+  let original = "";
+  driver.grade = async task => {
+    if (!original) original = task.trial_id;
+    if (!task.regrade && (task.trial_id === original || answers.size > 90)) throw new Error("grader offline");
+    return {score:55};
+  };
+  await evaluate("run",input);
+  expect(await evaluate("retry",{...input,approvedRetryId:original})).toMatchObject({missing:1,reported:89});
+  expect(await evaluate("regrade",input)).toMatchObject({missing:0,reported:90});
+  expect(answers.size).toBe(91);
+});
+
+it("keeps fixed project slots across restart and refuses new answers on retry", async () => {
+  const {driver,answers,batch} = fixture();
+  let first = "";
+  let executorConcurrency = 4;
+  driver.grade = async task => {
+    if (!first) first = task.trial_id;
+    if (task.trial_id === first && !task.regrade) throw new Error("missing");
+    return {score:55};
+  };
+  const input = batch();
+  const limited = {...input, load() {
+    const live = input.load();
+    return {...live,inputs:{...live.inputs,dynamic_trials:false,max_trials:480,executor_concurrency:executorConcurrency,
+      trial_budget:{max_train:180,max_test:300}}};
+  }};
+  expect(await evaluate("run", limited)).toMatchObject({missing:1,reported:90});
+  await expect(evaluate("retry",{...limited,approvedRetryId:first})).rejects.toThrow(/regrading only/);
+  executorConcurrency = 2; // A renewed grant can tighten the local ceiling.
+  expect(await evaluate("regrade",limited)).toMatchObject({missing:0,reported:90});
+  expect(await evaluate("run",limited)).toMatchObject({missing:0,reported:90});
+  await expect(evaluate("run",{...limited,load() {
+    const live = limited.load();
+    live.inputs.evaluation.skill_text = "changed";
+    return live;
+  }})).rejects.toThrow(/arm changed/);
+  expect(answers.size).toBe(90);
+});
+
+it("checks legacy replacement attempts across sides before dispatching a fixed plan", async () => {
+  const {batch,answers,report,driver} = fixture();
+  driver.grade = async () => { throw new Error("missing"); };
+  const {training} = await evaluate("run",batch());
+  await evaluate("retry",{...batch(),approvedRetryId:training[0].trial_id});
+  expect(answers.size).toBe(91);
+  const input = batch();
+  const freshArm = {...input.load().inputs.evaluation,side:"candidate",candidate_id:"V1",skill_text:"candidate",recorded:[]};
+  const next = {...input,report,load:()=>({...input.load(),inputs:{concurrency:8,dynamic_trials:false,
+    max_trials:480,trial_budget:{max_train:180,max_test:300},evaluation:freshArm}})};
+  await expect(evaluate("run", next)).rejects.toThrow(/checkpoints conflict/);
+  expect(answers.size).toBe(91);
+});
+
+it("stops before dispatch when a reserved split is missing or the reviewed plan changes", async () => {
+  const {batch,answers} = fixture();
+  const input = batch();
+  for (const override of [
+    {executor_concurrency:0}, {executor_concurrency:1.5}, {dynamic_trials:false},
+    {dynamic_trials:false,trial_budget:{max_train:180,max_test:300},max_trials:479},
+    {dynamic_trials:false,trial_budget:{max_train:178,max_test:302},max_trials:480},
+    {dynamic_trials:false,trial_budget:{max_train:180,max_test:300},max_trials:480,runs_per_case:2},
+    {dynamic_trials:false,trial_budget:{max_train:180,max_test:300},max_trials:480,estimated_trials:200},
+  ]) {
+    await expect(evaluate("run",{...input,load() {
+      const live = input.load();
+      return {...live,inputs:{...live.inputs,...override}};
+    }})).rejects.toThrow(/Invalid/);
+  }
+  let loads = 0;
+  await expect(evaluate("run",{...input,load() {
+    const live = input.load();
+    return {...live,inputs:{...live.inputs,executor_concurrency:++loads > 1 ? 1 : 2}};
+  }})).rejects.toThrow(/Plan changed/);
+  expect(answers.size).toBe(0);
+});
+
 it.each([1,8])("resolves %i unknown invocations before starting new Student calls", async missing => {
   const {driver,batch,answers} = fixture();
   const answer = driver.answer;
@@ -222,7 +302,7 @@ it("does not submit a score that failed to persist and regrades only saved outpu
   } finally { db.close(); }
 });
 
-it.each([[2,3,4],[1,3,30]])("schedules %i/%i at authorized concurrency %i in bounded waves", async (train,test,ceiling) => {
+it.each([[2,3,4,2],[1,3,30,8],[2,3,4,0],[1,3,4,1]])("schedules %i/%i at authorized concurrency %i with local cap %i", async (train,test,ceiling,localCap) => {
   const {driver,batch,data,report,answers} = fixture();
   const split = {diagnostic:["a","b"],holdout:["c","d"]};
   const row = {state:{split,train_runs_per_case:train},runsPerCase:test,status:"running"};
@@ -232,7 +312,7 @@ it.each([[2,3,4],[1,3,30]])("schedules %i/%i at authorized concurrency %i in bou
     const arm={split:phase,side,...(side==="candidate" && {candidate_id:"C1"})};
     const request = {
       directory:batch().directory, report:(value:unknown)=>recordExternal(row,data,value),
-      prepare:async()=>({...driver,maxConcurrency:2,answer:async (task:Parameters<typeof driver.answer>[0])=>{
+      prepare:async()=>({...driver,...(localCap && {maxConcurrency:localCap}),answer:async (task:Parameters<typeof driver.answer>[0])=>{
         peak=Math.max(peak,++active);
         await Promise.resolve();
         active--;
@@ -251,7 +331,7 @@ it.each([[2,3,4],[1,3,30]])("schedules %i/%i at authorized concurrency %i in bou
   await run("test","candidate");
   recordExternal(row,data,{kind:"complete"});
   expect(answers.size).toBe(4*(train+test));
-  expect(peak).toBe(2);
+  expect(peak).toBe(Math.min(2,localCap || ceiling));
   expect(data.inputs.concurrency).toBe(ceiling);
   expect(externalReport(row,data)).toMatchObject({status:"completed",mean_delta:10});
 });

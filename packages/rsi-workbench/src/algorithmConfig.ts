@@ -15,6 +15,11 @@ export type AlgorithmForm = Omit<AlgorithmConfig, 'parameters'> & { parameters: 
 export type StrictPolicy = Partial<UpdatePolicy> & { teacher_model: string; teacher_thinking: string };
 
 export interface BudgetReceipt {
+  dynamic_trials?: boolean;
+  diagnostic?: number;
+  holdout?: number;
+  runs_per_case?: number;
+  train_runs_per_case?: number;
   executor_concurrency?: number;
   default_schedule?: {epochs:number; estimated_train_versions:number; max_train_versions:number};
   concurrency?: number;
@@ -61,14 +66,21 @@ export function readConfig(form?: AlgorithmForm) {
 
 export function validBudget(receipt: BudgetReceipt) {
   const b = receipt.trial_budget;
-  return !!b && count(b.estimated_train) && count(b.estimated_test) && count(b.max_train) && count(b.max_test) &&
+  const {runs_per_case:runs, train_runs_per_case:trainRuns, diagnostic, holdout} = receipt;
+  return !!b && count(receipt.max_trials) && count(receipt.estimated_trials) &&
+    count(b.estimated_train) && count(b.estimated_test) && count(b.max_train) && count(b.max_test) &&
+    (receipt.dynamic_trials !== false || (b.max_train === b.estimated_train && b.max_test === b.estimated_test &&
+      count(runs) && runs >= 2 && runs <= 50 && trainRuns === runs &&
+      count(diagnostic) && diagnostic > 0 && b.max_train === 2 * diagnostic * runs &&
+      count(holdout) && holdout > 0 && b.max_test === 2 * holdout * runs)) &&
     b.estimated_train <= b.max_train && b.estimated_test <= b.max_test &&
     b.estimated_train + b.estimated_test === receipt.estimated_trials && b.max_train + b.max_test === receipt.max_trials;
 }
 
 export function matchesConfig(request: AlgorithmConfig | undefined, receipt: BudgetReceipt) {
   const cfg = receipt.algorithm_config;
-  if (!request) return cfg === undefined && (receipt.trial_budget === undefined || validBudget(receipt));
+  if (!request) return cfg === undefined &&
+    ((receipt.trial_budget === undefined && receipt.dynamic_trials !== false) || validBudget(receipt));
   return isConfig(cfg) && validBudget(receipt) &&
     Object.keys(request).every(key => key === 'parameters' || request[key as keyof AlgorithmConfig] === cfg[key as keyof AlgorithmConfig]) &&
     Object.keys(request.parameters).length === Object.keys(cfg.parameters).length &&
@@ -81,6 +93,6 @@ export function skippedTest(report?: {status?: string; test_skipped_reason?: str
 
 export function reviewable(receipt: BudgetReceipt, recipe?: StrictPolicy) {
   if (receipt.algorithm_config && (recipe || !isConfig(receipt.algorithm_config))) return false;
-  return (!receipt.trial_budget && !receipt.algorithm_config && !recipe?.stop_condition && !recipe?.on_no_improvement)
+  return (receipt.dynamic_trials !== false && !receipt.trial_budget && !receipt.algorithm_config && !recipe?.stop_condition && !recipe?.on_no_improvement)
     || validBudget(receipt);
 }

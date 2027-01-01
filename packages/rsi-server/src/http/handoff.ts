@@ -6,6 +6,7 @@ import { activeUntil, handoffFor, handoffReport, isExpired, requireActive, type 
 import { ConsoleError, type ConsoleEnv } from "./console-auth.js";
 import type { ConsoleDeps } from "./console-routes.js";
 import { projectRound } from "../project/console-round.js";
+import { projectPlan, projectTrialBudget } from "../project/evaluation.js";
 import { bearerToken } from "./gate.js";
 import { readJsonObject } from "./shared.js";
 
@@ -32,10 +33,16 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
         canvas_id: item.canvas_id, expires_at: item.expires_at, read_only: true, status: run?.status ?? "expired", run_id: run?.run_id };
     }
     const time = now();
-    const report = handoffReport(repo.getExperiment(item.exp_id)!, item, time, true);
+    const row = repo.getExperiment(item.exp_id)!;
+    const report = handoffReport(row, item, time, true);
+    const plan = projectPlan(row);
     const expires_at = activeUntil(item);
-    return { ...fields, expires_at, ...(report ? {external_report:report} : {}),
-      status: terminal(report?.status) ?? run?.status ?? (isExpired(item, time) ? "expired" : item.status),
+    return { ...fields, expires_at,
+      ...(plan && {...projectTrialBudget(plan.split,row.runsPerCase),max_trials:plan.limit,
+        diagnostic:plan.split.diagnostic.length,holdout:plan.split.holdout.length,
+        train_runs_per_case:row.runsPerCase,runs_per_case:row.runsPerCase}),
+      ...(report ? {external_report:report} : {}),
+      status: terminal(report?.status) ?? run?.status ?? (isExpired(item, time, row) ? "expired" : item.status),
       run_id: run?.run_id };
   };
   app.get("/handoffs/:handoffId", owner, c => {
@@ -63,7 +70,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
         const h = lookup(id, round);
         if (h.owner !== auth.token.tokenId || h.handoff_id !== input.handoff_id || h.plan_id !== input.plan_id ||
             (h.status !== "authorized" && h.status !== "claimed")) fail(403, "permission_denied", "请先授权本次启动。");
-        requireActive(h, now());
+        requireActive(h, now(), repo.getExperiment(id)!);
         c.header("Cache-Control", "no-store");
         return c.json({ ...view(h), capability: capability(h) });
       }
@@ -75,20 +82,17 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     const action = c.req.param("action");
     const id = c.req.param("expId")!;
     const round = Number(c.req.param("round"));
-    let h = lookup(id, round);
+    const initial = lookup(id, round);
     const supplied = bearerToken(c.req.header("authorization"));
-    if (!supplied || !/^[a-f0-9]{64}$/.test(supplied) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(capability(h)))) {
+    if (!supplied || !/^[a-f0-9]{64}$/.test(supplied) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(capability(initial)))) {
       fail(403, "permission_denied", "交接身份未核实。");
     }
     const input = await readJsonObject(c, fail);
-    // Read slots and the freeze decision from one snapshot after the request body arrives.
-    const row = action === "inputs" ? repo.getExperiment(id) : null;
-    if (action === "inputs") {
-      const current = row && handoffFor(row, round);
-      if (!current || current.handoff_id !== h.handoff_id) fail(409, "handoff_inactive", "交接已失效。");
-      h = current;
-    }
-    requireActive(h, now());
+    // Read slots, budget and authorization together after the request body arrives.
+    const row = repo.getExperiment(id);
+    const h = row && handoffFor(row, round);
+    if (!row || !h || h.handoff_id !== initial.handoff_id) fail(409, "handoff_inactive", "交接已失效。");
+    requireActive(h, now(), row);
     const token = repo.getToken(h.owner);
     if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= now().getTime()) ||
         !token.scopes.includes(deps.project ? "project:run" : "experiment:run")) fail(403, "permission_denied", "授权已失效。");
@@ -102,7 +106,7 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
       if (h.status !== "claimed" || h.executor !== executor) fail(409, "claim_required", "请先领取交接。");
       const binding = { exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id };
       c.header("Cache-Control", "no-store");
-      if (action === "inputs" && row) {
+      if (action === "inputs") {
         const split = row.state.split as { diagnostic:string[]; holdout:string[] };
         return c.json({...binding, inputs:{...h.external.inputs, before:h.external.before,
           ...(input.evaluation !== undefined ? { evaluation: evaluationInputs(row, h.external, input.evaluation) } : {}),
@@ -115,13 +119,13 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     if (action !== "claim" && action !== "status" && action !== "recheck") {
       fail(403, "permission_denied", "Execution belongs to the external Agent.");
     }
-    if (action === "claim" && h.status !== "claimed") {
-      h = await experiments.updateHandoff(auth, id, round, "claim", { ...input, executor });
-    }
-    if (!h.external) fail(409, "handoff_inactive", "No external handoff.");
-    const report = h.executor ? externalReport(repo.getExperiment(id)!,h.external) : undefined;
-    return c.json({ exp_id:id, round, plan_id:h.plan_id, handoff_id:h.handoff_id, execution:"external",
-      status:terminal(report?.status) ?? h.status,
+    const claimed = action === "claim" && h.status !== "claimed"
+      ? await experiments.updateHandoff(auth, id, round, "claim", { ...input, executor })
+      : h;
+    if (!claimed.external) fail(409, "handoff_inactive", "No external handoff.");
+    const report = claimed.executor ? externalReport(row,claimed.external) : undefined;
+    return c.json({ exp_id:id, round, plan_id:claimed.plan_id, handoff_id:claimed.handoff_id, execution:"external",
+      status:terminal(report?.status) ?? claimed.status,
       ...(report ? {external_report:report} : {}) });
   });
 }

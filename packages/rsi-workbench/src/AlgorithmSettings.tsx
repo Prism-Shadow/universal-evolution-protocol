@@ -77,15 +77,20 @@ export function BudgetReview({receipt, recipe}: {receipt: BudgetReceipt; recipe?
   const b = receipt.trial_budget;
   const slots = receipt.executor_concurrency && receipt.concurrency && receipt.executor_concurrency < receipt.concurrency
     ? <span>授权并发上限 {receipt.concurrency}，执行器同时最多运行 {receipt.executor_concurrency} 题，其余分批执行。</span> : null;
-  if (!b && !cfg && !recipe?.stop_condition && !recipe?.on_no_improvement) return slots;
+  if (receipt.dynamic_trials !== false && !b && !cfg && !recipe?.stop_condition && !recipe?.on_no_improvement) return slots;
   const policy = recipe ?? cfg;
   if (!b || !reviewable(receipt,recipe))
     return <div className="rsi-engine-alert" role="alert">服务端配置或计分预算不完整，请重新核对计划。</div>;
   return <div className="rsi-engine-field" aria-label="授权前核对" style={{overflowWrap:'anywhere'}}>
     {slots}
     {receipt.default_schedule && <span>默认流程共 {receipt.default_schedule.epochs} 个 Epoch，最多评测 {receipt.default_schedule.max_train_versions} 组训练版本，含原版和复测。</span>}
-    <strong>预计计分 {receipt.estimated_trials} 次 · 最多 {receipt.max_trials} 次</strong>
-    <span>训练预计 {b.estimated_train} 次，最多 {b.max_train} 次。独立测试预计 {b.estimated_test} 次，最多 {b.max_test} 次。</span>
+    {receipt.dynamic_trials === false ? <>
+      <strong>项目最多作答 {receipt.max_trials} 次，含训练 {b.max_train} 次和独立测试 {b.max_test} 次</strong>
+      <span>训练只评测原版和一个候选。缺分时可复评原作答，追加作答需重新确认计划。</span>
+    </> : <>
+      <strong>预计计分 {receipt.estimated_trials} 次 · 最多 {receipt.max_trials} 次</strong>
+      <span>训练预计 {b.estimated_train} 次，最多 {b.max_train} 次。独立测试预计 {b.estimated_test} 次，最多 {b.max_test} 次。</span>
+    </>}
     {cfg && <span>{cfg.implementation} · v{cfg.implementation_version} · {JSON.stringify(cfg.parameters)}</span>}
     {policy && <><span>{recipe ? 'Teacher · '+recipe.teacher_model+'（'+recipe.teacher_thinking+'）' :
       'Teacher 沿用接收 Prompt 的会话模型和思考强度。'}</span><PolicySummary policy={policy}/></>}

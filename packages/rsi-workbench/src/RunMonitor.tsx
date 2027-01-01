@@ -162,10 +162,23 @@ export function useApplicationAccess(draft:Draft, experiment:Experiment | undefi
     report.gate_policy === 'holdout_mean_gt_3pp_v1' && report.can_apply !== false && report.proof_valid === true && report.proof_issued === true);
 }
 
+function budgetNotice(report?: VerificationReport['external_report']) {
+  if (!report?.budget_status) return null;
+  const {recorded,max_trials:limit} = report.trial_progress ?? {};
+  const counts = Number.isSafeInteger(recorded) && Number.isSafeInteger(limit)
+    ? `已记录 ${recorded} 次作答，批准上限 ${limit} 次。` : '';
+  return <p role="alert" className="rsi-engine-alert">
+    {report.budget_status === 'exceeded' ? '已超出评测预算。' : '历史记录与批准的评测计划不一致。'}
+    {counts}保留历史记录，停止追加评测和新写回。
+  </p>;
+}
+
 export function TrialMeter({compact=false}: {compact?:boolean}) {
   const live = useContext(RunContext);
   if (!live) return null;
   const {report, handoff, state, updated} = live;
+  const warning = budgetNotice(report?.external_report) ?? budgetNotice(handoff?.external_report);
+  if (warning) return warning;
   const skipped = skippedTest(report?.external_report) || skippedTest(handoff?.external_report);
   if (skipped) return <div className="trial-meter" role="status">保留原版 V0 · 已跳过独立测试</div>;
   const progress = report?.trial_progress;
@@ -250,6 +263,11 @@ export function HandoffReview({reset,confirmed,destination}: {reset:()=>void;con
   const [copy, note] = useState('');
   if (!live) return null;
   const {handoff:h, query, busy, error} = live;
+  const warning = budgetNotice(h?.external_report) ?? budgetNotice(live.report?.external_report);
+  if (warning) return <section className="rsi-engine-card">{warning}
+    {error && <p role="alert">{error}</p>}
+    <button className="rsi-engine-btn" disabled={busy} onClick={() => query()}>查询原任务</button>
+  </section>;
   if (skippedTest(h?.external_report)) return <SkippedTest/>;
   const invalid = !!h && !reviewable(h, h.reproduction);
   return <section className="rsi-engine-card"><h3>任务交接 · UEP Skill</h3>

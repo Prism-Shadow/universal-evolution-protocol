@@ -12,6 +12,8 @@ export function externalPrompt(plan: {
   reproduction?: Reproduction; algorithm_config?: AlgorithmConfig;
   executor_concurrency?: number;
   default_schedule?: import("./evaluator-profile.js").DefaultSchedule;
+  dynamic_trials?: boolean;
+  max_trials?: number;
   trial_budget?: {estimated_train:number;estimated_test:number;max_train:number;max_test:number};
   student: string; thinking: string; benchmark_id: string; algorithm: unknown;
   concurrency?: number; seed_evidence?: readonly unknown[];
@@ -50,6 +52,7 @@ export function externalPrompt(plan: {
       `- Teacher 会话　${policy.teacher_context === "isolated_per_experiment" ? "本实验复用一个独立会话" : "每次更新新建独立会话"}`,
     ] : []),
     ...(budget ? [`- 作答预算　预计训练 ${budget.estimated_train} 次、测试 ${budget.estimated_test} 次，最多训练 ${budget.max_train} 次、测试 ${budget.max_test} 次`] : []),
+    ...(plan.dynamic_trials === false ? [`- 项目上限　总计最多 ${plan.max_trials} 次。训练只允许原版和一个候选，测试预算不可挪用。缺分只能复评原作答，追加作答须重新确认计划。`] : []),
     ...(plan.seed_evidence?.length ? [`- 历史训练证据　${plan.seed_evidence.length} 条摘要，${plan.reproduction ? "不传入独立优化会话" : "仅供优化时参考"}`] : []),
     "",
     "实验要求",

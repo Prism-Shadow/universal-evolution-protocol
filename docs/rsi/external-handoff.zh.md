@@ -44,7 +44,13 @@
 - 到期后，所有者用原 `canvas_id`、`plan_id` 和并发数重新提交 `POST /handoff`。新编号需重新授权、领取，原编号失效。已领取的实验沿用原候选、分数和冻结选择。完成后撤销返回 `409 handoff_inactive`。
 - 交接创建后，使用同一控制台凭据读取题库时，`GET /console/v1/benchmarks/{id}` 保留分组信息，仅返回可见的题目，隐藏历史成绩，并标记 `holdout_locked: true`。直接读取受限单题返回 `403 holdout_locked`。同一凭据下所有涉及该题的交接均冻结或撤销后恢复。执行器应单独隔离本机题包和训练环境。
 
+### 固定项目预算
+
+专用项目的 `dynamic_trials=false` 表示固定预算。`max_trials` 等于 `trial_budget.max_train + trial_budget.max_test`。训练只允许登记一个候选，独立测试的份额保留给原版与冻结版本。具体次数见[核对项目评测次数](project-workbench.zh.md#核对项目评测次数)。Console 动态计划和严格复现按各自的授权配置执行。
+
 ## 取数和回传
+
+专用项目中选定的对话轮次仅供本地预览和计划核对。保存时只保留引用，交接前重新校验所选内容。选中一个轮次不授予执行端读取整段会话的权限。下表中的 `seed_evidence` 仅用于明确选定训练会话的流程。
 
 Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `handoff_id`。UEP Skill 使用本机连接调用 `GET /console/v1/handoffs/{handoff_id}`，仅交接所有者持有 `experiment:run` 权限时可获取 `exp_id`、`round`、`plan_id` 和对应的 `handoff_id`。查询不会授权或启动实验。后续请求仍校验计划与交接的绑定，取数和回传均需携带 `plan_id` 和 `handoff_id`。
 
@@ -59,7 +65,7 @@ Prompt 在实验参数首行显示「实验编号」，对应本次交接的 `ha
 | --- | --- |
 | 环境准备 | `{"kind":"progress","phase":"preparing"}`。派题和生成候选见[阶段与进度](experiment-api.zh.md#阶段与进度) |
 | 原版训练 | `{"kind":"trials","split":"train","side":"baseline","trials":[{"case_id":"A","repeat":1,"score":81,"passed":true}]}` |
-| 登记候选，可多次 | `{"kind":"candidate","candidate_id":"V1","text":"完整候选文本"}`。如需复评，在训练上报中设置 `"side":"candidate","candidate_id":"V1"` |
+| 登记候选 | `{"kind":"candidate","candidate_id":"V1","text":"完整候选文本"}`。固定项目只登记一个候选。允许多次更新的计划须遵守已授权的版本数。在候选训练上报中设置 `"side":"candidate","candidate_id":"V1"` |
 | 冻结一次 | `{"kind":"freeze","side":"candidate","candidate_id":"V1"}`，保留原版用 `{"kind":"freeze","side":"baseline"}` |
 | 独立测试 | 分别提交 `test` 的 `baseline` 和 `candidate`。后者代表冻结版本。仅在授权跳过且确认 `test_skipped_reason="no_training_improvement"` 时省略这一步。 |
 | 完成 | `{"kind":"complete"}`，可附 `teacher` 实际配置与用量、`summary` 脱敏小结。见[完成上报及服务端计时](experiment-api.zh.md#完成上报) |

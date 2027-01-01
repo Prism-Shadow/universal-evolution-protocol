@@ -4,7 +4,7 @@ import { draftReferences, restoreDraft } from '../src/draftStorage';
 import { AlgorithmSettings, BudgetReview } from '../src/AlgorithmSettings';
 import { matchesConfig, officePreset, readConfig, reviewable, toForm } from '../src/algorithmConfig';
 import { runPlanVerification } from '../src/engine-plan';
-import { HandoffReview, RunContext } from '../src/RunMonitor';
+import { HandoffReview, RunContext, TrialMeter, type Handoff } from '../src/RunMonitor';
 
 const form = toForm(officePreset);
 const receipt = {
@@ -79,6 +79,26 @@ const handoff = {...receipt, status:'pending', prompt:'sample', exp_id:'e', roun
   handoff_id:'h', execution:'external' as const, expires_at:'2099-01-01'};
 const live = {events:[], state:'idle' as const, busy:false, query:vi.fn(), handoff};
 
+it('requires the fixed project budget and shows both reservations before authorization', () => {
+  const fixed = {...handoff, dynamic_trials:false, estimated_trials:8, max_trials:8, algorithm_config:undefined,
+    diagnostic:1, holdout:1, runs_per_case:2, train_runs_per_case:2,
+    trial_budget:{estimated_train:4,max_train:4,estimated_test:4,max_test:4}};
+  const show = (item:Handoff) =>
+    render(<RunContext.Provider value={{...live,handoff:item}}><HandoffReview reset={vi.fn()}/></RunContext.Provider>);
+  const html = show(fixed);
+  expect(html).toContain('项目最多作答 8 次，含训练 4 次和独立测试 4 次');
+  expect(html).toContain('追加作答需重新确认计划');
+  expect(html).not.toMatch(/disabled=""[^>]*>授权本次启动/);
+  for (const change of [{trial_budget:undefined}, {max_trials:10}, {runs_per_case:3}, {holdout:undefined},
+    {trial_budget:{estimated_train:2,max_train:2,estimated_test:6,max_test:6}},
+    {trial_budget:{...fixed.trial_budget,max_train:5,max_test:3}}]) {
+    const invalid = {...fixed,...change};
+    expect(matchesConfig(undefined,invalid)).toBe(false);
+    expect(reviewable(invalid)).toBe(false);
+    expect(show(invalid)).toMatch(/disabled=""[^>]*>授权本次启动/);
+  }
+});
+
 it('keeps custom fields editable for the Office implementation and excludes editor state from the request', () => {
   const custom = {...form,custom:true} as const;
   const html = render(<AlgorithmSettings algorithm="skillopt" form={custom} change={vi.fn()}/>);
@@ -106,4 +126,17 @@ it('reports a skipped test without displaying an invitation to run again', () =>
   const html = render(<RunContext.Provider value={{...live,handoff:done}}><HandoffReview reset={vi.fn()}/></RunContext.Provider>);
   expect(html).toContain('已跳过独立测试');
   expect(html).not.toMatch(/授权本次启动|分差|复制 Prompt/);
+});
+
+it('keeps historical overages visible even when training stopped before the independent test', () => {
+  for (const budget_status of ['exceeded','incompatible'] as const) {
+    const done = {...handoff, status:'completed', external_report:{status:'completed', budget_status,
+      test_skipped_reason:'no_training_improvement', trial_progress:{scored:8,recorded:10,planned:8,max_trials:8}}};
+    for (const component of [<TrialMeter compact/>,<HandoffReview reset={vi.fn()}/>]) {
+      const html = render(<RunContext.Provider value={{...live,handoff:done}}>{component}</RunContext.Provider>);
+      expect(html).toContain(budget_status === 'exceeded' ? '已超出评测预算' : '历史记录与批准的评测计划不一致');
+      expect(html).toContain('已记录 10 次作答，批准上限 8 次');
+      expect(html).not.toMatch(/授权本次启动|复制 Prompt|已跳过独立测试|100%/);
+    }
+  }
 });

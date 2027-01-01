@@ -1,10 +1,31 @@
 import type { ExperimentRoundState, SideEvalOutput } from "../experiments/engine.js";
+import type { externalReport } from "../experiments/external.js";
 import { diagnosticCase } from "../experiments/diagnostic-feedback.js";
 import { markdown, projectLosses, trialBudget, type EvaluationPlan } from "./evaluation.js";
 import { MAX_MODEL_RETRIES } from "./recovery.js";
 import { trialCounts } from "./trial-ledger.js";
 import { usageTotals } from "../experiments/usage.js";
 import { projectStatistics, type ReportPlan } from "./statistics.js";
+
+/** Aggregate only. External work never creates an internal proof or grants access to candidate text. */
+export function externalProjectScores(report: ReturnType<typeof externalReport>, split: EvaluationPlan["split"]) {
+  const {scored, invalid, recorded = scored + invalid} = report.trial_progress;
+  const side = (stats: {score_mean: number} | undefined, cases: number) =>
+    stats ? {score:stats.score_mean, case_count:cases} : null;
+  return {
+    execution: "external", verified: false,
+    ...(report.budget_warning && {budget_status:report.budget_status, budget_warning:report.budget_warning}),
+    trial_counts: {recorded, scored, invalid:recorded - scored, interrupted:0, unconfirmed:0},
+    diagnostic: {
+      baseline: side(report.train.baseline, split.diagnostic.length),
+      candidate: side(report.train.candidate, split.diagnostic.length),
+    },
+    holdout: {
+      baseline: side(report.test.baseline, split.holdout.length),
+      candidate: side(report.test.candidate, split.holdout.length),
+    },
+  };
+}
 
 function scores(side: SideEvalOutput | undefined, details: boolean) {
   if (!side) return null;

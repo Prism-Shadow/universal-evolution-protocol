@@ -44,7 +44,7 @@ function result(slots, training, active = false, evidenceId) {
   };
 }
 
-async function execute(slot, driver, batch, save) {
+async function execute(slot, driver, batch, save, regrade) {
   const {trial_id, case_id, repeat} = slot;
   const task = {trial_id, case_id, repeat};
   const trace_filepath = "traces/" + trial_id;
@@ -76,8 +76,9 @@ async function execute(slot, driver, batch, save) {
   const trial = {...task, trace_filepath, ...pick(answer, metrics)};
   if (answer.evidence) trial.evidence = answer.evidence;
   try {
-    const grade = await driver.grade({...task, artifact: answer.artifact,
-      regrade: slot.reported === true && slot.trial?.score === null});
+    // A replacement that also has a missing grade cannot be acknowledged yet.
+    // Regrade its saved artifact in place, without a second Student invocation.
+    const grade = await driver.grade({...task, artifact: answer.artifact, regrade});
     if (!Number.isFinite(grade?.score) || grade.score < 0 || grade.score > 100) throw new Error("Missing score");
     trial.score = grade.score;
     if (typeof grade.passed === "boolean") trial.passed = grade.passed;
@@ -87,6 +88,37 @@ async function execute(slot, driver, batch, save) {
   }
   save({...slot, trial});
   slot.trial = trial;
+}
+
+// Receipts can change between waves. The authorized tasks, version, limits
+// and repetitions cannot. A project reserves both sides of each split.
+function dispatchPlan(inputs) {
+  const { evaluation: batch, concurrency, executor_concurrency: cap = concurrency } = inputs;
+  if (!Number.isSafeInteger(cap) || cap < 1 || !Array.isArray(batch?.case_ids) ||
+      new Set(batch.case_ids).size !== batch.case_ids.length ||
+      !Number.isSafeInteger(batch.repetitions) || batch.repetitions < 1) throw new Error("Invalid evaluation plan");
+  const { split, side, candidate_id, skill_text, case_ids, repetitions } = batch;
+  const { dynamic_trials, max_trials, trial_budget: budget } = inputs;
+  if (dynamic_trials === false) {
+    const { max_train: train, max_test: test } = budget ?? {};
+    if (![train, test, max_trials].every(n => Number.isSafeInteger(n) && n > 0 && n % 2 === 0) ||
+        (inputs.estimated_trials !== undefined && inputs.estimated_trials !== max_trials) ||
+        (budget?.estimated_train !== undefined && budget.estimated_train !== train) ||
+        (budget?.estimated_test !== undefined && budget.estimated_test !== test) ||
+        (inputs.train_runs_per_case !== undefined && inputs.train_runs_per_case !== repetitions) ||
+        (inputs.runs_per_case !== undefined && inputs.runs_per_case !== repetitions) ||
+        (inputs.training !== undefined && inputs.training * repetitions * 2 !== train) ||
+        (inputs.test !== undefined && inputs.test * repetitions * 2 !== test) ||
+        repetitions < 2 || repetitions > 50 ||
+        train + test !== max_trials || !["train","test"].includes(split) || !["baseline","candidate"].includes(side) ||
+        case_ids.length * repetitions * 2 !== (split === "train" ? train : test)) {
+      throw new Error("Invalid fixed project budget");
+    }
+  }
+  // The executor's local ceiling can change when renewing a grant. A lower
+  // ceiling must not invalidate existing answers or allow a new arm.
+  return digest([concurrency, dynamic_trials, max_trials, budget?.max_train, budget?.max_test,
+    split, side, candidate_id, skill_text, case_ids, repetitions]);
 }
 
 // load() rechecks the live capability, phase and authorized version. No task list,
@@ -99,6 +131,9 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
   if (!plan_id || !batch || !Number.isSafeInteger(authorized) || authorized < 1 || authorized > 32) {
     throw new Error("Missing plan");
   }
+  const dispatch = dispatchPlan(inputs);
+  const fixed = inputs.dynamic_trials === false;
+  if (fixed && mode === "retry") throw new Error("Fixed project budget permits regrading only");
   const root = join(directory, digest([exp_id, round, plan_id]));
   mkdirSync(root, {recursive: true, mode: 0o700});
   // A separate SQLite write lock bounds concurrency across ALL versions in this
@@ -148,13 +183,34 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
     }
     reconcile(batch);
     if (mode === "status") return result(slots, batch.split === "train", active && get.get("active")?.value === digest(arm), evidenceId);
+    if (fixed) {
+      // Keep one durable identity per arm, including on restart or loss of
+      // the last receipt. Never spend the same reservation on a second version.
+      const key = "project:" + arm.split + ":" + arm.side;
+      const prior = get.get(key);
+      if (prior && prior.value !== dispatch) throw new Error("Fixed project arm changed");
+      // Legacy evaluators could spend a second invocation without a scored
+      // replacement reaching UEP. Check the whole locked plan, even if this
+      // invocation starts on a different side. Only trial keys are SHA-256s.
+      const usage = db.prepare(`SELECT COUNT(*) AS used, SUM(CASE
+        WHEN NOT json_valid(value) THEN 1
+        WHEN json_type(value, '$.replaces') IS NOT NULL THEN 1
+        WHEN json_extract(value, '$.trial_id') IS NOT id THEN 1 ELSE 0 END) AS incompatible
+        FROM checkpoints WHERE length(id) = 64`).get();
+      const newAnswers = mode === "run" ? slots.filter(s => !s.started).length : 0;
+      if (usage.incompatible || usage.used + newAnswers > inputs.max_trials) {
+        throw new Error("Existing checkpoints conflict with the fixed project budget");
+      }
+      if (!prior) put.run(key, dispatch);
+    }
     put.run("active", digest(arm));
     const driver = await prepare(inputs);
     if (!driver?.identity || typeof driver.identity !== "string" ||
         typeof driver.answer !== "function" || typeof driver.grade !== "function") throw new Error("Missing driver");
     const cap = driver.maxConcurrency ?? authorized;
     if (!Number.isSafeInteger(cap) || cap < 1) throw new Error("Invalid executor concurrency");
-    const concurrency = Math.min(authorized,cap);
+    const ceiling = inputs.executor_concurrency ?? authorized;
+    const concurrency = Math.min(authorized, ceiling, cap);
     const previous = get.get("driver");
     if (previous && previous.value !== driver.identity) throw new Error("Executor or grader changed");
     if (!previous) put.run("driver", driver.identity);
@@ -162,7 +218,9 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
     async function waves(pending, step) {
       for (let i = 0; i < pending.length; i += concurrency) {
         const live = load();
-        if (live.exp_id !== exp_id || live.round !== round || live.plan_id !== plan_id) throw new Error("Plan changed");
+        if (live.exp_id !== exp_id || live.round !== round || live.plan_id !== plan_id ||
+            dispatchPlan(live.inputs) !== dispatch ||
+            (live.inputs.executor_concurrency ?? authorized) !== ceiling) throw new Error("Plan changed");
         reconcile(live.inputs.evaluation);
         await step(pending.slice(i, i + concurrency));
       }
@@ -185,7 +243,7 @@ export async function evaluate(mode, {directory, load, prepare, report, progress
     async function run(wave) {
       const jobs = await Promise.allSettled(wave.map(async s => {
         s.acknowledged = false;
-        await execute(s, driver, batch, save);
+        await execute(s, driver, batch, save, mode === "regrade");
       }));
       await submit(wave.filter((_, j) => jobs[j].status === "fulfilled"));
       if (jobs.some(job => job.status === "rejected")) throw new Error("Unresolved trial");
