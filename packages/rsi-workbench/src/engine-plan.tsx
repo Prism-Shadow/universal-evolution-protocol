@@ -690,7 +690,9 @@ export default function EnginePlan(props: EnginePlanProps) {
           <button type="button" className="rsi-engine-btn" onClick={() => open('bench')}>更改题库</button>
         </div>}
         {mode === 'evolve' && <>
-          <p>evolve · target_harness · holdout_mean_gt_3pp_v1</p>
+          <p>由外部 Agent 执行 RSI 优化，沿用当前对话的模型和思考等级。写回前需另行确认。</p>
+          <p>被测模型（Student） · {student || '由服务端配置'}</p>
+            {healthInfo?.harness_version && <p>Harness 版本 {healthInfo.harness_version}{healthStudent?.thinking ? ` · thinking ${healthStudent.thinking}` : ''}</p>}
           <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>
         </>}
         <dl className="rsi-engine-specs">
