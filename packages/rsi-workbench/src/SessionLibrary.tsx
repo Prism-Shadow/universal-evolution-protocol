@@ -50,6 +50,7 @@ interface ExtractionAttempt {
 export interface SessionExtractProps extends PanelProps {
   win?: WindowLike | null;
   reviewOnly?: boolean;
+  onChangeOrigin?: () => void;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -282,6 +283,7 @@ function SessionPicker(props: SessionExtractProps) {
   if (!source) return <p>尚未连接会话来源。</p>;
   const sourceId = source.source_id;
   const { items = [], next } = draft.sessionIndex ?? {};
+  const files = !!draft.sessionIndex?.files;
   const stored = draft.sessionIndex ? !!draft.sessionIndex.stored : selected.length > 0 && selected.every(isStored);
   const selectedById = new Map(selected.map(row => [sessionKey(row), row]));
   const selectedVersions = new Set(selected.map(sessionVersionKey));
@@ -335,8 +337,11 @@ function SessionPicker(props: SessionExtractProps) {
   function switchList(saved: boolean) {
     void request('读取中…', { retry: () => switchList(saved) }, async signal => {
       const page = await sessionPage(api, sourceId, 0, signal, saved);
-      setDraft({ ...draftRef.current, sessionIndex: page });
-      if (!explicit) cache(new Map());
+      setDraft({ ...draftRef.current, sessionIndex: page, ...(explicit ? {selectedSessions:[], selectedTurns:undefined} : {}) });
+      if (explicit) {
+        pick(new Map()); allowSnapshot(false); allowMaterial(false); allowTraining(false);
+      }
+      cache(new Map());
       expand(undefined);
       restrict(false);
       filter('');
@@ -407,7 +412,11 @@ function SessionPicker(props: SessionExtractProps) {
 
   function importSelected() {
     void request('导入中…', 'confirm', async signal => {
-      const tasks = await importSessions(api, selected, imported, turns, questions, signal);
+      const tasks = await importSessions(api, selected, imported, turns, questions, signal).catch(error => {
+        if (!files || selected.length < 2 || signal.aborted) throw error;
+        const detail = error instanceof Error ? error.message : '文件导入未完成。';
+        throw new Error(detail + ' 部分文件可能已保存，保留当前选择重试可避免重复导入。');
+      });
       const changed = tasks.length !== imported.length || tasks.some((row, i) => row !== imported[i]);
       signal.throwIfAborted();
       const current = draftRef.current;
@@ -570,25 +579,26 @@ function SessionPicker(props: SessionExtractProps) {
       {choosing ? (
         <>
           <div className="tool-line">
-            <div className="seg-group" aria-label="会话来源">
+            {!explicit && <div className="seg-group" aria-label="会话来源">
               <button type="button" className={`seg-btn${stored ? ' active' : ''}`} disabled={!!busy} aria-pressed={stored} onClick={() => switchList(true)}>已导入</button>
               <button type="button" className={`seg-btn${!stored ? ' active' : ''}`} disabled={!!busy} aria-pressed={!stored} onClick={() => switchList(false)}>来源会话</button>
-            </div>
+            </div>}
+            {props.onChangeOrigin && <button disabled={!!busy} onClick={props.onChangeOrigin}>改用其他方式</button>}
             <strong>
               {explicit ? sourceLabel(source) : driverName(source)} · {next != null ? '已加载 ' : ''}
               {items.length} 条会话
             </strong>
-            <button
+            {!files && <button
               className="quiet-link"
               disabled={!!busy}
               onClick={() => switchList(stored)}
             >
               <SvgIcon id="refresh" size={14} /> {stored ? '刷新列表' : '重新扫描'}
-            </button>
+            </button>}
           </div>
 
           {locked ? <small>仅供查看。本轮题目请在测试题库中查看。</small> : (
-            <small>{stored
+            <small>{files ? '请检查每条对话。确认后仅上传所选文件中的全部用户请求，请勿包含敏感内容。' : stored
               ? '可复用此来源已保存的快照。选题和编辑只影响当前实验。'
               : !showExtraction ? '预览不会保存会话。确认导入后，所选快照才会保存到当前服务。'
               : '预览不会保存会话。导入或提题时，所选会话的快照将保存到当前服务，供其他实验复用。'}</small>
@@ -883,10 +893,12 @@ function SessionPicker(props: SessionExtractProps) {
             </button>
           )}
           {!onlySelected && !draft.sessionIndex && !message && !busy && (
-            <p className="picker-empty">选择「已导入」复用快照，或查看来源会话。</p>
+            <p className="picker-empty">请扫描历史会话或导入对话文件。</p>
           )}
           {!onlySelected && draft.sessionIndex && !items.length && !message && !busy && (
-            <p className="picker-empty">{stored ? '此来源暂无已导入的会话，请切换到「来源会话」。' : '这个 Agent 还没有可用的历史会话。请在当前专用项目中完成一条不含敏感信息的演示对话，保存后重新扫描；也可返回选择已授权快照。'}</p>
+            <p className="picker-empty">{stored ? '此来源暂无已导入的会话，请切换到「来源会话」。' : source.driver === 'codex' ? '当前 Codex 目录没有对话。请核对目录，或在此来源完成普通对话后重扫。隔离评测记录不会自动列入。' : '当前项目没有可用的历史会话。可重新扫描，或改用其他方式。'}
+              {!stored && source.driver === 'codex' && source.codex_home && <><br/><code>{source.codex_home}</code></>}
+            </p>
           )}
 
           {!locked && showExtraction && (
@@ -948,6 +960,8 @@ function SessionPicker(props: SessionExtractProps) {
             </div>
           )}
 
+          {explicit && !locked && !items.length && !selected.length && !imported.length &&
+            <footer className="picker-footer trace-footer"><button type="button" onClick={()=>open(null)}>取消</button></footer>}
           {!locked && (items.length > 0 || selected.length > 0 || imported.length > 0) && (
             <footer className={explicit ? 'picker-footer trace-footer' : 'picker-footer'}>
               <div>
@@ -970,7 +984,7 @@ function SessionPicker(props: SessionExtractProps) {
                       ? `有 ${hidden} 条不在当前结果中`
                       : draft.benchmark && !draft.useExistingBank
                         ? '更换会话后需重新生成题库'
-                        : allStored && !receiptMissing ? '复用已保存的快照' : extractHint}
+                        : !explicit && allStored && !receiptMissing ? '复用已保存的快照' : extractHint}
                 </small>
               </div>
               {!explicit && !!imported.length && (
@@ -988,10 +1002,10 @@ function SessionPicker(props: SessionExtractProps) {
                 </button>
               )}
               {explicit ? <div className="trace-consent">
-                <label><input type="checkbox" checked={snapshot} disabled={!!busy} onChange={e => allowSnapshot(e.target.checked)}/>保存或复用所选会话快照</label>
-                <label><input type="checkbox" checked={material} disabled={!!busy} onChange={e => allowMaterial(e.target.checked)}/>用作提题素材（实验性）</label>
-                <label><input type="checkbox" checked={evidenceAllowed} disabled={!!busy} onChange={e => allowTraining(e.target.checked)}/>整条会话用作训练证据</label>
-                <small>请逐条预览后确认，每条会话选择一条 Trace。</small>
+                <label><input type="checkbox" checked={snapshot} disabled={!!busy} onChange={e => allowSnapshot(e.target.checked)}/>同意保存所选对话</label>
+                <label><input type="checkbox" checked={material} disabled={!!busy} onChange={e => allowMaterial(e.target.checked)}/>允许从对话中提取题目</label>
+                {!files && <label><input type="checkbox" checked={evidenceAllowed} disabled={!!busy} onChange={e => allowTraining(e.target.checked)}/>整条会话用作训练证据</label>}
+                <small>每条对话选一个用户请求，逐条预览后确认。</small>
               </div> : showExtraction && <button
                 type="button"
                 disabled={!!busy || !selected.length || selected.length > MAX_SELECTED_SESSIONS}

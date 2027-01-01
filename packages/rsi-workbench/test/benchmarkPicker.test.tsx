@@ -31,6 +31,8 @@ describe('导入题库', () => {
     const api = vi.fn();
     const props = {api, canvasId:'canvas', overview:{namespace:'demo',session:{},benchmarks:[bank]}} as unknown as PanelProps;
     const html = renderToStaticMarkup(<BenchmarkPicker {...props} onSave={api}/>);
+    expect(html).toMatch(/aria-label="题库来源"><button[^>]+>根据 Trace 生成题库<\/button><button[^>]+>导入题库<\/button>/);
+    expect(html).toMatch(/class="bank-row"[^>]* aria-pressed="false"/);
     for (const label of ['手动导入','让 Agent 导入','复用已有题库','Demo']) expect(html).toContain(label);
     expect(html).not.toMatch(/JSON|题库 ID|case_id|<input|<textarea/);
     expect(api).not.toHaveBeenCalled();

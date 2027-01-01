@@ -62,6 +62,7 @@ import {
   type GuideAction,
 } from './guide.js';
 import { useStepMotion } from './stepMotion';
+import BackupPath from './BackupPath';
 import './style.css';
 import './stepMotion.css';
 
@@ -266,6 +267,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const [systemQuiet, setSystemQuiet] = useState<boolean>(() => prefersReducedMotion());
   const [narrow, setNarrow] = useState(false);
   const [summary, setSummary] = useState<string>();
+  const [backupReceipt, setBackupReceipt] = useState<{canvas:string; path:string}>();
   const [drawer, setDrawer] = useState(false);
   const collapsed = narrow ? !drawer : prefs.collapsed;
 
@@ -401,6 +403,10 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       workspace.items[0]
     );
   }, [workspace]);
+
+  useEffect(()=>{
+    if (activeCanvas?.openNode || activeCanvas?.id !== backupReceipt?.canvas) setBackupReceipt(undefined);
+  },[activeCanvas?.id,activeCanvas?.openNode,backupReceipt?.canvas]);
 
   const activeExperiment = useMemo(() => {
     if (!workspace || !overview || !activeCanvas) return undefined;
@@ -644,7 +650,12 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       canvasId={boundCanvasId}
       node={activeCanvas.openNode}
       draft={activeCanvas.draft}
-      setDraft={(nextDraft) => handleSetDraft(boundCanvasId, nextDraft)}
+      setDraft={(nextDraft) => {
+        if (activeCanvas.openNode === 'skill' && typeof nextDraft !== 'function' && nextDraft.target?.backup_path) {
+          setBackupReceipt({canvas:boundCanvasId, path:nextDraft.target.backup_path});
+        }
+        handleSetDraft(boundCanvasId, nextDraft);
+      }}
       experiment={activeExperiment}
       bind={(exp) => handleBindExperiment(boundCanvasId, exp)}
       round={activeCanvas.round}
@@ -779,6 +790,8 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           />
         )}
 
+        {backupReceipt?.canvas===boundCanvasId && draft.target?.backup_path === backupReceipt.path && !activeCanvas.openNode &&
+          <BackupPath path={backupReceipt.path} onDismiss={()=>setBackupReceipt(undefined)}/>}
         {draft.pendingNoticeBenchmark && (
           <div className="inline-banner inline-banner--warn" role="status">
             <SvgIcon id="alert" size={14} />

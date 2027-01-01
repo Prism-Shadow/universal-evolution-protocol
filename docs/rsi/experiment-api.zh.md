@@ -111,8 +111,8 @@ Agent 按版本在本地 `report.md` 记录配置、训练观察、修改依据�
 | --- | --- |
 | ① 连接 Agent | 打开面板，通过 `GET /session`、`GET /sources` 读取可选来源，选定后保存到画布 |
 | ② 连接适配器 | 用户点击连接或检查，`GET /sources/{source_id}/health` 查看连接和扫描能力。需要采集 Hook 时，经单独确认后才使用 `POST /v1/hooks` 安装，`GET /v1/hooks` 查看状态 |
-| ③ 选择优化目标 | `POST /sources/{source_id}/targets/preview` 列举和预览。确定目标和版本后，`POST /sources/{source_id}/targets/import` 带 `backup=true` 保存备份 |
-| ④ 选择历史对话 | 进入面板，确认扫描后调用 `GET /sessions`，用 `GET /sessions/{source_id}/{session_id}` 预览。确认所选会话后 `POST /sessions/materialize` 保存快照 |
-| ⑤ 选择 Benchmark | 确认历史对话后，`GET /benchmarks` 复用题库，或用 `POST /benchmarks/import` 导入。通过 `GET /benchmarks/{benchmark_id}` 确认版本和划分 |
+| ③ 选择优化目标 | 用 `POST /sources/{source_id}/targets/preview` 列出并预览 Skill。确认后向 `POST /sources/{source_id}/targets/import` 传 `backup=true`。返回的 `target.backup_path` 是服务器上 `SKILL.md` 的绝对路径，`target.backup_ref` 是版本标识 |
+| ④ 选择历史对话 | 扫描时用 `GET /sessions?source_id={source_id}` 列出对话，`GET /sessions/{source_id}/{session_id}` 预览，确认后 `POST /sessions/materialize`。导入文件时直接在本地预览，确认后每个文件只调用一次 `POST /sessions/import` 上传用户请求，再按返回的版本核对内容 |
+| ⑤ 选择题库 | 从对话生成或导入新题库都用 `POST /benchmarks/import`。已有题库用 `GET /benchmarks` 列出，`GET /benchmarks/{benchmark_id}` 核对版本和划分 |
 | ⑥ 启动优化 | 上层创建计划与交接，用户发送 Prompt。下层领取、取数、评测、委派、登记候选、冻结和测试，再上报完成。上层查询进度和结果 |
 | ⑦ 应用结果 | `GET R/report` 审阅测试分数、用量及 Diff，用户确认后 `POST R/deploy`。返回②复核连接和当前版本，必要时使用 `POST /sources/{source_id}/targets/rollback` |

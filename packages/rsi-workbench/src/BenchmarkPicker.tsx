@@ -3,6 +3,10 @@ import type { Benchmark, Draft, PanelProps } from './contract';
 import { githubLink, localSource, previewSource, previewSplit, verifyBank, type BankChoice } from './benchmarkSource';
 import { benchmarkPrompt, boundTarget, contactBoundSession } from './benchmarkAgent';
 import { usePenguinTarget } from './usePenguinTarget';
+import { hasSavedSessions } from './canvasState';
+import { mapLimited } from './skillCatalog';
+import { generateFromSessions, generationIssue, readTask, splitSessions } from './sessionTasks';
+import SessionLibrary from './SessionLibrary';
 import './benchmark-picker.css';
 
 type Group = 'diagnostic' | 'holdout';
@@ -36,7 +40,7 @@ export function parseBenchmark(input: Record<string, unknown>): Upload {
 }
 
 type Props = PanelProps & {onSave: (draft: Draft) => void};
-type Mode = 'home' | 'github' | 'local' | 'agent';
+type Mode = 'home' | 'trace' | 'github' | 'local' | 'agent';
 
 export default function BenchmarkPicker(p: Props) {
   return <Picker key={JSON.stringify([p.overview.namespace,p.canvasId])} {...p}/>;
@@ -44,6 +48,7 @@ export default function BenchmarkPicker(p: Props) {
 
 function Picker(p: Props) {
   const [mode, setMode] = useState<Mode>('home');
+  const [preview, setPreview] = useState<Draft>();
   const [files, setFiles] = useState<File[]>([]);
   const [link, setLink] = useState('');
   const [choice, inspect] = useState<BankChoice>();
@@ -67,7 +72,7 @@ function Picker(p: Props) {
     finally { pending(false); controller.current = null; }
   }
   function reset(next: Mode) {
-    setMode(next); inspect(undefined); setFiles([]); setTrain(''); fail(''); notify(''); setPrompt(''); setSent(false); verify('');
+    setMode(next); setPreview(undefined); inspect(undefined); setFiles([]); setTrain(''); fail(''); notify(''); setPrompt(''); setSent(false); verify('');
   }
   function preflight() {
     void run(async signal => {
@@ -79,6 +84,7 @@ function Picker(p: Props) {
   }
   function reuse(summary: Benchmark) {
     void run(async signal => {
+      inspect(undefined);
       const bank = await verifyBank(p.api, {kind:'reuse', bank:summary}, signal);
       signal.throwIfAborted();
       inspect({kind:'reuse', bank});
@@ -93,7 +99,7 @@ function Picker(p: Props) {
     });
   }
   function row(b: Benchmark) {
-    return <button className="bank-row" key={b.benchmark_id} disabled={busy} onClick={() => reuse(b)}>
+    return <button className="bank-row" data-benchmark={b.benchmark_id} key={b.benchmark_id} aria-pressed={choice?.kind==='reuse' && choice.bank.benchmark_id===b.benchmark_id} disabled={busy} onClick={() => reuse(b)}>
       {b.name} · {b.benchmark_id}<small>训练集 {b.diagnostic} / 测试集 {b.holdout}{b.draft_only ? ' · 仅草稿' : b.synthetic_holdout ? ' · 含合成测试集' : ''}</small>
     </button>;
   }
@@ -105,7 +111,57 @@ function Picker(p: Props) {
   const bank = choice?.bank;
   const unassigned = choice?.kind === 'import' && choice.bank.needs_split ? choice.bank.case_ids : undefined;
   const splitReady = unassigned && Number.isSafeInteger(Number(train)) && Number(train) > 0 && Number(train) < unassigned.length;
+  const methods = <div className="bank-methods" role="group" aria-label="题库来源">
+    <button disabled={busy} aria-pressed={mode==='trace'} onClick={()=>reset('trace')}>根据 Trace 生成题库</button>
+    <button disabled={busy} aria-pressed={mode!=='trace'} onClick={()=>reset('home')}>导入题库</button>
+  </div>;
+  if (mode === 'trace') {
+    const ready = !p.experiment && hasSavedSessions(p.draft);
+    const rows = p.draft.imported ?? p.draft.restoreSessions ?? [];
+    const split = splitSessions(preview?.imported ?? [], preview?.source?.source_id ?? '');
+    const issue = preview && generationIssue(preview);
+    const prepare = () => ready && run(async signal => {
+      const imported = p.draft.imported ?? await mapLimited(p.draft.restoreSessions ?? [], signal,
+        row => readTask(p.api, row, signal));
+      signal.throwIfAborted();
+      setPreview({...p.draft, imported, restoreSessions:undefined, sessionIndex:undefined,
+        selectedSessions:undefined, selectedTurns:undefined, materialAllowed:true, useExistingBank:false, benchmark:undefined});
+    });
+    const build = () => ready && preview && !issue && run(async signal => {
+      const benchmark = await generateFromSessions(p.api, preview, signal);
+      signal.throwIfAborted();
+      p.refresh();
+      if (!benchmark.content_sha256 || !benchmark.split_digest || benchmark.draft_only) {
+        throw new Error('无法核实新题库版本。请在题库列表中检查。');
+      }
+      // Only training traces may be shared with the Teacher.
+      const evidence = preview.evidence?.filter(id => split.training.some(t => t.session_id === id));
+      p.onSave({...preview, benchmark, evidence, pendingNoticeBenchmark:undefined, pendingBenchmarkId:undefined});
+    });
+    return <section className="desktop-tools step-form benchmark-picker" aria-busy={busy}>
+      {methods}
+      {preview ? <>
+        <p>训练 {split.training.length} 题 · 独立测试 {split.test.length} 题。仅训练题的会话可用作训练证据。</p>
+        <fieldset disabled={busy}><SessionLibrary {...p} draft={preview} reviewOnly setDraft={change=>setPreview(current=>
+          typeof change === 'function' ? current && change(current) : change)}/></fieldset>
+      </> : !ready || rows.length < 2 ? <p>请在第 4 步至少选择两条任务不同的对话，或直接导入题库。</p>
+        : <p>从已选的 {rows.length} 条对话中各提取一个任务，去重后交替分入训练集和测试集。可在预览时修改题目和评分规则。</p>}
+      {error && <p role="alert">{error}</p>}
+      <footer>
+        <button disabled={busy} onClick={()=>p.open(null)}>取消</button>
+        {!ready || rows.length < 2 ? <button onClick={()=>p.open('sessions')}>选择历史会话</button>
+          : preview ? <button className="primary" disabled={busy || !!issue} onClick={build}>{busy ? '正在生成…' : '确认生成并使用'}</button>
+          : <button className="primary" disabled={busy} onClick={prepare}>{busy ? '正在读取…' : '授权读取并预览'}</button>}
+      </footer>
+    </section>;
+  }
   return <section className="desktop-tools step-form benchmark-picker" aria-busy={busy}>
+    {methods}
+    {mode==='home' && <>
+      <div className="bank-methods"><button disabled={busy} onClick={() => reset('github')}>手动导入</button>
+        <button disabled={busy} onClick={() => reset('agent')}>让 Agent 导入</button></div>
+      {!!banks.length && <><strong>复用已有题库</strong><div className="step-choices">{banks.map(row)}</div></>}
+    </>}
     {choice && bank ? <div role="status">
       <strong>{bank.name}{choice.kind === 'reuse' && ` · ${bank.benchmark_id} · 训练 ${bank.diagnostic} / 独立测试 ${bank.holdout}`}</strong>
       {bank.draft_only && <p>仅草稿 · 不能用于实验{choice.kind === 'import' && choice.bank.format === 'harbor' ? '。缺少文本评分标准，请为每题提供 rubric.md 或使用已配置的 Harbor 运行器。' : '。'}</p>}
@@ -126,12 +182,7 @@ function Picker(p: Props) {
         {choice.kind === 'import' && choice.bank.snapshot_sha && <p>提交 {choice.bank.snapshot_sha}</p>}
         <p>内容 {bank.content_sha256}</p><p>划分 {bank.split_digest}</p>
       </details>
-    </div> : mode === 'home' ? <>
-      <div className="bank-methods"><button disabled={busy} onClick={() => reset('github')}>手动导入</button>
-        <button disabled={busy} onClick={() => reset('agent')}>让 Agent 导入</button></div>
-      {!!banks.length && <><strong>复用已有题库</strong>{banks.slice(0,3).map(row)}
-        {banks.length > 3 && <details><summary>更多题库（{banks.length-3}）</summary>{banks.slice(3).map(row)}</details>}</>}
-    </> : <>
+    </div> : mode === 'home' ? null : <>
       {!agent && <div className="bank-methods">
         <button disabled={busy} aria-pressed={mode === 'github'} onClick={() => reset('github')}>GitHub 链接</button>
         <button disabled={busy} aria-pressed={mode === 'local'} onClick={() => reset('local')}>本地文件</button>
@@ -167,7 +218,7 @@ function Picker(p: Props) {
     {busy && <small role="status">处理中…</small>}
     <footer>
       <button disabled={busy} onClick={() => p.open(null)}>取消</button>
-      {(mode !== 'home' || choice) && <button disabled={busy} onClick={() => { if (choice) { inspect(undefined); fail(''); } else reset('home'); }}>返回</button>}
+      {mode !== 'home' && <button disabled={busy} onClick={() => { if (choice) { inspect(undefined); fail(''); } else reset('home'); }}>返回</button>}
       {choice && unassigned ? <button className="primary" disabled={busy || !splitReady}
         onClick={() => run(async signal=>inspect(await previewSplit(p.api,choice,Number(train),signal)))}>核对划分</button>
         : choice ? !(choice.kind === 'reuse' && bank?.draft_only) && <button className="primary" disabled={busy} onClick={() => confirm(choice)}>{choice.kind === 'reuse' ? '确认使用此版本' : bank?.draft_only ? '确认保存草稿' : '确认导入并使用'}</button>

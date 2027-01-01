@@ -216,10 +216,16 @@ describe("codex driver", () => {
     expect(wired.eval.run).toBe(false);
   });
 
-  it.each([true, false])("advertises mixed Codex preview only without background capture (capture=%s)", async (backgroundCapture) => {
+  it.each([
+    { connectionModes: ["push", "pull"] as const, backgroundCapture: true },
+    { connectionModes: ["push", "pull"] as const, backgroundCapture: false },
+    { connectionModes: ["pull"] as const, backgroundCapture: true },
+    { connectionModes: ["pull"] as const, backgroundCapture: false },
+    { connectionModes: ["push"] as const, backgroundCapture: false },
+  ])("offers preview only on bound on-demand pull sources ($connectionModes, capture=$backgroundCapture)", async ({ connectionModes, backgroundCapture }) => {
     const { config, db } = setup();
-    const { sourceId, stateDir, projectId, connectionModes } = config;
-    const driver = new CodexDriver({ db, config: { ...config, backgroundCapture }, evalAvailable: false });
+    const { sourceId, stateDir, projectId } = config;
+    const driver = new CodexDriver({ db, config: { ...config, connectionModes, backgroundCapture }, evalAvailable: false });
     const app = createAdapterApp({
       driver, db, sourceId, projectId, connectionModes,
       engine: createSkillEngine({ db, stateDir, sourceId, harnessType: "codex" }),
@@ -229,8 +235,8 @@ describe("codex driver", () => {
     const get = async (route: string) =>
       (await app.request(route, { headers: { authorization: "Bearer token-read" } })).json();
     const info = await get("/v1/info");
-    expect(info).toMatchObject({ connection_modes: ["push", "pull"], extensions: { binding: { project_id: projectId } } });
-    if (backgroundCapture) {
+    expect(info).toMatchObject({ connection_modes: connectionModes, extensions: { binding: { project_id: projectId } } });
+    if (backgroundCapture || !connectionModes.some(mode => mode === "pull")) {
       expect(info).not.toHaveProperty("extensions.workbench_preview");
       return;
     }
@@ -241,6 +247,48 @@ describe("codex driver", () => {
     expect(JSON.stringify(list)).not.toContain("hello");
     expect(await get("/v1/traces/sess-1?preview=1")).toHaveProperty("snapshot.records");
     expect(db.queue.getSession(sourceId, "sess-1")).toBeNull();
+  });
+
+  it("rescans new CLI greetings in the bound home without reading a separate evaluation home", async () => {
+    const { driver, config, db } = setup();
+    const home = config.codexHome;
+    const sessions = path.join(home, "sessions");
+    const isolated = path.join(home, "..", "evaluation", ".codex");
+    mkdirSync(isolated, { recursive: true });
+    renameSync(sessions, path.join(isolated, "sessions"));
+    expect((await driver.listTraces({})).sessions).toEqual([]);
+    const day = path.join(sessions, "2026", "12", "31");
+    mkdirSync(day, { recursive: true });
+    expect((await driver.listTraces({})).sessions).toEqual([]);
+    const cwd = path.join(home, "..", "project");
+    const timestamp = "2026-12-31T11:46:49.255Z";
+    const id = "cli-greeting";
+    const data = [
+      { type: "session_meta", payload: { id, timestamp, cwd, cli_version: "0.177.3" } },
+      { type: "turn_context", payload: { cwd } },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "你好" }] } },
+      { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "你好！" }] } },
+    ];
+    writeFileSync(path.join(day, "rollout-greeting.jsonl"), data.map(row => jsonLine({ timestamp, ...row })).join(""));
+    const list = await driver.listTraces({});
+    expect(list.sessions.map(session => session.session_id)).toEqual([id]);
+    expect(JSON.stringify(list)).not.toContain("你好");
+    const { snapshot } = await driver.pullTrace({ session_id: id, preview: true }, () => 1);
+    expect(JSON.stringify(snapshot.records)).toContain("你好！");
+    expect(db.queue.getSession(config.sourceId, id)).toBeNull();
+  });
+
+  it("distinguishes an unreadable source from an empty home and keeps readable siblings available", async () => {
+    const { driver, config } = setup();
+    const root = path.join(config.codexHome, "sessions");
+    writeFileSync(path.join(root, "rollout-corrupt.jsonl"), "not a rollout\n");
+    expect((await driver.listTraces({})).sessions.map(item => item.session_id)).toEqual(["sess-1"]);
+    renameSync(path.join(root, "2026"), path.join(config.codexHome, "outside"));
+    const failure = { code: "source_unavailable", phase: "pull_traces", status: 503 };
+    await expect(driver.listTraces({})).rejects.toMatchObject(failure);
+    renameSync(root, root + "-old");
+    writeFileSync(root, "not a directory");
+    await expect(driver.listTraces({})).rejects.toMatchObject(failure);
   });
 
   it("does not list linked transcripts or follow a sessions directory into another Codex home", async () => {

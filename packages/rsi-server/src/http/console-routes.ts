@@ -77,6 +77,7 @@ import { projectRound } from "../project/console-round.js";
 import { mountProjectRoutes } from "../project/routes.js";
 
 export interface ConsoleDeps {
+  dataDir?: string;
   project?: ProjectLifetime;
   lifetime?: ProjectLifetime;
   projectRuntime?: ProjectLifetime["runtime"];
@@ -712,7 +713,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const scope = requireString(body, "scope", fail, 128);
       const version = requireString(body, "version", fail, 256);
       const result = await importSkillTarget({
-        backup: body.backup === true, repo,
+        backup: body.backup === true, dataDir: deps.dataDir, repo,
         adapterClient: deps.adapterClient,
         source,
         projectId: auth.projectId,
@@ -728,7 +729,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         tokenId: auth.token.tokenId,
         action: "target.import",
         proofSha256: null,
-        backupId: null,
+        backupId: result.target.backup_ref ?? null,
         result: "imported",
         details: {
           target_id: result.target.target_id,

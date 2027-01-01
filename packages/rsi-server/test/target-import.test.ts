@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -351,8 +351,31 @@ describe("console target preview and selective versioned import", () => {
     expect(await (await selected("preview")).json()).toMatchObject({ target: {
       files: ["SKILL.md"], markdown: expect.stringContaining("Repo-specific"),
     } });
-    expect(await (await selected("import")).json()).toMatchObject({ target: { backup_ref: expect.stringContaining(repoItem.version) } });
+    const root = join(stack.dir, "skill-backups");
+    expect(existsSync(root)).toBe(false);
+    const receipt = await (await selected("import")).json() as { target: { backup_path: string } };
+    expect(receipt).toMatchObject({ target: { backup_ref: expect.stringContaining(repoItem.version) } });
+    const file = receipt.target.backup_path;
+    expect(file).toMatch(/review-v3-.*[\\/]SKILL.md$/);
+    expect(readFileSync(file, "utf8")).toBe(repoReview.bundle.files[0]!.content);
+    expect(await (await selected("import")).json()).toEqual(receipt);
+    writeFileSync(file, "edited");
+    expect((await selected("import")).status).toBe(500);
+    expect(readFileSync(file, "utf8")).toBe("edited");
     expect(stack.repo.listTargetVersions(sourceId, "repo:demo", "skill:review")).toHaveLength(1);
+    pullCalls.splice(1);
+
+    // A failed first backup cannot import a new target or overwrite local data.
+    rmSync(root, { recursive: true });
+    writeFileSync(root, "blocked");
+    const failedBackup = await stack.app.request(`/console/v1/sources/${sourceId}/targets/import`, {
+      method:"POST", headers:bearer(con,true), body:JSON.stringify({...previewBody.targets[0],backup:true}),
+    });
+    expect(failedBackup.status).toBe(500);
+    expect(await failedBackup.json()).toMatchObject({error:{code:"backup_failed"}});
+    expect(stack.repo.getTarget(sourceId,"default","skill:audit")).toBeNull();
+    expect(readFileSync(root,"utf8")).toBe("blocked");
+    rmSync(root);
     pullCalls.splice(1);
 
     // Digest drift between preview and import is rejected without writing to DB.

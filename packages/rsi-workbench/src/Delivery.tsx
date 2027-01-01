@@ -747,7 +747,7 @@ function RoundDelivery(props: PanelProps) {
         </div>
       </header>
 
-      <p className="rsi-delivery__hint">{props.draft.source?.name} · {props.draft.target?.path ?? targetInfo.locator} · 基线备份 {props.draft.target?.backup_ref ?? '历史记录未提供'}</p>
+      <p className="rsi-delivery__hint">{props.draft.source?.name} · {props.draft.target?.path ?? targetInfo.locator} · 基线备份 {props.draft.target?.backup_path ?? props.draft.target?.backup_ref ?? '历史记录未提供'}</p>
       {activeWrite?.verifiedVersion && !statusView.isRolledBack && <p role="status">{['已写回',activeWrite.verifiedVersion,roundSummary?.write_receipt?.applied_at,roundSummary?.write_receipt?.restore_ref].filter(value=>value?.trim()).join(' · ')}</p>}
       {loadError ? (
         <div ref={notice ? revealWriteResult : undefined} className="rsi-delivery__banner rsi-delivery__banner--bad" role="alert">

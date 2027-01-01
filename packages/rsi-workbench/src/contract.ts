@@ -12,6 +12,7 @@ export interface Target {
   sections?: string[];
   path?: string;
   backup_ref?: string;
+  backup_path?: string;
 }
 export interface SkillCatalog {
   scannedScope?:string;
@@ -86,7 +87,7 @@ export interface Draft {
   write?: {expId:string; round:number; candidateHash:string; requestId:string; verifiedVersion?:string};
   planRef?: { expId: string; round: number; planId: string };
   catalog?: SkillCatalog;
-  sessionIndex?: { items: SessionItem[]; next: number | null; stored?: boolean };
+  sessionIndex?: { items: SessionItem[]; next: number | null; stored?: boolean; files?: boolean };
   imported?: ImportedSession[];
   restoreSessions?: SessionRef[];
   reservedExpId?: string;

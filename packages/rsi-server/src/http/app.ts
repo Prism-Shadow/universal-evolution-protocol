@@ -110,6 +110,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
   app.route(
     "/console/v1",
     consoleRoutes({
+      dataDir: deps.dataDir,
       project: deps.project,
       lifetime: deps.lifetime,
       projectRuntime: deps.projectRuntime,

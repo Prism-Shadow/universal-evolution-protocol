@@ -25,7 +25,7 @@ export function draftReferences(draft: Draft) {
     write: draft.write && {expId:draft.write.expId, round:draft.write.round, candidateHash:draft.write.candidateHash,
       requestId:draft.write.requestId, verifiedVersion:draft.write.verifiedVersion},
     connector: draft.connector, history: draft.history, planRef: draft.planRef, retainedRound: draft.retainedRound,
-    backup: target?.backup_ref, path: target?.path,
+    backup: target?.backup_ref, backupPath: target?.backup_path, path: target?.path,
     content: draft.benchmark?.content_sha256, split: draft.benchmark?.split_digest,
     target: target && { id: target.target_id, scope: target.scope, version: target.version, binding: target.binding_id },
     bank: draft.benchmark?.benchmark_id, draftOnly:draft.benchmark?.draft_only || undefined,
@@ -88,7 +88,7 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
     const target = refs.target;
     if (record(target) && typeof target.id === 'string' && typeof target.scope === 'string') {
       draft.target = { source_id: source, target_id: target.id, scope: target.scope,
-        backup_ref: text(refs.backup), path: text(refs.path), version: text(target.version), binding_id: text(target.binding) };
+        backup_ref: text(refs.backup), backup_path: text(refs.backupPath), path: text(refs.path), version: text(target.version), binding_id: text(target.binding) };
     }
     const read = (rows: unknown) => {
       const seen = new Set<string>();

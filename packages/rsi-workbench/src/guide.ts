@@ -31,7 +31,7 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'prepare',
     title: '准备实验',
     body:
-      '扫描所选来源，选择优化目标并备份。选择并保存历史会话快照，再导入 Benchmark 或复用已有测试题库。',
+      '扫描所选来源，选择优化目标并备份。扫描或导入历史会话。选择题库时，可根据 Trace 生成测试题库，也可直接导入。',
   },
   {
     id: 'evolve',
@@ -269,11 +269,11 @@ export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
   },
   {
     id: 'sessions', stage: 'prepare', placement: 'bottom',
-    title: '选择历史会话', body: '按需扫描历史会话，再次打开列表，预览并保存所选快照。',
+    title: '选择历史会话', body: '扫描历史会话或导入对话文件，预览后确认使用。',
   },
   {
     id: 'bench', stage: 'prepare', placement: 'bottom',
-    title: '导入 Benchmark', body: '粘贴 GitHub 链接、选择本地文件或复用已有题库。也可以复制 Prompt 交给 Penguin 预检。',
+    title: '选择题库', body: '根据 Trace 生成题库，或从 GitHub、本地文件、已有题库导入。',
   },
   {
     id: 'engine', stage: 'evolve', placement: 'left',

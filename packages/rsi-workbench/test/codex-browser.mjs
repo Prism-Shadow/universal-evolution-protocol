@@ -64,7 +64,7 @@ function fixture() {
       return json({target:{...target,version:innerWidth===1400?'other:3':'a1b2c3d4e5f6:2'}});
     }
     if (path === '/sources/demo/targets/preview') return json(body.target_id ? {target:{...target,markdown:'# Demo',files:['SKILL.md']}} : {targets:[target]});
-    if (path === '/sources/demo/targets/import' && body.backup) return json({target:{...target,backup_ref:'ref'}});
+    if (path === '/sources/demo/targets/import' && body.backup) return json({target:{...target,backup_ref:'ref',backup_path:'/demo/backups/office/SKILL.md'}});
     if (path.startsWith('/sessions?source_id=demo&')) return json({sessions:[row],total:1});
     if (path === '/sessions/demo/trace-demo' || path === '/sessions/demo/trace-demo?revision=1') return json({session:snapshot,records});
     if (path === '/sessions/materialize') return json({sessions:[snapshot],failed:[]});
@@ -185,10 +185,6 @@ async function exercise(cdp,width,height,withTrace) {
     assert.equal(await evaluate('document.querySelector("#board [data-node=bench]").disabled'),true);
     return frames;
   };
-  const scan=async(node,label)=>{
-    await confirmStep(node,label);
-    await card(node);
-  };
   const checked = selector => waitFor(`document.querySelector(${JSON.stringify(selector)})?.checked`,selector);
   await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
@@ -215,10 +211,17 @@ async function exercise(cdp,width,height,withTrace) {
   assert.equal((await calls('/sources/demo/health')).length,1);
   await card('skill');
   assert.deepEqual(await calls('/targets'),[],'implicit scan');
-  assert.match(await evaluate('document.querySelector(".panel-sheet").innerText'),/③ 选择优化目标[\s\S]*Codex CLI/);
-  await scan('skill','开始扫描'); await clickButton('.step-form input[type=search] ~ button','office preview');
+  assert.match(await evaluate('document.querySelector(".panel-sheet").innerText'),/选择优化目标[\s\S]*Codex CLI/);
+  await button('开始扫描');
+  await clickButton('.skill-choice','office preview');
+  await waitFor('document.querySelector(\'.skill-choice[aria-pressed="true"]\') && document.querySelector(".step-form pre")?.textContent.includes("# Demo")','inline preview');
   assert.deepEqual(await calls('/import'),[],'implicit import');
-  await button('确认目标并备份'); await idle(); await card('sessions');
+  await button('确认目标并备份'); await idle();
+  await waitFor('document.querySelector(".backup-path")?.textContent.includes("/demo/backups/office/SKILL.md")','backup receipt');
+  await card('skill');
+  await button('复制路径');
+  await waitFor('window.fixtureState.copied==="/demo/backups/office/SKILL.md"','backup path');
+  await button('返回画布'); await idle(); await card('sessions');
   assert.deepEqual(await calls('/sessions'),[],'implicit session read');
   if (width === 1414 && height === 745) {
     const titles = await evaluate(`['adapter','skill'].map(id => {
@@ -229,18 +232,18 @@ async function exercise(cdp,width,height,withTrace) {
         lines:new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size};
     })`);
     assert.deepEqual(titles,[
-      {text:'② 安装连接器',clipped:false,lines:1},
-      {text:'③ 选择优化目标',clipped:false,lines:1},
+      {text:'安装连接器',clipped:false,lines:1},
+      {text:'选择优化目标',clipped:false,lines:1},
     ]);
   }
   assert.doesNotMatch(await evaluate('document.querySelector(".step-form").innerText'),/不使用历史|跳过/);
   for (const cancel of [true,false]) {
-      if(cancel) await scan('sessions','扫描历史会话');
-      else {await button('扫描历史会话');await idle();await card('sessions');}
+      assert.doesNotMatch(await evaluate('document.querySelector(".step-form").innerText'),/复用已授权快照/);
+      await button('扫描历史会话');
       await button('预览');
       await waitFor('document.querySelector(".task-preview")?.innerText.includes("END-OF-DEMO")','long trace');
       const text = await evaluate('document.querySelector(".panel-sheet").innerText');
-      assert.match(text,/④ 选择历史会话[\s\S]*Codex CLI/);
+      assert.match(text,/选择历史会话[\s\S]*Codex CLI/);
       assert.doesNotMatch(text,/Penguin/);
       const scroll = await controlPoint('.task-preview','long preview wheel target');
       await send('Input.dispatchMouseEvent',{type:'mouseWheel',...scroll,deltaX:0,deltaY:240});
@@ -289,12 +292,13 @@ async function exercise(cdp,width,height,withTrace) {
   assert.match(await evaluate('window.fixtureState.copied'),/fixture\/tasks\/tree\/main\/demo/);
   assert.deepEqual(await calls('/benchmarks/import'),[]);
   await button('返回');
-  await clickButton('.step-form > strong + button','reuse existing version');
+  await clickButton('.bank-row','reuse existing version');
+  await waitFor('!!document.querySelector(\'.bank-row[aria-pressed="true"]\')','selected benchmark');
   await controlPoint('.step-form footer .primary','confirm benchmark','确认使用此版本');
   await button('取消');
   await waitFor('!document.querySelector("dialog[open]")','cancel benchmark');
   assert.equal(await evaluate('document.querySelector("#board [data-node=engine]").disabled'),true);
-  await card('bench'); await clickButton('.step-form > strong + button','reuse existing version'); await button('确认使用此版本');
+  await card('bench'); await clickButton('.bank-row','reuse existing version'); await button('确认使用此版本');
   await idle(); await detail('engine');
   assert.deepEqual(await calls('/benchmarks/import'),[]);
   assert.deepEqual(await calls('/verifications'),[]);

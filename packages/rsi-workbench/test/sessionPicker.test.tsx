@@ -51,6 +51,11 @@ it('labels Codex CLI trace consent without offering Penguin dispatch', () => {
   expect(html).toContain('确认使用所选记录');
   expect(html).toContain('整条会话用作训练证据');
   expect(html).not.toContain('Penguin');
+  expect(html).not.toMatch(/复用|>已导入<|>来源会话</);
+  const empty = render([], [], codex, true);
+  expect(empty).toContain('重新扫描');
+  expect(empty).toContain('取消');
+  expect(empty).not.toContain('确认使用所选记录');
   expect(render(rows.slice(0,1), [], codex)).not.toContain('Penguin');
 });
 

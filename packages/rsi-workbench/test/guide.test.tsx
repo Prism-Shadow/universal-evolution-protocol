@@ -104,8 +104,8 @@ it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and sho
   expect(html).toContain('只保存已授权来源');
   expect(html).toContain('penguin rsi up');
   expect(html).toContain('uep-rsi open --cwd .');
-  expect(html).toContain('选择并保存历史会话快照');
-  expect(html).toContain('导入 Benchmark');
+  expect(html).toContain('扫描或导入历史会话');
+  expect(html).toContain('选择题库');
   expect(html).toContain('核对计划与预算');
   expect(html).toContain('隔离环境');
   expect(html).toContain('不会自动改动原文件');
@@ -157,7 +157,7 @@ it('renders a 7-step spotlight tour targeting live canvas nodes with concise ste
   const mid = renderTour({ stepIndex: 3, overview: overviewOf([codex]) });
   expect(mid).toContain('4 / 7');
   expect(mid).toContain('选择历史会话');
-  expect(mid).toContain('按需扫描');
+  expect(mid).toContain('扫描历史会话或导入对话文件');
   expect(mid).toContain('>上一步<');
   expect(mid).toContain('>下一步<');
 
@@ -267,7 +267,7 @@ it('offers the guide again from the sidebar, compact rail and current-flow docs'
   expect(docs).toContain('只保存已授权来源');
   expect(docs).toContain('OpenCode');
   expect(docs).toContain('Target');
-  expect(docs).toContain('选择并保存历史会话快照');
+  expect(docs).toContain('扫描或导入历史会话');
   expect(docs).toContain('发给Penguin帮忙');
   expect(docs).toContain('写回后可回滚');
   expect(docs).not.toContain('勾选至少两条任务不同的会话');
