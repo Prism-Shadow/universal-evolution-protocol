@@ -45,7 +45,8 @@
     "@prismshadow/amsp": "^0.2.21",
     "@prismshadow/rsi-eval-cell": "workspace:^",
     "@prismshadow/rsi-protocol": "workspace:^",
-    "hono": "4.13.13"
+    "hono": "4.13.13",
+    "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

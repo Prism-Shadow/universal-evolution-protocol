@@ -33,11 +33,14 @@ import {
   safeTranscriptFile,
 } from "./project.js";
 import { CaptureQueue, previewSessionSnapshot } from "../../queue/capture.js";
+import { domainVisible, markIncompleteTranscript, restrictTraceVisibility, visibleTraceItem } from "../trace-visibility.js";
 import { reconstructPushPayload } from "../../queue/deliver.js";
 import type { QueueStore } from "../../queue/store.js";
+import { codexStudentRuntime } from "./student-runtime.js";
 import type { CodexHooks } from "./hooks.js";
 import type { EvalRunner } from "./eval-runner.js";
 import { normalizeRolloutEntries } from "./normalize.js";
+import { probeCodexCliVersion } from "./executable.js";
 import {
   discoverRolloutFiles,
   listDiscoveredRollouts,
@@ -63,7 +66,11 @@ export class CodexDriver implements HarnessDriver {
   readonly supportsPreviewPull = true;
   readonly backgroundDiscovery: boolean;
   private readonly capture: CaptureQueue;
+  // A persisted revision may have been normalized by an older adapter or a
+  // more permissive binding. Revalidate it once with this driver's policy.
+  private readonly verified = new Map<string, { revision: number; policy: string; modified: string }>();
   readonly project?: CodexProject;
+  private probedHarnessVersion?: string;
 
   readonly supportsAgentsFile = true;
   private readonly scopedRoots = new Map<string, TargetRoots>();
@@ -127,6 +134,24 @@ export class CodexDriver implements HarnessDriver {
       });
     }
     this.capture = options.capture ?? new CaptureQueue(options.db.queue);
+  }
+
+  get harnessVersion() {
+    if (this.options.config.harnessVersion !== undefined) return this.options.config.harnessVersion;
+    if (this.probedHarnessVersion !== undefined) return this.probedHarnessVersion;
+    return undefined;
+  }
+
+  async ensureHarnessVersion(): Promise<string | undefined> {
+    if (this.options.config.harnessVersion !== undefined) return this.options.config.harnessVersion;
+    if (this.probedHarnessVersion !== undefined) return this.probedHarnessVersion;
+    const probed = await probeCodexCliVersion();
+    this.probedHarnessVersion = probed?.version;
+    return this.probedHarnessVersion;
+  }
+
+  async studentRuntime() {
+    return codexStudentRuntime(this.scopedRoots.get("global")!.agentsRoot!);
   }
 
   get codexCell() {
@@ -201,7 +226,7 @@ export class CodexDriver implements HarnessDriver {
       ...(item.workspace !== null ? { workspace: item.workspace } : {}),
     }));
     return {
-      sessions,
+      sessions: sessions.map((item) => visibleTraceItem(item, this.options.config.visibility)),
       page: req.page ?? 1,
       page_size: req.page_size ?? 50,
       has_more: hasMore,
@@ -226,21 +251,34 @@ export class CodexDriver implements HarnessDriver {
       throw new RsiError("invalid_request", "session_id is required.", { phase: "pull_traces" });
     }
 
+    const policy = JSON.stringify(config.visibility);
     if (!isPreview) {
       const existing = db.queue.getSession(config.sourceId, req.session_id);
-      if (existing !== null && existsSync(existing.rolloutPath)) {
+      const verified = this.verified.get(req.session_id);
+      if (existing !== null && verified?.policy === policy && verified.revision === existing.lastRevision &&
+          existing.homeRef === path.resolve(config.codexHome) && safeTranscriptFile(existing.rolloutPath, config.codexHome)) {
         const state = await rolloutFileState(existing.rolloutPath);
         if (
           state !== null &&
+          state.modified === verified.modified &&
           state.size === existing.byteOffset &&
-          state.identity === existing.fileIdentity
+          state.identity === existing.fileIdentity &&
+          existing.headPrefixSha256 !== null &&
+          existing.headPrefixSha256 !== undefined
         ) {
-          const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
-          if (snapshot !== null) {
-            const latestTitle = (await resolveCodexTitles(config.codexHome, [req.session_id])).get(
-              req.session_id,
-            );
-            if ((snapshot.title ?? undefined) === latestTitle) return { snapshot };
+          const current = await readRolloutIncremental(existing.rolloutPath, {
+            byteOffset: existing.byteOffset,
+            fileIdentity: existing.fileIdentity,
+            headPrefixSha256: existing.headPrefixSha256,
+          });
+          if (!current.reset && current.byteOffset === existing.byteOffset) {
+            const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
+            if (snapshot !== null && snapshot.revision === verified.revision) {
+              const latestTitle = domainVisible(config.visibility, "messages")
+                ? (await resolveCodexTitles(config.codexHome, [req.session_id])).get(req.session_id)
+                : undefined;
+              if ((snapshot.title ?? undefined) === latestTitle) return { snapshot };
+            }
           }
         }
       }
@@ -256,6 +294,7 @@ export class CodexDriver implements HarnessDriver {
       });
     }
 
+    const beforeRead = isPreview ? null : await rolloutFileState(rollout.filePath);
     const read = await readRolloutIncremental(rollout.filePath);
     if (this.project || isPreview) {
       if (
@@ -276,11 +315,12 @@ export class CodexDriver implements HarnessDriver {
 
     const normalized = normalizeRolloutEntries(read.entries, rollout.sessionId, {
       sourceId: config.sourceId,
+      policy: config.visibility,
     });
-    const visibility = { ...normalized.visibility };
-    for (const domain of Object.keys(visibility) as (keyof typeof visibility)[]) {
-      if (config.visibility[domain] !== "available") visibility[domain] = config.visibility[domain];
-    }
+    const visibility = restrictTraceVisibility(normalized.visibility, config.visibility);
+    const gaps = [...normalized.gaps];
+    markIncompleteTranscript(visibility, gaps, read);
+    const integrity = { dropped_lines: read.droppedLines, torn_tail: read.tornTail };
 
     if (isPreview) {
       const snapshot = previewSessionSnapshot({
@@ -297,7 +337,8 @@ export class CodexDriver implements HarnessDriver {
         updatedAt: rollout.updatedAt,
         status: "unknown",
         visibility,
-        gaps: normalized.gaps,
+        gaps,
+        integrity,
         ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
         ...(normalized.skillEvidence !== undefined
           ? { skillEvidence: normalized.skillEvidence }
@@ -325,7 +366,8 @@ export class CodexDriver implements HarnessDriver {
       updatedAt: rollout.updatedAt,
       status: "unknown",
       visibility,
-      gaps: normalized.gaps,
+      gaps,
+      integrity,
       ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
       ...(normalized.skillEvidence !== undefined
         ? { skillEvidence: normalized.skillEvidence }
@@ -336,6 +378,7 @@ export class CodexDriver implements HarnessDriver {
       byteOffset: read.byteOffset,
       records: normalized.records,
       captureState: "active",
+      headPrefixSha256: read.headPrefixSha256,
     });
     if (result.status === "quota_halted") {
       throw new RsiError(
@@ -350,6 +393,11 @@ export class CodexDriver implements HarnessDriver {
       throw new RsiError("source_unavailable", "The captured revision is not readable.", {
         phase: "pull_traces",
       });
+    }
+    if (beforeRead) {
+      // A same-size edit beyond the head fingerprint still invalidates a pull.
+      this.verified.set(rollout.sessionId, { revision: result.revision, policy, modified: beforeRead.modified });
+      if (this.verified.size > 512) this.verified.delete(this.verified.keys().next().value!);
     }
     return { snapshot };
   }

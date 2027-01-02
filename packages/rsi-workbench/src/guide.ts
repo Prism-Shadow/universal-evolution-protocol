@@ -25,7 +25,7 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'connect',
     title: '连接环境',
     body:
-      '选择 Harness（Penguin、Codex CLI、Claude Code、OpenCode），只保存已授权来源。再到「安装连接器」连接并核对读取权限。',
+      '本机来源需先核对清单并确认连接，跳过后可点「查看本机来源」重新打开。选择 Harness（Penguin、Codex CLI、Claude Code、OpenCode、Pi），只保存已授权来源。再到「检查连接器」核对连接状态和读取权限，不会自动扫描或授权写回。',
   },
   {
     id: 'prepare',
@@ -256,11 +256,11 @@ export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'agent', stage: 'connect', placement: 'top',
     title: '选择 Harness',
-    body: '选择专用项目和目标 Agent。本步只保存来源。',
+    body: '从已连接的全局或项目来源中选择本次实验的 Agent。本步只保存来源。',
   },
   {
     id: 'adapter', stage: 'connect', placement: 'top',
-    title: '连接 Adapter', body: '点击连接，检查当前来源的读取权限。',
+    title: '检查连接器', body: '点击「检查连接」，核对现有连接的健康状态和读取权限。不安装 Hook，不扫描资产。',
   },
   {
     id: 'skill', stage: 'prepare', placement: 'bottom',
@@ -292,13 +292,13 @@ function describeTourStep(step: TourStep, stage: GuideStageView, draft: Draft, e
     if (stage.summary.includes('异常')) return { ...step, title:'重新连接 Agent', body:'请检查来源连接。' };
     return stage.status === 'done'
       ? { ...step, title: '查看已连接的 Agent', body: `${stage.summary}。点这里查看或切换来源，再到「优化目标」选择 Skill。` }
-      : { ...step, title: '已选择来源', body: '下一步连接 Adapter。' };
+      : { ...step, title: '已选择来源', body: '下一步检查连接器和读取权限。' };
   }
   if (!experiment) return step;
   // Restored rounds may have no editable draft. Describe the actual read-only
   // controls so that a review never invites a second scan or run.
   switch (step.id) {
-    case 'adapter': return step;
+    case 'adapter': return { ...step, title: '查看本轮连接器', body: '这里显示本轮使用的连接器和版本。' };
     case 'agent':
       return { ...step, title: '查看本轮来源', body: '这里显示本轮连接的 Agent。来源已锁定，如需更换，请先复制草稿。' };
     case 'skill':

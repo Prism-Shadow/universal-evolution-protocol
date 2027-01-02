@@ -1,12 +1,3 @@
-/**
- * Fail-closed experiment drivers:
- * - Given a server with no experiment drivers injected, POST /stages/auto/run returns 501
- *   unsupported_capability before any run row is created, and the overview stays proof-free
- *   with no active run.
- * - Given the production startRsiServer() defaults (no experiment drivers), the same request
- *   also fails closed, so real Ed25519 VerificationProofs are never issued over fabricated evals.
- * - Given the test stack's fake drivers, an auto run is still accepted (202) and completes.
- */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,27 +11,6 @@ function bearer(token: string, json = false): Record<string, string> {
     authorization: `Bearer ${token}`,
     ...(json ? { "content-type": "application/json" } : {}),
   };
-}
-
-async function readSse(
-  res: Response,
-): Promise<Array<{ id: string; event: string; data: Record<string, unknown> }>> {
-  const text = await res.text();
-  const events: Array<{ id: string; event: string; data: Record<string, unknown> }> = [];
-  for (const block of text.split("\n\n")) {
-    const trimmed = block.trim();
-    if (trimmed === "") continue;
-    let id = "";
-    let event = "";
-    let data = "{}";
-    for (const line of trimmed.split("\n")) {
-      if (line.startsWith("id:")) id = line.slice(3).trim();
-      else if (line.startsWith("event:")) event = line.slice(6).trim();
-      else if (line.startsWith("data:")) data = line.slice(5).trim();
-    }
-    events.push({ id, event, data: JSON.parse(data) as Record<string, unknown> });
-  }
-  return events;
 }
 
 async function setupExperiment(
@@ -100,22 +70,21 @@ async function setupExperiment(
   return { token, expId };
 }
 
-describe("experiment drivers fail closed without injection", () => {
-  it("returns 501 unsupported_capability for auto runs when the stack has no drivers", async () => {
-    const stack = await openStack(() => NOW, { experimentDrivers: null });
+describe("L3 accepts data, never dispatches RSI", () => {
+  it("rejects internal launch, stage, verification and recovery requests without allocating a run", async () => {
+    const stack = await openStack(() => NOW);
     try {
       const { token, expId } = await setupExperiment(stack.app, "bench-fail-closed");
+      for (const action of [
+        "start", "verify", "repair", "resume", "pause", "cancel",
+        ...["auto", "diagnose_eval", "diagnose", "propose", "holdout_eval"].map(stage => `stages/${stage}/run`),
+      ]) {
+        const res = await stack.app.request(`/console/v1/experiments/${expId}/rounds/1/${action}`, {
+          method: "POST", headers: bearer(token, true), body: "{}",
+        });
+        expect([404, 410], action).toContain(res.status);
+      }
 
-      const runRes = await stack.app.request(
-        `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
-        { method: "POST", headers: bearer(token) },
-      );
-      expect(runRes.status).toBe(501);
-      expect(await runRes.json()).toMatchObject({
-        error: { code: "unsupported_capability" },
-      });
-
-      // The 501 is raised before the run row exists, so nothing was queued.
       expect(stack.repo.listExperimentRuns(expId)).toHaveLength(0);
 
       const ovRes = await stack.app.request(`/console/v1/experiments/${expId}`, {
@@ -133,7 +102,7 @@ describe("experiment drivers fail closed without injection", () => {
     }
   });
 
-  it("fails closed on the production startRsiServer defaults without drivers", async () => {
+  it("exposes no internal stage endpoint on the production server", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "rsi-fail-closed-"));
     const server = await startRsiServer({
       port: 0,
@@ -148,11 +117,7 @@ describe("experiment drivers fail closed without injection", () => {
         `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
         { method: "POST", headers: bearer(token) },
       );
-      expect(runRes.status).toBe(501);
-      expect(await runRes.json()).toMatchObject({
-        error: { code: "unsupported_capability" },
-      });
-
+      expect([404, 410]).toContain(runRes.status);
       const ovRes = await server.app.request(`/console/v1/experiments/${expId}`, {
         headers: bearer(token),
       });
@@ -166,25 +131,6 @@ describe("experiment drivers fail closed without injection", () => {
     } finally {
       await server.close();
       await rm(dataDir, { recursive: true, force: true });
-    }
-  });
-
-  it("still accepts an auto run with the fake drivers injected by openStack", async () => {
-    const stack = await openStack(() => NOW);
-    try {
-      const { token, expId } = await setupExperiment(stack.app, "bench-fake-drivers");
-      const runRes = await stack.app.request(
-        `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
-        { method: "POST", headers: bearer(token) },
-      );
-      expect(runRes.status).toBe(202);
-      const { run_id: runId } = (await runRes.json()) as { run_id: string };
-      const events = await readSse(
-        await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }),
-      );
-      expect(events.at(-1)?.event).toBe("run.completed");
-    } finally {
-      await stack.close();
     }
   });
 });

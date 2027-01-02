@@ -19,6 +19,7 @@ export {
   computeBenchmarkContentSha256,
   computeEvaluationId,
   computeLoopAssetSha256,
+  computeManualApprovalSha256,
   computePromptAssetSha256,
   computeProofSha256,
   computePublishGrantSha256,
@@ -31,8 +32,10 @@ export {
   type EvaluationIdInput,
 } from "./hash.js";
 export {
+  signManualApproval,
   signPublishGrant,
   signTargetProof,
+  verifyManualApproval,
   verifyPublishGrant,
   verifyTargetProof,
   verifyVerificationProof,
@@ -56,6 +59,7 @@ export {
   TARGETS_EXTENSION_LIMITS,
 } from "./targets.js";
 export {
+  distinctProofKeys,
   generateProofKeyPair,
   PROOF_KEY_ID_PATTERN,
   PROOF_SIGNATURE_DOMAIN,
@@ -70,6 +74,12 @@ export {
   type SignProofOptions,
 } from "./signature.js";
 export { DOMAIN_NAMES, filterSnapshotByVisibility, isKnownTraceRecord } from "./visibility.js";
+export {
+  classifyAmspToolOutput,
+  toolCallIdOf,
+  type AmspToolOutcome,
+  type AmspToolStatus,
+} from "./amsp-tools.js";
 export { arbitrateRevisionPush, type RevisionDecision, type StoredRevision } from "./merge.js";
 export {
   readSkillFrontmatterName,

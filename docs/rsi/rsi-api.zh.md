@@ -100,6 +100,10 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 ## 轨迹
 
+只有 `available` 和 `partial` 允许显示对应域的证据。消息不可见时省略轨迹标题，项目选段返回 `403 permission_denied`。子代理不可见时省略父、子和分叉关系。根据消息或工具推断的 Skill 证据同时受输入域和 `skill_usage` 限制。若某个域不可见，Adapter 会过滤可能含有该域数据且无法识别的原生事件。
+
+隐藏 `raw_log` 会省略轨迹中的 `workspace`、`session_meta.workspace` 和 `raw_path`。已获授权的项目目录清单和选段仍以相对路径 `cwd` 标识所在目录。消息正文和工具参数中出现的路径分别受 `messages` 和 `tool_calls` 控制。
+
 ### `traces.list`
 
 - 方法和路径是 `GET /v1/traces`
@@ -118,13 +122,21 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 提供方是 L2 Adapter
 - 权限是 `control:read`
 - 必填路径字段是 `session_id`
-- 可选查询字段是 `agent_id`、`include_raw_path`
+- 可选查询字段是 `agent_id`、`include_raw_path`、`preview`
 - 成功状态是 `200`，正文为 `TracesPullResponse`
 - 常见错误包括 `400 invalid_request`、`404 session_not_found`、`403 session_unreadable`、`409 not_synced_yet`、`413 payload_too_large`、`422 normalization_failed`、`501 unsupported_capability`、`503 source_unavailable`
 
-`include_raw_path` 可选。仅当调用方把 `include_raw_path` 设为 `true`，且 `raw_log` 为 `available` 或 `partial` 时，快照才带 `raw_path`。OpenCode 和 Penguin 按此规则返回。Codex 和 Claude Code 的拉取目前不带 `raw_path`。
+使用 `preview=1` 或 `preview=true` 可预览快照，不分配新修订号。不支持预览的驱动返回 `501 unsupported_capability`。预览、项目读取以及关闭后台捕获的托管按需读取都会省略 `raw_path`。
+
+普通拉取时，若 `include_raw_path=true` 且 `raw_log` 为 `available` 或 `partial`，Penguin 和使用数据库的 OpenCode 可以返回 `raw_path`。Codex、Claude Code、Pi 和读取旧版 JSON 的 OpenCode 会省略该字段。
 
 ### `traces.push`
+
+工作台发现来源后，只有用户确认才会连接。项目绑定和仅拉取的绑定均不支持后台推送或 Adapter 的 `push-once` 命令。推送需要接收地址和有效的 ingest 凭据。每次推送时，L3 都会确认当前来源的 `connection_modes` 包含 `push`，且 `capabilities.traces.push` 已开启。撤销其中任一项后，使用此前签发的凭据也会收到 `403 permission_denied`。
+
+自动捕获还需开启 `backgroundCapture`。后台按更新时间从新到旧分批轮询，每批最多 5 个会话。新发现的会话若距上次更新已超过一小时，不会自动纳入。活跃会话约 30 秒后可再次核对内容，即使来源时间戳未变也能补录。
+
+若重启时收紧可见性，队列中不再符合条件的修订留在本地，不标为已确认。其他会话仍可同步。若接收端返回 `401 unauthorized` 或 `403 permission_denied`，整个来源的投递都会暂停。恢复所需权限后，重启 Adapter 即可恢复队列投递。
 
 - 方法和路径是 `POST /v1/traces/push`
 - 提供方是 L3 接收端
@@ -292,11 +304,13 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 必填字段是 `protocol_version`、`source_id`、`harness_type`、`connection_modes`、`access_level`、`capabilities` 和 `default_visibility`。`harness_version` 可选。`extensions` 可选。
 
-`protocol_version` 为 `"v1"`。`harness_type` 为 `codex`、`claude_code`、`opencode`、`penguin` 或 `custom`。`connection_modes` 是由 `push` 和 `pull` 组成的数组。`access_level` 为 `white_box`、`gray_box` 或 `black_box`。
+`protocol_version` 为 `"v1"`。`harness_type` 为 `codex`、`claude_code`、`opencode`、`penguin`、`pi` 或 `custom`。`connection_modes` 是由 `push` 和 `pull` 组成的数组。`access_level` 为 `white_box`、`gray_box` 或 `black_box`。
 
 `capabilities.traces` 含 `list`、`pull`、`push` 和 `source_replay`。`capabilities.skills` 含 `pull`、`push`、`rollback`、`needs_manual_approval`、`scopes` 和 `writable`。`capabilities.hooks` 含 `install` 和 `events`。`capabilities.eval` 含 `run`。
 
 `default_visibility` 把 `messages`、`tool_calls`、`skill_usage`、`subagents` 和 `raw_log` 各自映射为 `available`、`partial`、`unavailable` 或 `unknown`。
+
+在 Adapter 的 JSON 绑定文件或 `RSI_ADAPTER_BINDINGS` 中，需要单独设置策略的来源可在自己的绑定项内填写 `visibility`。也可以使用别名 `default_visibility` 或 `defaultVisibility`。省略该字段时继承 Adapter 的策略。每个绑定只能使用一个字段名，且必须完整填写上述五个域。若值为 `null`、域有缺漏或多余、状态无效、同时使用多个字段名，或把策略放在与 `bindings` 数组同级的位置，Adapter 会拒绝该配置。
 
 公开的 `extensions` 成员如下。
 
@@ -380,7 +394,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 ## 内置来源
 
-内置驱动是 Codex、Claude Code、OpenCode 和 Penguin。`harness_type` 取值为 `codex`、`claude_code`、`opencode` 和 `penguin`。自定义来源使用[只读 SDK](../../examples/trace-adapter/)，并报告 `harness_type` 为 `custom`。
+内置驱动是 Codex、Claude Code、OpenCode、Penguin 和 Pi。`harness_type` 取值为 `codex`、`claude_code`、`opencode`、`penguin` 和 `pi`。自定义来源使用[只读 SDK](../../examples/trace-adapter/)，并报告 `harness_type` 为 `custom`。
 
 调用 `GET /v1/info` 读取实时能力位。内置驱动的常见差异如下。
 

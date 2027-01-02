@@ -191,3 +191,53 @@ export function spawnCodex(
 ): ChildProcess {
   return spawn(plan.command, [...plan.argsPrefix, ...args], options);
 }
+
+export interface CodexCliVersion {
+  version: string;
+  raw: string;
+  executable: string;
+}
+
+/** Probe `codex --version` via CODEX_BIN / npm shim resolution. Failures return undefined. */
+export async function probeCodexCliVersion(options?: {
+  explicit?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<CodexCliVersion | undefined> {
+  const env = options?.env ?? process.env;
+  try {
+    const executable = findCodexExecutable(options?.explicit, env);
+    const plan = resolveCodexCommand(executable, { env });
+    const timeoutMs = options?.timeoutMs ?? 3000;
+    const result = await new Promise<{ status: number | null; stdout: string }>((resolve) => {
+      const child = spawn(plan.command, [...plan.argsPrefix, "--version"], {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      const timer = setTimeout(() => {
+        child.kill();
+        resolve({ status: null, stdout });
+      }, timeoutMs);
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolve({ status: null, stdout: "" });
+      });
+      child.on("close", (status) => {
+        clearTimeout(timer);
+        resolve({ status, stdout });
+      });
+    });
+    if (result.status !== 0) return undefined;
+    const raw = result.stdout.trim().split(/\r?\n/)[0] ?? "";
+    const version = /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(raw)?.[1];
+    if (version === undefined) return undefined;
+    return { version, raw, executable };
+  } catch {
+    return undefined;
+  }
+}

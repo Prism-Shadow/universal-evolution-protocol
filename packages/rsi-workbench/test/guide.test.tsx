@@ -74,6 +74,19 @@ it('explains the system motion override and how to reopen removed experiments', 
   expect(overlay({ modal: 'docs' })).toContain('移除画布不会删除实验，可从「运行记录」重新打开');
 });
 
+it('points to the pending review after skipping it instead of claiming no local sources exist', () => {
+  const overview: Overview = { ...overviewOf(), local_discovery: {
+    revision: 'demo', sources: [{ source_id: 'codex', driver: 'codex', name: 'Codex CLI', scope: 'global' }],
+  } };
+  for (const html of [renderTour({ overview }), overlay({ overview })]) {
+    expect(html).toContain('本机有 1 个来源待连接');
+    expect(html).toContain('查看本机来源');
+    expect(html).not.toContain('未发现本机来源');
+    expect(html).not.toContain('penguin rsi up');
+  }
+  expect(renderTour({ overview, stepIndex: 1 })).toContain('点击「检查连接」');
+});
+
 it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and shows cold-start CLI when no sources exist', () => {
   const html = overlay({ onStartGuide: noop });
   expect(html).toContain('UEP 是面向 Agent 的改进工作台');
@@ -89,7 +102,7 @@ it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and sho
   ]);
   for (const node of [
     '连接 Agent',
-    '安装连接器',
+    '检查连接器',
     '优化目标',
     '历史会话',
     '测试题库',

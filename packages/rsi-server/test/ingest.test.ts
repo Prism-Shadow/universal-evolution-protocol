@@ -62,6 +62,25 @@ const connection = (over: Partial<ConnectionSummary> = {}): ConnectionSummary =>
 });
 
 describe("traces.push arbitration", () => {
+  it("checks the current push grant even with a previously issued ingest token", async () => {
+    const original = stack.repo.getSource("src1")!;
+    const caps = original.capabilities;
+    for (const change of [
+      {connectionModes:["pull" as const]},
+      {capabilities:{...caps,traces:{...caps.traces,push:false}}},
+    ]) {
+      stack.repo.upsertSource({...original,...change});
+      for (const meta of [{}, {connection:connection()}]) {
+        const response = await push(stack.app, snapshotPush(recordsOf("fixture"),{},meta), secret);
+        expect(response.status).toBe(403);
+        expect((await envelope(response)).code).toBe("permission_denied");
+        expect(stack.repo.getSession("src1","s1")).toBeNull();
+      }
+    }
+    stack.repo.upsertSource(original);
+    expect((await push(stack.app, snapshotPush(recordsOf("fixture")), secret)).status).toBe(200);
+  });
+
   it("accepts the published receiver method, path and single ingest scope", async () => {
     const receiver = Object.entries(operations).filter(([, op]) => op.service === "rsi-server");
     expect(receiver.map(([name]) => name)).toEqual(["traces.push"]);

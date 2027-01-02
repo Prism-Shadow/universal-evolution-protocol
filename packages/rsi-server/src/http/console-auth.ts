@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from "hono";
 import { hashRsiToken } from "../service/keys.js";
 import type { ConsoleScope } from "../service/keys.js";
+import { tokenAllowsAgent } from "../agent-id.js";
 import type { RsiSourceRow, RsiTokenRow } from "../store/types.js";
 import { bearerToken } from "./gate.js";
 
@@ -86,7 +87,7 @@ export function assertConsoleSourceAccess(
   if (source === null || source.projectId !== auth.projectId) {
     throw new ConsoleError(404, "source_not_found", "No source with that id.");
   }
-  if (auth.agentId !== null && source.agentId !== auth.agentId) {
+  if (!tokenAllowsAgent(auth.agentId, source.agentId)) {
     throw new ConsoleError(
       403,
       "permission_denied",

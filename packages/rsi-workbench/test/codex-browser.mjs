@@ -8,12 +8,20 @@ import { findChromeBinary, launchHeadlessChrome } from '../../../scripts/check-b
 
 function fixture() {
   const calls = [];
-  const source = {source_id:'demo', driver:'codex', name:'Codex CLI',pending_connection:true,project_id:'demo',agent_id:'fixture',codex_home:'/demo'};
+  const source = {source_id:'demo', driver:'codex', name:'Codex CLI',project_id:'demo',agent_id:'fixture',codex_home:'/demo'};
+  const globalSource = {source_id:'global-demo',driver:'claude_code',name:'Claude Code'};
+  const projects = innerWidth === 420 ? Array.from({length:13},(_,i)=>({
+    source_id:'mobile-project-'+i, driver:'pi', name:'Pi', scope:'project', workspace:'示例项目 '+i+' · 테스트',
+  })) : [];
+  const available = [source,globalSource,...projects];
   const target = {source_id:'demo',target_id:'skill:office',scope:'default',version:'digest:1',binding_id:'office',path:'/demo/office'};
   const bank = {benchmark_id:'office-demo', name:'Office Demo', diagnostic:2,holdout:2,content_sha256:'content',split_digest:'split'};
   const experiment = {source_id:'demo',exp_id:'exp',target_id:target.target_id,scope:'default',benchmark_id:bank.benchmark_id,current_round:1,status:'draft',name:'Demo'};
-  const session = {source:'saved',connected:true, scopes:['experiment:read','experiment:run'], features:{verification:{version:1},experiment_stages:{auto:true},experiment_runtime:{runner:'fixture',model_id:'fixture'}}};
-  const overview = {namespace:'test', sources:[source],session,targets:[],benchmarks:[bank],experiments:[]};
+  const session = {source:'local_handoff',connected:true, scopes:['experiment:read','experiment:run','sources:manage'], features:{verification:{version:1},experiment_stages:{auto:true},experiment_runtime:{runner:'fixture',model_id:'fixture'}}};
+  const overview = {namespace:'test', sources:[],session,targets:[],benchmarks:[bank],experiments:[],
+    local_discovery:{revision:'demo-batch',sources:[
+      {...globalSource,scope:'global'}, {source_id:'demo',driver:'codex',name:'Codex CLI',scope:'project',workspace:'/demo'},...projects,
+    ]}};
   const receipt = {handoff_id:'h',plan_id:'plan',exp_id:'exp',round:1,prompt:'fixture prompt',status:'pending',expires_at:'2099-01-01'};
   const trial_progress = {scored:168,planned:480,max_trials:570,retry_trials:0,invalid:0,unconfirmed:0,interrupted:0};
   let streams = 0;
@@ -24,7 +32,8 @@ function fixture() {
   const history = JSON.parse(sessionStorage.getItem('fixture-history') ?? 'null');
   const gate_policy = 'holdout_mean_gt_3pp_v1';
   if (history) {
-    delete source.pending_connection;
+    overview.sources = available;
+    delete overview.local_discovery;
     session.scopes.push('skills:deploy_approved','skills:rollback');
     Object.assign(experiment, {status:'awaiting_deploy',gate_policy,rounds:[{round:1,candidate_hash:'hash',gate_status:'approved'}]});
     if(history.rolledBack) experiment.status='rolled_back';
@@ -42,8 +51,13 @@ function fixture() {
     calls.push([path,body]);
     const json = value => Response.json(value);
     if (path === '/canvas/overview') return json(overview);
-    if (path === '/sources/demo/connect') { delete source.pending_connection; return json({ok:true}); }
-    if (path === '/sources/demo/health') return json({ok:true,info:{harness_version:'0.1',capabilities:{skills:{pull:true}}}});
+    if (path === '/sources/connect') {
+      await new Promise(resolve=>setTimeout(resolve,160));
+      overview.sources = available;
+      overview.local_discovery.sources = [];
+      return json({ok:true,connected_sources:available.map(row=>row.source_id),unavailable_sources:[]});
+    }
+    if (path === '/sources/demo/health') return json({ok:true,info:{harness_version:'0.1',capabilities:{skills:{pull:true},eval:{run:true}},extensions:{student_runtime:{model_id:'fixture'},targets:{strict_writes:true,eval_bindings:{baseline:true,candidate:true}}}}});
     if (history && path.endsWith('/deploy')) {
       const version={binding_id:'office',digest:'a1b2c3d4e5f6',generation:2};
       const write_receipt={binding_id:'office',restore_ref:'trst_fixture',applied_version:version,
@@ -192,25 +206,62 @@ async function exercise(cdp,width,height,withTrace) {
   await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await send('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
   await waitFor('document.querySelectorAll("#board .locked").length===6','new canvas locks');
+  await waitFor('!!document.querySelector(".local-discovery[open]")','local sources');
+  assert.equal(await evaluate('document.activeElement.dataset.testid'),'local-discovery-skip');
+  assert.equal(await evaluate('document.querySelectorAll(".local-discovery li").length'),quiet ? 15 : 2);
+  for (const [w,h] of quiet ? [[320,480],[740,360],[width,height]] : [[width,height]]) {
+    if (quiet) {
+      await send('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false});
+      await waitFor(`innerWidth===${w} && innerHeight===${h}`,'resized confirmation');
+      assert.ok(await evaluate(`document.querySelector('.local-discovery ul').scrollHeight >
+        document.querySelector('.local-discovery ul').clientHeight`),'long lists scroll independently');
+    }
+    assert.ok(await evaluate(`[...document.querySelectorAll('.local-discovery button')].every(b=>{
+      const r=b.getBoundingClientRect();
+      return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight &&
+        document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===b;
+    })`),`visible review actions at ${w}x${h}`);
+  }
+  assert.deepEqual(await calls('/sources/'),[]);
+  if (quiet) {
+    for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  } else await button('暂不连接');
+  await idle();
+  assert.equal(await evaluate('document.activeElement.dataset.testid'),'local-discovery-open');
+  assert.deepEqual(await calls('/sources/'),[],'skip must not connect');
+  await clickButton('[data-testid=local-discovery-open]','reopen local sources');
+  if (quiet) {
+    await waitFor('!!document.querySelector(".local-discovery[open]")','review before double click');
+    await evaluate(`(() => {
+      const confirm = document.querySelector('[data-testid=local-discovery-confirm]');
+      confirm.click();
+      confirm.click();
+    })()`);
+  } else await button('确认连接全部');
+  await idle();
+  const confirmed = [['/sources/connect',{confirmed:true,revision:'demo-batch'}]];
+  assert.deepEqual(await calls('/sources/'),confirmed);
+  assert.deepEqual(await calls('/sessions'),[]);
+  assert.equal(await evaluate('document.querySelectorAll("#board .locked").length'),6);
   await card('agent');
   for(const kind of ['penguin','claude_code','opencode','codex']) {
     await clickButton(`[data-driver=${kind}]`,kind);
     assert.equal(await evaluate('document.activeElement.dataset.driver'),kind);
-    if(kind!=='codex') assert.ok(await evaluate(`document.querySelector('.source-setup code')?.textContent.includes('--driver ${kind} --choose')`));
+    if(!['codex','claude_code'].includes(kind)) assert.ok(await evaluate(`document.querySelector('.source-setup code')?.textContent.includes('--driver ${kind} --choose')`));
   }
   await confirmStep('agent','确认使用');
-  assert.deepEqual(await calls('/sources/'),[],'implicit connection');
+  assert.deepEqual(await calls('/sources/'),confirmed,'implicit connection');
   assert.equal(await evaluate('document.querySelector("#board [data-node=skill]").disabled'),true);
   await card('adapter');
-  assert.deepEqual(await calls('/sources/'),[],'source selection probed assets');
-  await controlPoint('dialog .primary','连接','连接 Codex CLI');
+  assert.deepEqual(await calls('/sources/'),confirmed,'source selection probed assets');
+  await controlPoint('dialog .primary','连接','检查连接');
   assert.doesNotMatch(await evaluate('document.body.innerText'),/确认复用|复用连接/);
-  const adapter=await confirmStep('adapter','连接 Codex CLI');
+  const adapter=await confirmStep('adapter','检查连接');
   const [x,y,w,h]=adapter[0].box;
   console.log('②',x,y,w,h,'quiet',quiet);
   assert.ok(w>=320 && w<=380 && x>=10 && y>=10 && x+w<=width-10 && y+h<=height-10 && h<350);
   assert.ok(adapter.every(f=>!f.box || f.box[0]>16 || f.box[1]>16));
-  assert.equal((await calls('/sources/demo/connect')).length,1);
+  assert.deepEqual(await calls('/connect'),confirmed);
   assert.equal((await calls('/sources/demo/health')).length,1);
   await card('skill');
   assert.deepEqual(await calls('/targets'),[],'implicit scan');
@@ -228,7 +279,7 @@ async function exercise(cdp,width,height,withTrace) {
         lines:new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size};
     })`);
     assert.deepEqual(titles,[
-      {text:'② 安装连接器',clipped:false,lines:1},
+      {text:'② 检查连接器',clipped:false,lines:1},
       {text:'③ 选择优化目标',clipped:false,lines:1},
     ]);
   }

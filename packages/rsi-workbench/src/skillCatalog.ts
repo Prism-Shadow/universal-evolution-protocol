@@ -6,7 +6,7 @@ export function driverName(source: Source) {
 }
 
 export function sourceLabel(source: Source) {
-  const harness = { codex: 'Codex CLI', claude_code: 'Claude Code', penguin: 'Penguin', opencode: 'OpenCode' }[source.driver] ?? source.driver;
+  const harness = { codex: 'Codex CLI', claude_code: 'Claude Code', penguin: 'Penguin', opencode: 'OpenCode', pi: 'Pi' }[source.driver] ?? source.driver;
   return [...new Set([harness, source.name?.trim(), source.source_id].filter(Boolean))].join(' · ');
 }
 
@@ -52,7 +52,7 @@ export async function mapLimited<T, U>(items: T[], signal: AbortSignal, work: (i
 
 // The bridge already verified skills.pull, a local endpoint and a control token
 // in `global_skills`. Every built-in adapter serves its user Skill directory here.
-const GLOBAL_SKILL_DRIVERS = new Set(['codex', 'claude_code', 'opencode', 'penguin']);
+const GLOBAL_SKILL_DRIVERS = new Set(['codex', 'claude_code', 'opencode', 'penguin', 'pi']);
 
 export function globalSources(overview: Overview) {
   const { session } = overview;

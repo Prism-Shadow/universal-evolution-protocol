@@ -22,7 +22,9 @@ import { startRsiAdapter } from "./server.js";
 const USAGE = `penguin-rsi-adapter <serve|push-once|status|hook|spool-once|install-hooks|uninstall-hooks> [options]
 
 Options:
-  --driver                   Harness driver (penguin|codex|claude_code|opencode, default penguin)
+  --driver                   Harness driver (penguin|codex|claude_code|opencode|pi, default penguin)
+  --pi-agent-dir             Pi agent directory (default ~/.pi/agent)
+  --harness-version          Override reported harness_version
   --opencode-data-dir        OpenCode data directory (default ~/.local/share/opencode)
   --opencode-config-dir      OpenCode config directory (default ~/.config/opencode)
   --opencode-db              OpenCode database file (default <data>/opencode.db, or OPENCODE_DB)
@@ -281,7 +283,15 @@ async function serve(flags: Flags): Promise<void> {
 }
 
 async function pushOnce(flags: Flags): Promise<void> {
-  const config = resolveConfig(optionsFrom(flags));
+  const base = resolveConfig(optionsFrom(flags));
+  const config = base.bindings === undefined
+    ? base
+    : base.bindings.find((binding) => binding.sourceId === base.sourceId);
+  if (!config || config.projectRoot || !config.connectionModes.includes("push")) {
+    throw new RsiError("permission_denied", "push-once requires a push-enabled, non-project source.", {
+      phase: "push_traces",
+    });
+  }
   if (config.rsiServerUrl === undefined || config.ingestToken === undefined) {
     throw new Error("push-once needs RSI_SERVER_URL and RSI_INGEST_TOKEN.");
   }
@@ -413,6 +423,8 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(flags["opencode-eval-image"] !== undefined
       ? { opencodeEvalImage: flags["opencode-eval-image"] }
       : {}),
+    ...(flags["pi-agent-dir"] !== undefined ? { piAgentDir: flags["pi-agent-dir"] } : {}),
+    ...(flags["harness-version"] !== undefined ? { harnessVersion: flags["harness-version"] } : {}),
     ...(flags.host !== undefined ? { host: flags.host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(flags["state-dir"] !== undefined ? { stateDir: flags["state-dir"] } : {}),

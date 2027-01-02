@@ -74,6 +74,7 @@ export async function runPlanVerification(opts: {
   draft: Draft;
   existingExpId?: string;
   models?: { teacher_model: string; student_model: string };
+  runtime?: { provider: string; model_id: string; thinking?: string };
   canvasId?: string;
   round: number;
   mode: VerificationMode;
@@ -82,6 +83,7 @@ export async function runPlanVerification(opts: {
   algorithm?: string;
   candidateText: string;
   signature: string;
+  gatePolicy?: 'holdout_mean_gt_3pp_v1' | 'score_strict';
   signal?: AbortSignal;
   onAllocated?: (id: string) => void;
   onCreatedExperiment?: (exp: Experiment) => void;
@@ -125,7 +127,11 @@ export async function runPlanVerification(opts: {
       scope: draft.target.scope,
       ...(draft.target.binding_id ? { binding_id: draft.target.binding_id } : {}),
       verification_mode: mode,
-      ...(mode === 'evolve' ? {...opts.models, gate_policy:'holdout_mean_gt_3pp_v1', eval_environment:'target_harness'} : {}),
+      ...(mode === 'evolve' ? {
+        gate_policy: opts.gatePolicy ?? 'holdout_mean_gt_3pp_v1',
+        eval_environment: 'target_harness',
+      } : {}),
+      ...(mode === 'evolve' && opts.runtime ? { runtime: opts.runtime } : {}),
       runs_per_case: runsPerCase,
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
@@ -354,8 +360,25 @@ export default function EnginePlan(props: EnginePlanProps) {
   } = props;
 
   const runtime = session.features.experiment_runtime;
-  const student = runtime?.model_id;
+  const healthInfo = health?.info as {
+    harness_version?: string;
+    capabilities?: { eval?: { run?: boolean } };
+    extensions?: {
+      student_runtime?: { model_id?: string; provider?: string; thinking?: string };
+      student_runtime_status?: string;
+      targets?: { strict_writes?: boolean; eval_bindings?: { baseline?: boolean; candidate?: boolean } };
+    };
+  } | undefined;
+  const healthStudent = healthInfo?.extensions?.student_runtime;
+  const reportedStudent = healthStudent?.model_id;
+  // Codex may inherit the service default. Other harnesses must confirm a reported model.
+  const student = reportedStudent ?? (source?.driver === 'codex' ? (runtime?.student_model ?? runtime?.model_id) : undefined);
   const teacher = runtime?.optimizer_model_id ?? student;
+  const evalBindings = healthInfo?.extensions?.targets?.eval_bindings;
+  const strictEvalAvailable = healthInfo?.capabilities?.eval?.run === true &&
+    healthInfo?.extensions?.targets?.strict_writes === true &&
+    evalBindings?.baseline === true && evalBindings?.candidate === true;
+  const gatePolicy = draft.gatePolicy ?? (strictEvalAvailable ? 'holdout_mean_gt_3pp_v1' : 'score_strict');
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
   const section = target?.target_id.includes('#');
   const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
@@ -441,6 +464,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       !algoProblem &&
       !comparisonMissingCandidate &&
       canRun &&
+      (mode !== 'evolve' || Boolean(student)) &&
       !planPending &&
       !startPending,
   );
@@ -498,6 +522,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       existingExpId,
       canvasId: props.canvasId,
       ...(teacher && student ? { models: { teacher_model: teacher, student_model: student } } : {}),
+      ...(student ? { runtime: { provider: healthStudent?.provider ?? 'custom', model_id: student, ...(healthStudent?.thinking ? { thinking: healthStudent.thinking } : {}) } } : {}),
       round,
       mode,
       runsPerCase: runsCheck.value,
@@ -505,6 +530,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       algorithm: selectedAlgorithm,
       candidateText,
       signature: currentSignature,
+      gatePolicy,
       signal: controller.signal,
       onAllocated: id => setDraft(current => ({ ...current, reservedExpId: id })),
     });
@@ -652,11 +678,24 @@ export default function EnginePlan(props: EnginePlanProps) {
           <button type="button" className="rsi-engine-btn" onClick={() => open('bench')}>更改题库</button>
         </div>}
         {mode === 'evolve' && <>
-          <p>evolve · target_harness · holdout_mean_gt_3pp_v1</p>
-          <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>
+          <p>evolve · target_harness · {gatePolicy}</p>
+          {strictEvalAvailable ? (
+            <label>门禁策略
+              <select aria-label="门禁策略" disabled={followUp} value={gatePolicy}
+                onChange={event => setDraft({ ...draft, gatePolicy: event.target.value as 'holdout_mean_gt_3pp_v1' | 'score_strict' })}>
+                <option value="holdout_mean_gt_3pp_v1">独立测试门禁 holdout_mean_gt_3pp_v1</option>
+                <option value="score_strict">普通策略 score_strict</option>
+              </select>
+            </label>
+          ) : (
+            <p>当前来源未提供严格目标评测，将使用普通策略 score_strict 生成待授权交接。</p>
+          )}
+          {gatePolicy === 'holdout_mean_gt_3pp_v1' && <p>独立测试门禁：均分绝对提升 &gt; 3 个百分点，且证据完整。写回需另行确认。</p>}
           <div className="rsi-engine-actions">
             <label>教师模型 <select disabled={followUp || !teacher} aria-label="教师模型"><option>{teacher ?? '未提供'}</option></select></label>
-            <label>学生模型 <select disabled={followUp || !student} aria-label="学生模型"><option>{student ?? '未提供'}</option></select></label>
+            <label>学生模型 <select disabled={followUp || !student} aria-label="学生模型"><option>{student ?? (healthInfo?.extensions?.student_runtime_status === 'unresolved' ? '未配置' : '未提供')}</option></select></label>
+            {!student && <p>请先确认被测 Agent 的实际模型。</p>}
+            {healthInfo?.harness_version && <p>Harness 版本 {healthInfo.harness_version}{healthStudent?.thinking ? ` · thinking ${healthStudent.thinking}` : ''}</p>}
           </div>
           <p>{teacher && student ? '当前服务为每个角色仅提供一种配置。' : '当前服务未提供可选模型。'}
             {typeof runtime?.expected_model === 'string' && `预期返回 ${runtime.expected_model} · medium，尚未核验本轮实际响应。`}</p>

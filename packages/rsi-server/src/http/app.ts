@@ -7,13 +7,14 @@ import { projectServiceProof } from "@prismshadow/rsi-protocol";
 import { BenchmarkStore } from "../benchmarks/store.js";
 import { AdapterClient } from "../client/adapter-client.js";
 import type { SsrfPolicy } from "../client/ssrf.js";
-import { ExperimentEngine, type ExperimentDrivers } from "../experiments/engine.js";
+import { ExperimentService } from "../experiments/engine.js";
 import { RunEventBus } from "../experiments/events.js";
 import { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { ProjectLifetime } from "../project/lifecycle.js";
 import { mountBrowser } from "./browser.js";
+import { sameAgentId } from "../agent-id.js";
 import { hashRsiToken } from "../service/keys.js";
 import { projectAssets } from "../project/assets.js";
 import { adminRoutes } from "./admin-routes.js";
@@ -37,11 +38,9 @@ export interface RsiAppDeps {
   proofKeys?: ProofKeyStore;
   benchmarks?: BenchmarkStore;
   eventBus?: RunEventBus;
-  experiments?: ExperimentEngine;
-  experimentDrivers?: Partial<ExperimentDrivers>;
-  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
+  experiments?: ExperimentService;
   codexModel?: string;
-  harborProfileRevision?: string;
+  evalConcurrency?: number;
   now?: () => Date;
 }
 
@@ -57,7 +56,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
   const eventBus = deps.eventBus ?? new RunEventBus();
   const experiments =
     deps.experiments ??
-    new ExperimentEngine({
+    new ExperimentService({
       repo: deps.repo,
       ingest: deps.ingest,
       benchmarks,
@@ -65,8 +64,8 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       adapterClient,
       eventBus,
       now,
-      drivers: deps.experimentDrivers,
-      algorithms: deps.experimentAlgorithms,
+      codexModel: deps.codexModel,
+      evalConcurrency: deps.evalConcurrency,
     });
 
   const app = new Hono();
@@ -81,7 +80,9 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     origin: deps.browserOrigin, lease: deps.browserLease, now,
     canConnect(secret, projectId, agentId) {
       const row = deps.repo.findTokenByHash(hashRsiToken(secret));
-      return !!row && row.projectId === projectId && (row.agentId ?? null) === agentId && row.scopes.includes("sources:manage");
+      return !!row && row.projectId === projectId &&
+        (row.agentId == null || sameAgentId(row.agentId, agentId)) &&
+        row.scopes.includes("sources:manage");
     },
     valid(secret) {
       const row = deps.repo.findTokenByHash(hashRsiToken(secret));
@@ -94,7 +95,6 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
       ? projectServiceProof(deps.adminToken, "rsi-server", c.req.header("x-uep-nonce")) : undefined,
     project_instance: deps.project && projectServiceProof(deps.project.binding.instance, "rsi-server", c.req.header("x-uep-nonce")),
     ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
-    harbor_profile_revision: deps.harborProfileRevision,
     diagnostic_policy: experiments.diagnosticPolicy() === "auto" ? undefined : experiments.diagnosticPolicy(),
   }, 200, { "X-UEP-Service-Version": pkg.version }));
   app.route("/v1", receiverRoutes({ repo: deps.repo, ingest: deps.ingest, now }));

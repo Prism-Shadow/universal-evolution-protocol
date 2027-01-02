@@ -61,7 +61,18 @@ export function receiverRoutes(deps: ReceiverDeps): Hono<RsiEnv> {
           phase: "push_traces",
         });
       }
-      return c.json(await deps.ingest.ingestPush(c.var.rsiAuth.source, body));
+      // A previously issued ingest token cannot opt a pull-only source back
+      // into push. Keep this check on the receiver, separate from approved
+      // Console pulls that use the same storage service.
+      const authorized = c.var.rsiAuth.source;
+      const source = deps.repo.getSource(authorized.sourceId);
+      if (!source || source.projectId !== authorized.projectId ||
+          !source.connectionModes.includes("push") || !source.capabilities.traces.push) {
+        throw new RsiError("permission_denied", "This source is not enabled for push.", {
+          phase: "push_traces",
+        });
+      }
+      return c.json(await deps.ingest.ingestPush(source, body));
     },
   );
 

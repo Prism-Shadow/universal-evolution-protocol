@@ -28,6 +28,7 @@ export interface OverviewBenchmark {
 
 export interface OverviewExperiment {
   exp_id: string;
+  canvas_id?: string;
   source_id: string;
   target_id?: string;
   scope?: string;
@@ -144,6 +145,7 @@ function stripSensitiveKeys(value: unknown): unknown {
 function sanitizeFeatures(raw: unknown): Record<string, unknown> {
   if (!isPlainObject(raw)) return {};
   const features: Record<string, unknown> = {};
+  if (raw.execution === "external") features.execution = "external";
   if (isPlainObject(raw.experiment_stages)) {
     const stages: Record<string, boolean> = {};
     for (const [k, v] of Object.entries(raw.experiment_stages)) {
@@ -151,16 +153,12 @@ function sanitizeFeatures(raw: unknown): Record<string, unknown> {
     }
     features.experiment_stages = stages;
   }
-  if (Array.isArray(raw.experiment_algorithms)) {
-    features.experiment_algorithms = raw.experiment_algorithms
-      .filter(isPlainObject)
-      .map((item) => stripSensitiveKeys(item));
+  for (const key of ["experiment_algorithms", "external_algorithms"]) {
+    const list = raw[key];
+    if (Array.isArray(list)) features[key] = list.filter(isPlainObject).map(stripSensitiveKeys);
   }
-  if (isPlainObject(raw.experiment_runtime)) {
-    features.experiment_runtime = stripSensitiveKeys(raw.experiment_runtime);
-  }
-  if (isPlainObject(raw.verification)) {
-    features.verification = stripSensitiveKeys(raw.verification);
+  for (const key of ["experiment_runtime", "verification", "reproduction"]) {
+    if (isPlainObject(raw[key])) features[key] = stripSensitiveKeys(raw[key]);
   }
   return features;
 }
@@ -254,7 +252,7 @@ function mapSources(
     if (!sourceId || seen.has(sourceId)) continue;
     if (
       activeLocalSourceIds &&
-      /^(?:codex|claude_code|penguin|opencode|custom)-local$/.test(sourceId) &&
+      /^(?:codex|claude_code|penguin|opencode|pi|custom)-local$/.test(sourceId) &&
       !activeLocalSourceIds.has(sourceId)
     ) {
       continue;
@@ -405,6 +403,7 @@ function mapExperiments(
 
     out.push({
       exp_id: expId,
+      ...(nonEmptyString(item.canvas_id) ? { canvas_id: nonEmptyString(item.canvas_id) } : {}),
       source_id: sourceId,
       ...(nonEmptyString(item.target_id) ? { target_id: nonEmptyString(item.target_id) } : {}),
       ...(nonEmptyString(item.scope) ? { scope: nonEmptyString(item.scope) } : {}),

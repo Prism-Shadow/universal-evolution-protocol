@@ -1,31 +1,17 @@
 import { serve } from "@hono/node-server";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import {
-  dockerBackend,
-  hostCodexBackend,
-  inspectIsolation,
-  matchedCodexBackend,
-  sweepEvalCells,
-  type IsolationReport,
-} from "@prismshadow/rsi-eval-cell";
 import fs, { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Hono } from "hono";
 import { BenchmarkStore } from "./benchmarks/store.js";
 import { AdapterClient } from "./client/adapter-client.js";
 import type { SsrfPolicy } from "./client/ssrf.js";
-import { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./config.js";
+import { resolveConfig, type RsiServerOptions } from "./config.js";
 import { openRsiDatabase, type SqliteDatabase } from "./db.js";
-import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
-import { SKILLOPT_EXPERIMENT_ALGORITHM, UEPOPT_EXPERIMENT_ALGORITHM } from "./experiments/algorithms.js";
+import { ExperimentService } from "./experiments/engine.js";
 import { RunEventBus } from "./experiments/events.js";
-import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
-import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
-import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
-import { sweepHarborHomes } from "./experiments/drivers/harbor-profile.js";
-import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
-import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
+import { EXTERNAL_CLAIM_TTL_MS } from "./experiments/handoff.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
 import { recoverInterruptedRuns } from "./experiments/recovery.js";
 import {
@@ -62,9 +48,6 @@ export interface StartRsiServerOptions extends RsiServerOptions {
   managed?: boolean | ManagedLifecycleConfig;
   onIdle?: () => void;
   now?: () => Date;
-  experimentDrivers?: Partial<ExperimentDrivers>;
-  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
-  experimentEvalIsolation?: IsolationReport;
 }
 
 export interface RunningRsiServer {
@@ -143,9 +126,6 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     ? { ...resolved, port: await allocateLoopbackPort(resolved.host) }
     : resolved;
   if (opts.localProject && config.host !== "127.0.0.1") throw new Error("Local projects require loopback.");
-  if (config.harborProfile && opts.experimentDrivers) {
-    throw new Error("The isolated Harbor runner cannot use custom experiment drivers.");
-  }
   mkdirSync(config.dataDir, { recursive: true });
   mkdirSync(path.join(config.dataDir, "blobs"), { recursive: true });
   acquireServerLock(config.dataDir, { host: config.host, port: config.port });
@@ -153,10 +133,8 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
   let http: ListeningServer | undefined;
   let gc: RevisionGcHandle | undefined;
   let eventBus: RunEventBus | undefined;
-  let experiments: ExperimentEngine | undefined;
   let lifecycleWatchdog: ReturnType<typeof setInterval> | undefined;
   try {
-    sweepHarborHomes(config.dataDir);
     db = openRsiDatabase(path.join(config.dataDir, "rsi.db"));
     const adminToken = loadOrCreateAdminToken(config.dataDir, config.adminToken);
     const masterKey = loadOrCreateMasterKey(config.dataDir, config.masterKey);
@@ -181,60 +159,15 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       blobs: new RsiBlobStore(config.dataDir),
       now,
     });
-    const algorithms: Record<string, Partial<ExperimentDrivers>> = {
-      ...(opts.experimentAlgorithms ?? {}),
-    };
-    let experimentDrivers = opts.experimentDrivers;
-    const bundledAlgorithms = new Set<string>();
-    let moduleVersion: string | undefined;
-    let projectReady = true;
-    let cell: { image: string; version: string } | undefined;
-    const usedDriversModule =
-      experimentDrivers === undefined ? config.experimentDriversModule : undefined;
-    if (experimentDrivers === undefined && config.experimentDriversModule !== undefined) {
-      const named = await loadNamedExperimentDrivers(config.experimentDriversModule, {
-        dataDir: config.dataDir,
-        repo,
-        benchmarks,
-        adapterClient,
-        proofKeys,
-        now,
-      });
-      experimentDrivers = named.drivers;
-      moduleVersion = createHash("sha256").update(fs.readFileSync(config.experimentDriversModule)).digest("hex");
-      if (algorithms[named.name] === undefined) algorithms[named.name] = named.drivers;
-    } else if (experimentDrivers === undefined) {
-      const defaults = createDefaultExperimentDrivers(
-        config,
-        { adapterClient, benchmarks, ingest, now },
-        opts.experimentEvalIsolation,
-      );
-      experimentDrivers = defaults?.drivers;
-      cell = defaults?.cell;
-      // A plain HTTP grader does not identify the model actually used by an unpinned mirror.
-      projectReady = !!config.harborProfile || !!cell;
-      if (defaults?.algorithms) {
-        for (const [name, algoDrivers] of Object.entries(defaults.algorithms)) {
-          if (Object.hasOwn(algorithms, name)) {
-            if (name === SKILLOPT_EXPERIMENT_ALGORITHM || name === UEPOPT_EXPERIMENT_ALGORITHM) {
-              throw new Error(`Cannot replace bundled Skill optimizer: ${name}`);
-            }
-            continue;
-          }
-          algorithms[name] = algoDrivers;
-          bundledAlgorithms.add(name);
-        }
-      }
-    }
     await backfillExperimentSplits(repo, benchmarks, now().toISOString());
     recoverInterruptedRuns(
       repo,
       now().toISOString(),
       "server_restarted",
-      "Experiment run was interrupted because the server restarted while it was queued or running.",
+      "The server restarted with an unfinished internal experiment run.",
     );
-    const codexModel = config.experimentModelDriver === "codex-cli" ? config.experimentModel : undefined;
-    experiments = new ExperimentEngine({
+    const codexModel = config.experimentModel;
+    const experiments = new ExperimentService({
       repo,
       ingest,
       benchmarks,
@@ -242,46 +175,15 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       adapterClient,
       eventBus,
       now,
-      drivers: experimentDrivers,
-      bundledAlgorithms, moduleVersion,
-      algorithms,
       codexModel,
-      isolatedHarbor: config.harborProfile && {
-        model: config.harborProfile.model,
-        codexVersion: config.harborProfile.codexVersion,
-        ...(config.optimizerProfile && { optimizer: {
-          model_id: config.optimizerProfile.model,
-          wire_api: config.optimizerProfile.wireApi,
-          endpoint_digest: createHash("sha256").update(config.optimizerProfile.url).digest("hex"),
-        } }),
-      },
       diagnosticPolicy: config.diagnosticPolicy,
       evalConcurrency: config.experimentEvalConcurrency,
     });
     const runtimeInfo = {
-      ready: projectReady && experiments.stageAvailability().auto,
-      runner: usedDriversModule ? "custom" : "platform_mirror",
-      provider: config.experimentModelUrl ? "openai-compatible" : "custom",
-      model_id: config.experimentModel ?? "custom",
+      ready: true,
       ...experiments.runtimeProfile(),
-      ...(cell && { codex_version: cell.version }),
-      endpoint: config.experimentModelUrl && new URL(config.experimentModelUrl).host,
-      revision:
-        config.harborProfile?.revision ??
-        createHash("sha256")
-          .update(
-            JSON.stringify([
-              config.experimentModelUrl,
-              config.experimentModelDriver,
-              config.experimentEvalImage,
-              cell,
-              usedDriversModule,
-              usedDriversModule &&
-                fs.existsSync(usedDriversModule) &&
-                fs.statSync(usedDriversModule).mtimeMs,
-            ]),
-          )
-          .digest("hex"),
+      model_id: codexModel ?? "external",
+      revision: createHash("sha256").update(JSON.stringify(["external", codexModel])).digest("hex"),
     };
     const clock = () => now().getTime();
     const managedCfg: ManagedLifecycleConfig =
@@ -310,10 +212,14 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       opts.localProject || opts.managed || process.env.RSI_MANAGED_STACK === "1",
     );
 
+    const busy = () => {
+      const at = now();
+      return repo.hasActiveExternalHandoff(at.toISOString(), new Date(at.getTime() - EXTERNAL_CLAIM_TTL_MS).toISOString());
+    };
     const project = opts.localProject
       ? new ProjectLifetime(
           opts.localProject,
-          () => experiments!.hasActiveRuns() || repo.hasPendingRuns(),
+          busy,
           runtimeInfo,
           clock,
           { leaseTtlMs, releaseGraceMs, sharedStack: false },
@@ -329,7 +235,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
           name: "",
           idleMs,
         },
-        () => experiments!.hasActiveRuns() || repo.hasPendingRuns(),
+        busy,
         runtimeInfo,
         clock,
         { leaseTtlMs, releaseGraceMs, sharedStack: true },
@@ -359,7 +265,6 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       lifetime: managedEnabled ? lifetime : undefined,
       projectRuntime: managedEnabled ? runtimeInfo : undefined,
       codexModel,
-      harborProfileRevision: config.harborProfile?.revision,
       repo,
       ingest,
       adminToken,
@@ -453,7 +358,6 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const server = http;
     const gcHandle = gc;
     const bus = eventBus;
-    const expEngine = experiments;
     const close = async (idle = false) => {
       if (closed) return;
       if (idle && managedEnabled && lifetime.activeLeaseCount() > 0) return;
@@ -464,7 +368,6 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       }
       gcHandle.stop();
       bus.closeAll();
-      await expEngine.flushActiveRuns();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -530,138 +433,4 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     releaseServerLock(config.dataDir);
     throw err;
   }
-}
-
-function createDefaultExperimentDrivers(
-  config: RsiServerConfig,
-  deps: {
-    adapterClient: AdapterClient;
-    benchmarks: BenchmarkStore;
-    ingest: RsiIngestService;
-    now: () => Date;
-  },
-  isolationOverride?: IsolationReport,
-):
-  | {
-      cell?: { image: string; version: string };
-      drivers: Partial<ExperimentDrivers>;
-      algorithms: Record<string, Partial<ExperimentDrivers>>;
-    }
-  | undefined {
-  if (config.experimentModel === undefined) return undefined;
-  // A killed process may leave a cell (including its credential copy) behind.
-  sweepEvalCells(config.dataDir);
-  const image = config.experimentEvalImage;
-  // The cell's only credential input is this auth copy; without it platform runs cannot succeed.
-  const allowHostEval = process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true";
-  const codexHomeSource =
-    config.experimentEvalCodexHome !== undefined &&
-    (fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json")) ||
-      (allowHostEval && fs.existsSync(path.join(config.experimentEvalCodexHome, "config.toml"))))
-      ? config.experimentEvalCodexHome
-      : undefined;
-  let backend, model, codexCell, cell;
-  let demoCell: ReturnType<typeof matchedCodexBackend> | undefined;
-  if (config.experimentModelDriver === "codex-cli") {
-    if (!codexHomeSource) throw new Error("codex-cli requires a Codex home with auth.json.");
-    try {
-      backend = matchedCodexBackend(config.experimentModel, image);
-      cell = { image: backend.imageId, version: backend.runtime.version };
-      if (backend.runtime.demo_config_sha256) demoCell = backend;
-    } catch (err) {
-      if (allowHostEval) {
-        backend = hostCodexBackend({
-          model: config.experimentModel,
-          codexHomeSource,
-        });
-      } else {
-        throw err;
-      }
-    }
-    codexCell = backend.runtime;
-    model = createCodexModelClient({
-      stateDir: config.dataDir,
-      backend,
-      codexHomeSource,
-      timeoutMs: config.experimentModelTimeoutMs,
-    });
-  } else {
-    const isolation = isolationOverride ?? inspectIsolation({}, image);
-    let fallbackHost = null;
-    if (
-      isolation.backend !== "docker" &&
-      isolationOverride === undefined &&
-      allowHostEval &&
-      codexHomeSource !== undefined
-    ) {
-      try {
-        fallbackHost = hostCodexBackend({ codexHomeSource });
-      } catch {
-        fallbackHost = null;
-      }
-    }
-    backend = isolation.backend === "docker" ? dockerBackend(image) : fallbackHost;
-    model = createExperimentModelClient({
-      url: config.experimentModelUrl!,
-      model: config.experimentModel,
-      apiKey: config.experimentModelApiKey,
-      jsonMode: !!config.harborProfile,
-      timeoutMs: config.experimentModelTimeoutMs,
-    });
-  }
-  const teacherTimeoutMs = Number(process.env.RSI_CODEX_DEMO_TEACHER_TIMEOUT_MS ?? config.experimentModelTimeoutMs);
-  const demoTeacher = demoCell && codexHomeSource ? { backend: demoCell, codexHomeSource } : undefined;
-  if (demoTeacher && (!Number.isSafeInteger(teacherTimeoutMs) || teacherTimeoutMs < 1000 || teacherTimeoutMs > 600000)) {
-    throw new Error("RSI_CODEX_DEMO_TEACHER_TIMEOUT_MS must be 1000..600000.");
-  }
-  const optimizerModel = demoTeacher ? createCodexModelClient({ stateDir: config.dataDir, ...demoTeacher, timeoutMs: teacherTimeoutMs }) : config.optimizerProfile
-    ? createExperimentModelClient({
-        ...config.optimizerProfile,
-        timeoutMs: config.experimentModelTimeoutMs,
-        jsonMode: true,
-      })
-    : model;
-  const reference = createReferenceExperimentDrivers({
-    adapterClient: deps.adapterClient,
-    benchmarks: deps.benchmarks,
-    model,
-    optimizerModel,
-    codexCell,
-    concurrency: config.experimentEvalConcurrency,
-    platformMirror: {
-      stateDir: config.dataDir,
-      backend,
-      ...(codexHomeSource !== undefined ? { codexHomeSource } : {}),
-    },
-  });
-  const drivers = createHarborExperimentDrivers({
-    dataDir: config.dataDir,
-    profile: config.harborProfile,
-    benchmarks: deps.benchmarks,
-    adapterClient: deps.adapterClient,
-    model: optimizerModel,
-    ingest: deps.ingest,
-    now: deps.now,
-    concurrency: config.experimentEvalConcurrency,
-    fallback: reference,
-  });
-  const algorithms = createBuiltinExperimentAlgorithms({
-    benchmarks: deps.benchmarks,
-    model: optimizerModel,
-  });
-  if (demoTeacher && cell) {
-    const frozen = cell;
-    const runtime = demoTeacher.backend.runtime;
-    drivers.recheckDemo = () => {
-      const current = matchedCodexBackend(runtime.model, image);
-      if (current.imageId !== frozen.image || current.runtime.version !== frozen.version ||
-          current.runtime.demo_config_sha256 !== runtime.demo_config_sha256) throw new Error("Codex Demo runtime changed.");
-      return { image: frozen.image, model: runtime.model, timeoutMs: teacherTimeoutMs };
-    };
-  }
-  return { drivers, cell, algorithms: {
-    ...algorithms,
-    [SKILLOPT_EXPERIMENT_ALGORITHM]: drivers,
-    [UEPOPT_EXPERIMENT_ALGORITHM]: drivers,
-  } };
 }

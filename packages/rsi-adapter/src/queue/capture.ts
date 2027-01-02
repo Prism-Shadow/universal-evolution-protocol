@@ -48,6 +48,8 @@ export interface CaptureQuotaConfig {
 export interface CaptureSessionInput {
   sourceId: string;
   sessionId: string;
+  /** Native pull drivers may already have served revisions before push was enabled. */
+  minimumRevision?: number;
   harnessType: HarnessType;
   harnessVersion?: string;
   normalization?: NormalizationKind;
@@ -71,6 +73,7 @@ export interface CaptureSessionInput {
   rolloutPath: string;
   fileIdentity: string | null;
   byteOffset: number;
+  headPrefixSha256?: string | null;
   records: readonly AmspRecord[];
   runId?: string | null;
   captureState?: string;
@@ -139,6 +142,10 @@ export class CaptureQueue {
   }
 
   private captureInTransaction(input: CaptureSessionInput): CaptureResult {
+    if (input.minimumRevision !== undefined &&
+        (!Number.isSafeInteger(input.minimumRevision) || input.minimumRevision < 1)) {
+      throw new Error("Invalid native revision");
+    }
     const now = this.now();
     const nowIso = now.toISOString();
     const existing = this.queue.getSession(input.sourceId, input.sessionId);
@@ -169,7 +176,11 @@ export class CaptureQueue {
       }
     }
 
-    const nextBaseRevision = (existing?.lastRevision ?? 0) + 1;
+    // Loss annotations change the metadata digest. The unannotated native
+    // snapshot may already have been returned by pull under its assigned number.
+    const reserved = input.minimumRevision ?? 0;
+    const nextBaseRevision = Math.max((existing?.lastRevision ?? 0) + 1,
+      reserved + (activeLossInterval !== null ? 1 : 0));
     const rawSnapshot = buildRawSnapshot(input, {
       revision: nextBaseRevision,
       visibility: effectiveVisibility,
@@ -213,6 +224,7 @@ export class CaptureQueue {
 
     if (
       existingLatest !== null &&
+      (existingLatest.revision >= reserved || activeLossInterval !== null) &&
       isUnchangedRevision(existingLatest, contentSha256, metadataSha256, header)
     ) {
       if (
@@ -249,10 +261,16 @@ export class CaptureQueue {
       existing !== null &&
       existingLatest !== null &&
       existingLatest.revision === ackedBaseline.revision &&
+      nextBaseRevision === ackedBaseline.revision + 1 &&
       existingLatest.pausedReason === null &&
       existingLatest.generation === ackedBaseline.generation &&
       JSON.stringify(ackedBaseline.visibility) === JSON.stringify(header.visibility) &&
-      recordItems.length >= ackedBaseline.endSeqExclusive
+      recordItems.length >= ackedBaseline.endSeqExclusive &&
+      // A native driver can already have exposed the complete revision to a
+      // pull client. A series of partial revisions must start with a new snapshot.
+      (input.minimumRevision === undefined ||
+        measureEnvelopeBytes(input.sourceId, "delta", ackedBaseline.revision, header,
+          effectiveRecords, ackedBaseline.endSeqExclusive) <= this.maxPushBytes)
     ) {
       const prevRaw = this.queue.getRawRecords(
         input.sourceId,
@@ -312,7 +330,7 @@ export class CaptureQueue {
     } else {
       // Split appendable stream into valid <= maxPushBytes prefix revisions when every chunk fits cleanly.
       let cursor = baseStartSeq;
-      let chunkRev = header.revision;
+      let chunkRev = header.revision === input.minimumRevision ? header.revision + 1 : header.revision;
       let prevEndSeq = baseStartSeq;
       let splittable = effectiveRecords.length > baseStartSeq;
       while (splittable && cursor < effectiveRecords.length) {
@@ -422,6 +440,7 @@ export class CaptureQueue {
           rolloutPath: input.rolloutPath,
           fileIdentity: input.fileIdentity,
           byteOffset: input.byteOffset,
+          headPrefixSha256: input.headPrefixSha256 ?? existing?.headPrefixSha256 ?? null,
           currentGeneration: targetGeneration,
           lastRevision: chunk.revision,
           lastAckedRevision: existing?.lastAckedRevision ?? 0,

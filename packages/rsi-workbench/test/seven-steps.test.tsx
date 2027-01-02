@@ -50,15 +50,13 @@ it('requires explicit connection, backup and history decisions, preserving refer
   expect(states({...restored,source}).bench).toBe('locked');
 });
 
-it('offers an explicit connect action only for a pending source and never scans on render', () => {
+it('only offers to check an existing adapter and never scans on render', () => {
   const api = vi.fn();
-  function render(pending_connection:boolean) {
-    return renderToStaticMarkup(<Panel api={api} node="adapter" overview={overview} canvasId="c" round={1}
-      draft={{source:{...source,pending_connection}}} bind={vi.fn()} open={vi.fn()} setDraft={vi.fn()} setRound={vi.fn()} refresh={vi.fn()}/>);
-  }
-  expect(render(true)).toContain('使用内置 Adapter');
-  expect(render(false)).toContain('检查现有连接');
-  expect(render(true)).toContain('连接 Codex CLI');
+  const html = renderToStaticMarkup(<Panel api={api} node="adapter" overview={overview} canvasId="c" round={1}
+    draft={{source}} bind={vi.fn()} open={vi.fn()} setDraft={vi.fn()} setRound={vi.fn()} refresh={vi.fn()}/>);
+  expect(html).toContain('检查现有连接的健康状态和读取权限');
+  expect(html).not.toContain('使用内置 Adapter');
+  expect(html).toContain('检查连接');
   expect(api).not.toHaveBeenCalled();
 });
 

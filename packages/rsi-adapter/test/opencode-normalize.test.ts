@@ -31,6 +31,67 @@ function session(over: Partial<OpenCodeSessionRow> = {}): OpenCodeSessionRow {
 }
 
 describe("OpenCode normalizer", () => {
+  it("does not invent an empty result when a completed native tool has lost its output", () => {
+    const normalized = normalizeOpenCodeSession({
+      session: session(),
+      messages: [
+        { id: "q", seq: 0, type: "user", timeCreated: CREATED, data: { role: "user" }, dropped: false },
+        { id: "a", seq: 1, type: "assistant", timeCreated: CREATED, data: {}, dropped: false },
+      ],
+      parts: [
+        { messageId: "a", ordinal: 0, type: "tool", callId: "c", timeCreated: CREATED, dropped: false,
+          data: { type: "tool", tool: "read", state: { status: "completed", input: {} } } },
+      ],
+      childIds: [],
+    });
+    expect(normalized.visibility).toMatchObject({ messages: "partial", tool_calls: "partial" });
+    expect(normalized.gaps.map((gap) => gap.domain)).toEqual(["messages", "tool_calls"]);
+    expect(normalized.records.filter((r) => r.type === "model_msg").map((r) => r.payload))
+      .toMatchObject([{ type: "tool_call", tool_call_id: "c" }]);
+  });
+
+  it("preserves an explicitly empty native output and gives inline 2.x text priority", () => {
+    const normalized = normalizeOpenCodeSession({
+      session: session(),
+      messages: [
+        { id: "q", seq: 0, type: "user", timeCreated: CREATED, data: { text: "inline" }, dropped: false },
+        { id: "a", seq: 1, type: "assistant", timeCreated: CREATED, data: {}, dropped: false },
+      ],
+      parts: [
+        { messageId: "q", ordinal: 0, type: "text", callId: null, timeCreated: CREATED, dropped: false,
+          data: { type: "text", text: "discarded parallel copy" } },
+        { messageId: "a", ordinal: 1, type: "tool", callId: "c", timeCreated: CREATED, dropped: false,
+          data: { type: "tool", tool: "read", state: { status: "completed", output: "" } } },
+      ],
+      childIds: [],
+    });
+    expect(normalized.visibility).toMatchObject({ messages: "available", tool_calls: "available" });
+    expect(normalized.records.filter((r) => r.type === "model_msg").map((r) => r.payload)).toMatchObject([
+      { type: "text", text: "inline" },
+      { type: "tool_call", tool_call_id: "c" },
+      { type: "tool_call_output", tool_call_id: "c", output: "", status: "completed" },
+    ]);
+  });
+
+  it("reports unreadable parts and never attributes ignored or harness text to the human", () => {
+    const normalized = normalizeOpenCodeSession({
+      session: session(),
+      messages: [{ id: "q", seq: 0, type: "user", timeCreated: CREATED, data: {}, dropped: false }],
+      parts: [
+        { messageId: "q", ordinal: 0, type: "text", callId: null, timeCreated: CREATED, dropped: false,
+          data: { text: "ignored content", ignored: true } },
+        { messageId: "q", ordinal: 1, type: "text", callId: null, timeCreated: CREATED, dropped: false,
+          data: { text: "Please run $hidden-skill", synthetic: true } },
+        { messageId: "q", ordinal: 2, type: "text", callId: null, timeCreated: CREATED, data: null, dropped: true },
+      ],
+      childIds: [],
+    });
+    expect(normalized.dropped).toBe(1);
+    expect(normalized.visibility).toMatchObject({ messages: "partial", raw_log: "partial" });
+    expect(JSON.stringify(normalized.records)).not.toContain("ignored content");
+    expect(normalized.skillEvidence).toEqual([]);
+  });
+
   it("keeps text, a completed tool, usage, and an unknown part", () => {
     const normalized = normalizeOpenCodeSession({
       session: session(),

@@ -94,13 +94,11 @@ export function extractMarkdownSections(
 
   // 1. Explicit HTML comment pairs: <!-- rsi:target:id -->...<!-- /rsi:target:id -->
   const markerRegex =
-    /<!--\s*rsi:target:([A-Za-z0-9._:-]+)\s*-->([\s\S]*?)<!--\s*\/rsi:target:\1\s*-->/g;
+    /(<!--\s*rsi:target:([A-Za-z0-9._:-]+)\s*-->)([\s\S]*?)<!--\s*\/rsi:target:\2\s*-->/g;
   for (const match of norm.matchAll(markerRegex)) {
-    const id = match[1]!;
-    const fullMatch = match[0];
-    const inner = match[2]!;
-    const matchCharStart = match.index ?? 0;
-    const openTagEndChar = matchCharStart + fullMatch.indexOf(inner);
+    const id = match[2]!;
+    const inner = match[3]!;
+    const openTagEndChar = match.index + match[1]!.length;
     const startByte = Buffer.byteLength(norm.slice(0, openTagEndChar), "utf8");
     const endByte = startByte + Buffer.byteLength(inner, "utf8");
     sections[id] = makeSlice(startByte, endByte);

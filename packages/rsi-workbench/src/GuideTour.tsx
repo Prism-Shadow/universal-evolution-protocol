@@ -170,7 +170,7 @@ export default function GuideTour({
             <div aria-live="polite" aria-atomic="true">
               <h2 id="tour-title">{step.title}</h2>
               <div id="tour-desc">
-                {needsConnection ? <ConnectionHelp localConnection={localConnection} /> : step.body}
+                {needsConnection ? <ConnectionHelp localConnection={localConnection} overview={overview} /> : step.body}
               </div>
             </div>
             {isLast && !progress.complete && (

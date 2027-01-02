@@ -3,7 +3,7 @@
  * `agent_state/system_config.yaml`. Assertions are on the snapshot a caller receives.
  */
 import { createServer, type Server } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -206,6 +206,139 @@ describe("PenguinDriver", () => {
     expect(last.has_more).toBe(false);
   });
 
+  it("reads only the active top-level TOML model and omits secrets and malformed values", async () => {
+    const file = path.join(root, "projects", PROJECT, ".project_config.toml");
+    const data = [
+      '# default_model = { provider = "acme", model_id = "old" }',
+      'api_key = "sk-fixture"',
+      `name = 'default_model = { provider = "acme", model_id = "old" }'`,
+      'default_model = { provider = "acme", model_id = "current" }',
+      '[[models]]', 'provider="acme"', 'model_id="old"',
+      '[[models]]', 'provider="acme"', 'model_id="current"',
+    ].join("\n");
+    await writeFile(file, data);
+    expect(await driver.studentRuntime()).toEqual({ provider: "acme", model_id: "current" });
+    for (const bad of [
+      data.replace('model_id = "current"', 'model_id = "absent"'),
+      data.replace('model_id = "current"', 'model_id = "sk-fixture"'),
+      data + '\ninvalid = "sk-fixture',
+      '[other]\ndefault_model = { provider = "acme", model_id = "nested" }',
+      '# default_model = { provider = "acme", model_id = "comment" }',
+    ]) {
+      await writeFile(file, bad);
+      await expect(driver.studentRuntime()).resolves.toBeUndefined();
+    }
+    await writeFile(file, '[default_model]\nprovider = "acme"\nmodel_id = "table"');
+    expect(await driver.studentRuntime()).toEqual({ provider: "acme", model_id: "table" });
+  });
+
+  it("filters the list, raw events and preview consistently when a domain is hidden", async () => {
+    const web = new sqlite.DatabaseSync(path.join(root, "web.db"));
+    web.exec("ALTER TABLE sessions ADD COLUMN title TEXT; UPDATE sessions SET title='Private title';");
+    web.close();
+    await writeFile(shardPath(root, "s-rev", 1), line(record("event_msg", {
+      type: "future-message", text: "Opaque message",
+    })));
+    const hidden = new PenguinDriver({
+      penguinDataDir: root, sourceId: SOURCE, projectId: PROJECT, agentId: AGENT,
+      visibility: HIDDEN_MESSAGES, statusOverlay: false,
+    });
+    try {
+      expect((await driver.listTraces({})).sessions[0]?.title).toBe("Private title");
+      expect(JSON.stringify(await hidden.listTraces({}))).not.toContain("Private title");
+      const { snapshot } = await hidden.pullTrace({ session_id: "s-rev", preview: true }, assign);
+      expect(JSON.stringify(snapshot)).not.toMatch(/Private title|Opaque message/);
+      expect(snapshot.visibility.raw_log).toBe("partial");
+    } finally { hidden.close(); }
+  });
+
+  it("derives Penguin skills only from visible messages and completed tools in the same task", async () => {
+    const call = (id: string) => record("model_msg", {
+      type: "tool_call", name: "read_file", tool_call_id: id,
+      arguments: JSON.stringify({ path: "agent_state/skills/" + id + "/SKILL.md" }),
+    });
+    const complete = (id: string) => record("model_msg", {
+      type: "tool_call_output", tool_call_id: id, status: "completed", output: "Read ok",
+    });
+    await writeFile(shardPath(root, "s-rev", 1), [
+      record("model_msg", { type: "text", role: "user", text: "Request $prompt-sample" }),
+      call("prior-task"), record("event_msg", { type: "abort" }), complete("prior-task"),
+      call("tool-sample"), complete("tool-sample"),
+    ].map(line).join(""));
+    const examine = async (policy: Partial<VisibilityMap>) => {
+      const probe = new PenguinDriver({
+        penguinDataDir: root, sourceId: SOURCE, projectId: PROJECT, agentId: AGENT,
+        visibility: { ...FULL_VISIBILITY, ...policy }, statusOverlay: false,
+      });
+      try { return (await probe.pullTrace({ session_id: "s-rev", preview: true }, assign)).snapshot; }
+      finally { probe.close(); }
+    };
+    expect((await examine({})).active_skills).toEqual(["prompt-sample", "tool-sample"]);
+    const tools = await examine({ messages: "unavailable" });
+    expect(tools.active_skills).toEqual(["tool-sample"]);
+    expect(JSON.stringify(tools)).not.toContain("prompt-sample");
+    const messages = await examine({ tool_calls: "unknown" });
+    expect(messages.active_skills).toEqual(["prompt-sample"]);
+    expect(JSON.stringify(messages)).not.toContain("tool-sample");
+    for (const skill_usage of ["unknown", "unavailable"] as const) {
+      const hidden = await examine({ skill_usage });
+      expect(hidden.visibility.skill_usage).toBe(skill_usage);
+      expect(hidden.active_skills).toBeUndefined();
+      expect(hidden.skill_evidence).toBeUndefined();
+    }
+  });
+
+  it("keeps previews and managed on-demand reads out of revision history", async () => {
+    const managed = new PenguinDriver({
+      penguinDataDir: root, sourceId: SOURCE, projectId: PROJECT, agentId: AGENT,
+      visibility: FULL_VISIBILITY, statusOverlay: false, managed: true,
+      backgroundCapture: false, connectionModes: ["pull"],
+    });
+    const reject = (): never => { throw new Error("unexpected revision write"); };
+    const request = { session_id: "s-rev", include_raw_path: true };
+    try {
+      expect(managed.capabilities().traces.push).toBe(false);
+      expect(managed.backgroundDiscovery).toBe(false);
+      for (const { snapshot } of [
+        await managed.pullTrace(request, reject),
+        await managed.pullTrace({ ...request, preview: true }, reject),
+        await driver.pullTrace({ ...request, preview: true }, reject),
+      ]) {
+        expect(snapshot.revision).toBe(1);
+        expect(snapshot.raw_path).toBeUndefined();
+        expect(snapshot.records).toHaveLength(1);
+      }
+    } finally { managed.close(); }
+  });
+
+  it("reports missing shards without publishing their paths or claiming complete evidence", async () => {
+    const first = shardPath(root, "s-new", 1);
+    const second = shardPath(root, "s-new", 2);
+    await rm(first);
+    const request = { session_id: "s-new", include_raw_path: true };
+    const { snapshot } = await driver.pullTrace(request, assign);
+    expect(texts(snapshot)).toEqual(["second"]);
+    expect(snapshot.raw_path).toEqual([second]);
+    expect(snapshot.visibility.messages).toBe("partial");
+    expect(snapshot.visibility.tool_calls).toBe("partial");
+    expect(snapshot.gaps).toContainEqual({
+      domain: "messages", reason: "not_captured", detail: { lost_from: "1", lost_to: "1" },
+    });
+    await rm(second);
+    await expect(driver.pullTrace(request, assign)).rejects.toMatchObject({ code: "session_not_found" });
+  });
+
+  it("rejects an inconsistent native id and skips linked evidence", async () => {
+    const file = shardPath(root, "s-rev", 1);
+    const request = { session_id: "s-rev" };
+    await writeFile(file, line(record("session_meta", { session_id: "s-foreign" }))
+      + line(record("model_msg", { type: "text", role: "user", text: "foreign" })));
+    await expect(driver.pullTrace(request, assign)).rejects.toMatchObject({ code: "session_not_found" });
+    await rm(file);
+    await link(shardPath(root, "s-new", 2), file);
+    await expect(driver.pullTrace(request, assign)).rejects.toMatchObject({ code: "session_not_found" });
+  });
+
   it("reads shards in order, dropping partials, origin records, a bad line, and a torn tail", async () => {
     const { snapshot } = await driver.pullTrace({ session_id: "s-new" }, assign);
     expect(texts(snapshot)).toEqual(["hello", "second"]);
@@ -215,6 +348,8 @@ describe("PenguinDriver", () => {
       { session_id: "child-1", relation: "subagent", readable: true },
     ]);
     expect(snapshot.integrity).toEqual({ dropped_lines: 1, torn_tail: true });
+    expect(snapshot.visibility.messages).toBe("partial");
+    expect(snapshot.gaps).toContainEqual({ domain: "messages", reason: "truncated" });
     expect(snapshot.normalization).toBe("native");
     expect(snapshot.harness_type).toBe("penguin");
   });

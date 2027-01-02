@@ -12,6 +12,7 @@ import {
   type TracesPushResponse,
 } from "@prismshadow/rsi-protocol";
 import type { HarnessDriver, RevisionAssigner } from "../drivers/types.js";
+import { bindingAllowsPush } from "./policy.js";
 
 export interface PushPayloadArgs {
   serverUrl: string;
@@ -31,6 +32,12 @@ export interface PushSnapshotArgs {
 }
 
 export async function pushPayloadToRsiServer(args: PushPayloadArgs): Promise<TracesPushResponse> {
+  const { payload } = args;
+  const header = payload.mode === "snapshot" ? payload.snapshot : payload.header;
+  if (
+    header.source_id !== payload.source_id ||
+    !bindingAllowsPush(payload.connection, header.harness_type, header)
+  ) throw pushDenied();
   const base = new URL(args.serverUrl);
   const baseWithSlash = base.href.endsWith("/") ? base.href : `${base.href}/`;
   const url = new URL("v1/traces/push", baseWithSlash);
@@ -98,6 +105,11 @@ export async function pushAllSessions(args: {
   connection?: ConnectionSummary;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }): Promise<TracesPushResponse[]> {
+  if (
+    args.driver.project ||
+    !args.driver.capabilities().traces.push ||
+    !bindingAllowsPush(args.connection, args.driver.harnessType)
+  ) throw pushDenied();
   const seen = new Set<string>();
   const pushed: TracesPushResponse[] = [];
   for (let page = 1; page <= 10_000; page++) {
@@ -110,6 +122,11 @@ export async function pushAllSessions(args: {
         { session_id: item.session_id },
         args.assignRevision,
       );
+      if (
+        pulled.snapshot.harness_type !== args.driver.harnessType ||
+        pulled.snapshot.session_id !== item.session_id ||
+        pulled.snapshot.source_id !== item.source_id
+      ) throw pushDenied();
       pushed.push(
         await pushSnapshotToRsiServer({
           serverUrl: args.serverUrl,
@@ -123,6 +140,13 @@ export async function pushAllSessions(args: {
     if (!listed.has_more) break;
   }
   return pushed;
+}
+
+function pushDenied(): RsiError {
+  return new RsiError("permission_denied", "This source does not allow the requested trace push.", {
+    phase: "push_traces",
+    retryable: false,
+  });
 }
 
 function nonEnvelopeHttpError(status: number): RsiError {

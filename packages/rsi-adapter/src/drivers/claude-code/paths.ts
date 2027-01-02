@@ -31,7 +31,7 @@ const CLAUDE_CREDENTIALS_FILE = ".credentials.json";
 
 /** Non-alphanumeric characters become `-`. Returns null when the documented hash suffix would apply. */
 export function claudeProjectDirName(cwd: string): string | null {
-  const name = cwd.replace(/[^A-Za-z0-9]/g, "-");
+  const name = path.resolve(cwd).replace(/[^A-Za-z0-9]/g, "-");
   if (name.length > CLAUDE_PROJECT_DIR_MAX) return null;
   return name;
 }

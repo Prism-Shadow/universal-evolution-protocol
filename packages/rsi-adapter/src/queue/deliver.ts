@@ -9,6 +9,7 @@ import {
   type ConnectionSummary,
   type TracesPushPayload,
 } from "@prismshadow/rsi-protocol";
+import { bindingAllowsPush } from "../push/policy.js";
 import { pushPayloadToRsiServer } from "../push/client.js";
 import { MAX_PUSH_BYTES } from "./capture.js";
 import type { QueueRevisionRow, QueueStore } from "./store.js";
@@ -112,6 +113,11 @@ function nextBackoffIso(
   return new Date(now.getTime() + exp + jitter).toISOString();
 }
 
+function knownNewerRevision(queue: QueueStore, rev: QueueRevisionRow, remote: unknown): boolean {
+  return typeof remote === "number" && Number.isSafeInteger(remote) &&
+    remote > rev.revision && remote <= queue.lastLocalRevision(rev.sourceId, rev.sessionId);
+}
+
 export async function deliverPendingRevisions(args: {
   queue: QueueStore;
   sourceId: string;
@@ -159,12 +165,19 @@ async function deliverPendingLocked(args: {
     return result;
   }
 
+  const limit = args.limit ?? 50;
   const deliverables = args.queue.listNextDeliverableRevisions(
-    args.sourceId,
-    nowFn().toISOString(),
-    args.limit ?? 50,
+    args.sourceId, nowFn().toISOString(), limit,
+    // A restart can narrow visibility while older revisions are still awaiting
+    // delivery. Never transmit those bytes under the new policy or mark them ACKed.
+    args.connection && (rev => {
+      if (bindingAllowsPush(args.connection, rev.header.harness_type, rev.header)) return true;
+      if (result.paused.length < limit) {
+        result.paused.push({ sessionId: rev.sessionId, revision: rev.revision, reason: "policy_changed" });
+      }
+      return false;
+    }),
   );
-
   for (const initialRev of deliverables) {
     let rev = initialRev;
     let upgradedGap = false;
@@ -178,13 +191,12 @@ async function deliverPendingLocked(args: {
           fetch: args.fetch,
         });
         const ackNowIso = nowFn().toISOString();
-        if (ack.accepted === "stale_ignored") {
-          const session = args.queue.getSession(rev.sourceId, rev.sessionId);
-          if (session !== null && ack.stored_revision > session.lastRevision) {
-            args.queue.setSourcePaused(args.sourceId, "unknown_remote_revision", ackNowIso);
-            result.sourcePausedReason = "unknown_remote_revision";
-            return result;
-          }
+        if (ack.accepted === "stale_ignored"
+          ? !knownNewerRevision(args.queue, rev, ack.stored_revision)
+          : ack.stored_revision !== rev.revision) {
+          args.queue.setSourcePaused(args.sourceId, "unknown_remote_revision", ackNowIso);
+          result.sourcePausedReason = "unknown_remote_revision";
+          return result;
         }
         args.queue.markRevisionAcked(rev.sourceId, rev.sessionId, rev.revision, ackNowIso);
         args.queue.reclaimAckedGenerations(rev.sourceId, rev.sessionId);
@@ -243,13 +255,7 @@ async function deliverPendingLocked(args: {
             break;
           }
           if (err.code === "snapshot_stale") {
-            const session = args.queue.getSession(rev.sourceId, rev.sessionId);
-            const rawRemote = err.details?.stored_revision;
-            const validRemote =
-              typeof rawRemote === "number" && Number.isInteger(rawRemote) && rawRemote >= 0
-                ? rawRemote
-                : null;
-            if (validRemote === null || (session !== null && validRemote > session.lastRevision)) {
+            if (!knownNewerRevision(args.queue, rev, err.details?.stored_revision)) {
               args.queue.setSourcePaused(args.sourceId, "unknown_remote_revision", errNowIso);
               result.sourcePausedReason = "unknown_remote_revision";
               return result;

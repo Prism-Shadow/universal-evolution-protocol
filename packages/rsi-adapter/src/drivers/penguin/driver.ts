@@ -7,6 +7,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  DOMAIN_NAMES,
   filterSnapshotByVisibility,
   RsiError,
   type EvalJob,
@@ -14,6 +15,7 @@ import {
   type EvalRunResult,
   type AmspRecord,
   type ChildRef,
+  type ConnectionMode,
   type HarnessCapabilities,
   type RsiErrorPhase,
   type SessionSnapshot,
@@ -26,6 +28,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import { collectSkillEvidence } from "../codex/skill-evidence.js";
 import { cleanSessionTitle } from "../title.js";
+import { domainVisible, filterNativeEvents, visibleSkillRecords, visibleTraceItem } from "../trace-visibility.js";
 import type {
   HarnessDriver,
   ListTracesArgs,
@@ -42,6 +45,7 @@ import {
   readJsonlShard,
 } from "./reader.js";
 import { lookupSessionStatus } from "./status-overlay.js";
+import { penguinHarnessVersion, penguinStudentRuntime } from "./student-runtime.js";
 
 const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -82,6 +86,9 @@ export interface PenguinDriverOptions {
   serverUrl?: string;
   /** Defaults to on when `serverUrl` is set. */
   statusOverlay?: boolean;
+  managed?: boolean;
+  connectionModes?: readonly ConnectionMode[];
+  backgroundCapture?: boolean;
   statusTimeoutMs?: number;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   evalRunner?: EvalRunner;
@@ -94,9 +101,11 @@ type Obj = Record<string, unknown>;
 export class PenguinDriver implements HarnessDriver {
   readonly harnessType = "penguin" as const;
   readonly supportsPreviewPull = true;
-  readonly harnessVersion?: string;
+  readonly backgroundDiscovery: boolean;
+  harnessVersion?: string;
   private web: DatabaseSync | null = null;
   private readonly overlay: boolean;
+  private versionProbe: Promise<string | undefined> | undefined;
 
   constructor(private readonly options: PenguinDriverOptions) {
     if (!AGENT_ID.test(options.projectId)) {
@@ -106,13 +115,37 @@ export class PenguinDriver implements HarnessDriver {
       throw new Error(`agentId ${JSON.stringify(options.agentId)} is not a valid id.`);
     }
     this.harnessVersion = options.harnessVersion;
+    this.backgroundDiscovery = options.backgroundCapture ?? !options.managed;
     this.overlay = options.statusOverlay ?? options.serverUrl !== undefined;
+  }
+
+  async ensureHarnessVersion() {
+    if (this.harnessVersion !== undefined) return this.harnessVersion;
+    this.versionProbe ??= penguinHarnessVersion({
+      penguinDataDir: this.options.penguinDataDir,
+      ...(this.options.serverUrl !== undefined ? { serverUrl: this.options.serverUrl } : {}),
+    }).then((version) => {
+      this.harnessVersion = version;
+      return version;
+    }).finally(() => {
+      this.versionProbe = undefined;
+    });
+    return this.versionProbe;
+  }
+
+  async studentRuntime() {
+    return penguinStudentRuntime({
+      penguinDataDir: this.options.penguinDataDir,
+      projectId: this.options.projectId,
+      agentId: this.options.agentId ?? "default_agent",
+    });
   }
 
   capabilities(): HarnessCapabilities {
     const evalRun = this.options.evalAvailable === true && this.options.evalRunner !== undefined;
     return {
       ...CAPABILITIES,
+      traces: { ...CAPABILITIES.traces, push: this.options.connectionModes?.includes("push") ?? !this.options.managed },
       eval: { run: evalRun },
     };
   }
@@ -158,7 +191,7 @@ export class PenguinDriver implements HarnessDriver {
       );
     }
     return {
-      sessions: pageItems,
+      sessions: pageItems.map((item) => visibleTraceItem(item, this.options.visibility)),
       page,
       page_size: pageSize,
       has_more: from + pageSize < items.length,
@@ -204,12 +237,22 @@ export class PenguinDriver implements HarnessDriver {
     let dropped = 0;
     let torn = false;
     let bytes = 0;
+    const paths: string[] = [];
+    const missingIndexes: number[] = [];
     for (const shard of shards) {
-      const read = readJsonlShard(shard.filePath);
+      const read = readJsonlShard(shard.filePath, this.options.penguinDataDir);
+      if (read.missing) {
+        missingIndexes.push(shard.fileIndex);
+        continue;
+      }
+      paths.push(shard.filePath);
       dropped += read.droppedLines;
       torn = torn || read.tornTail;
       for (const record of read.records) {
         if (skipRecord(record)) continue;
+        if (record.type === "session_meta" && (record.payload as { session_id?: unknown }).session_id !== sessionId) {
+          throw notFound();
+        }
         records.push(record);
         bytes += Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
         if (records.length > MAX_SESSION_RECORDS) {
@@ -235,19 +278,36 @@ export class PenguinDriver implements HarnessDriver {
       }
     }
 
-    const skillEvidence = collectSkillEvidence(records);
-    const activeSkills = [...new Set(skillEvidence.map((entry) => entry.name))].sort(compareText);
     const baseVisibility = this.options.visibility;
+    const skillEvidence = collectSkillEvidence(visibleSkillRecords(records, baseVisibility));
+    const activeSkills = [...new Set(skillEvidence.map((entry) => entry.name))].sort(compareText);
     let visibility = baseVisibility;
     const gaps: VisibilityGap[] = [];
-    if (baseVisibility.skill_usage === "unknown" && skillEvidence.length > 0) {
+    if (domainVisible(baseVisibility, "skill_usage") &&
+        (!domainVisible(baseVisibility, "messages") || !domainVisible(baseVisibility, "tool_calls"))) {
       visibility = { ...baseVisibility, skill_usage: "partial" };
-      gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
+      gaps.push({ domain: "skill_usage", reason: "not_captured" });
     } else if (baseVisibility.skill_usage === "partial" && skillEvidence.length > 0) {
       gaps.push({ domain: "skill_usage", reason: "heuristic_only" });
     }
+    if (!paths.length) throw notFound();
+    if (missingIndexes.length || torn || dropped > 0) {
+      // A missing native shard can contain any record family. Do not claim
+      // checked-empty evidence, or promote a domain suppressed by the source.
+      visibility = { ...visibility };
+      for (const domain of DOMAIN_NAMES) {
+        if (visibility[domain] !== "available" && visibility[domain] !== "partial") continue;
+        visibility[domain] = "partial";
+        if (missingIndexes.length) {
+          gaps.push({ domain, reason: "not_captured", detail: {
+            lost_from: String(missingIndexes[0]), lost_to: String(missingIndexes.at(-1)),
+          } });
+        }
+        if (torn || dropped > 0) gaps.push({ domain, reason: "truncated" });
+      }
+    }
     const title = cleanSessionTitle(row.title);
-    const isPreview = req.preview === true;
+    const isPreview = req.preview === true || (this.options.managed === true && !this.backgroundDiscovery);
     const raw =
       !isPreview &&
       body.include_raw_path === true &&
@@ -274,12 +334,12 @@ export class PenguinDriver implements HarnessDriver {
         : {}),
       ...(skillEvidence.length > 0 ? { skill_evidence: skillEvidence } : {}),
       integrity: { dropped_lines: dropped, torn_tail: torn },
-      ...(raw ? { raw_path: shards.map((shard) => shard.filePath) } : {}),
+      ...(raw ? { raw_path: paths } : {}),
       records,
       content_sha256: "",
       metadata_sha256: "",
     };
-    const filtered = filterSnapshotByVisibility(snapshot);
+    const filtered = filterSnapshotByVisibility(filterNativeEvents({ ...snapshot, gaps }, baseVisibility));
     const revision = isPreview ? 1 : assignRevision(sessionId, filtered.content_sha256, filtered.metadata_sha256);
     return { snapshot: { ...filtered, revision } };
   }

@@ -17,6 +17,7 @@ export interface QueueSessionRow {
   rolloutPath: string;
   fileIdentity: string | null;
   byteOffset: number;
+  headPrefixSha256: string | null;
   currentGeneration: number;
   lastRevision: number;
   lastAckedRevision: number;
@@ -138,6 +139,7 @@ export interface CommitCaptureInput {
     rolloutPath: string;
     fileIdentity: string | null;
     byteOffset: number;
+    headPrefixSha256?: string | null;
     currentGeneration: number;
     lastRevision: number;
     lastAckedRevision: number;
@@ -160,6 +162,7 @@ export interface CommitCaptureInput {
 export interface QueueStore {
   runInTransaction<T>(work: () => T): T;
   getSession(sourceId: string, sessionId: string): QueueSessionRow | null;
+  lastLocalRevision(sourceId: string, sessionId: string): number;
   listSessions(sourceId: string, filter?: { workspace?: string }): QueueSessionRow[];
   updateSessionCursor(
     sourceId: string,
@@ -193,6 +196,7 @@ export interface QueueStore {
     sourceId: string,
     nowIso: string,
     limit?: number,
+    accept?: (revision: QueueRevisionRow) => boolean,
   ): QueueRevisionRow[];
   commitCapture(input: CommitCaptureInput): void;
   markRevisionAcked(sourceId: string, sessionId: string, revision: number, at: string): void;
@@ -247,6 +251,10 @@ function toSession(r: Row): QueueSessionRow {
     rolloutPath: String(r.rollout_path),
     fileIdentity: r.file_identity === null ? null : String(r.file_identity),
     byteOffset: Number(r.byte_offset),
+    headPrefixSha256:
+      r.head_prefix_sha256 === null || r.head_prefix_sha256 === undefined
+        ? null
+        : String(r.head_prefix_sha256),
     currentGeneration: Number(r.current_generation),
     lastRevision: Number(r.last_revision),
     lastAckedRevision: Number(r.last_acked_revision),
@@ -338,6 +346,17 @@ export function createQueueStore(
         .prepare("SELECT * FROM queue_sessions WHERE source_id = ? AND session_id = ?")
         .get(sourceId, sessionId) as Row | undefined;
       return row === undefined ? null : toSession(row);
+    },
+
+    lastLocalRevision(sourceId, sessionId) {
+      // Manual native pulls and push-once share a sequence with background
+      // capture. A direct revision may have advanced while the queue was offline.
+      const row = db.prepare(`SELECT MAX(revision) AS latest FROM (
+        SELECT last_revision AS revision FROM queue_sessions WHERE source_id = ? AND session_id = ?
+        UNION ALL
+        SELECT revision FROM adapter_revisions WHERE source_id = ? AND session_id = ?
+      )`).get(sourceId, sessionId, sourceId, sessionId) as Row;
+      return Number(row.latest ?? 0);
     },
 
     listSessions(sourceId, filter) {
@@ -565,7 +584,8 @@ export function createQueueStore(
       return row === undefined ? null : toRevision(row);
     },
 
-    listNextDeliverableRevisions(sourceId, nowIso, limit = 50) {
+    listNextDeliverableRevisions(sourceId, nowIso, limit = 50, accept) {
+      if (limit <= 0) return [];
       const rows = db
         .prepare(
           `SELECT q.*
@@ -584,8 +604,16 @@ export function createQueueStore(
             ORDER BY q.next_attempt_at ASC, q.session_id ASC, q.revision ASC
             LIMIT ?`,
         )
-        .all(sourceId, nowIso, limit) as Row[];
-      return rows.map(toRevision);
+        .iterate(sourceId, nowIso, accept ? -1 : limit);
+      // Preserve per-session order. An older policy may hold back the first
+      // revision of some sessions, which must not exhaust this pass's allowance.
+      const pending: QueueRevisionRow[] = [];
+      for (const row of rows) {
+        const revision = toRevision(row);
+        if (!accept || accept(revision)) pending.push(revision);
+        if (pending.length >= limit) break;
+      }
+      return pending;
     },
 
     commitCapture(input) {
@@ -594,14 +622,15 @@ export function createQueueStore(
         db.prepare(
           `INSERT INTO queue_sessions
              (source_id, session_id, home_ref, rollout_path, file_identity, byte_offset,
-              current_generation, last_revision, last_acked_revision, header_json, workspace,
+              head_prefix_sha256, current_generation, last_revision, last_acked_revision, header_json, workspace,
               started_at, updated_at, capture_state, loss_interval_json, run_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(source_id, session_id) DO UPDATE SET
              home_ref = excluded.home_ref,
              rollout_path = excluded.rollout_path,
              file_identity = excluded.file_identity,
              byte_offset = excluded.byte_offset,
+             head_prefix_sha256 = excluded.head_prefix_sha256,
              current_generation = excluded.current_generation,
              last_revision = excluded.last_revision,
              last_acked_revision = excluded.last_acked_revision,
@@ -618,6 +647,7 @@ export function createQueueStore(
           s.rolloutPath,
           s.fileIdentity,
           s.byteOffset,
+          s.headPrefixSha256 ?? null,
           s.currentGeneration,
           s.lastRevision,
           s.lastAckedRevision,

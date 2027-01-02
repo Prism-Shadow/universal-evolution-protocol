@@ -393,6 +393,7 @@ export function buildConfigSignature(params: {
     params.runs.trim(),
     params.concurrency.trim(),
     params.mode,
+    params.draft.gatePolicy ?? '',
     params.mode === 'comparison' ? '' : (params.algorithm ?? ''),
     params.mode === 'comparison' ? params.candidateText : '',
     params.draft.evidence ?? [],

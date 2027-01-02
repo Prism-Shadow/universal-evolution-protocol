@@ -9,6 +9,7 @@
  * Config, including skills, is `OPENCODE_CONFIG_DIR` when set, otherwise
  * `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. Global skills are `<config>/skills`.
  */
+import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -19,6 +20,8 @@ export interface OpenCodeLocations {
   /** Null when `OPENCODE_DB` is `:memory:` and there is no file to read. */
   dbPath: string | null;
   skillsDir: string;
+  configFiles: string[];
+  extraSkillRoots: string[];
 }
 
 export interface OpenCodeLocationInput {
@@ -31,25 +34,53 @@ export interface OpenCodeLocationInput {
 
 export function resolveOpenCodeLocations(input: OpenCodeLocationInput = {}): OpenCodeLocations {
   const env = input.env ?? {};
-  const home = input.home ?? os.homedir();
+  const home = blank(env.OPENCODE_TEST_HOME) ?? input.home ?? os.homedir();
   const dataDir = path.resolve(
-    blank(input.dataDir) ?? path.join(xdg(env, "XDG_DATA_HOME", home, path.join(".local", "share")), "opencode"),
+    blank(input.dataDir) ??
+      blank(env.RSI_OPENCODE_DATA_DIR) ??
+      blank(env.RSI_ADAPTER_OPENCODE_DATA_DIR) ??
+      blank(env.OPENCODE_DATA_DIR) ??
+      path.join(xdg(env, "XDG_DATA_HOME", home, path.join(".local", "share")), "opencode"),
   );
   const configDir = path.resolve(
     blank(input.configDir) ??
+      blank(env.RSI_ADAPTER_OPENCODE_CONFIG_DIR) ??
       blank(env.OPENCODE_CONFIG_DIR) ??
       path.join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "opencode"),
   );
+  // A configured database defines the connection boundary, even before its first write.
+  const override = blank(input.dbPath) ?? blank(env.RSI_ADAPTER_OPENCODE_DB) ?? blank(env.OPENCODE_DB);
   return {
     dataDir,
     configDir,
-    dbPath: resolveDbPath(dataDir, blank(input.dbPath) ?? blank(env.OPENCODE_DB)),
+    dbPath: override === undefined ? findChannelDb(dataDir) : resolveDbPath(dataDir, override),
     skillsDir: path.join(configDir, "skills"),
+    configFiles: ["opencode.json", "opencode.jsonc"]
+      .map((name) => path.join(configDir, name))
+      .filter((file) => {
+        try {
+          return existsSync(file);
+        } catch {
+          return false;
+        }
+      }),
+    extraSkillRoots: [path.join(home, ".claude", "skills"), path.join(home, ".agents", "skills")],
   };
 }
 
-function resolveDbPath(dataDir: string, override: string | undefined): string | null {
-  if (override === undefined) return path.join(dataDir, "opencode.db");
+function findChannelDb(dataDir: string): string | null {
+  const preferred = path.join(dataDir, "opencode.db");
+  if (existsSync(preferred)) return preferred;
+  try {
+    const matches = readdirSync(dataDir).filter((name) => /^opencode-.+\.db$/.test(name));
+    if (matches.length === 1) return path.join(dataDir, matches[0]!);
+  } catch {
+    return preferred;
+  }
+  return preferred;
+}
+
+function resolveDbPath(dataDir: string, override: string): string | null {
   if (override === ":memory:") return null;
   return path.isAbsolute(override) ? override : path.join(dataDir, override);
 }

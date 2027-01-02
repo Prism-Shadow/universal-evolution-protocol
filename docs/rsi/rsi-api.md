@@ -100,6 +100,10 @@ Read this operation before calling optional families. Ignore unknown `extensions
 
 ## Traces
 
+Only `available` and `partial` expose evidence in a given domain. Hidden messages suppress trace titles and block project excerpts with `403 permission_denied`. Hidden subagents suppress parent, child and fork references. Inferred Skill evidence requires visibility of both the input domain and `skill_usage`. When a domain is hidden, the adapter withholds opaque native events that could contain its data.
+
+Hiding `raw_log` suppresses the trace fields `workspace`, `session_meta.workspace` and `raw_path`. Authorized project catalogs and excerpts still identify directories by relative `cwd`. Paths in message text and tool arguments follow the visibility of `messages` and `tool_calls`, respectively.
+
 ### `traces.list`
 
 - Method and path is `GET /v1/traces`
@@ -118,13 +122,21 @@ Omitted `page` defaults to `1`. Omitted `page_size` defaults to `50`. Advance wh
 - Provider is L2 adapter
 - Scopes are `control:read`
 - Required path field is `session_id`
-- Optional query fields are `agent_id`, `include_raw_path`
+- Optional query fields are `agent_id`, `include_raw_path`, `preview`
 - Success is `200` with `TracesPullResponse`
 - Notable errors are `400 invalid_request`, `404 session_not_found`, `403 session_unreadable`, `409 not_synced_yet`, `413 payload_too_large`, `422 normalization_failed`, `501 unsupported_capability`, `503 source_unavailable`
 
-`include_raw_path` is optional. `raw_path` appears on the snapshot only when the caller sets `include_raw_path` to `true` and `raw_log` is `available` or `partial`. OpenCode and Penguin follow that rule. Codex and Claude Code pulls currently omit `raw_path`.
+Use `preview=1` or `preview=true` to read a snapshot without allocating a revision. Drivers without preview support return `501 unsupported_capability`. Previews, project reads and managed on-demand reads with background capture disabled omit `raw_path`.
+
+For ordinary pulls, Penguin and database-backed OpenCode can return `raw_path` when `include_raw_path=true` and `raw_log` is `available` or `partial`. Codex, Claude Code, Pi and OpenCode's legacy JSON reader omit this field.
 
 ### `traces.push`
+
+The workbench connects discovered sources only after user confirmation. Project and pull-only bindings cannot use background push or the adapter's `push-once` command. Push requires the receiver URL and a valid ingest credential. On every push, L3 checks that the current source binding includes `push` in `connection_modes` and enables `capabilities.traces.push`. If either grant is withdrawn, even a previously issued credential receives `403 permission_denied`.
+
+Automatic capture also requires `backgroundCapture`. Background discovery polls up to five sessions per batch, newest first. It skips newly discovered sessions last updated more than an hour ago. Active sessions become eligible for another content check after about 30 seconds, even if the source timestamp stays unchanged.
+
+If visibility narrows on restart, ineligible queued revisions stay local and unacknowledged. Other sessions can still sync. A receiver response of `401 unauthorized` or `403 permission_denied` pauses delivery for the entire source. Restore the required access and restart the adapter to resume queued delivery.
 
 - Method and path is `POST /v1/traces/push`
 - Provider is L3 receiver
@@ -292,11 +304,13 @@ When the status reader cannot read the host hook file, or cannot parse it as a J
 
 Required fields are `protocol_version`, `source_id`, `harness_type`, `connection_modes`, `access_level`, `capabilities`, and `default_visibility`. `harness_version` is optional. `extensions` is optional.
 
-`protocol_version` is `"v1"`. `harness_type` is `codex`, `claude_code`, `opencode`, `penguin`, or `custom`. `connection_modes` is an array of `push` and `pull`. `access_level` is `white_box`, `gray_box`, or `black_box`.
+`protocol_version` is `"v1"`. `harness_type` is `codex`, `claude_code`, `opencode`, `penguin`, `pi`, or `custom`. `connection_modes` is an array of `push` and `pull`. `access_level` is `white_box`, `gray_box`, or `black_box`.
 
 `capabilities.traces` has `list`, `pull`, `push`, and `source_replay`. `capabilities.skills` has `pull`, `push`, `rollback`, `needs_manual_approval`, `scopes`, and `writable`. `capabilities.hooks` has `install` and `events`. `capabilities.eval` has `run`.
 
 `default_visibility` maps each of `messages`, `tool_calls`, `skill_usage`, `subagents`, and `raw_log` to `available`, `partial`, `unavailable`, or `unknown`.
+
+In the adapter's JSON bindings file or `RSI_ADAPTER_BINDINGS`, set `visibility` on each source that needs its own policy. The aliases `default_visibility` and `defaultVisibility` are also accepted. Omit the field to inherit the adapter's policy. Use one name per binding and specify exactly the five domains above. The adapter rejects nulls, missing or extra domains, invalid states, conflicting field names and a policy placed alongside the `bindings` array.
 
 Public `extensions` members:
 
@@ -380,7 +394,7 @@ Guards may still return HTTP `404` or `415` with code `invalid_request`.
 
 ## Built-in sources
 
-Built-in drivers are Codex, Claude Code, OpenCode, and Penguin. `harness_type` values are `codex`, `claude_code`, `opencode`, and `penguin`. Custom sources use the [read-only SDK](../../examples/trace-adapter/) and report `harness_type` `custom`.
+Built-in drivers are Codex, Claude Code, OpenCode, Penguin, and Pi. `harness_type` values are `codex`, `claude_code`, `opencode`, `penguin`, and `pi`. Custom sources use the [read-only SDK](../../examples/trace-adapter/) and report `harness_type` `custom`.
 
 Call `GET /v1/info` for the live capability bits. Typical built-in differences:
 

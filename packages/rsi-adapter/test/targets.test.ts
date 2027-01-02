@@ -105,7 +105,7 @@ function makeLegacySkillProof(
         runs_per_case: 2,
         metrics,
       }),
-      time: "2026-12-09T00:00:00.000Z",
+      time: new Date(Date.now() + 60_000).toISOString(),
       agent_state_version: version,
       benchmark_content_sha256: benchmark,
       bundle_sha256: bundle,
@@ -171,7 +171,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
 
     const verifierKeys = generateProofKeyPair();
     const publisherKeys = generateProofKeyPair();
-    const now = new Date("2026-12-09T00:00:00.000Z");
+    const now = new Date();
 
     const config = resolveConfig({
       driver: "codex",
@@ -264,7 +264,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     expect(info.extensions?.targets).toMatchObject({
       version: "1",
       kinds: ["skill", "prompt", "loop", "context_memory"],
-      proof_formats: ["target-proof/1"],
+      proof_formats: ["target-proof/1", "manual-skill/1"],
       eval_bindings: { baseline: true, candidate: true },
       scopes: ["default", "global", "repo:demo", "repo:linked"],
       scoped_subjects: true,
@@ -333,7 +333,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       baseline_run_ids: ["run-b1"],
       candidate_run_ids: ["run-c1"],
       verdict: "pass",
-      expires_at: "2026-12-10T00:00:00.000Z",
+      expires_at: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
     };
     const loopProofRef = signTargetProof(loopProofPayload, {
       key_id: "verifier-1",
@@ -349,7 +349,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
         binding_id: "loop_config",
         expected_current: pulledLoop.binding_version,
         target_digest: nextLoopAsset.digest,
-        expires_at: "2026-12-09T00:15:00.000Z",
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
       },
       { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem },
     );
@@ -419,7 +419,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
         binding_id: "loop_config",
         expected_current: loopReceipt.applied_version,
         target_digest: pulledLoop.binding_version.digest,
-        expires_at: "2026-12-09T00:15:00.000Z",
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
       },
       { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem },
     );
@@ -544,7 +544,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
     const grant = (action: "push" | "rollback", expected_current: typeof base, target_digest: string) =>
       signPublishGrant({
         grant_id: "repo-" + action, action, source_id: SOURCE_ID, agent_id: AGENT_ID,
-        scope, binding_id, expected_current, target_digest, expires_at: "2026-12-09T00:15:00.000Z",
+        scope, binding_id, expected_current, target_digest, expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
       }, { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem });
     const scopedPush = {
       scope, request_id: "local-write", candidate, verification: scopedProof,
@@ -587,7 +587,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
       verification: signTargetProof({ ...loopProofPayload, scope, target_id, binding_id, base: restored,
         candidate_digest: updatedSkillHash }, { key_id: "verifier-1", privateKey: verifierKeys.privateKeyPem }),
       grant_ref: signPublishGrant({ grant_id: "repo-stale", action: "push", source_id: SOURCE_ID, agent_id: AGENT_ID,
-        scope, binding_id, expected_current: restored, target_digest: updatedSkillHash, expires_at: "2026-12-09T00:15:00.000Z" },
+        scope, binding_id, expected_current: restored, target_digest: updatedSkillHash, expires_at: new Date(Date.now() + 15 * 60_000).toISOString() },
       { key_id: "publisher-1", privateKey: publisherKeys.privateKeyPem }),
     });
     expect(stale.status).toBe(409);
@@ -720,7 +720,7 @@ describe("targets/1 adapter engine, HTTP routes, and eval idempotency", () => {
         baseline_run_ids: ["r1"],
         candidate_run_ids: ["r2"],
         verdict: "pass",
-        expires_at: "2026-12-30T00:00:00.000Z",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       },
       { key_id: "v1", privateKey: verifierKeys.privateKeyPem },
     );

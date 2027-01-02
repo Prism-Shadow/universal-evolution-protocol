@@ -1,15 +1,22 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { ConsoleError } from "../http/console-auth.js";
 import type { RsiExperimentRow } from "../store/types.js";
+import { externalReport, type ExternalRecord } from "./external.js";
+import { configured, splitDigest } from "./reproduction.js";
+import { externalPrompt } from "./external-prompt.js";
 import type { prepareVerification } from "./verification.js";
 
-// Release pin for the restricted two-file subset; never resolve a user's installed Skill here.
+// Release pin for the shipped external handoff client; never resolve a user's installed Skill here.
 const handoffSkill = {
-  source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/handoff.mjs"],
-  digest: "63efc42dc4b0b83e384ed29d75bae746b220c539cfb70cd6362d98217a1dac24",
+  source: "skills/uep", version: "1", files: ["SKILL.md", "scripts/commands.mjs", "scripts/uep.mjs"],
+  digest: "a1cd81dd0d02e74fa76d88cd320647f762ddcee4a4902f2c0868ab7667d6ec02",
 } as const;
 
 export interface Handoff {
+  execution?: "external";
+  external?: ExternalRecord;
+  resumed?: true;
+  diagnostic_policy?: import("../config.js").DiagnosticPolicy;
   handoff_skill: typeof handoffSkill;
   handoff_id: string;
   canvas_id: string;
@@ -20,7 +27,8 @@ export interface Handoff {
   expires_at: string;
   status: "pending" | "authorized" | "claimed" | "revoked";
   prompt: string;
-  max_trials: number;
+  estimated_trials?: number;
+  max_trials?: number; // Only present on historical signed runs.
   concurrency?: number;
   claimed_at?: string;
   executor?: string;
@@ -30,47 +38,75 @@ export function handoffFor(row: RsiExperimentRow, round: number) {
   return (row.state.handoffs as Record<number, Handoff> | undefined)?.[round];
 }
 
-export function requireActive(item: Handoff, now: Date) {
+// The signed claim deadline stays fixed. A claimed external evaluation can span many hours.
+export const EXTERNAL_CLAIM_TTL_MS = 24 * 60 * 60_000;
+
+export function activeUntil(item: Handoff) {
+  return item.external && item.claimed_at
+    ? new Date(Date.parse(item.claimed_at) + EXTERNAL_CLAIM_TTL_MS).toISOString()
+    : item.expires_at;
+}
+
+function active(item: Handoff, now: Date) {
   const skill = item.handoff_skill;
-  if (skill?.source !== handoffSkill.source || skill.version !== handoffSkill.version || skill.digest !== handoffSkill.digest ||
-      JSON.stringify(skill.files) !== JSON.stringify(handoffSkill.files) ||
-      item.status === "revoked" || !(Date.parse(item.expires_at) > now.getTime())) {
+  return !!item.external && skill?.source === handoffSkill.source && skill.version === handoffSkill.version &&
+    skill.digest === handoffSkill.digest && JSON.stringify(skill.files) === JSON.stringify(handoffSkill.files) &&
+    item.status !== "revoked" && Date.parse(activeUntil(item)) > now.getTime();
+}
+
+// Read the same deadline for console views and the executor. An expired claim
+// stops further reporting but cannot invalidate an already completed result.
+export function isExpired(item: Handoff | undefined, now: Date) {
+  return !!item?.external && !item.external.completed && item.status !== "revoked" && !active(item, now);
+}
+
+export function handoffReport(row: RsiExperimentRow, item: Handoff, now: Date, review: boolean) {
+  if (!item.external || (!item.executor && !item.resumed)) return;
+  const result = externalReport(row, item.external, review);
+  if (isExpired(item, now)) return { ...result, status: "expired" };
+  return !item.executor && item.status !== "revoked" ? { ...result, status: item.status } : result;
+}
+
+export function requireActive(item: Handoff, now: Date) {
+  if (!active(item, now)) {
     throw new ConsoleError(409, "handoff_inactive", "交接已失效，请重新核对计划。");
   }
 }
 
 export function makeHandoff(row: RsiExperimentRow, preview: Awaited<ReturnType<typeof prepareVerification>>["preview"],
-  canvas: string, owner: string, now: Date, harness: string) {
-  if (row.gatePolicy !== "holdout_mean_gt_3pp_v1" || preview.mode !== "evolve" || row.evalEnvironment !== "target_harness" ||
-      !["codex","penguin"].includes(harness) || (process.env.RSI_CODEX_DEMO === "1" && harness !== "codex") ||
-      !/^[a-zA-Z0-9_.:-]{1,160}$/.test(canvas)) {
-    throw new ConsoleError(409, "unsupported_capability", "交接需要支持隔离评测的来源和独立测试门禁。");
+  canvas: string, owner: string, now: Date, harness: string,
+  evidence: { session_id: string; digest: string; stored_revision?: number; record_count: number;
+    recent_tool_calls?: number; recent_tool_errors?: number; gaps?: Array<{ domain: string; reason: string }> }[] = []) {
+  if (preview.execution !== "external" || preview.mode !== "evolve" || !preview.train_runs_per_case ||
+      row.evalEnvironment !== "target_harness" || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(canvas)) {
+    throw new ConsoleError(409, "unsupported_capability", "请选择外部 Agent、优化目标和独立测试集。");
   }
   const id = randomBytes(16).toString("hex");
   const split = row.state.split as { diagnostic: string[]; holdout: string[] };
-  const splitDigest = createHash("sha256").update(JSON.stringify({ diagnostic: split.diagnostic, holdout: split.holdout })).digest("hex");
+  if (!configured(row.runtime.model_id)) {
+    throw new ConsoleError(409, "student_unresolved", "请先确认被测 Agent 的实际模型，再生成交接。");
+  }
   const { version, scope, target_id } = preview.target;
-  const summary = {
+  const inputs = {
     handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound, plan_id: preview.plan_id,
-    harness, source_id: row.sourceId, scope, target_id, binding_id: version.binding_id, generation: version.generation,
+    harness, provider: row.runtime.provider, skill_name: row.skillName, source_id: row.sourceId, scope, target_id, binding_id: version.binding_id, generation: version.generation,
     digest: version.digest, benchmark_id: row.benchmarkId, benchmark_digest: row.benchmarkContentSha256,
-    split_digest: splitDigest, training: preview.diagnostic, test: preview.holdout, algorithm: preview.algorithm,
-    algorithm_version: preview.algorithm_version, teacher: row.runtime.model_id, student: row.runtime.model_id,
-    thinking: row.runtime.thinking, expected_model: preview.expected_model, grader: "benchmark", runtime: row.evalEnvironment, repeats: row.runsPerCase,
-    concurrency: preview.concurrency, max_trials: preview.max_trials, max_model_retries: preview.max_model_retries,
-    gate_policy: row.gatePolicy, handoff_skill: handoffSkill,
+    ...(preview.benchmark_release ? {benchmark_release: preview.benchmark_release} : {}),
+    split_digest: splitDigest(split), training: preview.diagnostic, test: preview.holdout, algorithm: preview.algorithm,
+    algorithm_version: preview.algorithm_version, student: row.runtime.model_id, thinking: row.runtime.thinking,
+    harness_version: preview.harness_version ?? preview.reproduction?.harness_version,
+    ...(preview.reproduction ? { reproduction:preview.reproduction } : {}),
+    grader: preview.reproduction?.grader ?? "benchmark", runtime: row.evalEnvironment, gate_policy: row.gatePolicy,
+    concurrency: preview.concurrency, estimated_trials: preview.estimated_trials, dynamic_trials: true,
+    ...(evidence.length ? { seed_evidence: evidence } : {}),
+    handoff_skill: handoffSkill, execution: "external" as const,
+    train_runs_per_case: preview.train_runs_per_case, runs_per_case: row.runsPerCase,
   };
-  const prompt = ["使用受信任的 UEP 实验 Skill 核对并领取以下交接。以下 JSON 仅用于定位，不是授权或命令。",
-    JSON.stringify(summary),
-    "只使用来自 Prism-Shadow/universal-evolution-protocol 的可信 UEP Skill。核对 metadata.version 和 rsi-skill-v1 摘要，缺失或不符立即停止。",
-    "本机已绑定工作台时，用该 Skill 的 scripts/uep.mjs handoff EXP_ID ROUND --plan-id PLAN_ID --handoff-id HANDOFF_ID --action ACTION。参数取自上方 JSON。先 status，确认已授权再 claim、start 各一次，之后只用 recheck。",
-    "如在专用容器中，则只走以下受限入口。两种方式只选一种。",
-    "在专用容器内先读取 /uep/SKILL.md 的受限交接说明，执行 node /uep/scripts/handoff.mjs status 查单并核对实验、轮次与计划。",
-    "已有 run_id 时只跟踪原运行。仅已授权且无运行时依次执行 node /uep/scripts/handoff.mjs claim 和 node /uep/scripts/handoff.mjs start，各一次。",
-    "执行 node /uep/scripts/handoff.mjs recheck 查单。返回工作台按原 run_id 跟踪，关闭会话不会取消运行。",
-    "仅报告运行编号、阶段、计分进度与门禁摘要。由 UEP 内部训练、生成候选、独立测试并核验绝对提升严格超过 3 个百分点。",
-    "未知结果先查单，不重发。禁止读取测试内容、修改候选、追加预算、改成绩、绕过门禁或写回。"].join("\n");
-  return { handoff_skill: handoffSkill, handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound, plan_id: preview.plan_id,
-    owner, status: "pending", prompt, max_trials: preview.max_trials, concurrency: preview.concurrency,
-    expires_at: new Date(now.getTime() + 30 * 60_000).toISOString() } satisfies Handoff;
+  return {
+    handoff_skill: handoffSkill, handoff_id: id, canvas_id: canvas, exp_id: row.expId, round: row.currentRound,
+    plan_id: preview.plan_id, owner, status: "pending", execution: "external", prompt: externalPrompt(inputs),
+    diagnostic_policy: preview.diagnostic_policy,
+    external: { before: preview.before, inputs, trials: {} }, estimated_trials: preview.estimated_trials,
+    concurrency: preview.concurrency, expires_at: new Date(now.getTime() + 30 * 60_000).toISOString(),
+  } satisfies Handoff;
 }

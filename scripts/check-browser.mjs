@@ -373,14 +373,14 @@ async function connectFixture(cdp, first) {
   const board = id => cdp.clickButton(`#board [data-node="${id}"]`, id);
   if (!first) await board('agent');
   const idle = () => cdp.waitFor(`!document.querySelector('dialog[open]')`,'停在原画布');
-  await cdp.waitFor(`document.querySelectorAll('.step-form [data-driver]:enabled').length === 4`, 'four harnesses');
+  await cdp.waitFor(`document.querySelectorAll('.step-form [data-driver]:enabled').length === 5`, 'five harnesses');
   await cdp.clickButton('[data-driver=codex]', 'select Codex CLI');
   await action('确认使用'); await idle();
-  if (first) assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/sources/"))'), false);
+  if (first) assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.includes("/sources/") && !r.name.endsWith("/sources/connect"))'), false);
   const count = `performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/connect')).length`;
   const before = await cdp.evaluate(count);
-  await board('adapter'); await action('连接 Codex CLI'); await idle();
-  assert.equal(await cdp.evaluate(count),before+(first?1:0));
+  await board('adapter'); await action('检查连接'); await idle();
+  assert.equal(await cdp.evaluate(count),before);
   await board('adapter');
   await cdp.waitFor(`document.querySelector('.step-form')?.innerText.includes('@prismshadow/rsi-adapter') &&
     !document.querySelector('.step-form').innerText.includes('版本 未提供')`, 'Adapter identity');
@@ -394,7 +394,7 @@ async function connectFixture(cdp, first) {
   await cdp.waitFor(`!document.querySelector('.panel-backdrop')`, 'back to canvas after Skill selection');
 }
 
-async function checkCanvasLibrary(cdp, origin, token, sessions) {
+async function checkCanvasLibrary(cdp, origin, token, sessions, handoffFile) {
   const click = (selector, label) => cdp.clickButton(selector, label, label);
   const board = (id) => cdp.clickButton(`#board [data-node="${id}"]`, id);
   const resize = async (width, height) => {
@@ -520,7 +520,7 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     method: "POST",
     headers: { authorization: "Bearer " + token, "content-type": "application/json" },
     body: JSON.stringify({ source_id: first.source, benchmark_id: first.bank, target_id: first.target.id,
-      verification_mode: "evolve", runs_per_case: 2 }),
+      verification_mode: "evolve", canvas_id: "independent-client", algorithm: "skillopt", runs_per_case: 2 }),
   });
   assert.equal(created.status, 201);
   const { experiment } = await created.json();
@@ -607,7 +607,8 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   await click('.rsi-engine-actions button', '生成实验 Prompt');
   await cdp.waitFor('!!window.releaseAllocation && window.allocationStatus === 201', 'new allocation');
   await cdp.evaluate('window.releaseAllocation()');
-  await cdp.waitFor('document.querySelector(".rsi-engine-pre")?.textContent.includes("holdout_mean_gt_3pp_v1")', 'frozen policy in prompt');
+  const prompt = await cdp.waitFor('document.querySelector(".rsi-engine-pre")?.textContent', 'external handoff prompt');
+  assert.match(prompt, /被测 Agent　.+ \+ browser-student（/);
   const ref = await cdp.waitFor(state + '.items[0].refs.planRef', 'plan reference');
   const checkHandoff = async status => {
     const response = await fetch(`${origin}/console/v1/experiments/${encodeURIComponent(ref.expId)}/rounds/${ref.round}/handoff`, {
@@ -619,6 +620,14 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
     assert.equal(handoff.plan_id, ref.planId);
     assert.equal(handoff.status, status);
     assert.equal(handoff.run_id, undefined, 'Authorization must not create a run');
+    assert.equal(handoff.execution, 'external');
+    assert.equal(handoff.prompt, prompt);
+    const handoffId = prompt.match(/^- 实验编号　([a-f0-9]{32})$/m)?.[1];
+    assert.equal(handoffId, handoff.handoff_id);
+    assert.doesNotMatch(prompt, /handoff_id|[{}]/);
+    const receipt = JSON.parse(execFileSync(process.execPath, [join(repoRoot, "skills/uep/scripts/uep.mjs"),
+      "handoff", handoffId, "--action", "status", "--handoff-file", handoffFile], {encoding:"utf8"}));
+    assert.deepEqual(receipt, {exp_id:ref.expId, round:ref.round, status, execution:"external"});
   };
   await checkHandoff('pending');
   await click('.rsi-engine-card button', '授权本次启动');
@@ -660,13 +669,13 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     RSI_STACK_IDLE_MS: "60000",
     RSI_ALLOW_HOST_CODEX_EVAL: "false", RSI_ADAPTER_STRICT_WRITES:"true",
     RSI_ADAPTER_BACKGROUND_CAPTURE:"false", RSI_ADAPTER_CONNECTION_MODES:"pull",
-    RSI_EXPERIMENT_DRIVERS_MODULE: path.join(repoRoot, "scripts/fixtures/project-drivers.mjs"),
+    RSI_EXPERIMENT_MODEL: "browser-student",
   };
 
   const runCli = (action, ...args) =>
     execFileSync(
       process.execPath,
-      [cli, action, "--json", "--driver", "codex", "--codex-home", env.CODEX_HOME, "--l3-port", l3, "--l2-port", l2, ...args],
+      [cli, action, "--json", "--l3-port", l3, "--l2-port", l2, ...args],
       { cwd, env, timeout: 45_000, encoding: "utf8", stdio: "pipe" },
     );
 
@@ -679,7 +688,8 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
       "---\nname: report\ndescription: Summarize results\n---\nLocal instructions\n",
     );
   }
-  for (const dir of [env.CODEX_HOME, env.CLAUDE_CONFIG_DIR, join(env.XDG_DATA_HOME, "opencode")]) {
+  for (const dir of [env.CODEX_HOME, env.CLAUDE_CONFIG_DIR, join(env.XDG_DATA_HOME, "opencode"),
+    join(home, ".pi", "agent"), join(home, ".penguin", "data")]) {
     mkdirSync(dir, { recursive: true });
   }
   writeFileSync(
@@ -757,8 +767,8 @@ esac
     await cdp.send("Page.navigate", { url: launchUrlRaw });
 
     await cdp.waitFor(
-      `/^\\/workbench\\/[a-f0-9]{64}\\/$/.test(window.location.pathname) && Boolean(document.querySelector(".tour-layer[open]"))`,
-      "ticket redemption redirect and spotlight render",
+      `/^\\/workbench\\/[a-f0-9]{64}\\/$/.test(window.location.pathname) && Boolean(document.querySelector("dialog.local-discovery[open]"))`,
+      "ticket redemption redirect and local source review",
     );
 
     const pagePath = await cdp.evaluate("window.location.pathname");
@@ -853,7 +863,18 @@ esac
       "Same-origin selection POST must return updated selection payload",
     );
 
+    const registered = async () => {
+      const res = await fetch(origin + '/console/v1/sources', {headers:{authorization:'Bearer ' + handoff.console_token}});
+      return (await res.json()).sources.map(s => s.source_id).sort();
+    };
+    const connects = 'performance.getEntriesByType("resource").filter(r=>r.name.endsWith("/sources/connect")).length';
+    assert.equal(await cdp.evaluate('document.querySelectorAll("[data-testid=local-discovery-source]").length'), 5);
+    assert.ok(await cdp.evaluate('document.activeElement.matches("[data-testid=local-discovery-skip]")'));
+    assert.equal(await cdp.evaluate(connects), 0);
+    await cdp.clickButton("[data-testid=local-discovery-skip]", "defer local connections");
     await checkSpotlight(cdp, "agent");
+    assert.deepEqual(await registered(), []);
+    assert.equal(await cdp.evaluate(connects), 0);
     assert.ok(await cdp.evaluate('document.activeElement.matches(".tour-next")'), "Focus the first Next button");
     await pressTourKey(cdp, "ArrowRight", 39);
     await checkSpotlight(cdp, "adapter");
@@ -888,6 +909,15 @@ esac
       "guide dismissal and localStorage persistence",
     );
 
+    await cdp.clickButton("[data-testid=local-discovery-open]", "review all local sources");
+    await cdp.clickButton("[data-testid=local-discovery-confirm]", "connect reviewed sources");
+    await cdp.waitFor('!document.querySelector("dialog.local-discovery[open]")', "source connection", 85000);
+    assert.equal(await cdp.evaluate(connects), 1);
+    assert.deepEqual(await registered(), ['claude_code-local','codex-local','opencode-local','penguin-local','pi-local']);
+    assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r=>r.name.includes("/targets/preview") || r.name.includes("/sessions"))'),false);
+    assert(!existsSync(join(env.CODEX_HOME, 'hooks.json')));
+    console.log('check-browser: verified dismissal, explicit consent for all five sources and no automatic Skill or session scans');
+
     const boardInfo = await cdp.evaluate(`(() => {
       const board = document.getElementById("board");
       if (!board) return null;
@@ -906,6 +936,8 @@ esac
     );
     const guideAfterReload = await cdp.evaluate(`document.querySelector(".tour-layer, .guide-page") !== null`);
     assert.equal(guideAfterReload, false, "Guide must remain dismissed after reload");
+    assert.equal(await cdp.evaluate('!!document.querySelector("dialog.local-discovery[open]")'), false);
+    assert.equal(await cdp.evaluate(connects), 0);
 
     await cdp.clickButton("button.foot-btn, button[aria-label='设置']", "workbench settings", "设置");
     await cdp.waitFor('document.querySelector(".plugin-updates")?.textContent.includes("独立安装")', "standalone update guidance");
@@ -957,7 +989,7 @@ esac
     await checkSpotlight(cdp, "sessions");
     await cdp.clickButton(".tour-close", "close resumed guide");
     await cdp.waitFor(`!document.querySelector(".tour-layer")`, "resume dismissal");
-    await checkCanvasLibrary(cdp, origin, handoff.console_token, sessions);
+    await checkCanvasLibrary(cdp, origin, handoff.console_token, sessions, join(home, ".penguin", "rsi-server", "workbench-handoff.json"));
 
     assert.deepEqual(cdp.pageErrors, [], `Unexpected page errors: ${cdp.pageErrors.join("; ")}`);
     assert.deepEqual(cdp.consoleErrors, [], `Unexpected console errors: ${cdp.consoleErrors.join("; ")}`);

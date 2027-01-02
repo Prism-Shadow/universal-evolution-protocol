@@ -390,7 +390,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       { path: "source_id", type: "string", required: true },
       {
         path: "harness_type",
-        type: '"codex" | "claude_code" | "opencode" | "penguin" | "custom"',
+        type: '"codex" | "claude_code" | "opencode" | "penguin" | "pi" | "custom"',
         required: true,
       },
       { path: "harness_version", type: "string", required: false },

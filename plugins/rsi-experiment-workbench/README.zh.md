@@ -49,7 +49,13 @@ penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGE
 
 ## 打开桌面工作台
 
-在 Penguin 中打开 **UEP 工作台**。点击 **在浏览器打开** 可切换到独立页面。外部 Agent 也可以在项目目录执行 `uep-rsi open --cwd .`。不要分享含一次性票据的链接。
+在 Penguin 中打开 **UEP 工作台**。点击 **在浏览器打开** 可在本机使用独立页面。也可以在项目目录执行 `uep-rsi open --cwd .`。不要分享含一次性票据的链接。
+
+首次打开本机工作台时，先点 **查看本机来源**，核对清单中的驱动及范围。全局来源可包含当前项目之外的内容。要添加本机项目，可点 **选择项目目录**，或在 Penguin 的插件设置中点 **选择本机项目**。设置页会打开系统目录选择器，再在本机浏览器展示新的清单。取消选择不会连接来源。
+
+点 **确认连接全部** 后，工作台会在本机保存连接配置和凭据，连接清单中的来源，并重新核对已连接的来源。点 **暂不连接** 可继续使用工作台。确认连接不会安装 Hook、扫描 Skill 或会话、启动评测或授权写回。清单变化时，请刷新后重新核对。部分来源暂不可用时，先检查相应驱动和目录，再决定是否重试。
+
+Penguin 内的连接确认仅向已授权的本机项目所有者页面开放，需要当前控制台具备 `experiment:read` 和 `sources:manage` 权限。切换到保存的连接、环境变量配置或其他标签页后，不能沿用原页面的待确认清单。旧版宿主无法提供用户身份时，请更新 Penguin，或从本机插件设置打开浏览器页面。
 
 首次进入空白画布时，**新手引导** 会依次框出七个操作位置。点 **下一步** 或按左右方向键浏览，点高亮的可用节点开始操作。浏览不会启动扫描、评测或写回。点 **跳过** 或按 Esc 关闭后，下次不会自动弹出。
 
@@ -57,8 +63,8 @@ penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGE
 
 如果本机服务尚未连接，在 **新手引导** 或 **连接 Agent** 面板点击 **连接本机工作台**。关闭底部提示后，仍可从画布的 **接入 Agent** 进入该面板。
 
-1. 打开 **连接 Agent**，选择 Harness 和已授权的来源，确认保存。
-2. 打开 **安装连接器**，核对 Adapter、Hook 和影响范围，确认后连接。现有组件无需重复安装。
+1. 打开 **选择 Harness**，在已连接的来源中选定本次实验使用的来源。
+2. 在连接器步骤检查该来源的 Adapter 和读取权限。
 3. 打开 **选择优化目标**，点 **开始扫描**。扫描结束后点 **查看目标**，预览 Skill 并确认备份。
 4. 打开 **选择历史会话**，主动扫描或复用已授权快照。预览后只保存所选记录。用于训练需单独授权。保存后才解锁⑤。
 5. 打开 **导入 Benchmark**，选择已有题库，或在 **手动导入** 中粘贴公开 GitHub 仓库或子目录链接、选择本地 ZIP 或文件夹。也可以通过 **让 Agent 导入** 复制 Prompt 给 Penguin 做预检。核对题量和划分后确认。Harbor 题库每题提供 `task.toml`、`instruction.md` 和 `rubric.md` 时可用文本评分。缺少评分标准时只能保存草稿。导入不运行仓库脚本。
@@ -86,15 +92,15 @@ penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGE
 以下示例在 UEP 仓库根目录运行。
 
 ```bash
-penguin rsi up          # 启动或附着（遵循设置页默认值）
+penguin rsi up          # 启动或复用本机 L3 工作台服务
 penguin rsi status
 penguin rsi benchmark import benchmarks/public/demo-codex-skill
 penguin rsi down        # 用完后再停止
 ```
 
-设置 → 插件 → **UEP工作台** 可配置自动启动、驱动、端口、默认 Project，并提供**启动 / 停止 / 刷新**操作。
+设置 → 插件 → **UEP工作台** 可配置自动启动、驱动、端口和默认项目。自动模式发现所有可用的本机来源，指定驱动时仅展示该驱动。自动启动、手动启动和 `penguin rsi up` 都只启动或复用本机 L3 服务。首次确认连接前，L2 适配器未启动是正常状态。已有适配器可继续运行。刷新状态只检查服务和交接文件，不扫描本机会话。
 
-登录后，`GET /api/rsi-workbench/version` 只返回 Penguin 已加载的 `plugin_version`。`GET /api/rsi-workbench/stack/status` 还会检查本机服务，旧进程可能没有 `l3.version` 或 `l2.version`。启动和停止分别使用 `POST …/stack/up` 和 `POST …/stack/down`。
+登录后，`GET /api/rsi-workbench/version` 只返回 Penguin 已加载的 `plugin_version`。`GET /api/rsi-workbench/stack/status` 还会检查本机服务，旧进程可能没有 `l3.version` 或 `l2.version`。启动和停止分别使用 `POST …/stack/up` 和 `POST …/stack/down`。这些通用接口不会代替工作台页面确认来源。
 
 ## 开发
 

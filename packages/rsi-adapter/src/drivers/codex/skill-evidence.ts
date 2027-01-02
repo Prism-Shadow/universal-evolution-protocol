@@ -1,5 +1,6 @@
-import type { AmspRecord, ToolStatus } from "@prismshadow/amsp/records";
+import type { AmspRecord } from "@prismshadow/amsp/records";
 import type { SkillEvidenceEntry, VisibilityGap, VisibilityMap } from "@prismshadow/rsi-protocol";
+import { visibleSkillRecords } from "../trace-visibility.js";
 
 export function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -137,22 +138,28 @@ function shellCommandDestructiveOnSkillMd(command: string): boolean {
   return /skills[\\/][^\\/\s"'`]+[\\/]SKILL\.md/i.test(command);
 }
 
-function collectOutputStatusByCallId(records: readonly AmspRecord[]): Map<string, ToolStatus> {
-  const map = new Map<string, ToolStatus>();
+function completedCalls(records: readonly AmspRecord[]): Set<AmspRecord> {
+  // Match a completion to its actual preceding call, not every call that used
+  // the same ID in the session. An unfinished turn cannot lend a result.
+  const pending = new Map<string, AmspRecord>();
+  const completed = new Set<AmspRecord>();
   for (const record of records) {
-    if (record.type !== "model_msg") continue;
     const payload = record.payload as unknown as Record<string, unknown>;
-    if (payload.type !== "tool_call_output") continue;
+    if (record.type === "event_msg" &&
+        (payload.type === "task_begin" || payload.type === "task_end" || payload.type === "abort")) {
+      pending.clear();
+    }
+    if (record.type !== "model_msg") continue;
     const callId = payloadToolCallId(payload);
-    const status = payload.status;
-    if (
-      callId !== undefined &&
-      (status === "completed" || status === "fatal" || status === "aborted")
-    ) {
-      map.set(callId, status);
+    if (callId === undefined) continue;
+    if (payload.type === "tool_call") pending.set(callId, record);
+    if (payload.type === "tool_call_output") {
+      const call = pending.get(callId);
+      if (call && payload.status === "completed") completed.add(call);
+      pending.delete(callId);
     }
   }
-  return map;
+  return completed;
 }
 
 export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvidenceEntry[] {
@@ -165,7 +172,7 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
     }
   };
 
-  const outputStatusByCallId = collectOutputStatusByCallId(records);
+  const completed = completedCalls(records);
 
   for (const record of records) {
     if (record.type !== "model_msg") continue;
@@ -175,7 +182,7 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
       text?: unknown;
       name?: unknown;
       arguments?: unknown;
-      tool_call_id?: unknown;
+      sender?: unknown;
     };
     const payloadType = typeof payload.type === "string" ? payload.type : "";
     if (payloadType === "text" && payload.role === "user" && typeof payload.text === "string") {
@@ -198,6 +205,9 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
           }
         }
       }
+      // A harness can declare loaded skills, but quoting a $name in injected
+      // context is not an explicit user invocation.
+      if (payload.sender !== undefined) continue;
       const withoutUseSkills = stripped.replace(USE_SKILLS_BLOCK, " ");
       for (const match of withoutUseSkills.matchAll(EXPLICIT_SKILL_INVOCATION)) {
         const name = match[1];
@@ -214,11 +224,7 @@ export function collectSkillEvidence(records: readonly AmspRecord[]): SkillEvide
     }
     if (payloadType !== "tool_call" || typeof payload.name !== "string") continue;
 
-    const callId =
-      typeof payload.tool_call_id === "string" && payload.tool_call_id !== ""
-        ? payload.tool_call_id
-        : undefined;
-    if (callId === undefined || outputStatusByCallId.get(callId) !== "completed") continue;
+    if (!completed.has(record)) continue;
 
     const baseName = normalizeToolBaseName(payload.name);
     if (baseName === "skill") {
@@ -323,8 +329,8 @@ export function withSkillUsageEvidence<
     gaps: VisibilityGap[];
     visibility: VisibilityMap;
   },
->(session: T): T {
-  const skillEvidence = collectSkillEvidence(session.records);
+>(session: T, policy?: VisibilityMap): T {
+  const skillEvidence = collectSkillEvidence(visibleSkillRecords(session.records, policy));
   if (skillEvidence.length === 0) return session;
 
   const activeSkills = [...new Set(skillEvidence.map((entry) => entry.name))].sort(compareText);

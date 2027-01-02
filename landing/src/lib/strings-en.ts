@@ -347,7 +347,7 @@ export const en: Strings = {
             protocol_version: 'Protocol version, fixed to "v1" matching /v1.',
             source_id:
               "Restart-stable adapter instance identifier (host + home + profile), never cwd.",
-            harness_type: "Closed harness enum: codex, claude_code, opencode, penguin, or custom.",
+            harness_type: "Closed harness enum: codex, claude_code, opencode, penguin, pi, or custom.",
             harness_version:
               "External harness version, tracked separately from the adapter version.",
             connection_modes: 'Supported directions; outbound-only deployments report ["push"].',

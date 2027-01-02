@@ -3,14 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { computeSkillBundleSha256, type ProjectCatalog, type SkillBundle, type TargetAsset } from "@prismshadow/rsi-protocol";
-import { createAdapterApp, createSkillEngine, createTargetEngine, controlCredential, CONTROL_SCOPES, locateProject, openAdapterDatabase, resolveConfig } from "../src/index.js";
+import { createAdapterApp, createSkillEngine, createTargetEngine, controlCredential, CONTROL_SCOPES, FULL_VISIBILITY, locateProject, openAdapterDatabase, resolveConfig } from "../src/index.js";
 import { CodexDriver } from "../src/drivers/codex/driver.js";
 
 const clean: Array<() => void> = [];
 afterEach(() => { for (const remove of clean.splice(0)) remove(); });
 
 const markdown = (text: string) => `---\nname: demo\ndescription: Example\n---\n${text}\n`;
-function fixture() {
+function fixture(messages: "available" | "unavailable" | "unknown" = "available") {
   const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "uep-project-")));
   const root = path.join(base, "app");
   const sub = path.join(root, "src");
@@ -41,7 +41,8 @@ function fixture() {
     writeFileSync(path.join(home, "sessions", id + ".jsonl"), lines.map(l => JSON.stringify(l)).join("\n") + "\n");
   }
   add("root", root); add("child", sub); add("sibling", other); add("nested", inner); add("unknown");
-  const config = resolveConfig({ driver: "codex", projectRoot: root, codexHome: home, stateDir: path.join(base, "state") }, {});
+  const config = resolveConfig({ driver: "codex", projectRoot: root, codexHome: home, stateDir: path.join(base, "state"),
+    visibility: { ...FULL_VISIBILITY, messages } }, {});
   const db = openAdapterDatabase(config.stateDir);
   clean.push(() => { db.close(); rmSync(base, { recursive: true, force: true }); });
   const driver = new CodexDriver({ config, db, evalAvailable: false });
@@ -59,6 +60,17 @@ function fixture() {
   return { root, sub, other, get, add, db, config, project: driver.project! };
 }
 const here = { cwd: "src", range: "directory" };
+
+it.each(["unavailable", "unknown"] as const)("withholds %s messages even for a preview credential", async (state) => {
+  const { config, db, get, project } = fixture(state);
+  const request = { ...here, session_id: "child" };
+  const response = await get("project/excerpts", request);
+  expect(response.status).toBe(403);
+  expect(await response.text()).not.toContain("change report");
+  await expect(project.excerpts(request)).rejects.toMatchObject({ code: "permission_denied" });
+  expect((await get("project/catalog", here)).status).toBe(200);
+  expect(db.queue.getSession(config.sourceId, "child")).toBeNull();
+});
 
 it("discovers metadata and separate local targets without capturing a trace", async () => {
   const { root, sub, get, db, config } = fixture();
@@ -463,4 +475,23 @@ it('gives primary project-root adapters distinct source ids for different worktr
   const left = resolveConfig({ driver:'codex', projectRoot:first, codexHome:home, stateDir:path.join(base,'state-one') }, {});
   const right = resolveConfig({ driver:'codex', projectRoot:second, codexHome:home, stateDir:path.join(base,'state-two') }, {});
   expect(left.sourceId).not.toBe(right.sourceId);
+});
+
+it("lists a project Skill only under the directory that actually contains it", async () => {
+  const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "uep-skill-root-")));
+  const root = path.join(base, "app");
+  mkdirSync(path.join(root, ".git"), { recursive: true });
+  mkdirSync(path.join(root, ".claude", "skills"), { recursive: true });
+  mkdirSync(path.join(root, ".agents", "skills", "demo"), { recursive: true });
+  writeFileSync(path.join(root, ".agents", "skills", "demo", "SKILL.md"), markdown("real"));
+  const config = resolveConfig({
+    driver: "claude_code", projectRoot: root, claudeConfigDir: path.join(base, "claude"),
+    stateDir: path.join(base, "state"),
+  }, {});
+  const db = openAdapterDatabase(config.stateDir);
+  clean.push(() => { db.close(); rmSync(base, { recursive: true, force: true }); });
+  const { ClaudeCodeDriver } = await import("../src/drivers/claude-code/driver.js");
+  const driver = new ClaudeCodeDriver({ config, db, evalAvailable: false });
+  const catalog = await driver.project!.catalog({ cwd: ".", range: "directory" });
+  expect(catalog.targets.map((item) => item.path)).toEqual([".agents/skills/demo/SKILL.md"]);
 });

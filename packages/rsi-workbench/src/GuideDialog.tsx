@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { SvgIcon } from './boardIcons.js';
 import type { Draft, Experiment, Overview } from './contract.js';
+import { localDiscovery, localDiscoveryNotice } from './localDiscovery.js';
 import {
   buildGuideView,
   GUIDE_LEAD,
@@ -28,8 +29,15 @@ const STATUS_LABELS = {
   upcoming: '待完成',
 } as const;
 
-export function ConnectionHelp({ localConnection }: { localConnection?: ReactElement }) {
-  return localConnection ?? (
+export function ConnectionHelp({ localConnection, overview }: { localConnection?: ReactElement; overview: Overview }) {
+  const hint = localDiscoveryNotice(overview);
+  if (hint) return <div className="guide-cli" role="note">{hint}</div>;
+  if (localConnection) return localConnection;
+  const count = localDiscovery(overview)?.sources.length;
+  if (count) return <div className="guide-cli" role="note">
+    本机有 {count} 个来源待连接。可在「选择 Harness」中点「查看本机来源」，核对后再确认连接。
+  </div>;
+  return (
     <div className="guide-cli" role="note">
       <span>未发现本机来源。可在终端启动本机服务，或从项目目录打开工作台。</span>
       <div className="guide-cli-cmds">
@@ -63,7 +71,7 @@ export default function Guide({
           <h1 id="guide-heading">从连接 Agent 到验证改进</h1>
           <p>{GUIDE_LEAD}</p>
         </header>
-        {(localConnection || !view.hasSources) && <ConnectionHelp localConnection={localConnection} />}
+        {(localConnection || !view.hasSources) && <ConnectionHelp localConnection={localConnection} overview={overview} />}
         <ol className="guide-steps">
           {view.stages.map((step, i) => (
             <li key={step.id} className={`guide-step is-${step.status}`} aria-current={step.status === 'current' ? 'step' : undefined}>

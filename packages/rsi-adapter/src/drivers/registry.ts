@@ -17,6 +17,8 @@ import {
 import { OpenCodeDriver } from "./opencode/driver.js";
 import { createOpenCodeStack } from "./opencode/setup.js";
 import { createPenguinStack } from "./penguin/setup.js";
+import { PiDriver } from "./pi/driver.js";
+import { createPiStack } from "./pi/setup.js";
 import type { HarnessDriver } from "./types.js";
 
 export interface DriverBuildContext {
@@ -125,6 +127,8 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
             config: ctx.config,
             db: ctx.db,
             dbPath: ctx.config.opencodeDbPath,
+            dataDir: ctx.config.opencodeDataDir,
+            configDir: ctx.config.opencodeConfigDir,
             skillsDir: ctx.config.opencodeSkillsDir,
             sourceId: ctx.config.sourceId,
             harnessVersion: ctx.config.harnessVersion,
@@ -141,6 +145,20 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
           : {}),
       });
       return { driver: stack.driver, recover: () => stack.evalRunner.recover() };
+    },
+  },
+  pi: {
+    implemented: true,
+    title: "Pi",
+    titleZh: "Pi",
+    supportsHooks: false,
+    usesCodexHome: false,
+    dataDir: (config) => config.piAgentDir,
+    create: (ctx) => {
+      if (ctx.config.projectRoot) {
+        return { driver: new PiDriver({ config: ctx.config, db: ctx.db }) };
+      }
+      return { driver: createPiStack(ctx.config, ctx.db).driver };
     },
   },
 };
@@ -171,12 +189,12 @@ export function driverDataDir(config: AdapterConfig): string {
 
 /** Workbench and CLI choices: auto, then each implemented driver. Slots stay out of the list. */
 export function driverSettingOptions(): { value: string; title: string; titleZh: string }[] {
-  const order: HarnessDriverName[] = ["codex", "penguin", "claude_code", "opencode"];
+  const order: HarnessDriverName[] = ["codex", "penguin", "claude_code", "opencode", "pi"];
   return [
     {
       value: "auto",
-      title: "Auto (Codex CLI if available, else Penguin)",
-      titleZh: "自动（优先 Codex CLI，否则 Penguin）",
+      title: "Auto (discover all local sources, connect after confirmation)",
+      titleZh: "自动（发现全部本机来源，确认后连接）",
     },
     ...order
       .filter((name) => SLOTS[name].implemented)
@@ -198,7 +216,7 @@ export function staticCapabilities(driver: ImplementedDriverName): HarnessCapabi
       list: true,
       pull: true,
       push: true,
-      source_replay: driver === "codex" || driver === "claude_code",
+      source_replay: driver === "codex" || driver === "claude_code" || driver === "pi",
     },
     skills: {
       pull: true,

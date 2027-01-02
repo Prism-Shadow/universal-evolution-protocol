@@ -15,6 +15,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import type { AdapterDatabase } from "../db.js";
 import type { HarnessDriver } from "../drivers/types.js";
+import { domainVisible, visibleTraceItem } from "../drivers/trace-visibility.js";
 import type { SkillEngine } from "../skills/engine.js";
 import type { TargetEngine } from "../targets/engine.js";
 import {
@@ -152,9 +153,14 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     requireBindingControl(options, { scope: "project:preview", phase: "pull_traces" }),
     rejectBody("pull_traces"),
     async (c) => {
-      const { driver } = activeBinding(c, options);
+      const { driver, defaultVisibility } = activeBinding(c, options);
       if (!driver.project) {
         throw unsupported("pull_traces", "This adapter does not provide project previews.");
+      }
+      if (!domainVisible(defaultVisibility, "messages")) {
+        throw new RsiError("permission_denied", "This source does not expose messages.", {
+          phase: "pull_traces",
+        });
       }
       const query = readQuery(c, "pull_traces", ["cwd", "range", "page", "session_id"]);
       return c.json({ excerpts: await driver.project.excerpts({ ...query }) });
@@ -165,9 +171,9 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     "/v1/info",
     requireBindingControl(options, { scope: "control:read", phase: "discovery" }),
     rejectBody("discovery"),
-    (c) => {
+    async (c) => {
       readQuery(c, "discovery", []);
-      return c.json(infoOf(activeBinding(c, options)));
+      return c.json(await infoOf(activeBinding(c, options)));
     },
   );
 
@@ -176,10 +182,14 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     requireBindingControl(options, { scope: "control:read", phase: "pull_traces" }),
     rejectBody("pull_traces"),
     async (c) => {
-      const { driver } = activeBinding(c, options);
+      const { driver, defaultVisibility } = activeBinding(c, options);
       requireCapability(driver.capabilities().traces.list, "pull_traces", "traces.list");
       const args = readQuery(c, "pull_traces", ["agent_id", "workspace", "page", "page_size"]);
-      return c.json(await driver.listTraces(args));
+      const page = await driver.listTraces(args);
+      return c.json({
+        ...page,
+        sessions: page.sessions.map((item) => visibleTraceItem(item, defaultVisibility)),
+      });
     },
   );
 
@@ -459,8 +469,54 @@ export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEng
   };
 }
 
-function infoOf(options: AdapterRouteBinding): HarnessInfo {
+/** Optional version probes share this budget so /v1/info can still return identity. */
+export const INFO_HARNESS_VERSION_BUDGET_MS = 2_000;
+
+const versionProbes = new WeakMap<object, Promise<string | undefined>>();
+
+function probeHarnessVersion(driver: HarnessDriver): Promise<string | undefined> | undefined {
+  if (!("ensureHarnessVersion" in driver) ||
+      typeof (driver as { ensureHarnessVersion?: unknown }).ensureHarnessVersion !== "function") {
+    return undefined;
+  }
+  const current = versionProbes.get(driver);
+  if (current !== undefined) return current;
+  const pending = (driver as { ensureHarnessVersion: () => Promise<string | undefined> })
+    .ensureHarnessVersion()
+    .catch(() => undefined)
+    .finally(() => {
+      if (versionProbes.get(driver) === pending) versionProbes.delete(driver);
+    });
+  versionProbes.set(driver, pending);
+  return pending;
+}
+
+async function waitForHarnessVersion(driver: HarnessDriver): Promise<void> {
+  if (driver.harnessVersion !== undefined) return;
+  const pending = probeHarnessVersion(driver);
+  if (pending === undefined) return;
+  await Promise.race([
+    pending.then(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, INFO_HARNESS_VERSION_BUDGET_MS);
+      void pending.finally(() => clearTimeout(timer));
+    }),
+  ]);
+}
+
+async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
   const { driver } = options;
+  let student: NonNullable<HarnessInfo["extensions"]>["student_runtime"];
+  try {
+    student = await driver.studentRuntime?.();
+  } catch {
+    student = undefined;
+  }
+  try {
+    await waitForHarnessVersion(driver);
+  } catch {
+    // Discovery must not fail because a CLI probe timed out.
+  }
   const capabilities = capabilitiesForSource(driver, options.targets);
   // Managed pull-only global bindings have no background capture. Permit
   // the same read-only, on-demand trace preview as worktree bindings.
@@ -485,6 +541,20 @@ function infoOf(options: AdapterRouteBinding): HarnessInfo {
         : {}),
       ...(workbenchPreview ? { workbench_preview: true } : {}),
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
+      ...(student ? { student_runtime: student } : {}),
+      student_runtime_status: student ? "configured" : "unresolved",
+      ...(!student || driver.harnessVersion === undefined
+        ? {
+            runtime_gaps: [
+              ...(!student
+                ? [{ field: "student_runtime" as const, reason: "unreported" as const }]
+                : []),
+              ...(driver.harnessVersion === undefined
+                ? [{ field: "harness_version" as const, reason: "unreported" as const }]
+                : []),
+            ],
+          }
+        : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined
         ? { binding: { project_id: options.projectId, agent_id: options.agentId ?? null } }

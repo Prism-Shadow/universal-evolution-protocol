@@ -346,6 +346,17 @@ describe("visibility filter", () => {
     expect(out.content_sha256).toBe(input.content_sha256);
   });
 
+  it.each(["unknown", "unavailable"] as const)("removes derived headers for %s domains before sealing", (state) => {
+    const fields = { title: "private question", parent_session_id: "parent", forked_from_id: "origin" };
+    const input = snapshotWith({ messages: state, subagents: state }, fields);
+    const out = filterSnapshotByVisibility(input);
+    const control = filterSnapshotByVisibility(snapshotWith({ messages: state, subagents: state }));
+    expect(out).toEqual(control);
+    expect(input).toMatchObject(fields);
+    expect(filterSnapshotByVisibility(snapshotWith({ messages: "partial", subagents: "partial" }, fields)))
+      .toMatchObject(fields);
+  });
+
   describe("every domain unavailable", () => {
     const out = filterSnapshotByVisibility(
       snapshotWith({

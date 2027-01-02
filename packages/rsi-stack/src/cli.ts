@@ -64,12 +64,12 @@ function parseDriver(
   if (raw === undefined) return undefined;
   const parsed = parseDriverPreference(raw);
   if (parsed === undefined) {
-    err(io).write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, or opencode\n`);
+    err(io).write(`invalid --driver ${raw}; use auto, codex, penguin, claude_code, opencode, or pi\n`);
     return undefined;
   }
   if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
     err(io).write(
-      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, or opencode\n`,
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, claude_code, opencode, or pi\n`,
     );
     return undefined;
   }
@@ -135,11 +135,26 @@ function printUpHuman(result: RsiUpResult, io: RsiStackIo | undefined): void {
     return;
   }
   out(io).write(`L3 ${result.l3_url} (${result.l3.status})\n`);
+  if (result.discovery && !result.l2.healthy) {
+    const { sources, revision } = result.discovery;
+    if (!sources.length) {
+      out(io).write("No local sources discovered. No adapter was started.\n");
+      return;
+    }
+    out(io).write("Discovered local sources (not connected):\n");
+    for (const source of sources) {
+      out(io).write(`  ${source.name} · ${source.scope}${source.workspace ? " · " + source.workspace : ""}\n`);
+    }
+    out(io).write(`To connect all listed sources, repeat the same command with --confirm-sources ${revision}\n`);
+    return;
+  }
   out(io).write(`L2 ${result.l2_url} (${result.l2.status})\n`);
   out(io).write(
     `source ${result.source_id} · project ${result.project_id} · driver ${result.driver}\n`,
   );
   out(io).write(`handoff ${result.handoff_file}\n`);
+  if (result.connected_sources) out(io).write(`Connected: ${result.connected_sources.join(", ")}\n`);
+  if (result.unavailable_sources?.length) err(io).write(`Unavailable: ${result.unavailable_sources.join(", ")}\n`);
   if (result.hooks) {
     out(io).write(`hooks ${result.hooks.status}`);
     if (result.hooks.detail) out(io).write(` (${result.hooks.detail})`);
@@ -178,7 +193,7 @@ function printDownHuman(result: RsiDownResult, io: RsiStackIo | undefined): void
 
 const sharedStackOpts = (cmd: Command): Command =>
   cmd
-    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, or opencode)", "auto")
+    .option("--driver <kind>", "Adapter driver (auto, codex, penguin, claude_code, opencode, or pi)", "auto")
     .option("--project <id>", "RSI project id", "default_project")
     .option("--agent <id>", "Bound agent id")
     .option("--source-id <id>", "Stable source id (default <driver>-local)")
@@ -214,8 +229,8 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
       const { legacyProjects } = await import("./legacy.js");
       out(io).write(JSON.stringify(await legacyProjects(effects(io).homedir(), archive)) + "\n");
     });
-  attachStackSubcommand(program, "open", "Start the local stack and open its workbench in a browser",
-    cmd => cmd.option("--panel-only", "Open L3 without connecting adapters or scanning assets").option("--cwd <directory>", "Bind a local workspace").option("--choose", "Choose a workspace using the native folder picker")
+  attachStackSubcommand(program, "open", "Open the local workbench and review available sources before connecting",
+    cmd => cmd.option("--panel-only", "Open the panel without a workspace").option("--cwd <directory>", "Include a local workspace in discovery").option("--choose", "Choose a workspace using the native folder picker")
       .option("--concurrency <count>", "Parallel evaluation trials for new experiments (1..32, default 2)"),
     async (flags, ioRef) => {
       const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
@@ -230,8 +245,9 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
         }
         const cwd = flags.choose ? await chooseWorkspace() : flags.cwd;
         if (flags.choose && !cwd) return;
-        const result = await rsiUp({ ...opts, managed: true, panelOnly: flags.panelOnly === true, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) }, effects(ioRef));
-        await openBrowser(result, concurrency);
+        const launch = { ...opts, managed: true, panelOnly: true, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) };
+        const result = await rsiUp(launch, effects(ioRef));
+        await openBrowser(result, concurrency, launch);
         out(ioRef).write(flags.json ? '{"ok":true}\n' : 'Opened the local UEP workbench.\n');
       } catch {
         err(ioRef).write("Unable to open the local UEP workbench. Check the stack status and local handoff.\n");
@@ -239,10 +255,10 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
       }
     }, io);
   program.command("project <action>")
-    .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
+    .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, status, show, review, apply, rollback, stop)")
     .option("--cwd <directory>", "Invoking workspace", process.cwd())
     .option("--legacy", "Use the dedicated Codex project service")
-    .option("--driver <driver>", "Local project source: codex, claude_code or opencode")
+    .option("--driver <driver>", "Local project source: codex, claude_code, opencode or pi")
     .option("--dir <directory>", "Official or Harbor benchmark directory for import")
     .option("--stdin", "Read the JSON request from stdin")
     .option("--read-only", "Open a metadata and scores-only Workbench link")
@@ -260,7 +276,7 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
           input.read_only = true;
         }
         const driver = flags.driver;
-        if (driver !== undefined && driver !== "codex" && driver !== "claude_code" && driver !== "opencode") throw new Error("Invalid project driver.");
+        if (driver !== undefined && driver !== "codex" && driver !== "claude_code" && driver !== "opencode" && driver !== "pi") throw new Error("Invalid project driver.");
         const result = await runProjectCommand({
           legacy: flags.legacy, driver: driver || undefined,
           action, input, cwd: flags.cwd, penguin: flags.penguin, benchmarkDir: flags.dir,
@@ -275,10 +291,12 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
   attachStackSubcommand(
     program,
     "up",
-    "Start or attach to the local RSI stack (idempotent)",
+    "Review all local sources or explicitly start one named driver",
     (cmd) =>
       cmd
-        .option("--install-hooks", "Install Codex hooks when driver resolves to codex")
+        .option("--cwd <directory>", "Include this workspace in the source review")
+        .option("--confirm-sources <revision>", "Connect all sources in the reviewed local discovery")
+        .option("--install-hooks", "Install Codex hooks for an explicitly selected driver")
         .option("--no-install-hooks", "Skip Codex hook installation"),
     async (flags, ioRef) => {
       const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
@@ -286,7 +304,21 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
         setExit(ioRef, 2);
         return;
       }
-      const result = await rsiUp({ ...opts, managed: effects(ioRef).env.RSI_PANEL_CODEX !== undefined }, effects(ioRef));
+      const review = opts.driver === "auto" || !opts.driver || flags.cwd !== undefined || flags.confirmSources !== undefined;
+      if (review && opts.installHooks === true) {
+        err(ioRef).write("Automatic discovery never installs hooks. Choose an explicit driver to install hooks.\n");
+        return setExit(ioRef, 2);
+      }
+      if (flags.confirmSources !== undefined && !/^[a-f0-9]{64}$/.test(String(flags.confirmSources))) {
+        err(ioRef).write("Use the revision from the reviewed source list.\n");
+        return setExit(ioRef, 2);
+      }
+      const result = await rsiUp({
+        ...opts, managed: review,
+        ...(review ? { installHooks: false } : {}),
+        ...(typeof flags.cwd === "string" ? { cwd: flags.cwd } : {}),
+        ...(typeof flags.confirmSources === "string" ? { confirmedDiscovery: flags.confirmSources } : {}),
+      }, effects(ioRef));
       if (flags.json) {
         out(ioRef).write(`${JSON.stringify(result)}\n`);
       } else {

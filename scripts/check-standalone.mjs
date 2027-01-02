@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkSourceConfirmation } from "./check-source-confirmation.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cwd = mkdtempSync(path.join(tmpdir(), "uep-standalone-"));
@@ -115,7 +116,7 @@ try {
   assert(shared.has("--handoff-file") && shared.has("--json") && shared.has("--driver"));
   assert(!shared.has("--install-hooks") && !shared.has("--no-install-hooks"));
   assert.deepEqual(helpFlags("down"), shared);
-  assert.deepEqual(helpFlags("up"), new Set([...shared, "--install-hooks", "--no-install-hooks"]));
+  assert.deepEqual(helpFlags("up"), new Set([...shared, "--cwd", "--confirm-sources", "--install-hooks", "--no-install-hooks"]));
   // Resolve the public ESM subpath from the installed stack, outside workspace links.
   execFileSync(process.execPath, [
     "--input-type=module", "-e",
@@ -128,6 +129,7 @@ try {
   const l3 = await freePort();
   let l2 = await freePort();
   while (l2 === l3) l2 = await freePort();
+  checkSourceConfirmation(bin, l3, l2);
   const flags = ["--driver", "penguin", "--l3-port", l3, "--l2-port", l2];
   const catalog = json(path.join(root, "benchmarks/catalog.json"));
   for (let attempt = 0; attempt < 2; attempt++) {

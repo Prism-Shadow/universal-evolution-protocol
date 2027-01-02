@@ -2,7 +2,14 @@ import type { ExtractionPolls } from './extractionPolling';
 
 export type Api = <T = unknown>(path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 export type NodeId = 'agent' | 'adapter' | 'skill' | 'sessions' | 'bench' | 'engine' | 'delivery';
-export interface Source { source_id: string; name: string; driver: string; global_skills?: boolean; pending_connection?:boolean; project_id?:string; agent_id?:string; codex_home?:string; }
+export interface Source { source_id: string; name: string; driver: string; global_skills?: boolean; project_id?:string; agent_id?:string; codex_home?:string; }
+export interface LocalDiscovery {
+  revision: string;
+  sources: Array<Pick<Source, 'source_id' | 'driver' | 'name'> & {
+    scope: 'global' | 'project';
+    workspace?: string;
+  }>;
+}
 export interface Target {
   source_id: string;
   target_id: string;
@@ -71,6 +78,7 @@ export interface Experiment {
 }
 export interface Overview {
   namespace: string;
+  local_discovery?: LocalDiscovery;
   sources: Source[];
   targets: Target[];
   benchmarks: Benchmark[];
@@ -94,6 +102,7 @@ export interface Draft {
   selectedTurns?: Record<string, number>;
   useExistingBank?: boolean;
   mode?: 'evolve' | 'observe' | 'comparison';
+  gatePolicy?: 'holdout_mean_gt_3pp_v1' | 'score_strict';
   concurrency?: string;
   candidate?: string;
   bankEditor?: {
@@ -116,6 +125,7 @@ export interface PanelProps {
   api: Api;
   host?: 'penguin' | 'browser';
   localConnection?: import('react').ReactElement;
+  localSourceActions?: import('react').ReactElement;
   overview: Overview;
   canvasId: string;
   node: NodeId;

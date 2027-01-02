@@ -516,6 +516,24 @@ describe("Codex rollout discovery, CaptureQueue, and quotas", () => {
     expect(chunked).toMatchObject({ status: "captured", pausedReason: null });
     expect(chunked.status === "captured" ? chunked.chunkCount : 0).toBeGreaterThan(1);
 
+    // The complete native snapshot may already have been pulled as revision 1.
+    // No prefix may reuse its number, and the next pull must follow the last chunk.
+    const native = "sess-native";
+    const first = db.assignRevision(SOURCE, native, "digest", "metadata");
+    const nativeResult = await chunkQueue.captureSession({
+      sourceId: SOURCE, sessionId: native, minimumRevision: first, harnessType: "opencode",
+      startedAt: "2026-12-01T00:00:00.000Z", startedAtSource: "native",
+      updatedAt: "2026-12-01T00:00:10.000Z", status: "idle", visibility: FULL_VISIBILITY,
+      homeRef: "", rolloutPath: "", fileIdentity: null, byteOffset: 0, records: appendable,
+    });
+    expect(nativeResult).toMatchObject({status:"captured", pausedReason:null});
+    expect(db.queue.getRevision(SOURCE,native,first)).toBeNull();
+    expect(db.queue.getRevision(SOURCE,native,first+1)?.mode).toBe("snapshot");
+    const last = db.queue.getLatestRevision(SOURCE,native)!;
+    expect(last.revision).toBeGreaterThan(first+1);
+    expect(db.assignRevision(SOURCE,native,last.contentSha256,last.metadataSha256)).toBe(last.revision);
+    expect(db.assignRevision(SOURCE,native,"next",last.metadataSha256)).toBe(last.revision+1);
+
     // Single un-splittable record > maxPushBytes is retained locally with pausedReason = payload_too_large.
     const singleBig = rolloutEntriesToAmsp(
       [
@@ -815,5 +833,11 @@ describe("Codex rollout discovery, CaptureQueue, and quotas", () => {
     expect(() => resolveConfig({}, { RSI_ADAPTER_DRIVER: "bad" })).toThrow();
     expect(() => resolveConfig({ profile: "../escape" }, {})).toThrow();
     expect(() => resolveConfig({}, { RSI_ADAPTER_PORT: "99999" })).toThrow();
+  });
+
+  it("leaves a standalone Penguin adapter unbound when --agent is omitted", () => {
+    expect(resolveConfig({ driver: "penguin" }, {}).agentId).toBeUndefined();
+    expect(resolveConfig({ driver: "penguin", managed: true }, {}).agentId).toBe("default_agent");
+    expect(resolveConfig({ driver: "penguin", agentId: "special" }, {}).agentId).toBe("special");
   });
 });

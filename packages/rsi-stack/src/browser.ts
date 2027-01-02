@@ -1,11 +1,32 @@
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+import { localSourcePaths, writeOwnerOnlyFile } from '@prismshadow/rsi-server';
 import { promisify } from 'node:util';
 import { realpath, stat } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
-import { lstat, readFile } from 'node:fs/promises';
-import type { RsiUpResult } from './stack.js';
+import { lstat, readFile, unlink } from 'node:fs/promises';
+import type { RsiUpOptions, RsiUpResult } from './stack.js';
 
-export async function browserUrl(stack: RsiUpResult, concurrency?: number) {
+// The launching CLI owns the paths. Hand them to the local server during ticket
+// issuance, never to the browser, and never reuse a different window's project.
+function stageLocalReview(stack: RsiUpResult, options: RsiUpOptions) {
+  const id = randomBytes(32).toString('hex');
+  const dir = resolve(options.l3DataDir || process.env.RSI_SERVER_HOME?.trim() || join(homedir(), '.penguin', 'rsi-server'));
+  const file = join(dir, `workbench-launch-${id}.json`);
+  writeOwnerOnlyFile(file, JSON.stringify({
+    discovery: stack.discovery, projectId: stack.project_id, agentId: stack.agent_id,
+    driver: options.driver ?? 'auto', sourceId: options.sourceId,
+    l3Url: stack.l3_url, l2Port: options.l2Port ?? 7374,
+    handoffFile: resolve(stack.handoff_file), sourcePaths: localSourcePaths(process.env),
+    ...(options.l2StateDir && { l2StateDir: resolve(options.l2StateDir) }),
+    ...(options.cwd && { cwd: resolve(options.cwd) }),
+    ...(options.codexHome && { codexHome: resolve(options.codexHome) }),
+  }));
+  return { id, file };
+}
+
+export async function browserUrl(stack: RsiUpResult, concurrency?: number, options?: RsiUpOptions) {
   if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)) {
     throw new Error('Expected concurrency from 1 to 32.');
   }
@@ -18,16 +39,22 @@ export async function browserUrl(stack: RsiUpResult, concurrency?: number) {
       handoff.source_id !== stack.source_id || typeof handoff.console_token !== 'string' || !handoff.console_token) {
     throw new Error('Workbench handoff does not match the local stack.');
   }
-  const res = await fetch(`${stack.l3_url}/workbench/ticket`, { method: 'POST', redirect: 'error',
-    headers: { authorization: `Bearer ${handoff.console_token}`,
-      ...(concurrency !== undefined ? { 'x-uep-concurrency': String(concurrency) } : {}) }, signal: AbortSignal.timeout(5000) });
-  const grant = res.ok ? await res.json() as { ticket?: string } : null;
-  if (!grant?.ticket || !/^[a-f0-9]{64}$/.test(grant.ticket)) throw new Error('Workbench access unavailable.');
-  return `${stack.l3_url}/workbench/#${grant.ticket}`;
+  const review = options && stack.discovery ? stageLocalReview(stack, options) : undefined;
+  try {
+    const res = await fetch(`${stack.l3_url}/workbench/ticket`, { method: 'POST', redirect: 'error',
+      headers: { authorization: `Bearer ${handoff.console_token}`,
+        ...(review && { 'x-uep-local-launch': review.id }),
+        ...(concurrency !== undefined ? { 'x-uep-concurrency': String(concurrency) } : {}) }, signal: AbortSignal.timeout(5000) });
+    const grant = res.ok ? await res.json() as { ticket?: string } : null;
+    if (!grant?.ticket || !/^[a-f0-9]{64}$/.test(grant.ticket)) throw new Error('Workbench access unavailable.');
+    return `${stack.l3_url}/workbench/#${grant.ticket}`;
+  } finally {
+    if (review) await unlink(review.file);
+  }
 }
 
-export async function openBrowser(stack: RsiUpResult, concurrency?: number) {
-  const url = await browserUrl(stack, concurrency);
+export async function openBrowser(stack: RsiUpResult, concurrency?: number, options?: RsiUpOptions) {
+  const url = await browserUrl(stack, concurrency, options);
   const [command, args] = process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] as const
     : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]] as const;
   await new Promise<void>((resolve, reject) => {

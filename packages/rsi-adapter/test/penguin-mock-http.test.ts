@@ -170,4 +170,60 @@ describe("Penguin mock HTTP pull", () => {
       await started.close();
     }
   });
+
+  it("discovers a non-default Agent when standalone mode omits --agent", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "rsi-penguin-unbound-"));
+    dirs.push(root);
+    const dataDir = path.join(root, "data");
+    const stateDir = path.join(root, "state");
+    const agentState = path.join(dataDir, "projects", PROJECT, "agents", AGENT, "agent_state");
+    await mkdir(path.join(agentState, "skills", "mock-skill"), { recursive: true });
+    await writeFile(path.join(agentState, "system_config.yaml"), "name: mock_agent\n");
+    await writeFile(
+      path.join(agentState, "skills", "mock-skill", "SKILL.md"),
+      "---\nname: mock-skill\ndescription: mock skill\n---\n\nmock-skill-marker\n",
+    );
+    const web = new sqlite.DatabaseSync(path.join(dataDir, "web.db"));
+    web.exec(`
+      CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+        workspace TEXT NOT NULL, created_at TEXT NOT NULL, last_active_at TEXT
+      );
+      CREATE TABLE trace_files (
+        project_id TEXT NOT NULL, agent_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        file_index INTEGER NOT NULL, date TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+        PRIMARY KEY (project_id, agent_id, session_id, file_index)
+      );
+    `);
+    web.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)").run(
+      SESSION, PROJECT, AGENT, "/tmp/work", "2026-12-15T01:00:00.000Z", "2026-12-15T01:00:00.000Z",
+    );
+    web.prepare("INSERT INTO trace_files VALUES (?, ?, ?, ?, ?, ?)").run(PROJECT, AGENT, SESSION, 0, DATE, 10);
+    web.close();
+    const traceDir = path.join(dataDir, "projects", PROJECT, "agents", AGENT, "traces", DATE);
+    await mkdir(traceDir, { recursive: true });
+    await writeFile(path.join(traceDir, `${SESSION}_000.jsonl`), `${JSON.stringify({
+      timestamp: "2026-12-15T01:00:00.000Z", type: "model_msg",
+      payload: { type: "text", role: "assistant", text: "unbound-hello" },
+    })}\n`);
+    const started = await startRsiAdapter({
+      driver: "penguin", host: "127.0.0.1", port: 0, stateDir, penguinDataDir: dataDir,
+      projectId: PROJECT, sourceId: "src-unbound",
+      controlTokens: [{ token: TOKEN, scopes: CONTROL_SCOPES }],
+      statusOverlay: false, isolation: { docker: false, bubblewrap: false, backend: null },
+    });
+    try {
+      const headers = { authorization: `Bearer ${TOKEN}` };
+      const listed = await fetch(`${started.url}/v1/traces?page=1&page_size=50`, { headers });
+      expect(listed.status).toBe(200);
+      expect(((await listed.json()) as { sessions: { session_id: string }[] }).sessions.map((item) => item.session_id))
+        .toEqual([SESSION]);
+      const pulled = await fetch(`${started.url}/v1/traces/${SESSION}?agent_id=${AGENT}`, { headers });
+      expect(pulled.status).toBe(200);
+      const skills = await fetch(`${started.url}/v1/skills?agent_id=${AGENT}`, { headers });
+      expect(skills.status).toBe(200);
+    } finally {
+      await started.close();
+    }
+  });
 });

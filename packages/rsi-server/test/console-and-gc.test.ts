@@ -7,10 +7,7 @@
  * - Given control_token supplied via admin or console source registration, the ciphertext is stored
  *   encrypted at rest in SQLite and never echoed back in responses (only has_control_token: true).
  * - Given source, token, and console operations, rsi_audit_log records actor, token_id, and action.
- * - Given a console token on a server with experiment drivers, GET /console/v1/session reports
- *   every stage the drivers can run.
- * - Given a console token on a server without drivers, GET /console/v1/session reports every
- *   experiment stage as unavailable.
+ * - GET /console/v1/session advertises the external algorithm catalog and no internal stages.
  * - Given 1,000 expired old revisions plus latest and pinned revisions, runRevisionGcOnce purges all
  *   expired unpinned revisions and deletes unreferenced blobs within < 1,000 ms while preserving
  *   every latest and pinned revision.
@@ -52,6 +49,60 @@ describe("console tokens, multi-tenant isolation, and audit logs", () => {
 
   afterEach(async () => {
     while (stacks.length > 0) await stacks.pop()!.close();
+  });
+
+  it("treats a historical null Agent as default_agent without opening another Agent", async () => {
+    const stack = await openStack();
+    stacks.push(stack);
+    expect((await admin(stack.app, "/admin/v1/sources", {
+      method: "POST",
+      body: JSON.stringify({
+        source_id: "legacy-src", project_id: "p1", agent_id: null, harness_type: "codex",
+        connection_modes: ["push"],
+      }),
+    })).status).toBe(201);
+    stack.repo.upsertExperiment({
+      expId: "exp-legacy", projectId: "p1", sourceId: "legacy-src", agentId: null,
+      benchmarkId: "bench", benchmarkContentSha256: "a".repeat(64), skillName: "demo",
+      targetKind: "skill", targetId: "skill:demo", bindingId: "demo", scope: "default",
+      operation: "bind_artifact", evalEnvironment: "target_harness", runsPerCase: 2,
+      runtime: { provider: "custom", model_id: "m", thinking: "medium" },
+      gatePolicy: "score_strict", splitLocked: false, currentRound: 1, status: "draft",
+      state: {}, etag: "e", createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+    });
+    expect((await admin(stack.app, "/admin/v1/sources", {
+      method: "POST",
+      body: JSON.stringify({
+        source_id: "legacy-src", project_id: "p1", agent_id: "default_agent", harness_type: "codex",
+        connection_modes: ["push"],
+      }),
+    })).status).toBe(200);
+    expect(stack.repo.getSource("legacy-src")?.agentId).toBe("default_agent");
+    expect(stack.repo.getExperiment("exp-legacy")?.agentId).toBe("default_agent");
+
+    const tokenRes = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: "p1", agent_id: "default_agent", name: "local",
+        scopes: ["experiment:read", "sources:manage"],
+      }),
+    });
+    const token = ((await tokenRes.json()) as { secret: string }).secret;
+    const listed = await stack.app.request("/console/v1/experiments", { headers: bearerHeaders(token) });
+    expect(listed.status).toBe(200);
+    expect(JSON.stringify(await listed.json())).toContain("exp-legacy");
+    const detail = await stack.app.request("/console/v1/experiments/exp-legacy", { headers: bearerHeaders(token) });
+    expect(detail.status).not.toBe(409);
+    expect(detail.status).not.toBe(403);
+
+    const other = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({ project_id: "p1", agent_id: "special", name: "other", scopes: ["experiment:read"] }),
+    });
+    const otherToken = ((await other.json()) as { secret: string }).secret;
+    expect((await stack.app.request("/console/v1/experiments/exp-legacy", {
+      headers: bearerHeaders(otherToken),
+    })).status).toBe(403);
   });
 
   it("isolates console vs ingest tokens, project/agent tenants, and sources:manage scopes", async () => {
@@ -333,33 +384,8 @@ describe("console tokens, multi-tenant isolation, and audit logs", () => {
       );
     }
   });
-  it("reports every experiment stage its drivers can run", async () => {
+  it("exposes the external algorithm catalog without any in-process execution stages", async () => {
     const stack = await openStack();
-    stacks.push(stack);
-    const minted = await admin(stack.app, "/admin/v1/console-tokens", {
-      method: "POST",
-      body: JSON.stringify({ project_id: "p1", agent_id: "agent-a", name: "features" }),
-    });
-    const { secret } = (await minted.json()) as { secret: string };
-    const res = await stack.app.request("/console/v1/session", {
-      headers: bearerHeaders(secret),
-    });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
-      features: {
-        experiment_stages: {
-          diagnose_eval: true,
-          diagnose: true,
-          propose: true,
-          holdout_eval: true,
-          auto: true,
-        },
-      },
-    });
-  });
-
-  it("reports no experiment stages when the server has no drivers", async () => {
-    const stack = await openStack(() => NOW, { experimentDrivers: null });
     stacks.push(stack);
     const minted = await admin(stack.app, "/admin/v1/console-tokens", {
       method: "POST",
@@ -370,15 +396,15 @@ describe("console tokens, multi-tenant isolation, and audit logs", () => {
       headers: bearerHeaders(secret),
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
+    const session = await res.json();
+    expect(session).not.toHaveProperty("features.experiment_stages");
+    expect(session).toMatchObject({
       features: {
-        experiment_stages: {
-          diagnose_eval: false,
-          diagnose: false,
-          propose: false,
-          holdout_eval: false,
-          auto: false,
-        },
+        execution: "external",
+        external_algorithms: expect.arrayContaining([
+          expect.objectContaining({ name: "skillopt" }),
+          expect.objectContaining({ name: "gepa" }),
+        ]),
       },
     });
   });

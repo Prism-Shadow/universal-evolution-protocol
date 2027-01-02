@@ -47,6 +47,7 @@ import { Board } from './board.js';
 import { CompactRail, Overlay, Side, Top, type ModalId } from './sidebar.js';
 import { isDetailPage, PanelHost } from './canvasPanel.js';
 import { DiscoveryContext, useDiscovery } from './discovery.js';
+import { useLocalSources } from './LocalSources.js';
 
 import { receiveCanvasExtraction, useExtractionPolls } from './extractionPolling.js';
 import { readPenguinTarget } from './usePenguinTarget.js';
@@ -407,8 +408,13 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     return resolveExperiment(workspace, overview, activeCanvas);
   }, [workspace, overview, activeCanvas]);
 
+  const discovery = useDiscovery(activeCanvas?.id, quiet);
+  const scanning = !!discovery.frame;
+  const localSources = useLocalSources(api, host, overview, refresh, !!modal || drawer || scanning);
+  const reviewingSources = !!localSources.dialog;
+
   useLayoutEffect(() => {
-    if (!overview || !workspace || !activeCanvas || guideCheckedRef.current) return;
+    if (reviewingSources || !overview || !workspace || !activeCanvas || guideCheckedRef.current) return;
     guideCheckedRef.current = true;
     if (shouldAutoShowGuide({
       dismissed: guideDismissed(),
@@ -418,24 +424,21 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     })) {
       setModal((current) => current ?? 'guide');
     }
-  }, [overview, workspace, activeCanvas, activeExperiment]);
-
-  const discovery = useDiscovery(activeCanvas?.id, quiet);
-  const scanning = !!discovery.frame;
+  }, [overview, workspace, activeCanvas, activeExperiment, reviewingSources]);
 
   const anyRunning = useMemo(() => {
     if (!overview) return false;
     return overview.experiments.some((exp) => isRunningStatus(exp.status));
   }, [overview]);
 
-  useExperimentDiscovery(api, overview, loading || refreshing || scanning || anyRunning, refresh);
+  useExperimentDiscovery(api, overview, loading || refreshing || scanning || reviewingSources || anyRunning, refresh);
   useEffect(() => {
-    if (!anyRunning || scanning || refreshing || loading) return;
+    if (!anyRunning || scanning || reviewingSources || refreshing || loading) return;
     const timer = window.setTimeout(() => {
       void loadOverview(false);
     }, 3500);
     return () => window.clearTimeout(timer);
-  }, [anyRunning, loadOverview, scanning, refreshing, loading]);
+  }, [anyRunning, loadOverview, scanning, reviewingSources, refreshing, loading]);
 
   const handleOpenNode = useCallback((canvasId: string, node: NodeId | null): void => {
     setWorkspace((prev) => (prev ? setCanvasOpenNode(prev, canvasId, node) : prev));
@@ -637,6 +640,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       Panel={Panel}
       host={host}
       localConnection={localConnection}
+      localSourceActions={localSources.actions}
       refreshError={error}
       canvasName={activeCanvas.name}
       api={api}
@@ -741,6 +745,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           onOpenModal={openModal}
         />
 
+        {localSources.banner}
         {saveError && <div className="inline-banner inline-banner--warn" role="alert">{saveError}</div>}
         {error && (
           <div className="inline-banner" role="alert">
@@ -811,9 +816,10 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       </main>
 
       {!detailPage && panel}
+      {localSources.dialog}
       <ExperimentSync
         key={workspace.namespace}
-        pending={modal || drawer || (panel && !detailPage) ? [] : unsyncedExperiments(workspace, overview)}
+        pending={modal || reviewingSources || drawer || (panel && !detailPage) ? [] : unsyncedExperiments(workspace, overview)}
         sync={() => setWorkspace(prev => prev?.namespace === overview.namespace ? reconcileOverview(prev, overview) : prev)}
       />
 

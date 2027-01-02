@@ -5,9 +5,8 @@
  *   `/console/v1/sessions`.
  */
 import { execSync, spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,15 +14,29 @@ import {
   applyTargetChange,
   computeLoopAssetSha256,
   computePromptAssetSha256,
+  computeSkillBundleSha256,
   extractMarkdownSections,
   type EvalRunResult,
   type TargetsPullResponse,
+  type WriteReceipt,
 } from "@prismshadow/rsi-protocol";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(process.cwd(), "../..");
 const SERVER_BIN = path.resolve(process.cwd(), "dist", "bin.js");
 const ADAPTER_BIN = path.resolve(ROOT, "packages", "rsi-adapter", "dist", "bin.js");
+
+// Child servers are short-lived and may reuse loopback ports. Keep test
+// requests independent, especially writes that cannot be retried safely.
+async function requestLocal(url: string, options?: Parameters<typeof fetch>[1]) {
+  const headers = new Headers(options?.headers);
+  headers.set("connection", "close");
+  try {
+    return await fetch(url, { ...options, headers });
+  } catch (cause) {
+    throw new Error(`Loopback request failed: ${options?.method ?? "GET"} ${new URL(url).pathname}`, { cause });
+  }
+}
 
 function build(filter: string): void {
   execSync(`pnpm --filter ${filter} build`, {
@@ -59,7 +72,7 @@ async function waitForSession(
 ): Promise<void> {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const res = await fetch(`${l3Url}/console/v1/sessions?source_id=${sourceId}`, {
+    const res = await requestLocal(`${l3Url}/console/v1/sessions?source_id=${sourceId}`, {
       headers: { authorization: `Bearer ${consoleToken}` },
     });
     if (res.status === 200) {
@@ -79,7 +92,8 @@ describe("real-process adapter → server delivery", () => {
 
   beforeAll(() => {
     build("@prismshadow/rsi-server");
-    build("@prismshadow/rsi-adapter");
+    // The managed desktop suite imports this build in parallel. Do not clean its dist mid-test.
+    if (!existsSync(ADAPTER_BIN)) build("@prismshadow/rsi-adapter");
   }, 180_000);
 
   afterEach(async () => {
@@ -146,12 +160,12 @@ describe("real-process adapter → server delivery", () => {
     expect(existsSync(path.join(serverData, "admin-token"))).toBe(true);
     expect(existsSync(path.join(serverData, "server.lock"))).toBe(true);
     const adminToken = readFileSync(path.join(serverData, "admin-token"), "utf8").trim();
-    const health = await fetch(`${l3Url}/healthz`);
+    const health = await requestLocal(`${l3Url}/healthz`);
     expect(health.status).toBe(200);
     expect(await health.json()).toMatchObject({ ok: true });
 
     const admin = async (pathName: string, body: unknown) => {
-      const res = await fetch(`${l3Url}${pathName}`, {
+      const res = await requestLocal(`${l3Url}${pathName}`, {
         method: "POST",
         headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -236,7 +250,7 @@ describe("real-process adapter → server delivery", () => {
     );
 
     await waitForSession(l3Url, consoleToken, "src-e2e", "sess-1");
-    const detail = await fetch(`${l3Url}/console/v1/sessions/src-e2e/sess-1`, {
+    const detail = await requestLocal(`${l3Url}/console/v1/sessions/src-e2e/sess-1`, {
       headers: { authorization: `Bearer ${consoleToken}` },
     });
     expect(detail.status).toBe(200);
@@ -254,21 +268,20 @@ describe("real-process adapter → server delivery", () => {
     expect(detailBody.session.visibility.messages).toBe("available");
   }, 60_000);
 
-  it("runs real codex-cli evaluation and full L3 <-> L2 <-> Workbench targets/1 lifecycle", async () => {
+  it("supports adapter evaluation, discovery and confirmed Skill writeback without executing RSI in L3", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "rsi-e2e-targets-"));
     dirs.push(root);
     const codexHome = path.join(root, "codex-home");
     mkdirSync(path.join(codexHome, "skills", "demo_skill"), { recursive: true });
     mkdirSync(path.join(codexHome, "prompts"), { recursive: true });
+    writeFileSync(path.join(codexHome, "config.toml"), 'model = "e2e-student"\nmodel_reasoning_effort = "high"\n');
 
     const initialPrompt =
       "# System Prompt\n\n## Rules\nFollow instructions for {{task_name}}.\n";
     const initialLoop = { max_steps: 12, retry_budget: 2, tool_timeout_ms: 30_000 };
-    writeFileSync(
-      path.join(codexHome, "skills", "demo_skill", "SKILL.md"),
-      "# Demo Skill\n\n## Rules\nFollow instructions.\n",
-      "utf8",
-    );
+    const skillPath = path.join(codexHome, "skills", "demo_skill", "SKILL.md");
+    const originalSkill = "---\nname: demo_skill\ndescription: Example\n---\n# Demo Skill\n\n## Rules\nFollow instructions.\n";
+    writeFileSync(skillPath, originalSkill);
     writeFileSync(path.join(codexHome, "prompts", "system.md"), initialPrompt, "utf8");
     writeFileSync(
       path.join(codexHome, "loop.json"),
@@ -276,100 +289,13 @@ describe("real-process adapter → server delivery", () => {
       "utf8",
     );
 
-    const realUserCodex = path.join(os.homedir(), ".codex");
-    if (existsSync(path.join(realUserCodex, "auth.json"))) {
-      copyFileSync(path.join(realUserCodex, "auth.json"), path.join(codexHome, "auth.json"));
-    }
-    let cleanProviderToml = "";
-    if (existsSync(path.join(realUserCodex, "config.toml"))) {
-      const rawCfg = readFileSync(path.join(realUserCodex, "config.toml"), "utf8");
-      const modelLine = rawCfg.match(/^\s*model\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
-      const providerLine = rawCfg.match(/^\s*model_provider\s*=\s*"[^"]+"/m)?.[0]?.trim() ?? "";
-      const providerBlock =
-        rawCfg.match(/\[model_providers\.[^\]]+\][\s\S]*?(?=\n\[|$)/)?.[0]?.trim() ?? "";
-      cleanProviderToml = [
-        modelLine,
-        providerLine,
-        "[features]",
-        "hooks = false",
-        providerBlock,
-        "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-      writeFileSync(path.join(codexHome, "config.toml"), cleanProviderToml, "utf8");
-    }
-
-    // 1. Start local OpenAI-compatible model server for L3 ReferenceExperimentDrivers
-    const modelServer: Server = createServer((req, res) => {
-      let raw = "";
-      req.on("data", (chunk: Buffer) => {
-        raw += chunk.toString("utf8");
-      });
-      req.on("end", () => {
-        const parsed = JSON.parse(raw || "{}") as {
-          messages?: Array<{ role: string; content: string }>;
-        };
-        const sys = parsed.messages?.[0]?.content ?? "";
-        const usr = parsed.messages?.[1]?.content ?? "";
-        let replyObj: unknown;
-        if (sys.includes("strict benchmark grader")) {
-          const usrData = JSON.parse(usr || "{}") as { final_output?: string };
-          const isCandidate = (usrData.final_output ?? "").includes("CANDIDATE_ACTIVE");
-          replyObj = {
-            score: isCandidate ? 95 : 70,
-            reason: isCandidate ? "candidate asset verified in cell" : "baseline run",
-          };
-        } else if (sys.includes("diagnose benchmark failures")) {
-          replyObj = {
-            summary: "Target needs improved rules or parameter budget.",
-            clusters: [
-              {
-                label: "baseline-gap",
-                severity: "medium",
-                case_ids: ["CASE-001-a", "CASE-002-b"],
-                evidence_summary: "Baseline scored 70.",
-              },
-            ],
-          };
-        } else if (sys.includes("improve a Target text section")) {
-          replyObj = {
-            rationale: "Append PONG verification clause while preserving {{task_name}}",
-            replacement_text:
-              "## Rules\nFollow instructions for {{task_name}} and verify with PONG.\n",
-          };
-        } else if (sys.includes("tune a Loop parameter")) {
-          replyObj = {
-            rationale: "Raise max_steps from 12 to 14",
-            parameter_value: 14,
-          };
-        } else {
-          replyObj = { score: 80, reason: "fallback" };
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(replyObj) } }],
-          }),
-        );
-      });
-    });
-    await new Promise<void>((resolve) => modelServer.listen(0, "127.0.0.1", () => resolve()));
-    const modelPort = (modelServer.address() as { port: number }).port;
-    const modelUrl = `http://127.0.0.1:${modelPort}/v1`;
-
-    // 2. Spawn real L3 rsi-server process
+    // 1. Spawn the protocol server.
     const serverData = path.join(root, "server-data");
     const server = spawn(
       process.execPath,
       [SERVER_BIN, "serve", "--host", "127.0.0.1", "--port", "0", "--data-dir", serverData],
       {
-        env: {
-          ...process.env,
-          RSI_ADMIN_TOKEN: "",
-          RSI_EXPERIMENT_MODEL_URL: modelUrl,
-          RSI_EXPERIMENT_MODEL: "e2e-reference-model",
-        },
+        env: { ...process.env, RSI_ADMIN_TOKEN: "" },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       },
@@ -379,7 +305,7 @@ describe("real-process adapter → server delivery", () => {
     const adminToken = readFileSync(path.join(serverData, "admin-token"), "utf8").trim();
 
     const adminJson = async (pathName: string, method: "GET" | "POST", body?: unknown) => {
-      const res = await fetch(`${l3Url}${pathName}`, {
+      const res = await requestLocal(`${l3Url}${pathName}`, {
         method,
         headers: {
           authorization: `Bearer ${adminToken}`,
@@ -419,24 +345,17 @@ describe("real-process adapter → server delivery", () => {
       role: "ingest",
       name: "targets-ingest",
     });
+    const scopes = ["experiment:read", "experiment:run", "skills:deploy_approved", "skills:override", "skills:rollback"];
     const consoleToken = (
       await adminJson("/admin/v1/console-tokens", "POST", {
         project_id: "p1",
         name: "targets-wb",
+        scopes,
       })
     ).secret as string;
 
-    // 2. Start real L2 rsi-adapter wired to real local codex-cli for live cell evaluation
-    const codexJsCandidates = [
-      "C:/nvm4w/nodejs/node_modules/@openai/codex/bin/codex.js",
-      path.join(process.env.APPDATA ?? "", "npm/node_modules/@openai/codex/bin/codex.js"),
-    ];
-    const codexJs = codexJsCandidates.find((p) => existsSync(p));
-    const canRunLiveCodex =
-      !process.env.CI && codexJs !== undefined && existsSync(path.join(codexHome, "auth.json"));
+    // 2. Start the adapter with a deterministic local evaluation process.
     let evalCommandInvocations = 0;
-    let realCodexInvocations = 0;
-
     const stateDir = path.join(root, "adapter-state");
     const controlToken = "ctrl_targets_e2e_secret";
     const { startRsiAdapter } = (await import(
@@ -461,39 +380,18 @@ describe("real-process adapter → server delivery", () => {
       controlTokens: [
         {
           token: controlToken,
-          scopes: ["control:read", "skills:write", "hooks:read", "hooks:manage", "eval:run"],
+          scopes: ["control:read", "skills:write", "targets:write", "hooks:read", "hooks:manage", "eval:run"],
         },
       ],
       trustedProofKeys: verifierKeys,
       trustedPublisherKeys: publisherKeys,
+      strictWrites: true,
       requireProofSignature: true,
       requirePublishGrant: true,
       evalBackend: {
         kind: "docker",
-        command({ work, home }: { work: string; home: string }) {
+        command({ home }: { home: string }) {
           evalCommandInvocations += 1;
-          if (cleanProviderToml !== "") {
-            writeFileSync(path.join(home, "config.toml"), cleanProviderToml, "utf8");
-          }
-          if (canRunLiveCodex && codexJs !== undefined && realCodexInvocations === 0) {
-            realCodexInvocations += 1;
-            return {
-              command: process.execPath,
-              args: [
-                codexJs,
-                "exec",
-                "--json",
-                "--skip-git-repo-check",
-                "-s",
-                "read-only",
-                "-C",
-                work,
-                "-",
-              ],
-              env: { ...process.env, CODEX_HOME: home },
-            };
-          }
-          // Fast deterministic cell runner for the remaining benchmark matrix cells
           const scriptPath = path.join(home, "fast-codex-cell.mjs");
           writeFileSync(
             scriptPath,
@@ -504,7 +402,7 @@ describe("real-process adapter → server delivery", () => {
               'const home = process.env.CODEX_HOME || ".";',
               'let marker = "BASELINE";',
               'const sysPromptPath = path.join(home, "prompts", "system.md");',
-              'if (fs.existsSync(sysPromptPath) && fs.readFileSync(sysPromptPath, "utf8").includes("verify with PONG")) marker = "CANDIDATE_ACTIVE";',
+              'if (fs.existsSync(sysPromptPath) && fs.readFileSync(sysPromptPath, "utf8").includes("end with PONG")) marker = "CANDIDATE_ACTIVE";',
               'const loopPath = path.join(home, "loop.json");',
               'if (fs.existsSync(loopPath) && fs.readFileSync(loopPath, "utf8").includes("14")) marker = "CANDIDATE_ACTIVE";',
               'const tid = "thread_" + Math.random().toString(36).slice(2, 10);',
@@ -551,7 +449,7 @@ describe("real-process adapter → server delivery", () => {
         },
       });
 
-      // 3. Direct L2 /v1/evaluations invoking the real local codex-cli 0.174.0 binary
+      // 3. Direct L2 /v1/evaluations with a candidate visible in the isolated home
       const basePromptDigest = computePromptAssetSha256(initialPrompt);
       const basePromptAsset = {
         kind: "prompt" as const,
@@ -568,8 +466,8 @@ describe("real-process adapter → server delivery", () => {
       });
 
       const evalReqBody = {
-        run_id: "real-codex-eval-1",
-        case_id: "case-live-codex",
+        run_id: "adapter-eval-1",
+        case_id: "case-adapter",
         prompt: "Reply with the single word PONG.",
         timeout_s: 45,
         async: false,
@@ -593,7 +491,7 @@ describe("real-process adapter → server delivery", () => {
         },
       };
 
-      const evalRes1 = await fetch(`${adapter.url}/v1/evaluations`, {
+      const evalRes1 = await requestLocal(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -603,16 +501,16 @@ describe("real-process adapter → server delivery", () => {
       });
       expect(evalRes1.status).toBe(200);
       const evalOut1 = (await evalRes1.json()) as EvalRunResult;
-      expect(evalOut1.run_id).toBe("real-codex-eval-1");
+      expect(evalOut1.run_id).toBe("adapter-eval-1");
       expect(evalOut1.status).toBe("completed");
       expect(evalOut1.session_id).toBeTruthy();
-      expect(evalOut1.final_output).toBeTruthy();
+      expect(evalOut1.final_output).toContain("CANDIDATE_ACTIVE");
       expect(evalOut1.target_evidence?.map((e) => e.coverage)).toEqual([
         "configured",
       ]);
 
-      // Idempotent replay with same run_id + identical request returns cached result without re-running Codex
-      const evalRes2 = await fetch(`${adapter.url}/v1/evaluations`, {
+      // Idempotent replay with same run_id + identical request returns cached result without re-running the adapter cell
+      const evalRes2 = await requestLocal(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -624,12 +522,9 @@ describe("real-process adapter → server delivery", () => {
       const evalOut2 = (await evalRes2.json()) as EvalRunResult;
       expect(evalOut2.session_id).toBe(evalOut1.session_id);
       expect(evalCommandInvocations).toBe(1);
-      if (canRunLiveCodex) {
-        expect(realCodexInvocations).toBe(1);
-      }
 
       // Conflicting payload with same run_id returns 409 request_id_conflict
-      const evalResConflict = await fetch(`${adapter.url}/v1/evaluations`, {
+      const evalResConflict = await requestLocal(`${adapter.url}/v1/evaluations`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${controlToken}`,
@@ -702,7 +597,7 @@ describe("real-process adapter → server delivery", () => {
       expect(wbPulled.binding_version.generation).toBe(1);
       expect(wbPulled.target_value).toContain("Follow instructions for {{task_name}}.");
 
-      // 5. Import benchmark via Workbench and run full 4-stage prompt replace_text experiment
+      // 5. Import benchmark and record targets while keeping execution outside L3
       const wbBenchRes = await wbCall("POST", "/benchmarks/import", {
         format: "official",
         benchmark_id: "bench-e2e-targets",
@@ -727,39 +622,19 @@ describe("real-process adapter → server delivery", () => {
       const createdExp = (wbExpRes.body as { experiment: Record<string, any> }).experiment;
       const expId = String(createdExp.exp_id);
 
-      const runRes = await wbCall("POST", `/experiments/${expId}/rounds/1/stages/auto/run`);
-      expect(runRes.status).toBe(202);
-      const { run_id: stageRunId } = runRes.body as { run_id: string };
-      const sseRes = await fetch(`${l3Url}/console/v1/runs/${stageRunId}/events`, {
-        headers: { authorization: `Bearer ${consoleToken}` },
-      });
-      expect(sseRes.status).toBe(200);
-      await sseRes.text();
-
-      const expDetailRes = await wbCall("GET", `/experiments/${expId}`);
-      expect(expDetailRes.status).toBe(200);
-      const expDetail = (expDetailRes.body as { experiment: Record<string, any> }).experiment;
-      const round1 = expDetail.rounds[0];
-      expect(round1.stages.diagnose_eval.error).toBeUndefined();
-      expect(round1.stages).toMatchObject({
-        diagnose_eval: { status: "completed" },
-        diagnose: { status: "completed" },
-        propose: { status: "completed" },
-        holdout_eval: { status: "completed" },
-      });
-      expect(round1.gate_status).toBe("inconclusive");
-      expect(round1.target_proof_ref).toBeFalsy();
-
-      // The uninstrumented harness cannot attest actual template use.
-      const deployRes = await wbCall("POST", `/experiments/${expId}/rounds/1/deploy`, {
-        candidate_hash: round1.candidate_hash,
-      });
-      expect(deployRes.status).toBe(422);
-      expect(readFileSync(path.join(codexHome, "prompts", "system.md"), "utf8")).toBe(
-        initialPrompt,
-      );
-
-      // 6. Run and deploy loop set_parameter experiment via Workbench
+      const assertNoDispatch = async (id: string) => {
+        const runRes = await wbCall("POST", `/experiments/${id}/rounds/1/stages/auto/run`);
+        expect([404, 410, 501]).toContain(runRes.status);
+        const detail = await wbCall("GET", `/experiments/${id}`);
+        expect(detail.status).toBe(200);
+        expect(detail.body).toMatchObject({ experiment: { active_run: null } });
+        const publish = await wbCall("POST", `/experiments/${id}/rounds/1/deploy`, {
+          candidate_hash: "0".repeat(64),
+        });
+        expect(publish.status).toBe(409);
+      };
+      await assertNoDispatch(expId);
+      expect(readFileSync(path.join(codexHome, "prompts", "system.md"), "utf8")).toBe(initialPrompt);
       const loopExpRes = await wbCall("POST", "/experiments", {
         source_id: "src-targets-e2e",
         benchmark_id: "bench-e2e-targets",
@@ -769,36 +644,103 @@ describe("real-process adapter → server delivery", () => {
       const loopExpId = String(
         (loopExpRes.body as { experiment: Record<string, any> }).experiment.exp_id,
       );
-      const loopRunRes = await wbCall(
-        "POST",
-        `/experiments/${loopExpId}/rounds/1/stages/auto/run`,
-      );
-      expect(loopRunRes.status).toBe(202);
-      const { run_id: loopStageRunId } = loopRunRes.body as { run_id: string };
-      const loopSse = await fetch(`${l3Url}/console/v1/runs/${loopStageRunId}/events`, {
-        headers: { authorization: `Bearer ${consoleToken}` },
-      });
-      await loopSse.text();
+      await assertNoDispatch(loopExpId);
 
-      const loopDetail = (
-        (await wbCall("GET", `/experiments/${loopExpId}`)).body as {
-          experiment: Record<string, any>;
+      // 6. A completed external report is unverified. Only the owner can confirm a
+      // separate write to the pinned Skill, even with another equally privileged token.
+      const candidate = originalSkill + "\nCheck the result.\n";
+      const candidate_hash = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(candidate) }]);
+      const api = (token: string, route: string, body?: unknown) => requestLocal(`${l3Url}/console/v1${route}`, {
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      });
+      const prepare = async (canvas_id: string) => {
+        const created = await wbCall("POST", "/verifications", {
+          canvas_id, source_id: "src-targets-e2e", benchmark_id: "bench-e2e-targets", skill_name: "demo_skill",
+          verification_mode: "evolve", algorithm: "skillopt", runs_per_case: 2,
+        });
+        expect(created.status, JSON.stringify(created.body)).toBe(201);
+        const round = `/experiments/${created.body.experiment.exp_id}/rounds/1`;
+        const plan = await wbCall("POST", round + "/plan", {});
+        expect(plan.body).toMatchObject({ before: originalSkill, execution: "external",
+          runtime: {model_id:"e2e-student", thinking:"high"}, preflight:{checks:{student_model:"configured"}},
+        });
+        const handoff = round + "/handoff";
+        const { plan_id } = plan.body;
+        const task = await wbCall("POST", handoff, { canvas_id, plan_id });
+        expect(task.status, JSON.stringify(task.body)).toBe(200);
+        expect(task.body.prompt).toContain("Codex CLI + e2e-student（high）");
+        const binding = { handoff_id: task.body.handoff_id, plan_id };
+        expect((await wbCall("POST", handoff + "/authorize", binding)).status).toBe(200);
+        const { capability } = await (await api(consoleToken, handoff + "/access", binding)).json() as { capability: string };
+        expect((await api(capability, handoff + "/skill/claim", binding)).status).toBe(200);
+        const submit = async (report: unknown) => {
+          const result = await api(capability, handoff + "/skill/report", { ...binding, report });
+          expect(result.status, await result.clone().text()).toBe(200);
+          expect(await result.json()).not.toHaveProperty("manual_apply");
+        };
+        await submit({ kind: "candidate", candidate_id: "V1", text: candidate });
+        await submit({ kind: "candidate", candidate_id: "V2", text: originalSkill + "\nNot selected.\n" });
+        await submit({ kind: "freeze", side: "candidate", candidate_id: "V1" });
+        for (const side of ["baseline", "candidate"]) {
+          await submit({ kind: "trials", split: "test", side, trials: [1, 2].map(repeat => ({
+            case_id: "CASE-002-b", repeat, score: side === "baseline" ? 50 : 80,
+          })) });
         }
-      ).experiment;
-      const loopRound1 = loopDetail.rounds[0];
-      expect(loopRound1.gate_status).toBe("inconclusive");
-      expect(loopRound1.base_value).toBe(12);
-      expect(loopRound1.candidate_value).toBe(14);
-
-      const loopDeployRes = await wbCall("POST", `/experiments/${loopExpId}/rounds/1/deploy`, {
-        candidate_hash: loopRound1.candidate_hash,
+        const read = () => wbCall("GET", round + "/report");
+        expect((await read()).body).not.toHaveProperty("manual_apply");
+        await submit({ kind: "complete" });
+        const { body } = await read();
+        expect(body).toMatchObject({
+          external_report: { verified: false, final_candidate_id: "V1" }, can_apply: false, proof_valid: false,
+          manual_apply: { candidate_hash, manual_confirmation: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        });
+        const deploy = (override = {}) => wbCall("POST", round + "/deploy", { ...body.manual_apply, ...override });
+        return { round, apply: body.manual_apply, deploy, capability, read, revoke: () => wbCall("POST", handoff + "/revoke", binding) };
+      };
+      const first = await prepare("manual");
+      const stale = await prepare("concurrent");
+      expect(stale.apply.manual_confirmation).not.toBe(first.apply.manual_confirmation);
+      const other = await adminJson("/admin/v1/console-tokens", "POST", { project_id: "p1", name: "other", scopes });
+      const otherReport = await api(other.secret, first.round + "/report");
+      expect(await otherReport.json()).not.toHaveProperty("manual_apply");
+      expect((await api(other.secret, first.round + "/deploy", first.apply)).status).toBe(403);
+      expect((await api(first.capability, first.round + "/deploy", first.apply)).status).toBe(401);
+      expect((await first.deploy({ manual_confirmation: undefined })).status).toBe(409);
+      expect([403, 409]).toContain((await first.deploy(stale.apply)).status);
+      expect([403, 409]).toContain((await first.deploy({ candidate_hash: "0".repeat(64) })).status);
+      expect(readFileSync(skillPath, "utf8")).toBe(originalSkill);
+      const written = await first.deploy();
+      expect(written.status, JSON.stringify(written.body)).toBe(200);
+      expect(written.body).toMatchObject({
+        gate_decision: "manual", verified: false, push: expect.any(Object),
+        write_receipt: { applied_version: { digest: candidate_hash }, restore_ref: expect.any(String) },
       });
-      expect(loopDeployRes.status).toBe(422);
+      const receipt = written.body.write_receipt as WriteReceipt;
+      const applied = (await first.read()).body;
+      expect(applied).toMatchObject({ applied: true, write_receipt: receipt, proof_issued: false, external_report: { verified: false } });
+      expect(applied).not.toHaveProperty("manual_apply");
+      expect(readFileSync(skillPath, "utf8")).toBe(candidate);
+      expect((await first.deploy()).body.write_receipt).toEqual(receipt);
+      expect((await wbCall("POST", first.round + "/proof-bundle", {})).status).toBe(409);
+      const restored = await wbCall("POST", "/sources/src-targets-e2e/targets/rollback", {
+        binding_id: receipt.binding_id, restore_ref: receipt.restore_ref, expected_current: receipt.applied_version,
+        reason: "Restore demo Skill",
+      });
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+      expect((await first.read()).body).toMatchObject({ applied: false, rolled_back: true });
+      expect((await first.deploy()).status).toBe(409);
+      // Rollback restored the bytes but advanced the generation. The old approval must fail.
+      expect((await stale.deploy()).status).toBe(409);
+      const completed = await prepare("completed");
+      expect((await completed.revoke()).status).toBe(409);
+      expect((await completed.read()).body.manual_apply).toEqual(completed.apply);
+      expect(readFileSync(skillPath, "utf8")).toBe(originalSkill);
+      expect(evalCommandInvocations).toBe(1);
       const unchanged = JSON.parse(readFileSync(path.join(codexHome, "loop.json"), "utf8"));
       expect(computeLoopAssetSha256(unchanged)).toBe(computeLoopAssetSha256(initialLoop));
     } finally {
       await adapter.close();
-      await new Promise<void>((resolve) => modelServer.close(() => resolve()));
     }
   }, 180_000);
 });

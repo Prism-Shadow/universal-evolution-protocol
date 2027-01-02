@@ -76,5 +76,6 @@ export async function previewSession(client: AdapterClient, source: RsiSourceRow
     ...(Array.isArray(snapshot.active_skills) ? { active_skills: snapshot.active_skills } : {}),
     ...(Array.isArray(snapshot.skill_evidence) ? { skill_evidence: snapshot.skill_evidence } : {}),
     status: snapshot.status, started_at: snapshot.started_at, updated_at: snapshot.updated_at,
+    visibility: snapshot.visibility,
     target_evidence: snapshot.target_evidence, preview_digest: digest }, records: snapshot.records };
 }

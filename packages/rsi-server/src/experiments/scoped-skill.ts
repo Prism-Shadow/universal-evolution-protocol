@@ -87,5 +87,5 @@ export async function pullScopedSkill(
     throw new ConsoleError(409, "unsupported_capability", "Scoped Skill operation unavailable.");
   }
   if (isSkillSection(identity)) checkSkillSection(asset, identity.targetId);
-  return { ...pulled, target_value: extractTargetValue(asset, identity.targetId) };
+  return { ...pulled, manual: extension.proof_formats?.includes("manual-skill/1"), target_value: extractTargetValue(asset, identity.targetId) };
 }

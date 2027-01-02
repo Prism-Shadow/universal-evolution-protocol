@@ -1,51 +1,16 @@
-/**
- * Experiment-engine run boundaries:
- * - POST /experiments rejects runs_per_case outside 2..50, both for an explicit body value and for
- *   a Benchmark manifest default above the cap.
- * - propose treats only a skill_not_found pull failure as an absent baseline; every other pull
- *   failure fails the stage and the run with its original error code.
- */
-import { serve } from "@hono/node-server";
-import { RsiError } from "@prismshadow/rsi-protocol";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import type { Hono } from "hono";
-import { describe, expect, it, vi } from "vitest";
-import { BenchmarkStore } from "../src/benchmarks/store.js";
+import { describe, expect, it } from "vitest";
 import type { AdapterClient } from "../src/client/adapter-client.js";
-import type { ExperimentState } from "../src/experiments/engine.js";
-import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
+import { computeSkillBundleSha256 } from "@prismshadow/rsi-protocol";
+import { ProofKeyStore } from "../src/proof/key-store.js";
+import type { ExperimentRoundState } from "../src/experiments/engine.js";
+import { admin, archivedRound, NOW, openStack } from "./helpers.js";
 
 function bearer(token: string, json = false): Record<string, string> {
   return {
     authorization: `Bearer ${token}`,
     ...(json ? { "content-type": "application/json" } : {}),
   };
-}
-
-async function readSse(
-  res: Response,
-): Promise<Array<{ id: string; event: string; data: Record<string, unknown> }>> {
-  const text = await res.text();
-  const events: Array<{ id: string; event: string; data: Record<string, unknown> }> = [];
-  for (const block of text.split("\n\n")) {
-    const trimmed = block.trim();
-    if (trimmed === "") continue;
-    let id = "";
-    let event = "";
-    let data = "{}";
-    for (const line of trimmed.split("\n")) {
-      if (line.startsWith("id:")) id = line.slice(3).trim();
-      else if (line.startsWith("event:")) event = line.slice(6).trim();
-      else if (line.startsWith("data:")) data = line.slice(5).trim();
-    }
-    events.push({ id, event, data: JSON.parse(data) as Record<string, unknown> });
-  }
-  return events;
 }
 
 async function bootstrap(
@@ -114,15 +79,6 @@ function createExperiment(
   );
 }
 
-async function startAutoRun(app: Hono, token: string, expId: string): Promise<string> {
-  const runRes = await app.request(`/console/v1/experiments/${expId}/rounds/1/stages/auto/run`, {
-    method: "POST",
-    headers: bearer(token),
-  });
-  expect(runRes.status).toBe(202);
-  return ((await runRes.json()) as { run_id: string }).run_id;
-}
-
 const RUNS_PER_CASE_ERROR = {
   error: {
     code: "invalid_request",
@@ -131,174 +87,10 @@ const RUNS_PER_CASE_ERROR = {
 };
 
 describe("experiment run boundaries", () => {
-  it("operates a fresh round through the portable UEP skill without rerunning or deploying", async () => {
-    const sourceId = "local";
-    const benchmarkId = "bench-local";
-    const stack = await openStack(() => NOW, {
-      adapterClient: {
-        async getInfo() { return { source_id: sourceId, harness_type: "codex" }; },
-        async pullSkills() { return { skills: [] }; },
-      } as unknown as AdapterClient,
-    });
-    const server = serve({ fetch: stack.app.fetch, hostname: "127.0.0.1", port: 0 });
-    try {
-      await once(server, "listening");
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("Missing server address");
-      const { token } = await bootstrap(stack.app, {
-        sourceId, benchmarkId, connectionModes: ["pull"], endpointUrl: "https://adapter.example.invalid",
-      });
-      const file = path.join(stack.dir, "handoff.json");
-      const handoff = {
-        version: 1, driver: "codex", project_id: "p1", agent_id: null, source_id: sourceId,
-        l3_url: `http://127.0.0.1:${address.port}`, console_token: token,
-      };
-      await writeFile(file, JSON.stringify(handoff), { mode: 0o600 });
-      const script = fileURLToPath(new URL("../../../skills/uep/scripts/uep.mjs", import.meta.url));
-      async function skill(...args: string[]) {
-        const { stdout } = await promisify(execFile)(process.execPath, [script, ...args, "--handoff-file", file]);
-        expect(stdout).not.toContain(token);
-        return JSON.parse(stdout);
-      }
-      expect(await skill("list")).toMatchObject({ experiments: [], benchmarks: [benchmarkId] });
-      await expect(skill("create", sourceId, "helper", benchmarkId, "--runs", "bad"))
-        .rejects.toThrow("2 to 50");
-      const { exp_id } = await skill("create", sourceId, "helper", benchmarkId, "--runs", "2");
-      expect(stack.repo.listExperimentRuns(exp_id)).toHaveLength(0);
-      const start = () => skill("start", exp_id, "1");
-      const { run_id } = await start();
-      await readSse(await stack.app.request(`/console/v1/runs/${run_id}/events`, { headers: bearer(token) }));
-      const result = await skill("show", exp_id);
-      expect(result).toMatchObject({
-        run_id, run_status: "completed", gate_status: "approved", status: "awaiting_deploy",
-        stage: null, proof_issued: true, regressions: 0,
-      });
-      expect(result).not.toHaveProperty("case_comparisons");
-      expect(await start()).toEqual(result);
-      expect(stack.repo.listExperimentRuns(exp_id)).toHaveLength(1);
-      const snapshot = await new BenchmarkStore(stack.dir).readExperimentSidecar("p1", benchmarkId, exp_id);
-      expect(snapshot).toMatchObject({ active_run: null, status: "awaiting_deploy" });
-      expect(snapshot).not.toHaveProperty("latest_run");
-      await writeFile(file, JSON.stringify({ ...handoff, agent_id: "another" }));
-      await expect(skill("list")).rejects.toThrow("binding mismatch");
-    } finally {
-      server.close();
-      await stack.close();
-    }
-  }, 20_000);
-
-  it("refuses to auto-start an old round or retry a run that failed before the first stage", async () => {
-    const checkEvaluation = vi.fn(async () => {}).mockRejectedValueOnce(
-      new RsiError("unsupported_capability", "Offline", { phase: "eval" }),
-    );
-    const stack = await openStack(() => NOW, { experimentDrivers: { checkEvaluation } });
-    try {
-      const { token } = await bootstrap(stack.app, { sourceId: "src-first", benchmarkId: "bench-first" });
-      const created = await createExperiment(stack.app, token, {
-        source_id: "src-first", benchmark_id: "bench-first", skill_name: "helper",
-      });
-      const { experiment } = await created.json() as { experiment: { exp_id: string } };
-      const expId = experiment.exp_id;
-      const path = `/console/v1/experiments/${expId}`;
-      const post = (route: string) => stack.app.request(path + "/rounds/" + route, {
-        method: "POST", headers: bearer(token),
-      });
-      expect((await post("next")).status).toBe(200);
-      expect((await post("1/start")).status).toBe(409);
-      expect(await (await post("2/start")).json()).toMatchObject({
-        error: { code: "unsupported_capability" },
-      });
-      expect(stack.repo.listExperimentRuns(expId)).toHaveLength(0);
-      const read = vi.spyOn(BenchmarkStore.prototype, "getBenchmarkDetail")
-        .mockRejectedValueOnce(new Error("Benchmark unavailable"));
-      let runId: string;
-      try {
-        const run = await post("2/start");
-        expect(run.status).toBe(202);
-        runId = ((await run.json()) as { run_id: string }).run_id;
-        await readSse(await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }));
-      } finally {
-        read.mockRestore();
-      }
-      expect(stack.repo.getExperiment(expId)?.status).toBe("failed");
-      expect((await post("2/start")).status).toBe(409);
-      const overview = await stack.app.request(path, { headers: bearer(token) });
-      expect(await overview.json()).toMatchObject({
-        experiment: { status: "failed", active_run: null, latest_run: { run_id: runId, round: 2, status: "failed" } },
-      });
-      expect(stack.repo.listExperimentRuns(expId)).toHaveLength(1);
-      // A manual retry of an older round must not replace the current round's last result.
-      const prior = stack.repo.getExperimentRun(runId)!;
-      stack.repo.upsertExperimentRun({ ...prior, runId: "previous", round: 1, status: "running" });
-      expect(await (await stack.app.request(path, { headers: bearer(token) })).json()).toMatchObject({
-        experiment: {
-          active_run: { run_id: "previous", round: 1 },
-          latest_run: { run_id: runId, round: 2, events_count: prior.events.length },
-        },
-      });
-    } finally {
-      await stack.close();
-    }
-  });
-
-  it("withholds approval, export and deployment if saving a successful holdout fails", async () => {
-    const pushSkills = vi.fn();
-    const stack = await openStack(() => NOW, {
-      adapterClient: { pushSkills, pullSkills: async () => ({ skills: [] }) } as unknown as AdapterClient,
-    });
-    const saved = vi.spyOn(BenchmarkStore.prototype, "writeExperimentSidecar")
-      .mockImplementation(async (_project, _benchmark, _exp, overview) => {
-        if (overview.status === "awaiting_deploy") throw new Error("Save failed");
-      });
-    try {
-      const { token } = await bootstrap(stack.app, {
-        sourceId: "src-save", benchmarkId: "bench-save", connectionModes: ["pull"],
-        endpointUrl: "https://adapter.example.invalid",
-      });
-      const created = await createExperiment(stack.app, token, {
-        source_id: "src-save", benchmark_id: "bench-save", skill_name: "helper",
-      });
-      const { experiment } = await created.json() as { experiment: { exp_id: string } };
-      const expId = experiment.exp_id;
-      const runId = await startAutoRun(stack.app, token, expId);
-      const events = await readSse(await stack.app.request(`/console/v1/runs/${runId}/events`, {
-        headers: bearer(token),
-      }));
-      expect(events.at(-1)).toMatchObject({ event: "run.failed", data: { message: "Save failed" } });
-      expect(events.some((event) => event.event === "proof.issued")).toBe(false);
-      const round = (stack.repo.getExperiment(expId)!.state as unknown as ExperimentState).rounds["1"]!;
-      expect(round.status).toBe("failed");
-      expect(round.verification_proof).toBeUndefined();
-      expect(round.gate_status).toBeUndefined();
-      for (const action of ["proof-bundle", "deploy"]) {
-        const response = await stack.app.request(`/console/v1/experiments/${expId}/rounds/1/${action}`, {
-          method: "POST", headers: bearer(token, true),
-          body: JSON.stringify({ candidate_hash: round.candidate_hash }),
-        });
-        expect(response.status).toBe(409);
-      }
-      expect(pushSkills).not.toHaveBeenCalled();
-    } finally {
-      saved.mockRestore();
-      await stack.close();
-    }
-  });
-
-  const evidenceCases = ["reviewed reference", "legacy pin", "missing pin", "ambiguous pins"];
-  it.each(evidenceCases)("never substitutes newer push evidence during creation or diagnosis (%s)", async evidence => {
+  it("pins the reviewed session revision even if more evidence arrives later", async () => {
     const sourceId = "src-push";
     const benchmarkId = "bench-seeds";
-    const defaults = fakeExperimentDrivers();
-    let received: unknown;
-    const stack = await openStack(() => NOW, {
-      adapterClient: { pullSkills: async () => ({ skills: [] }) } as unknown as AdapterClient,
-      experimentDrivers: {
-        async diagnoseDefects(ctx) {
-          received = ctx.seedSessions;
-          return defaults.diagnoseDefects(ctx);
-        },
-      },
-    });
+    const stack = await openStack(() => NOW);
     try {
       const { token } = await bootstrap(stack.app, { sourceId, benchmarkId });
       const push = async (text: string) => {
@@ -326,29 +118,9 @@ describe("experiment run boundaries", () => {
       expect(stack.repo.listPinsByBenchmark(benchmarkId)).toMatchObject([{ sessionId: "one", revision: 1 }]);
       const row = stack.repo.getExperiment(experiment.exp_id)!;
       expect(row.state.seed_previews).toEqual([ref]);
-      if (evidence !== "reviewed reference") {
-        // Pre-upgrade push experiments stored IDs and GC pins only.
-        const state = { ...row.state };
-        delete state.seed_previews;
-        stack.repo.upsertExperiment({ ...row, state });
-        const pin = stack.repo.listPinsByBenchmark(benchmarkId)[0]!;
-        if (evidence === "missing pin") expect(stack.repo.unpinRevision(pin.pinId)).toBe(true);
-        if (evidence === "ambiguous pins") {
-          const other = stack.repo.getRevision(sourceId, "one", 2)!;
-          expect(stack.repo.pinRevision({
-            ...pin, pinId: "other", revision: 2, contentSha256: other.contentSha256,
-          })).toBe(true);
-        }
-      }
       await push("latest revision");
-      const runId = await startAutoRun(stack.app, token, experiment.exp_id);
-      const events = await readSse(await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }));
-      if (evidence === "missing pin" || evidence === "ambiguous pins") {
-        expect(events.at(-1)?.event).toBe("run.failed");
-        expect(received).toBeUndefined();
-      } else {
-        expect(received).toMatchObject([{ session_id: "one", messages_tail: [{ text: "reviewed revision" }] }]);
-      }
+      expect(stack.repo.getExperiment(experiment.exp_id)?.state.seed_previews).toEqual([ref]);
+      expect(stack.repo.listPinsByBenchmark(benchmarkId)).toMatchObject([{ sessionId: "one", revision: 1 }]);
     } finally {
       await stack.close();
     }
@@ -395,356 +167,6 @@ describe("experiment run boundaries", () => {
       await stack.close();
     }
   });
-
-  it("fails the propose stage and run when the baseline pull fails with source_unavailable", async () => {
-    const adapterClient = {
-      async pullSkills() {
-        throw new RsiError("source_unavailable", "adapter unreachable", { phase: "skills" });
-      },
-    } as unknown as AdapterClient;
-    const stack = await openStack(() => NOW, { adapterClient });
-    try {
-      const { token } = await bootstrap(stack.app, {
-        sourceId: "src-pull-down",
-        benchmarkId: "bench-pull-down",
-        connectionModes: ["push", "pull"],
-        endpointUrl: "https://adapter.example.invalid",
-      });
-      const expRes = await createExperiment(stack.app, token, {
-        source_id: "src-pull-down",
-        benchmark_id: "bench-pull-down",
-        skill_name: "pull-down-helper",
-        runs_per_case: 2,
-      });
-      expect(expRes.status).toBe(201);
-      const expId = ((await expRes.json()) as { experiment: { exp_id: string } }).experiment.exp_id;
-
-      const runId = await startAutoRun(stack.app, token, expId);
-      const events = await readSse(
-        await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }),
-      );
-      expect(events.at(-1)?.event).toBe("run.failed");
-      expect(events.at(-1)?.data).toMatchObject({ code: "source_unavailable" });
-
-      const [run] = stack.repo.listExperimentRuns(expId);
-      expect(run?.status).toBe("failed");
-      expect(run?.error).toMatchObject({ code: "source_unavailable" });
-
-      const ovRes = await stack.app.request(`/console/v1/experiments/${expId}`, {
-        headers: bearer(token),
-      });
-      const ovJson = (await ovRes.json()) as {
-        experiment: {
-          rounds: Array<{ stages: Record<string, { status: string }> }>;
-        };
-      };
-      expect(ovJson.experiment.rounds[0]?.stages.propose).toMatchObject({ status: "failed" });
-      expect(ovJson.experiment.rounds[0]).toMatchObject({ status: "failed" });
-    } finally {
-      await stack.close();
-    }
-  });
-
-  it("treats skill_not_found on the baseline pull as an absent baseline", async () => {
-    // The adapter pull contract may report a missing skill with skill_not_found; this repo's
-    // closed RsiErrorCode union has no such entry, so synthesize the instance the engine sees.
-    const pullError = new RsiError("source_unavailable", "skill not found", { phase: "skills" });
-    (pullError as unknown as { code: string }).code = "skill_not_found";
-    const adapterClient = {
-      async pullSkills() {
-        throw pullError;
-      },
-    } as unknown as AdapterClient;
-    const stack = await openStack(() => NOW, { adapterClient });
-    try {
-      const { token } = await bootstrap(stack.app, {
-        sourceId: "src-skill-absent",
-        benchmarkId: "bench-skill-absent",
-        connectionModes: ["push", "pull"],
-        endpointUrl: "https://adapter.example.invalid",
-      });
-      const expRes = await createExperiment(stack.app, token, {
-        source_id: "src-skill-absent",
-        benchmark_id: "bench-skill-absent",
-        skill_name: "absent-helper",
-        runs_per_case: 2,
-      });
-      expect(expRes.status).toBe(201);
-      const expId = ((await expRes.json()) as { experiment: { exp_id: string } }).experiment.exp_id;
-
-      const runId = await startAutoRun(stack.app, token, expId);
-      const events = await readSse(
-        await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }),
-      );
-      expect(events.at(-1)?.event).toBe("run.completed");
-
-      const bundleRes = await stack.app.request(
-        `/console/v1/experiments/${expId}/rounds/1/proof-bundle`,
-        { method: "POST", headers: bearer(token) },
-      );
-      expect(bundleRes.status).toBe(200);
-      expect(await bundleRes.json()).toMatchObject({
-        base_hashes: { "absent-helper": "absent" },
-      });
-    } finally {
-      await stack.close();
-    }
-  });
-
-  it("evolves a seeded computer-use skill from a stalled session trajectory and mini-bench under pareto gate via uep.mjs", async () => {
-    const sourceId = "computer-use-agent";
-    const benchmarkId = "cu-mini-bench";
-    let capturedSeedSessions: unknown[] = [];
-    let baselineBundleSeen: string | null = null;
-    const defaults = fakeExperimentDrivers();
-    const stack = await openStack(() => NOW, {
-      experimentDrivers: {
-        async evaluateSide(ctx) {
-          if (ctx.side === "baseline") {
-            baselineBundleSeen = ctx.skillBundle?.name ?? null;
-          }
-          const baseOut = await defaults.evaluateSide(ctx);
-          const isCand = ctx.side === "candidate";
-          const durationMs = isCand ? 950 : 4800;
-          const costUsd = isCand ? 0.008 : 0.042;
-          const tokens = isCand ? { input: 600, output: 200 } : { input: 3200, output: 1100 };
-          return {
-            ...baseOut,
-            agent_state_version: ctx.skillBundle?.content_sha256 ?? baseOut.agent_state_version,
-            metrics: { score: 100, cost_usd: costUsd, duration_ms: durationMs, tokens },
-            case_scores: baseOut.case_scores.map((item) => ({
-              ...item,
-              score: 100,
-              cost: costUsd,
-              duration_ms: durationMs,
-              runs: item.runs.map((r) => ({ ...r, score: 100, cost: costUsd, duration_ms: durationMs })),
-            })),
-          };
-        },
-        async diagnoseDefects(ctx) {
-          capturedSeedSessions = [...(ctx.seedSessions ?? [])];
-          return {
-            clusters: [
-              {
-                cluster_id: `cluster-r${ctx.round}-1`,
-                label: "Redundant coordinate retry loop before DOM readiness check",
-                severity: "high",
-                case_ids: [...ctx.baselineEval.case_scores.map((c) => c.case_id)],
-                evidence_summary: "Seed session stalled with repeated click timeouts and high token usage.",
-              },
-            ],
-            summary: "Eliminate blind coordinate retries by verifying selector readiness first.",
-            input_summary: `seed_sessions=${ctx.seedSessions?.length ?? 0}`,
-          };
-        },
-      },
-    });
-    const server = serve({ fetch: stack.app.fetch, hostname: "127.0.0.1", port: 0 });
-    try {
-      await once(server, "listening");
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("Missing server address");
-      const sourceRes = await admin(stack.app, "/admin/v1/sources", {
-        method: "POST",
-        body: JSON.stringify({
-          source_id: sourceId,
-          project_id: "p1",
-          harness_type: "codex",
-          access_level: "white_box",
-          connection_modes: ["push"],
-        }),
-      });
-      expect(sourceRes.status).toBe(201);
-      const tokenRes = await admin(stack.app, "/admin/v1/console-tokens", {
-        method: "POST",
-        body: JSON.stringify({ project_id: "p1", name: "cu-console", scopes: ["experiment:read", "experiment:run"] }),
-      });
-      expect(tokenRes.status).toBe(201);
-      const token = ((await tokenRes.json()) as { secret: string }).secret;
-
-      const handoffFile = path.join(stack.dir, "cu-handoff.json");
-      await writeFile(
-        handoffFile,
-        JSON.stringify({
-          version: 1,
-          driver: "codex",
-          project_id: "p1",
-          agent_id: null,
-          source_id: sourceId,
-          l3_url: `http://127.0.0.1:${address.port}`,
-          console_token: token,
-        }),
-        { mode: 0o600 },
-      );
-
-      const sessionFile = path.join(stack.dir, "stalled-cu-session.json");
-      await writeFile(
-        sessionFile,
-        JSON.stringify({
-          session_id: "ses_stalled_cu_01",
-          status: "completed",
-          active_skills: ["computer-use"],
-          summary: { duration_ms: 18400, turn_count: 6, tool_call_count: 5, error_count: 3 },
-          records: [
-            {
-              id: "r1",
-              seq: 1,
-              ts: "2026-04-03T12:00:00.000Z",
-              type: "model_msg",
-              payload: { role: "assistant", type: "tool_call", call_id: "c1", name: "computer_click", input: { x: 420, y: 310 } },
-            },
-            {
-              id: "r2",
-              seq: 2,
-              ts: "2026-04-03T12:00:05.000Z",
-              type: "model_msg",
-              payload: { role: "tool", type: "tool_result", call_id: "c1", is_error: true, output: "Timeout waiting for modal overlay to close" },
-            },
-            {
-              id: "r3",
-              seq: 3,
-              ts: "2026-04-03T12:00:06.000Z",
-              type: "usage",
-              payload: { input_tokens: 4800, output_tokens: 1200 },
-            },
-          ],
-        }),
-      );
-
-      const miniBenchFile = path.join(stack.dir, "mini-bench.json");
-      await writeFile(
-        miniBenchFile,
-        JSON.stringify({
-          title: "Computer Use Modal Efficiency Mini-Bench",
-          cases: [
-            { id: "modal-dismiss", statement: "Dismiss the blocking modal and submit form.", rubric: "100 pts: submits form without redundant clicks." },
-            { id: "table-filter", statement: "Filter table row and export CSV.", rubric: "100 pts: exports CSV cleanly." },
-          ],
-        }),
-      );
-
-      const skillDir = path.join(stack.dir, "computer-use-skill");
-      const { mkdir } = await import("node:fs/promises");
-      await mkdir(skillDir, { recursive: true });
-      await writeFile(
-        path.join(skillDir, "SKILL.md"),
-        "---\nname: computer-use\ndescription: Drive desktop and browser UI.\n---\n\n# Computer Use\nClick target coordinates.\n",
-      );
-
-      const script = fileURLToPath(new URL("../../../skills/uep/scripts/uep.mjs", import.meta.url));
-      async function skill(...args: string[]) {
-        const { stdout } = await promisify(execFile)(process.execPath, [script, ...args, "--handoff-file", handoffFile]);
-        return JSON.parse(stdout);
-      }
-
-      const importedSession = await skill("import-session", sourceId, sessionFile);
-      expect(importedSession).toMatchObject({
-        source_id: sourceId,
-        session_id: "ses_stalled_cu_01",
-        accepted: "stored",
-      });
-
-      const importedBench = await skill("import-bench", benchmarkId, miniBenchFile);
-      expect(importedBench).toMatchObject({
-        benchmark_id: benchmarkId,
-        case_count: 2,
-      });
-
-      const created = await skill(
-        "create",
-        sourceId,
-        "computer-use",
-        benchmarkId,
-        "--skill-dir",
-        skillDir,
-        "--seed-session",
-        "ses_stalled_cu_01",
-        "--gate",
-        "pareto",
-        "--runs",
-        "2",
-      );
-      expect(created).toMatchObject({
-        source_id: sourceId,
-        benchmark_id: benchmarkId,
-        gate_policy: "pareto",
-        seed_session_ids: ["ses_stalled_cu_01"],
-      });
-
-      // ID-only clients still get the revision current at creation, not at diagnosis.
-      const replaced = await stack.app.request("/console/v1/sessions/import", {
-        method: "POST", headers: bearer(token, true),
-        body: JSON.stringify({ source_id: sourceId, session_id: "ses_stalled_cu_01",
-          messages: [{ role: "user", text: "a different task" }] }),
-      });
-      expect(replaced.ok).toBe(true);
-      expect(stack.repo.getSession(sourceId, "ses_stalled_cu_01")?.storedRevision).toBe(2);
-      const started = await skill("start", created.exp_id, "1");
-      expect(started.run_id).toMatch(/^run_/);
-
-      // Verify experiment:read token can also subscribe to /runs/:runId/progress SSE
-      const progressEvents = await readSse(
-        await stack.app.request(`/console/v1/runs/${started.run_id}/progress`, { headers: bearer(token) }),
-      );
-      expect(progressEvents.at(-1)?.event).toBe("run.completed");
-
-      const finalReport = await skill("show", created.exp_id);
-      expect(finalReport).toMatchObject({
-        exp_id: created.exp_id,
-        status: "awaiting_deploy",
-        gate_policy: "pareto",
-        pareto_improved: true,
-        gate_status: "approved",
-        proof_issued: true,
-        diagnostic: { baseline: 100, candidate: 100 },
-        holdout: { baseline: 100, candidate: 100 },
-      });
-      expect(baselineBundleSeen).toBe("computer-use");
-      expect(capturedSeedSessions).toHaveLength(1);
-      expect(capturedSeedSessions[0]).toMatchObject({
-        session_id: "ses_stalled_cu_01",
-        token_usage: { input_tokens: 4800, output_tokens: 1200 },
-        tool_calls: [{ name: "computer_click", is_error: true }],
-      });
-
-      // Verify uep.mjs bind-source registers a custom adapter source and writes owner-only handoff + credentials
-      await writeFile(path.join(stack.dir, "admin-token"), "admin-test-token", { mode: 0o600 });
-      const boundHandoff = path.join(stack.dir, "pi-handoff.json");
-      const boundCreds = path.join(stack.dir, "pi-creds.json");
-      const { stdout: bindOut } = await promisify(execFile)(
-        process.execPath,
-        [
-          script,
-          "bind-source",
-          "pi-custom-agent",
-          "http://127.0.0.1:7375",
-          "--driver",
-          "custom",
-          "--handoff-file",
-          boundHandoff,
-          "--credentials-file",
-          boundCreds,
-        ],
-        {
-          env: {
-            ...process.env,
-            RSI_SERVER_HOME: stack.dir,
-            RSI_L3_URL: `http://127.0.0.1:${address.port}`,
-            RSI_PROJECT_ID: "p1",
-          },
-        },
-      );
-      expect(JSON.parse(bindOut)).toMatchObject({
-        ok: true,
-        source_id: "pi-custom-agent",
-        endpoint_url: "http://127.0.0.1:7375",
-        driver: "custom",
-      });
-    } finally {
-      server.close();
-      await stack.close();
-    }
-  }, 20_000);
 
   it("preserves updatedAt when syncTargetFromHarness is called repeatedly with an unchanged descriptor", async () => {
     let clock = new Date("2026-11-30T00:00:00.000Z");
@@ -845,33 +267,10 @@ describe("experiment run boundaries", () => {
     }
   });
 
+
   it("includes diagnostic_case_scores and holdout_case_scores on experiment overview and case detail", async () => {
-    const defaults = fakeExperimentDrivers();
-    const stack = await openStack(() => NOW, {
-      experimentDrivers: {
-        async evaluateSide(ctx) {
-          const out = await defaults.evaluateSide(ctx);
-          return {
-            ...out,
-            case_scores: out.case_scores.map((cs) => ({
-              ...cs,
-              runs: cs.runs.map((run, idx) => ({
-                ...run,
-                ...(ctx.splitName === "diagnostic"
-                  ? {
-                      diagnostic: {
-                        final_output: `diag-output-${ctx.side}-${cs.case_id}-${idx}`,
-                        grader_reason: `diag-reason-${ctx.side}-${cs.case_id}-${idx}`,
-                        mounted_skill_sha256: ctx.skillBundle?.content_sha256 ?? null,
-                      },
-                    }
-                  : {}),
-              })),
-            })),
-          };
-        },
-      },
-    });
+    const keys = ProofKeyStore.createEphemeral(() => NOW);
+    const stack = await openStack(() => NOW, { proofKeys: keys });
     try {
       const { token } = await bootstrap(stack.app, {
         sourceId: "src-eval-breakdown",
@@ -894,11 +293,28 @@ describe("experiment run boundaries", () => {
       const diagCaseId = expJson.experiment.split.diagnostic[0]!;
       const holdoutCaseId = expJson.experiment.split.holdout[0]!;
 
-      const runId = await startAutoRun(stack.app, token, expId);
-      const events = await readSse(
-        await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }),
-      );
-      expect(events.at(-1)?.event).toBe("run.completed");
+      const content = "An archived update.\n";
+      const digest = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(content) }]);
+      const name = "breakdown-helper";
+      archivedRound(stack.repo, keys, expId, {
+        base: { binding_id: name, digest: "absent", generation: 0 },
+        candidate: { kind: "skill", format: "skill-bundle/1", digest, body: {
+          kind: "skill", name, content_sha256: digest, files: [{ rel_path: "SKILL.md", encoding: "utf8", content }],
+        } },
+      });
+      const row = stack.repo.getExperiment(expId)!;
+      const round = (row.state.rounds as Record<string, ExperimentRoundState>)["1"]!;
+      for (const side of ["baseline", "candidate"] as const) {
+        const group = side === "baseline" ? round.diagnostic_baseline! : round.diagnostic_candidate!;
+        group.case_scores[0]!.runs.forEach((run, i) => {
+          run.diagnostic = {
+            final_output: ["diag-output", side, diagCaseId, i].join("-"),
+            grader_reason: ["diag-reason", side, diagCaseId, i].join("-"),
+            mounted_skill_sha256: side === "candidate" ? digest : null,
+          };
+        });
+      }
+      stack.repo.upsertExperiment(row);
 
       const ovRes = await stack.app.request(`/console/v1/experiments/${expId}`, {
         headers: bearer(token),
@@ -942,12 +358,12 @@ describe("experiment run boundaries", () => {
       expect(round1.diagnostic_case_scores.baseline).toHaveLength(1);
       expect(round1.diagnostic_case_scores.baseline[0]).toMatchObject({
         case_id: diagCaseId,
-        duration_ms: 1200,
+        duration_ms: 500,
       });
       expect(round1.diagnostic_case_scores.baseline[0]!.runs).toHaveLength(2);
       expect(round1.diagnostic_case_scores.baseline[0]!.runs[0]).toMatchObject({
         run_index: 0,
-        duration_ms: 1200,
+        duration_ms: 500,
         final_output: `diag-output-baseline-${diagCaseId}-0`,
         grader_reason: `diag-reason-baseline-${diagCaseId}-0`,
       });
@@ -956,12 +372,12 @@ describe("experiment run boundaries", () => {
       expect(round1.holdout_case_scores.candidate).toHaveLength(1);
       expect(round1.holdout_case_scores.baseline[0]).toMatchObject({
         case_id: holdoutCaseId,
-        duration_ms: 1200,
+        duration_ms: 500,
       });
       expect(round1.holdout_case_scores.baseline[0]!.runs).toHaveLength(2);
       expect(round1.holdout_case_scores.baseline[0]!.runs[0]).toMatchObject({
         run_index: 0,
-        duration_ms: 1200,
+        duration_ms: 500,
       });
       expect(round1.holdout_case_scores.baseline[0]!.runs[0]).not.toHaveProperty("final_output");
       expect(round1.holdout_case_scores.baseline[0]!.runs[0]).not.toHaveProperty("grader_reason");
@@ -979,11 +395,11 @@ describe("experiment run boundaries", () => {
         case_id: diagCaseId,
         baseline: {
           case_id: diagCaseId,
-          duration_ms: 1200,
+          duration_ms: 500,
         },
         candidate: {
           case_id: diagCaseId,
-          duration_ms: 1200,
+          duration_ms: 500,
         },
       });
       expect(diagCaseJson).not.toHaveProperty("holdout_eval");
@@ -1011,11 +427,11 @@ describe("experiment run boundaries", () => {
         case_id: holdoutCaseId,
         baseline: {
           case_id: holdoutCaseId,
-          duration_ms: 1200,
+          duration_ms: 500,
         },
         candidate: {
           case_id: holdoutCaseId,
-          duration_ms: 1200,
+          duration_ms: 500,
         },
         comparison: {
           case_id: holdoutCaseId,
@@ -1023,7 +439,7 @@ describe("experiment run boundaries", () => {
       });
       expect(holdoutCaseJson.holdout_eval.candidate.runs[0]).toMatchObject({
         run_index: 0,
-        duration_ms: 1200,
+        duration_ms: 500,
       });
       expect(holdoutCaseJson.holdout_eval.candidate.runs[0]).not.toHaveProperty("final_output");
       expect(holdoutCaseJson.holdout_eval.candidate.runs[0]).not.toHaveProperty("grader_reason");

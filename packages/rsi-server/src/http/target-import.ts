@@ -16,7 +16,7 @@ export const TARGET_SCOPE_PATTERN =
 const WHOLE_SKILL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 // The four built-in adapters. Each resolves a user Skill directory for the
 // default scope. `authorizeSkillTargetSource` still checks the live capability.
-const SKILL_TARGET_HARNESSES: readonly HarnessType[] = ["codex", "claude_code", "opencode", "penguin"];
+const SKILL_TARGET_HARNESSES: readonly HarnessType[] = ["codex", "claude_code", "opencode", "penguin", "pi"];
 const MAX_PREVIEW_PAGES = 64;
 
 export interface SkillTargetPreviewItem {

@@ -1,7 +1,6 @@
 import os from "node:os";
 import path from "node:path";
 import { parseCidrList } from "./client/ssrf.js";
-import { readHarborProfile, readOptimizerProfile, type HarborProfile, type OptimizerProfile } from "./experiments/drivers/harbor-profile.js";
 
 export type DiagnosticPolicy = "auto" | "require_improvement" | "observe";
 
@@ -20,21 +19,11 @@ export interface RsiServerConfig {
   adapterCaCertPath?: string;
   gcTtlDays: number;
   gcIntervalMs: number;
-  experimentDriversModule?: string;
-  harborProfile?: HarborProfile;
-  optimizerProfile?: OptimizerProfile;
   diagnosticPolicy?: DiagnosticPolicy;
   allowUnevenHarborSplits?: boolean;
-  experimentModelDriver?: "openai-compatible" | "codex-cli";
-  experimentModelUrl?: string;
-  experimentModelApiKey?: string;
+  /** Optional Student model label for the external execution plan. */
   experimentModel?: string;
-  experimentModelTimeoutMs: number;
-  /** Docker image for platform-side isolated evaluation; the shared cell's default when absent. */
-  experimentEvalImage?: string;
-  /** Codex home whose `auth.json` is copied into each platform eval cell. */
-  experimentEvalCodexHome?: string;
-  /** Maximum concurrent repeat trials during experiment evaluation (1..32, default 2). */
+  /** Suggested concurrency for the external executor. */
   experimentEvalConcurrency: number;
 }
 
@@ -51,19 +40,10 @@ export interface RsiServerOptions {
   adapterCaCertPath?: string;
   gcTtlDays?: number;
   gcIntervalMs?: number;
-  experimentDriversModule?: string;
-  experimentEnvFile?: string;
-  optimizerEnvFile?: string;
-  harborCodexVersion?: string;
   diagnosticPolicy?: DiagnosticPolicy;
   allowUnevenHarborSplits?: boolean;
-  experimentModelDriver?: "openai-compatible" | "codex-cli";
-  experimentModelUrl?: string;
-  experimentModelApiKey?: string;
+  /** Optional Student model label for the external execution plan. */
   experimentModel?: string;
-  experimentModelTimeoutMs?: number;
-  experimentEvalImage?: string;
-  experimentEvalCodexHome?: string;
   experimentEvalConcurrency?: number;
   evalConcurrency?: number;
 }
@@ -172,67 +152,11 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     0,
     DEFAULT_GC_INTERVAL_MS,
   );
-  const rawDriversModule =
-    opts.experimentDriversModule ?? envString("RSI_EXPERIMENT_DRIVERS_MODULE");
-  const experimentDriversModule =
-    rawDriversModule === undefined ? undefined : path.resolve(rawDriversModule);
   const diagnosticPolicy = opts.diagnosticPolicy ?? envString("RSI_DIAGNOSTIC_POLICY") ?? "auto";
   if (diagnosticPolicy !== "auto" && diagnosticPolicy !== "require_improvement" && diagnosticPolicy !== "observe") {
     throw new Error("RSI_DIAGNOSTIC_POLICY must be auto, require_improvement or observe.");
   }
-  const envFile = opts.experimentEnvFile ?? envString("RSI_EXPERIMENT_ENV_FILE");
-  const optimizerFile = opts.optimizerEnvFile ?? envString("RSI_OPTIMIZER_ENV_FILE");
-  if (optimizerFile !== undefined && (!envFile || !optimizerFile.trim())) {
-    throw new Error("RSI_OPTIMIZER_ENV_FILE requires an isolated Harbor runner configured with RSI_EXPERIMENT_ENV_FILE.");
-  }
-  let experimentModelUrl = opts.experimentModelUrl ?? envString("RSI_EXPERIMENT_MODEL_URL");
-  let experimentModelApiKey =
-    opts.experimentModelApiKey ?? envString("RSI_EXPERIMENT_MODEL_API_KEY");
   const experimentModel = opts.experimentModel ?? envString("RSI_EXPERIMENT_MODEL");
-  const experimentModelDriver =
-    opts.experimentModelDriver ?? envString("RSI_EXPERIMENT_MODEL_DRIVER") ?? "openai-compatible";
-  if (experimentModelDriver !== "codex-cli" && experimentModelDriver !== "openai-compatible") {
-    throw new Error("RSI_EXPERIMENT_MODEL_DRIVER must be codex-cli or openai-compatible.");
-  }
-  let harborProfile: HarborProfile | undefined;
-  if (envFile !== undefined) {
-    if (experimentModelDriver !== "openai-compatible" || experimentDriversModule ||
-        experimentModelUrl || experimentModelApiKey || !experimentModel?.trim()) {
-      throw new Error("RSI_EXPERIMENT_ENV_FILE requires the OpenAI-compatible driver, RSI_EXPERIMENT_MODEL and no competing endpoint, key or module.");
-    }
-    harborProfile = readHarborProfile(
-      envFile, experimentModel, opts.harborCodexVersion ?? envString("RSI_HARBOR_CODEX_VERSION"), optimizerFile,
-    );
-    experimentModelUrl = harborProfile.url;
-    experimentModelApiKey = harborProfile.apiKey;
-  }
-  if (experimentModelDriver === "codex-cli") {
-    if (!experimentModel?.trim() || experimentModelUrl || experimentModelApiKey || experimentDriversModule) {
-      throw new Error("codex-cli requires RSI_EXPERIMENT_MODEL and no HTTP endpoint, API key or drivers module.");
-    }
-  } else if ((experimentModelUrl === undefined) !== (experimentModel === undefined)) {
-    throw new Error(
-      "experimentModelUrl and experimentModel must be set together (or RSI_EXPERIMENT_MODEL_URL and RSI_EXPERIMENT_MODEL).",
-    );
-  }
-  const experimentModelTimeoutMs = parseIntMin(
-    opts.experimentModelTimeoutMs ?? envString("RSI_EXPERIMENT_MODEL_TIMEOUT_MS"),
-    opts.experimentModelTimeoutMs !== undefined
-      ? "experimentModelTimeoutMs"
-      : "RSI_EXPERIMENT_MODEL_TIMEOUT_MS",
-    1_000,
-    120_000,
-  );
-  const experimentEvalImage =
-    opts.experimentEvalImage ?? envString("RSI_EXPERIMENT_EVAL_IMAGE") ??
-    (experimentModelDriver === "codex-cli" ? envString("RSI_EVAL_IMAGE") : undefined);
-  const rawCodexHome =
-    opts.experimentEvalCodexHome ??
-    envString("RSI_EXPERIMENT_CODEX_HOME") ??
-    envString("CODEX_HOME") ??
-    (experimentModelDriver === "codex-cli" ? path.join(os.homedir(), ".codex") : undefined);
-  const experimentEvalCodexHome =
-    harborProfile || rawCodexHome === undefined ? undefined : path.resolve(rawCodexHome);
   const rawConcurrency =
     opts.experimentEvalConcurrency ??
     opts.evalConcurrency ??
@@ -269,19 +193,10 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     ...(adapterCaCertPath !== undefined ? { adapterCaCertPath } : {}),
     gcTtlDays,
     gcIntervalMs,
-    ...(experimentDriversModule !== undefined ? { experimentDriversModule } : {}),
-    ...(harborProfile ? { harborProfile } : {}),
-    ...(optimizerFile ? { optimizerProfile: readOptimizerProfile(optimizerFile) } : {}),
     diagnosticPolicy,
     allowUnevenHarborSplits: opts.allowUnevenHarborSplits ??
       parseBoolean(envString("RSI_ALLOW_UNEVEN_HARBOR_SPLITS"), "RSI_ALLOW_UNEVEN_HARBOR_SPLITS", false),
-    ...(experimentModelUrl !== undefined ? { experimentModelUrl } : {}),
-    ...(experimentModelApiKey !== undefined ? { experimentModelApiKey } : {}),
     ...(experimentModel !== undefined ? { experimentModel } : {}),
-    experimentModelDriver,
-    experimentModelTimeoutMs,
-    ...(experimentEvalImage !== undefined ? { experimentEvalImage } : {}),
-    ...(experimentEvalCodexHome !== undefined ? { experimentEvalCodexHome } : {}),
     experimentEvalConcurrency,
   };
 }

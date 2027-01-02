@@ -16,7 +16,7 @@ type ProjectOptions = Pick<RsiUpOptions, "adapterBin" | "serverBin"> & {
   benchmarkDir?: string;
   penguin?: boolean;
   legacy?: boolean;
-  driver?: "codex" | "claude_code" | "opencode";
+  driver?: "codex" | "claude_code" | "opencode" | "pi";
 };
 
 async function freePort(): Promise<number> {
@@ -32,7 +32,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-const actions = new Set(["open", "catalog", "preview", "plan", "save-plan", "start", "show", "pause", "resume", "cancel",
+const actions = new Set(["open", "catalog", "preview", "plan", "save-plan", "show",
   "review", "apply", "rollback", "stop", "status", "import", "draft"]);
 const offline = { online: false, detail: "Open the local project first." };
 
@@ -42,12 +42,12 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
   if (options.penguin && action !== "open") throw new Error("--penguin requires project open.");
   if (!actions.has(action)) throw new Error("Unknown UEP project action.");
   if (action === "import" && !options.benchmarkDir?.trim()) throw new Error("Specify the local benchmark directory with --dir.");
-  if (["show", "pause", "resume", "cancel", "review", "apply", "rollback"].includes(action) &&
+  if (["show", "review", "apply", "rollback"].includes(action) &&
       (typeof input.exp_id !== "string" || !/^exp_p_[a-f0-9]{64}$/.test(input.exp_id))) {
     throw new Error("Provide a project experiment ID on stdin.");
   }
-  if (["plan", "draft", "save-plan", "start"].includes(action) &&
-      !(action === "start" && typeof input.exp_id === "string" && /^exp_p_[a-f0-9]{64}$/.test(input.exp_id)) &&
+  if (["plan", "draft", "save-plan"].includes(action) &&
+      !(action === "plan" && typeof input.exp_id === "string" && /^exp_p_[a-f0-9]{64}$/.test(input.exp_id)) &&
       (typeof input.scope !== "string" || typeof input.target_id !== "string")) {
     throw new Error("Select a project target and scope first.");
   }
@@ -62,7 +62,7 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
   const identity = fx.platform === "win32" ? codexHome.toLowerCase() : codexHome;
   const sourceId = "codex-" + createHash("sha256").update(identity).digest("hex").slice(0, 24);
   const dir = path.join(home, ".penguin", "rsi-projects", project.worktreeId, sourceId);
-  const start = ["open", "catalog", "plan", "save-plan", "import", "resume"].includes(action);
+  const start = ["open", "catalog", "plan", "save-plan", "import"].includes(action);
   // Never silently switch an existing dedicated project to a different database.
   if (!options.legacy && !options.penguin && input.read_only !== true && fx.env.RSI_PROJECT_LEGACY !== "1" &&
       !existsSync(path.join(dir, "instance.json"))) {
@@ -90,8 +90,8 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
         [instance.server, instance.adapter].some(p => !Number.isInteger(p) || p < 1 || p > 65535)) {
       throw new Error("Invalid local project registry.");
     }
-    // Reading or stopping a verified instance must work from a shell without the original model profile.
-    const needsAdapter = !["stop", "show", "review", "status", "pause", "cancel"].includes(action);
+    // Reading or stopping a verified instance does not require the adapter.
+    const needsAdapter = !["stop", "show", "review", "status"].includes(action);
     const env: NodeJS.ProcessEnv = needsAdapter ? { ...fx.env } : {};
     for (const key of ["RSI_ADMIN_TOKEN", "RSI_MASTER_KEY", "RSI_ADAPTER_PROFILE", "RSI_CONTROL_TOKEN",
       "RSI_INGEST_TOKEN", "PENGUIN_RSI_HANDOFF_FILE", "RSI_SERVER_HOME", "RSI_ADAPTER_HOME",
@@ -201,15 +201,15 @@ async function sharedProject(
   const handoffFile = fx.env.PENGUIN_RSI_HANDOFF_FILE || path.join(dir, 'workbench-handoff.json');
   const registry = path.join(dir, 'adapter-bindings.json');
   const { action, input = {}, driver = 'codex' } = options;
-  const canStart = wake || (action === 'start' && typeof input.exp_id === 'string');
   const port = Number(fx.env.RSI_SERVER_PORT || 7373);
   const adapterPort = Number(fx.env.RSI_ADAPTER_PORT || 7374);
-  const opts = { cwd: project.root, installHooks: false, serverBin: options.serverBin, adapterBin: options.adapterBin,
-    l3DataDir: dir, l3Port: port, l2Port: adapterPort, handoffFile, codexHome, managed: true };
-  if (canStart) {
+  const opts: RsiUpOptions = { cwd: project.root, installHooks: false, serverBin: options.serverBin, adapterBin: options.adapterBin,
+    l3DataDir: dir, l3Port: port, l2Port: adapterPort, handoffFile, managed: true,
+    ...(action === 'open' ? {driver:options.driver ?? 'auto',panelOnly:true} : {projectDriver:driver,codexHome}) };
+  if (wake) {
     const result = await rsiUp(opts, fx);
     if (!result.ok) throw new Error(result.detail || 'Cannot connect the local stack.');
-    if (action === 'open') return {workbench:await browserUrl(result), expires_in_seconds:90, cwd:project.cwd};
+    if (action === 'open') return {workbench:await browserUrl(result, undefined, opts), expires_in_seconds:90, cwd:project.cwd};
   }
   const lock = readServerLock(dir);
   if (!lock || lock.port !== port || lock.host !== '127.0.0.1' || !fx.isPidAlive(lock.pid) ||
@@ -229,10 +229,12 @@ async function sharedProject(
   if (!response.ok || health.workbench_instance !== projectServiceProof(key,'rsi-server',nonce)) return unavailable();
   const session: LocalRsiHandoff = JSON.parse(await fx.readTextFile(handoffFile) ?? 'null');
   if (!session || session.l3_url !== url || !session.console_token) return unavailable();
+  const identity = (value: string) => fx.platform === 'win32' ? value.toLowerCase() : value;
   const matches = loadAdapterBindingsFile(registry).bindings.filter(binding => {
-    if (binding.driver !== driver || (binding.projectRoot ?? binding.worktree) !== project.root ||
+    const root = binding.projectRoot ?? binding.worktree;
+    if (binding.driver !== driver || !root || identity(root) !== identity(project.root) ||
         binding.projectId !== session.project_id || !binding.sourceId) return false;
-    if (driver === 'codex' && binding.codexHome && binding.codexHome !== codexHome) return false;
+    if (driver === 'codex' && binding.codexHome && identity(binding.codexHome) !== identity(codexHome)) return false;
     if (input.source_id !== undefined && input.source_id !== binding.sourceId) return false;
     return true;
   });

@@ -156,6 +156,7 @@ describe("HTTP routes", () => {
         l3: { status: "started", healthy: true },
         l2: { status: "started", healthy: true },
         console_token: "must-not-leak",
+        discovery: {revision:"a".repeat(64),sources:[]},
       })),
     });
     const app = createRsiWorkbenchRoutes(stack);
@@ -177,6 +178,16 @@ describe("HTTP routes", () => {
     expect(upRes.status).toBe(200);
     const upBody = await upRes.json();
     expect(upBody.console_token).toBeUndefined();
+    expect(upBody.discovery).toBeUndefined();
+    const forced = await app.request("/stack/up", {
+      method:"POST", body:JSON.stringify({confirmedDiscovery:"a".repeat(64)}),
+    });
+    expect(forced.status).toBe(400);
+    const hookRequest = await app.request("/stack/up", {
+      method: "POST", body: JSON.stringify({installHooks: true}),
+    });
+    expect(hookRequest.status).toBe(400);
+    expect(stack.up).toHaveBeenCalledTimes(1);
     expect(sanitizeStackJson({ nested: { console_token: "x", ok: true } })).toEqual({
       nested: { ok: true },
     });
@@ -215,6 +226,18 @@ describe("HTTP routes", () => {
 });
 
 describe("CLI handlers", () => {
+  it("lists Pi and rejects hook installation through managed startup", async () => {
+    const stack = mockStack();
+    const up = new Command("up");
+    const ctx = cliCtx();
+    createRsiUpCommand(() => stack).register(up, ctx);
+    expect(up.helpInformation()).toContain("opencode, or pi");
+    await up.parseAsync(["--driver", "pi", "--install-hooks"], {from: "user"});
+    expect(ctx.code).toBe(2);
+    expect(ctx.err).toContain("does not install hooks");
+    expect(stack.up).not.toHaveBeenCalled();
+  });
+
   it("runs rsi.up / status / down / benchmark import with injected stack", async () => {
     const stack = mockStack();
     const getStack = () => stack;
@@ -315,6 +338,19 @@ describe("CLI handlers", () => {
 });
 
 describe("status provider", () => {
+  it("shows the configured discovery preference until a driver is actually connected", async () => {
+    const pending = await mockStack().status();
+    pending.l2 = {healthy:false, port:null, pid:null};
+    const stack = mockStack({cachedStatus: () => pending});
+    const status = createRsiWorkbenchStatus(() => stack);
+    expect(status.report?.()).toMatchObject({
+      summary: {state:"ready"},
+      checks: expect.arrayContaining([expect.objectContaining({
+        id:"driver", labelZh:"发现范围", details:"auto",
+      })]),
+    });
+  });
+
   it("waits for plugin setup on the first local overview without starting the stack", async () => {
     const service = new RsiStackService({ get: () => ({}), watch: () => () => {} });
     let done!: (result: RsiStatusResult) => void;
@@ -439,10 +475,13 @@ it('launches the local picker and browser only from explicit host actions', asyn
   await status.run?.('choose-workspace');
   expect(stack.up).not.toHaveBeenCalled();
   desktop.chooseWorkspace.mockResolvedValue('/project');
-  await status.run?.('choose-workspace');
+  const selected = await status.run?.('choose-workspace');
   expect(stack.up).toHaveBeenCalledWith({cwd:'/project',installHooks:false});
-  expect(desktop.openBrowser).not.toHaveBeenCalled();
+  expect(desktop.openBrowser).toHaveBeenCalledWith(expect.anything(), undefined, {cwd:'/project',installHooks:false});
+  expect(JSON.stringify(selected)).not.toContain('/project');
+  expect(selected?.messageZh).toContain('确认');
   const result = await status.run?.('open-browser');
-  expect(desktop.openBrowser).toHaveBeenCalledTimes(1);
+  expect(desktop.openBrowser).toHaveBeenCalledTimes(2);
+  expect(desktop.openBrowser).toHaveBeenLastCalledWith(expect.anything(), undefined, {installHooks:false});
   expect(JSON.stringify(result)).not.toContain('secret');
 });

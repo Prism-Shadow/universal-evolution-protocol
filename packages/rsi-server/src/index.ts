@@ -1,5 +1,4 @@
 export { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./config.js";
-export { harborProfileRevision } from "./experiments/drivers/harbor-profile.js";
 export { openRsiDatabase, type SqliteDatabase } from "./db.js";
 export {
   acquireServerLock,
@@ -14,6 +13,7 @@ export {
 } from "./lock.js";
 export { startRsiServer, type RunningRsiServer, type StartRsiServerOptions } from "./server.js";
 export { createRsiApp, type RsiAppDeps } from "./http/app.js";
+export { localSourcePaths } from "./http/local-sources.js";
 export { SESSIONS_IMPORT_MAX_BYTES, TRACES_PUSH_MAX_BYTES, v1ErrorResponse } from "./http/edge.js";
 export {
   CONSOLE_SCOPES,
@@ -134,37 +134,14 @@ export {
   UEPOPT_EXPERIMENT_ALGORITHM,
   GEPA_EXPERIMENT_ALGORITHM,
   REFLEXION_EXPERIMENT_ALGORITHM,
-  externalAlgorithmName,
   isAlgorithmName,
   type BuiltinExperimentAlgorithm,
 } from "./experiments/algorithms.js";
 export {
-  createBuiltinExperimentAlgorithms,
-  createGepaAlgorithmDrivers,
-  createReflexionAlgorithmDrivers,
-  GEPA_DIAGNOSE_SYSTEM_PROMPT,
-  GEPA_PROPOSE_SKILL_SYSTEM_PROMPT,
-  GEPA_PROPOSE_TEXT_SYSTEM_PROMPT,
-  REFLEXION_DIAGNOSE_SYSTEM_PROMPT,
-  REFLEXION_PROPOSE_SKILL_SYSTEM_PROMPT,
-  REFLEXION_PROPOSE_TEXT_SYSTEM_PROMPT,
-  type BuiltinAlgorithmDeps,
-} from "./experiments/drivers/builtin-algorithms.js";
-export {
-  createHarborExperimentDrivers,
-  type HarborDriverDeps,
-  type HarborJobConfig,
-  type HarborJobRunInput,
-  type HarborJobRunResult,
-  type HarborJobTaskEntry,
-  type HarborTrialSummary,
-} from "./experiments/drivers/harbor.js";
-export {
-  ExperimentEngine,
+  ExperimentService,
   inferTargetIdentity,
   type DiagnosticCluster,
-  type ExperimentDrivers,
-  type ExperimentEngineDeps,
+  type ExperimentServiceDeps,
   type ExperimentRoundState,
   type ExperimentStage,
   type ExperimentState,

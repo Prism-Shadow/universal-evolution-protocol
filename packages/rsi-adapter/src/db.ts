@@ -293,6 +293,8 @@ const MIGRATIONS: ReadonlyArray<{ readonly name: string; readonly sql: string }>
   { name: "2026-12-21-physical-targets", sql: PHYSICAL_TARGETS_SCHEMA },
   { name: "2026-12-17-project-scopes", sql:
     "CREATE TABLE IF NOT EXISTS project_scopes (scope TEXT PRIMARY KEY, relative_dir TEXT NOT NULL);" },
+  { name: "2026-12-30-queue-head-prefix", sql:
+    "ALTER TABLE queue_sessions ADD COLUMN head_prefix_sha256 TEXT;" },
 ];
 
 export class AdapterDatabase {
@@ -344,27 +346,25 @@ export class AdapterDatabase {
         )
         .get(sourceId, sessionId) as
         { revision: number; content_sha256: string; metadata_sha256: string } | undefined;
-      if (row === undefined) {
-        this.db
-          .prepare(
-            `INSERT INTO adapter_revisions
-               (source_id, session_id, revision, content_sha256, metadata_sha256, updated_at)
-             VALUES (?, ?, 1, ?, ?, ?)`,
-          )
-          .run(sourceId, sessionId, contentSha256, metadataSha256, at);
-        return 1;
-      }
-      if (row.content_sha256 === contentSha256 && row.metadata_sha256 === metadataSha256) {
-        return Number(row.revision);
-      }
-      const next = Number(row.revision) + 1;
+      // A large background snapshot can be split into several queue revisions.
+      // Subsequent direct pulls must not reuse any of their numbers for other bytes.
+      const queued = this.queue.getLatestRevision(sourceId, sessionId);
+      const latest = queued && queued.revision > (row?.revision ?? 0)
+        ? { revision: queued.revision, content_sha256: queued.contentSha256, metadata_sha256: queued.metadataSha256 }
+        : row;
+      const same = latest && latest.content_sha256 === contentSha256 && latest.metadata_sha256 === metadataSha256;
+      if (same && latest === row) return latest.revision;
+      const next = (latest?.revision ?? 0) + (same ? 0 : 1);
       this.db
         .prepare(
-          `UPDATE adapter_revisions
-              SET revision = ?, content_sha256 = ?, metadata_sha256 = ?, updated_at = ?
-            WHERE source_id = ? AND session_id = ?`,
+          `INSERT INTO adapter_revisions
+             (source_id, session_id, revision, content_sha256, metadata_sha256, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(source_id,session_id) DO UPDATE SET
+             revision=excluded.revision, content_sha256=excluded.content_sha256,
+             metadata_sha256=excluded.metadata_sha256, updated_at=excluded.updated_at`,
         )
-        .run(next, contentSha256, metadataSha256, at, sourceId, sessionId);
+        .run(sourceId, sessionId, next, contentSha256, metadataSha256, at);
       return next;
     });
   }

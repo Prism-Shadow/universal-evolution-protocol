@@ -24,8 +24,7 @@ const origin = `http://127.0.0.1:${l3}`;
 await Promise.all(ports.map(s => new Promise(resolve => s.close(resolve))));
 const env = { HOME:home, USERPROFILE:home, TMPDIR:home, XDG_DATA_HOME:join(home,'.local','share'),
   XDG_CONFIG_HOME:join(home,'.config'), CODEX_HOME:join(home,'.codex'), CLAUDE_CONFIG_DIR:join(home,'.claude'),
-  PATH:home+delimiter+process.env.PATH, RSI_SERVER_PORT:l3, RSI_ADAPTER_PORT:l2, RSI_STACK_IDLE_MS:'60000',
-  RSI_EXPERIMENT_DRIVERS_MODULE:fileURLToPath(new URL('fixtures/project-drivers.mjs',import.meta.url)) };
+  PATH:home+delimiter+process.env.PATH, RSI_SERVER_PORT:l3, RSI_ADAPTER_PORT:l2, RSI_STACK_IDLE_MS:'60000' };
 const run = (action,...args) => execFileSync(process.execPath,[cli,action,'--json','--driver','auto',
   '--l3-port',l3,'--l2-port',l2,...args],{cwd,env,timeout:45000,encoding:'utf8',stdio:'pipe'});
 mkdirSync(join(cwd,'.git'),{recursive:true});
@@ -35,7 +34,8 @@ for (const dir of ['.agents','.claude','.opencode']) {
   writeFileSync(join(skill,'helper.txt'),'preserved');
   writeFileSync(join(skill,'SKILL.md'),'---\nname: report\ndescription: Summarize results\n---\nLocal instructions\n');
 }
-for (const dir of [env.CODEX_HOME,env.CLAUDE_CONFIG_DIR,join(env.XDG_DATA_HOME,'opencode')]) mkdirSync(dir,{recursive:true});
+for (const dir of [env.CODEX_HOME,env.CLAUDE_CONFIG_DIR,join(env.XDG_DATA_HOME,'opencode'),
+  join(home,'.pi','agent'), join(home,'.penguin','data')]) mkdirSync(dir,{recursive:true});
 writeFileSync(join(home,'codex'), '#!/bin/sh\n[ "$1" = "--version" ] && echo codex-fixture\n',{mode:0o700});
 writeFileSync(join(home,'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && echo claude-fixture\n',{mode:0o700});
 const globalSkill = join(env.CODEX_HOME,'skills','orders','SKILL.md');
@@ -52,6 +52,9 @@ try {
   assert.deepEqual(JSON.parse(run('open')), {ok:true});
   const handoff = () => JSON.parse(readFileSync(join(home,'.penguin','rsi-server','workbench-handoff.json'),'utf8'));
   const firstBinding = handoff();
+  const registration = join(home,'.penguin','rsi-server','adapter-bindings.json');
+  const adapterLock = join(home,'.penguin','rsi-adapter',firstBinding.source_id,'adapter.lock');
+  assert(!existsSync(registration) && !existsSync(adapterLock), 'Opening a panel must not connect any adapter');
   assert.equal(firstBinding.driver,'codex','Auto-detection must select the fixture on the first launch');
   assert.equal(firstBinding.l3_url,origin);
   const launch = new URL(readFileSync(join(home,'url'),'utf8'));
@@ -69,7 +72,6 @@ try {
   await delay(500);
   assert.ok(existsSync(serverLock));
   await lease('release','client-two');
-  const adapterLock = join(home,'.penguin','rsi-adapter',firstBinding.source_id,'adapter.lock');
   for (let i=0;i<120 && (existsSync(serverLock)||existsSync(adapterLock));i++) await delay(100);
   assert(!existsSync(serverLock) && !existsSync(adapterLock),'Both managed processes must exit after the final lease');
   delete env.RSI_RELEASE_GRACE_MS;
@@ -86,7 +88,8 @@ try {
   assert.equal((await redeem()).status,403);
   const cookie = auth.headers.get('set-cookie').split(';')[0];
   const root = `${origin}/workbench/${(await auth.json()).page}/`;
-  const headers = {cookie,origin,'x-uep-client':'check-desktop'};
+  // Synchronous CLI calls can outlast the server's keep-alive timeout between requests.
+  const headers = {cookie,origin,connection:'close','x-uep-client':'check-desktop'};
   const html = await (await fetch(root,{headers})).text();
   assert.match(html,/<link[^>]*data-workbench-base[^>]*href="\.\/desktop\.css"/);
   assert.match(html,/<script[^>]*src="\.\/desktop\.js"/);
@@ -108,12 +111,58 @@ try {
     return data;
   };
   assert.equal((await fetch(api+'state')).status,401);
+  // A valid page session does not approve a list the user has not yet seen.
+  assert.equal((await fetch(api+'sources/connect',{method:'POST',
+    headers:{...headers,'content-type':'application/json'},body:JSON.stringify({confirmed:true,revision:'a'.repeat(64)})})).status,403);
+  assert(!existsSync(registration) && !existsSync(adapterLock));
   const state = async () => (await fetch(api+'state',{headers})).json();
   // Exercise the desktop routes before legacy /state, which syncs the active targets.
+  const pending = await call('canvas/overview');
+  assert.deepEqual(pending.sources, []);
+  const {revision, sources} = pending.local_discovery;
+  const drivers = ['claude_code','codex','opencode','penguin','pi'];
+  assert.deepEqual(sources.filter(s => s.scope === 'global').map(s => s.driver).sort(),drivers);
+  assert.deepEqual(sources.filter(s => s.scope === 'project').map(s => s.driver).sort(),drivers.filter(d => d !== 'penguin'));
+  assert(!JSON.stringify(pending.local_discovery).includes(home));
+  assert(!existsSync(registration) && !existsSync(adapterLock));
+  // A second launch on the same L3 must never replace the first tab's reviewed scope.
+  const otherWorkspace = join(home,'another-worktree');
+  mkdirSync(join(otherWorkspace,'.git'),{recursive:true});
+  assert.deepEqual(JSON.parse(run('open','--cwd',otherWorkspace)),{ok:true});
+  const otherUrl = new URL(readFileSync(join(home,'url'),'utf8'));
+  const otherAccess = await fetch(origin+'/workbench/redeem',{method:'POST',headers:{
+    origin,'x-uep-ticket':otherUrl.hash.slice(1),
+  }});
+  assert.equal(otherAccess.status,200);
+  const otherApi = `${origin}/workbench/${(await otherAccess.json()).page}/api/main/workbench/`;
+  const otherHeaders = {...headers,cookie:otherAccess.headers.get('set-cookie').split(';')[0]};
+  const otherList = (await (await fetch(otherApi+'canvas/overview',{headers:otherHeaders})).json()).local_discovery;
+  assert.notEqual(otherList.revision,revision);
+  assert.deepEqual([...new Set(otherList.sources.filter(s=>s.scope==='project').map(s=>s.workspace))],['another-worktree']);
+  assert.deepEqual((await call('canvas/overview')).local_discovery,pending.local_discovery);
+  assert(!existsSync(registration) && !existsSync(adapterLock));
+  const confirmStatus = async body => (await fetch(api+'sources/connect',{
+    method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body),
+  })).status;
+  assert.equal(await confirmStatus({confirmed:false,revision}),400);
+  assert.equal(await confirmStatus({confirmed:true,revision:otherList.revision}),409);
+  assert(!existsSync(registration) && !existsSync(adapterLock));
+  const connected = await call('sources/connect',{confirmed:true,revision});
+  assert.equal(connected.ok,true);
+  assert.deepEqual(connected.unavailable_sources,[]);
+  assert.deepEqual(connected.connected_sources.sort(),sources.map(s => s.source_id).sort());
+  assert(existsSync(registration) && existsSync(adapterLock));
+  assert.equal(await confirmStatus({confirmed:true,revision}),409);
+  const otherView = await (await fetch(otherApi+'canvas/overview',{headers:otherHeaders})).json();
+  assert.deepEqual(otherView.local_discovery,otherList);
+  assert(!otherList.sources.some(s=>s.scope==='project' && otherView.sources.some(row=>row.source_id===s.source_id)));
+  console.log('Kept two simultaneous project reviews separate and left the unconfirmed worktree disconnected.');
   const overview = await call('canvas/overview');
+  assert.deepEqual(overview.local_discovery.sources,[]);
   const globalSources = overview.sources.filter(s => s.global_skills);
-  assert.deepEqual(globalSources.map(s => s.driver), ['codex', 'claude_code']);
-  const globalId = encodeURIComponent(globalSources[0].source_id);
+  assert.deepEqual(globalSources.map(s => s.driver).sort(), drivers);
+  const globalId = encodeURIComponent(globalSources.find(s => s.driver === 'codex').source_id);
+  console.log('Discovered all five local drivers, confirmed five global and four project sources, and refused obsolete or missing confirmation.');
   const prefix = 'sources/'+globalId+'/targets/';
   assert.deepEqual(overview.targets,[]);
   const {targets} = await call(prefix+'preview',{scope:'default',kind:'skill',include_sections:true});
@@ -188,8 +237,9 @@ try {
   const round = async (action,body) => {
     const response = await fetch(`${api}experiments/${saved.exp_id}/rounds/1/${action}`,{
       method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)});
+    if (action === 'verify') return {status:response.status,code:(await response.json()).error?.code};
     const data = await response.json();
-    assert.equal(response.status,action === 'verify' ? 202 : 200,JSON.stringify(data.error));
+    assert.equal(response.status,200,JSON.stringify(data.error));
     return data;
   };
   const plan = await round('plan',{});
@@ -198,10 +248,10 @@ try {
   assert.equal(plan.concurrency,2);
   assert.equal(plan.max_trials,saved.max_trials);
   assert(!JSON.stringify(plan).includes('Keep totals'));
-  const runInfo = await round('verify',{plan_id:plan.plan_id,max_trials:plan.max_trials});
-  assert.ok(runInfo.run_id);
-  assert.equal(project('show',{exp_id:saved.exp_id}).run_id,runInfo.run_id);
-  console.log('Verified three empty-history catalogs and Skill → browser → Skill run identity.');
+  const retired = await round('verify',{plan_id:plan.plan_id,max_trials:plan.max_trials});
+  assert.deepEqual(retired,{status:501,code:'unsupported_capability'});
+  assert.equal(project('show',{exp_id:saved.exp_id}).run_id,null);
+  console.log('Verified three catalogs, plan identity and removal of internal execution.');
 } finally {
   env.CODEX_HOME = primaryHome;
   try { run('down'); } catch { /* A failed launch may not own both processes. */ }
