@@ -358,13 +358,16 @@ describe('A2 plan verification and timeout recovery', () => {
     const api = vi.fn<(path: string, body?: unknown) => Promise<unknown>>(async path => path === '/verifications'
       ? {experiment:{exp_id:'exp_1',current_round:1}}
       : {target:{scope:'default',target_id:'skill:review',version:{digest:'abc',generation:1}}});
+    const models = { student_model: 'student', teacher_model: 'legacy' };
     const outcome = await runPlanVerification({
-      api:api as never, draft:{source:{source_id:'s',name:'Codex',driver:'codex'},
+      api:api as never, models, draft:{source:{source_id:'s',name:'Codex',driver:'codex'},
         target:{source_id:'s',target_id:'skill:review#rules',scope:'default',binding_id:'review',version:'abc:1'},
         benchmark:{benchmark_id:'bank',name:'Demo'}},
       round:1,mode:'evolve',runsPerCase:2,algorithm:'gepa',candidateText:'',signature:'sig',
     });
     expect(api.mock.calls[0]![1]).toMatchObject({target_id:'skill:review#rules',binding_id:'review',operation:'replace_text',algorithm:'gepa'});
+    expect(api.mock.calls[0]![1]).toMatchObject({ student_model: 'student', runs_per_case: 2 });
+    expect(api.mock.calls[0]![1]).not.toHaveProperty('teacher_model');
     expect(outcome.confirmed).toBeUndefined();
     expect(outcome.error).toMatch(/优化范围/);
   });

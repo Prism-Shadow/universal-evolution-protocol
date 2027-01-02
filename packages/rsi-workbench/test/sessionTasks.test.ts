@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { sameSessionRead } from '../src/sourceRetry';
 import type { Api } from '../src/contract';
 import type { bankPayload } from '../src/selection';
-import { generateFromSessions, importedTask, scoringGuide, sessionPage, sessionTasks, splitSessions, taskTexts } from '../src/sessionTasks';
+import { generateFromSessions, importSessions, previewSessionFile, sessionVersionKey, importedTask, scoringGuide, sessionPage, sessionTasks, splitSessions, taskTexts } from '../src/sessionTasks';
 
 const source = { source_id:'codex:local', name:'Codex', driver:'codex' };
 const row = {source_id:source.source_id, session_id:'test 1'};
@@ -65,13 +65,13 @@ it('saves only tasks and rubrics, then binds the validated server summary', asyn
     expect(JSON.stringify(payload)).not.toMatch(/test-0|seed_session|source_id|secret/);
     expect(payload.cases).toHaveLength(5);
     expect(payload.cases[0]?.rubric).toContain('正常路径');
-    return {benchmark:{benchmark_id:payload.benchmark.id,manifest:payload.benchmark,split:payload.split}};
+    return {benchmark:{benchmark_id:payload.benchmark.id,manifest:payload.benchmark,split:payload.split,content_sha256:"content",split_digest:"split"}};
   });
   const target = {source_id:source.source_id, scope:'default', target_id:'skill:review#rules'};
   const saved = await generateFromSessions(api as Api,{source,imported,target,evidence:['secret']},signal);
   expect(api).toHaveBeenCalledOnce();
   expect(saved.name).toBe('review · 会话题库');
-  expect(saved).toMatchObject({diagnostic:3,holdout:2,benchmark_id:expect.stringMatching(/^bench-/)});
+  expect(saved).toMatchObject({content_sha256:'content', split_digest:'split', diagnostic:3,holdout:2,benchmark_id:expect.stringMatching(/^bench-/)});
 });
 
 it('invalidates a failed read when the session list, selection, turn or filter changes', () => {
@@ -87,4 +87,47 @@ it('invalidates a failed read when the session list, selection, turn or filter c
   ]) {
     expect(sameSessionRead(scope, {...scope, ...change})).toBe(false);
   }
+});
+
+it('does not silently substitute stored sessions for a live scan', async () => {
+  const api = vi.fn().mockResolvedValue({mode:'stored',sessions:[row],total:1});
+  await expect(sessionPage(api, source.source_id, 0, signal)).rejects.toThrow('无法直接扫描');
+});
+
+it('previews Codex and JSON transcripts locally, then imports only confirmed user tasks under the connected source', async () => {
+  const transcript = [
+    {type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:'<environment_context>local'}]}},
+    {type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:'Review token=example'}]}},
+    {type:'response_item',payload:{type:'message',role:'assistant',content:[{type:'output_text',text:'private'}]}},
+    {type:'tool_call',payload:{type:'message',role:'user',text:'ignored'}},
+  ].map(record=>JSON.stringify(record)).join('\n');
+  const local = previewSessionFile(source.source_id, transcript, 'secret-name.jsonl');
+  const second = previewSessionFile(source.source_id, JSON.stringify({
+    source_id:'foreign',session_id:'override',messages:[{role:'user',content:'hello'}]
+  }), 'other.json');
+  expect(second.source_id).toBe(source.source_id);
+  expect(second.session_id).not.toBe('override');
+  const api = vi.fn();
+  const tasks = await sessionTasks(api,local,signal);
+  expect(tasks).toEqual(['Review token=[已隐藏]']);
+  expect(await sessionTasks(api,second,signal)).toEqual(['hello']);
+  await expect(importSessions(api,[local],[],new Map(),new Map(),signal)).rejects.toThrow('先预览');
+  expect(api).not.toHaveBeenCalled();
+  const ack = {session_id:local.session_id, accepted:'stored', stored_revision:1, content_sha256:'content',metadata_sha256:'metadata'};
+  api.mockResolvedValueOnce(ack).mockResolvedValueOnce({session:{...ack,source_id:source.source_id},records:[{role:'user',text:tasks[0]}]});
+  const saved = await importSessions(api,[local],[],new Map(),new Map([[sessionVersionKey(local),tasks]]),signal);
+  expect(api.mock.calls[0]?.[0]).toBe('/sessions/import');
+  expect(api.mock.calls[0]?.[1]).toMatchObject({source_id:source.source_id, session_id:local.session_id, messages:[{role:'user',text:tasks[0]}]});
+  expect(JSON.stringify(api.mock.calls)).not.toMatch(/secret-name|private|ignored|example|environment_context/);
+  expect(api.mock.calls[1]?.[0]).toContain('?revision=1');
+  expect(saved[0]).toMatchObject({session_id:local.session_id, stored_revision:1,statement:tasks[0]});
+});
+
+it('rejects malformed transcripts, non-user messages and mismatched upload receipts', async () => {
+  expect(()=>previewSessionFile(source.source_id,'{','a')).toThrow('JSON');
+  expect(()=>previewSessionFile(source.source_id,'[{"role":"assistant","text":"hello"}]','a')).toThrow('用户请求');
+  const local=previewSessionFile(source.source_id,'[{"role":"user","text":"hello"}]','a');
+  const api=vi.fn().mockResolvedValue({session_id:'wrong',accepted:'stored',stored_revision:1,content_sha256:'a',metadata_sha256:'b'});
+  await expect(importSessions(api,[local],[],new Map(),new Map([[sessionVersionKey(local),['hello']]]),signal)).rejects.toThrow('无法核实');
+  expect(api).toHaveBeenCalledOnce();
 });

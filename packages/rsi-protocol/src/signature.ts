@@ -113,6 +113,15 @@ function parseEd25519Key(
   return key;
 }
 
+/** Reject a single key configured under different names or encodings for both signing roles. */
+export function distinctProofKeys(a: ProofPublicKeyInput, b: ProofPublicKeyInput): boolean {
+  try {
+    return !parseEd25519Key(a, "public").equals(parseEd25519Key(b, "public"));
+  } catch {
+    return false;
+  }
+}
+
 /** Generate a fresh Ed25519 signing keypair for L3 `VerificationProof` issuance and L2 verification. */
 export function generateProofKeyPair(): ProofKeyPair {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

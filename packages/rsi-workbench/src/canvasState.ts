@@ -92,6 +92,7 @@ function cloneDraft(draft: Draft): Draft {
     ...(draft.useExistingBank ? { useExistingBank: true } : {}),
     ...(draft.bankEditor ? { bankEditor: draft.bankEditor } : {}),
     ...(draft.mode ? { mode: draft.mode } : {}),
+    ...(draft.trainRuns !== undefined ? {trainRuns:draft.trainRuns} : {}),
     ...(draft.concurrency !== undefined ? { concurrency: draft.concurrency } : {}),
     ...(draft.candidate !== undefined ? { candidate: draft.candidate } : {}),
     ...(draft.selectedSessions ? { selectedSessions: draft.selectedSessions.map(item => ({ ...item })) } : {}),
@@ -103,6 +104,7 @@ function cloneDraft(draft: Draft): Draft {
     ...(draft.target ? { target: { ...draft.target } } : {}),
     ...(draft.benchmark ? { benchmark: { ...draft.benchmark } } : {}),
     ...(draft.runs !== undefined ? { runs: draft.runs } : {}),
+    ...(draft.algorithmForm && {algorithmForm:{...draft.algorithmForm}}),
     ...(draft.algorithm !== undefined ? { algorithm: draft.algorithm } : {}),
     ...(draft.evidence ? { evidence: [...draft.evidence] } : {}),
   };
@@ -528,7 +530,7 @@ function allocationSettings(draft: Draft) {
   return JSON.stringify([
     draft.source?.source_id, draft.target?.target_id, draft.target?.scope, draft.target?.binding_id,
     draft.target?.version, draft.benchmark?.benchmark_id, draft.runs, draft.algorithm, draft.mode,
-    draft.concurrency, draft.evidence,
+    draft.algorithmForm, draft.trainRuns, draft.concurrency, draft.evidence,
   ]);
 }
 
@@ -881,7 +883,7 @@ export function computeNodeContent(
         : canvas.draft.sessionIndex ? `已读取 ${canvas.draft.sessionIndex.items.length} 条会话` : src ? `来源 · ${driverName(src)}` : '查看会话', action: '查看会话'};
     case 'bench':
       return {title: '⑤ 选择测试题库', detail: benchmark?.draft_only && benchmark.holdout ? `草稿 · 训练 ${benchmark.diagnostic} / 测试 ${benchmark.holdout} · 未核验运行` : benchmark?.draft_only ? (benchmark.origin_counts?.real === 1 && benchmark.diagnostic === 1 && benchmark.holdout === 0 ? '草稿 · 仅有 1 道真实题' : '草稿 · 待补充测试集') : benchmark?.synthetic_holdout ? '含合成测试集' : !hasSavedSessions(canvas.draft) && !exp ? '等待确认历史会话' : benchmark
-        ? `${benchmark.name} · 训练 ${benchmark.diagnostic ?? '—'} / 测试 ${benchmark.holdout ?? '—'}` : '导入或复用已有题库', action: '导入 Benchmark'};
+        ? `${benchmark.name} · 训练 ${benchmark.diagnostic ?? '—'} / 测试 ${benchmark.holdout ?? '—'}` : '根据 Trace 生成或导入题库', action: '选择题库'};
     case 'engine': {
       const round = canvas.round;
       const plan = [`第 ${round} 轮`, canvas.draft.algorithm,

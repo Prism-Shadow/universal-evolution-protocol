@@ -9,6 +9,8 @@ import {
 } from '../src/App';
 import { Board } from '../src/board';
 import Panel from '../src/Panel';
+import {draftReferences, restoreDraft} from '../src/draftStorage';
+import type {PanelProps} from '../src/contract';
 import { CompactRail, Overlay } from '../src/sidebar';
 import { computeNodeContent, computeNodeStates, computeWireLiveState, createCanvas } from '../src/canvasState';
 import { NODE_ORDER } from '../src/canvasGeometry';
@@ -53,7 +55,7 @@ it.each([false, true])('locks benchmark until a selected snapshot is stored (exi
   canvas.draft.imported[0]!.stored_revision=1;
   expect(computeNodeStates(canvas, overview).bench).toBe('current');
   expect(render()).toContain('已选 1 条会话');
-  expect(render()).toContain('导入 Benchmark');
+  expect(render()).toContain('选择题库');
   canvas.draft.benchmark = bank;
   const states = computeNodeStates(canvas,overview);
   expect(states).toMatchObject({sessions:'complete', bench:'complete', engine:'current'});
@@ -75,6 +77,11 @@ it('shows the driver and whole Skill without exposing identifiers on the canvas'
   const html = renderToStaticMarkup(<Board canvas={canvas} overview={overview}
     onCameraChange={() => {}} open={() => {}} quiet />);
   expect(html).toContain('③ 选择优化目标 · 已备份 SQL');
+  expect(html.match(/class="step-number"/g)).toHaveLength(7);
+  for (const head of html.matchAll(/class="(?:n-head|engine-head)">(.+?)<\/div><\/div>/g)) {
+    expect(head[1]).not.toContain('<svg');
+  }
+  expect(html).toContain('class="n-name">选择优化目标</div>');
 });
 
 it('does not invite scanning other sources before target backup', () => {
@@ -251,7 +258,8 @@ it('shows all harnesses without scanning assets or implicitly connecting', () =>
       scanError=""
     />,
   );
-  expect(agentPanelHtml).toContain('本步只保存来源');
+  expect(agentPanelHtml).toContain('扫描 Harness');
+  expect(agentPanelHtml).toMatch(/<footer><button[^>]*>取消<\/button><\/footer>/);
   expect(agentPanelHtml).toContain('Codex');
   expect(agentPanelHtml).toContain('Claude Code');
   expect(agentPanelHtml).toContain('OpenCode');
@@ -305,4 +313,46 @@ it('shows all harnesses without scanning assets or implicitly connecting', () =>
   expect(connModalHtml).toContain('当前已选择');
   expect(connModalHtml).not.toContain('已连接');
   expect(connModalHtml).toContain('>查看来源<');
+});
+
+it('keeps scan and connect actions above the cancel footer, and never offers a stored list as a scan', () => {
+  const source={source_id:'local',driver:'codex',name:'Codex'};
+  const props={overview:{sources:[source], session:{}},draft:{source,connector:{sourceId:'local',driver:'codex'}}} as PanelProps;
+  for (const [node,label] of [['agent','扫描 Harness'],['adapter','连接 Codex CLI'],['skill','开始扫描'],['sessions','扫描历史会话']] as const) {
+    const html=renderToStaticMarkup(<Panel {...props} node={node} draft={node==='agent'?{}:node==='adapter'?{source}:props.draft}/>);
+    expect(html).toContain(label);
+    expect(html.indexOf(label)).toBeLessThan(html.indexOf('<footer>'));
+    expect(html).toMatch(/<footer><button[^>]*>取消<\/button><\/footer>/);
+    if (node==='sessions') {
+      expect(html).toContain('导入对话');
+      expect(html).not.toMatch(/复用|已保存|已授权快照/);
+    }
+  }
+});
+
+it('keeps the backup path visible after reopening and does not invent paths for legacy backups', () => {
+  const source={source_id:'local',driver:'codex',name:'Codex'};
+  const target={source_id:'local',target_id:'skill:demo',scope:'default',backup_ref:'ref',version:'v1'};
+  const backup_path='/private/skill-backups/demo/SKILL.md';
+  const props={overview:{sources:[source],session:{}},node:'skill'} as PanelProps;
+  const draft=restoreDraft(draftReferences({source,target:{...target,backup_path}}),{});
+  const html=renderToStaticMarkup(<Panel {...props} draft={draft}/>);
+  expect(html).toContain(backup_path);
+  expect(html).toContain('复制路径');
+  expect(renderToStaticMarkup(<Panel {...props} draft={{source,target}}/>)).not.toContain('复制路径');
+});
+
+it('keeps file import disabled with project-only access', () => {
+  const source={source_id:'local',driver:'codex',name:'Codex'};
+  const noop = () => {};
+  const props: PanelProps = {
+    api: async () => { throw new Error('No implicit queries'); },
+    overview: {namespace:'test', sources:[source], targets:[], benchmarks:[], experiments:[], session:{scopes:['project:run']}},
+    node:'sessions', canvasId:'project', round:1, setRound:noop, setDraft:noop, bind:noop, open:noop, refresh:noop,
+    draft:{source,connector:{sourceId:'local',driver:'codex'}},
+  };
+  const html=renderToStaticMarkup(<Panel {...props}/>);
+  expect(html).toMatch(/<button disabled="">导入对话/);
+  expect(html).toContain('当前连接不允许导入');
+  expect(html).toContain('扫描历史会话');
 });

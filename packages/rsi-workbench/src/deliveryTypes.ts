@@ -82,6 +82,7 @@ export interface ApplyEligibility {
 }
 
 export interface RollbackEligibility {
+  expectedCurrent?: BindingVersion;
   allowed: boolean;
   mode: 'targets' | 'skills';
   restoreRef: string | null;
@@ -120,6 +121,7 @@ export interface PendingDeployState extends PendingWriteState {
 }
 
 export interface PendingRollbackState extends PendingWriteState {
+  expectedCurrent?: BindingVersion;
   restoreRef: string;
   mode: 'targets' | 'skills';
 }

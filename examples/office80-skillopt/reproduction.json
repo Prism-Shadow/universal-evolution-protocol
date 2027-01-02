@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "harness_version": "0.180.0",
+  "teacher_model": "gpt-6.3-astra",
+  "teacher_thinking": "xhigh",
+  "teacher_context": "isolated_per_update",
+  "implementation": "skillopt-rsi-toolkit",
+  "implementation_version": "0.2.19-rc.2",
+  "implementation_sha256": "cd82d9c805f23599fc2d8d8c543ad22ccd62cde653410c7bbeb5496affed1b20",
+  "adaptation": "office-fast-v1",
+  "parameters": {
+    "reflection_batch": 8,
+    "merge_batch": 8,
+    "refinement_passes": 3,
+    "max_edits": 4,
+    "slow_update": false,
+    "meta_update": false
+  },
+  "executor": "harbor",
+  "grader": "harbor-verifier",
+  "environment_sha256": "6d186f3904e37d6acb0b63324301b7ca81201b6642b0b97272f90352c2241778",
+  "max_updates": 2,
+  "selection": "strict_train_improvement",
+  "test_versions": "accepted",
+  "required_skill_access": "read"
+}

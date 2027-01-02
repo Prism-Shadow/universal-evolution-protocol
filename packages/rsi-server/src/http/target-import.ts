@@ -8,6 +8,7 @@ import {
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { RsiSourceRow } from "../store/types.js";
+import { saveSkillBackup } from "../service/skill-backup.js";
 import { ConsoleError } from "./console-auth.js";
 import { TARGET_ID_PATTERN } from "./shared.js";
 
@@ -299,7 +300,8 @@ export async function importSkillTarget(args: {
   at: string;
   preview?: boolean;
   backup?: boolean;
-}): Promise<{ target: SkillTargetImportItem & { backup_ref?: string; path?: string; markdown?: string; files?: string[] } }> {
+  dataDir?: string;
+}): Promise<{ target: SkillTargetImportItem & { backup_ref?: string; backup_path?: string; path?: string; markdown?: string; files?: string[] } }> {
   const {
     repo,
     adapterClient,
@@ -388,6 +390,12 @@ export async function importSkillTarget(args: {
     return { target: { ...identity, path: target.locator, markdown, files: body.files.map(f => f.rel_path) } };
   }
   const backup_ref = `target:${source.sourceId}/${scope}/${targetId}@${actualVersion}`;
+  const backup = async () => ({
+    backup_ref,
+    backup_path: await saveSkillBackup(args.dataDir, {
+      projectId, ref: backup_ref, name: decoded.name, generation: base.generation, files: decoded.files,
+    }),
+  });
   const existing = repo.getTarget(source.sourceId, scope, targetId);
   if (existing !== null) {
     const versions = repo.listTargetVersions(source.sourceId, scope, targetId);
@@ -400,7 +408,7 @@ export async function importSkillTarget(args: {
       )
     ) {
       if (args.backup && existing.liveAssetDigest === base.digest && existing.liveGeneration === base.generation) {
-        return { target: { ...identity, backup_ref } };
+        return { target: { ...identity, ...await backup() } };
       }
       throw new ConsoleError(
         409,
@@ -410,6 +418,8 @@ export async function importSkillTarget(args: {
     }
   }
 
+  // Do not mark the target imported if creating the requested file backup fails.
+  const saved = args.backup ? await backup() : {};
   const synced = repo.syncTargetFromHarness({
     sourceId: source.sourceId,
     projectId,
@@ -427,7 +437,7 @@ export async function importSkillTarget(args: {
       scope: synced.target.scope,
       version: actualVersion,
       binding_id: synced.target.bindingId,
-      ...(args.backup ? { backup_ref } : {}),
+      ...saved,
     },
   };
 }

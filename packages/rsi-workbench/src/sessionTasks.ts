@@ -80,10 +80,11 @@ export function sessionDisplayTitle(
 }
 
 export async function sessionPage(api: Api, source: string, offset: number, signal: AbortSignal, stored = false) {
-  const { sessions, total, has_more } = await api<{
-    sessions: SessionItem[]; total: number; has_more?: boolean;
+  const { sessions, total, has_more, mode } = await api<{
+    sessions: SessionItem[]; total: number; has_more?: boolean; mode?: string;
   }>(`/sessions?source_id=${encodeURIComponent(source)}&limit=25&offset=${offset}${stored ? '&stored=1' : ''}`, undefined, signal);
   signal.throwIfAborted();
+  if (!stored && mode === 'stored') throw new Error('当前连接无法直接扫描对话，请导入文件或检查来源连接。');
   const cursor = offset + sessions.length;
   return {
     ...(stored ? { stored: true } : {}),
@@ -114,7 +115,56 @@ export function sessionVersionKey(row: SessionItem) {
 const sessionPath = (row: SessionItem) =>
   `/sessions/${encodeURIComponent(row.source_id)}/${encodeURIComponent(row.session_id)}`;
 
+// Only locally selected File objects produce uploadable rows. Never trust IDs,
+// revisions or role metadata in an imported transcript or a remote list item.
+const fileTasks = new WeakMap<SessionItem, string[]>();
+
+export function previewSessionFile(source_id: string, body: string, filename: string): SessionItem {
+  let decoded: unknown;
+  try { decoded = JSON.parse(body); }
+  catch {
+    try { decoded = body.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)); }
+    catch { throw new Error('请使用 JSON 或 JSONL 对话文件。'); }
+  }
+  const data = decoded as {messages?: unknown; records?: unknown} | null;
+  const records = Array.isArray(decoded) ? decoded : data?.messages ?? data?.records ?? [decoded];
+  if (!Array.isArray(records)) throw new Error('文件中的消息必须是列表。');
+  const tasks = taskTexts(records.flatMap(item => {
+    if (!item || typeof item !== 'object') return [];
+    if (item.type && !['response_item', 'message', 'model_msg', 'text'].includes(item.type)) return [];
+    const message = item.payload ?? item.body ?? item;
+    if (message.role !== 'user' || message.type && !['message', 'text'].includes(message.type)) return [];
+    const content = message.text ?? message.content;
+    const text = Array.isArray(content) ? content.flatMap(part =>
+      ['input_text', 'text'].includes(part?.type) && typeof part.text === 'string' ? [part.text] : []
+    ).join('\n') : content;
+    return typeof text === 'string' ? [{ role:'user', text }] : [];
+  }));
+  if (!tasks.length) throw new Error('文件中没有可用的用户请求。');
+  const row = {source_id, session_id:'ses_' + crypto.randomUUID(), started_at:new Date().toISOString(), title:filename};
+  fileTasks.set(row, tasks);
+  return row;
+}
+
+async function saveSessionFile(api: Api, row: SessionItem, signal: AbortSignal) {
+  const tasks = fileTasks.get(row)!;
+  const { source_id, session_id, started_at } = row;
+  const ack = await api<SessionItem & {accepted:string}>('/sessions/import', {
+    source_id, session_id, revision:1, started_at, updated_at:started_at,
+    messages:tasks.map((text,i) => ({ role:'user', text, id:`msg_${i+1}`, ts:started_at })),
+  },signal);
+  signal.throwIfAborted();
+  if (!['stored','duplicate'].includes(ack.accepted) || ack.session_id !== session_id ||
+      ack.stored_revision !== 1 || !ack.content_sha256 || !ack.metadata_sha256) {
+    throw new Error('无法核实导入的对话，请检查来源和权限。');
+  }
+  return {...row, stored_revision:1, content_sha256:ack.content_sha256, metadata_sha256:ack.metadata_sha256};
+}
+
 export async function sessionTasks(api: Api, row: SessionItem, signal: AbortSignal) {
+  const local = fileTasks.get(row);
+  if (local) return local;
+
   const revision = isStored(row) ? `?revision=${row.stored_revision}` : '';
   const { session, records } = await api<{ session: SessionItem; records: Parameters<typeof prompts>[0] }>(
     sessionPath(row) + revision, undefined, signal);
@@ -288,16 +338,25 @@ export async function importSessions(
   api: Api, selected: SessionItem[], previous: ImportedSession[], turns: ReadonlyMap<string, number>,
   previews: ReadonlyMap<string, string[]>, signal: AbortSignal,
 ): Promise<ImportedSession[]> {
+  if (selected.length > MAX_SELECTED_SESSIONS) throw new Error(`单次最多选择 ${MAX_SELECTED_SESSIONS} 条会话。`);
+  for (const row of selected) {
+    const local = fileTasks.get(row);
+    if (!local) continue;
+    const turn = turns.get(sessionKey(row)) ?? 0;
+    if (!local[turn] || previews.get(sessionVersionKey(row))?.[turn] !== local[turn]) {
+      throw new Error('请先预览所选对话，再确认导入。');
+    }
+  }
   const prior = new Map(previous.map(row => [sessionKey(row), row]));
-  const needed = selected.filter(row => !isStored(row));
+  const needed = selected.filter(row => !isStored(row) && !fileTasks.has(row));
   const saved = needed.length ? await materializeSelections(api, needed, signal) : { succeeded: [], failed: [] };
   if (saved.failed.length) {
-    throw new Error(`${saved.failed.length} 条会话保存失败，已保存的快照可在「已导入」中复用。请核对后重试。`);
+    throw new Error(`${saved.failed.length} 条会话保存失败，请核对后重试。`);
   }
   const byKey = new Map(saved.succeeded.map(row => [sessionKey(row), row]));
   return mapLimited(selected, signal, async row => {
     const key = sessionKey(row);
-    const snapshot = byKey.get(key) ?? row;
+    const snapshot = fileTasks.has(row) ? await saveSessionFile(api, row, signal) : byKey.get(key) ?? row;
     if (!isStored(snapshot)) throw new Error('服务未返回会话快照版本，请检查连接后重试。');
     const existing = prior.get(key);
     // A live selection has no revision until materialization. It can resolve to
@@ -365,13 +424,14 @@ export function generationIssue(draft: Draft) {
 }
 
 export async function saveBank(api: Api, payload: ReturnType<typeof bankPayload>, signal: AbortSignal) {
-  const { benchmark } = await api<{ benchmark: Bank }>('/benchmarks/import', payload, signal);
+  const { benchmark } = await api<{ benchmark: Bank & {content_sha256?:string;split_digest?:string;manifest:{status?:string}} }>('/benchmarks/import', payload, signal);
   signal.throwIfAborted();
   if (benchmark.benchmark_id !== payload.benchmark.id || (['diagnostic', 'holdout'] as const).some(g =>
     JSON.stringify(benchmark.split[g]) !== JSON.stringify(payload.split[g]))) {
     throw new Error('服务端返回的题库或分组与预览不符，请重新生成。');
   }
-  return bankSummary(benchmark);
+  return {...bankSummary(benchmark), content_sha256:benchmark.content_sha256, split_digest:benchmark.split_digest,
+    ...(benchmark.manifest.status && benchmark.manifest.status !== 'published' && { draft_only:true })};
 }
 
 export async function generateFromSessions(api: Api, draft: Draft, signal: AbortSignal) {

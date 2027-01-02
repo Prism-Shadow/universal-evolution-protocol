@@ -1,3 +1,5 @@
+import { skippedTest } from './algorithmConfig';
+import { SkippedTest } from './AlgorithmSettings';
 import { formatScore, formatSignedDelta, frozenComparison } from './reportModel';
 import { RunContext, TrialMeter, HandoffReview, useApplicationAccess } from './RunMonitor';
 import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -10,7 +12,7 @@ import { useBenchmarkDetail } from './useBenchmarkDetail';
 import { isPlanningRound, isRunningStatus, isUnstartedStatus } from './canvasState';
 import './engine.css';
 import EngineDashboard from './engine-dashboard';
-import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
+import { canReadReport, defaultRunsPerCase, isObserveOnlySession, parseSession } from './engine-metrics';
 import EnginePlan, { type VerifyStartOutcome } from './engine-plan';
 import type {
   ExperimentDetail,
@@ -91,6 +93,7 @@ export default function Engine(props: PanelProps) {
 
   const session = useMemo(() => parseSession(overview.session), [overview.session]);
   const observeOnly = isObserveOnlySession(session);
+  const defaultRuns = defaultRunsPerCase(session, draft.mode);
   const canRead = canReadReport(session);
 
   const activeSource = draft.source ?? overview.sources.find((s) => s.source_id === experiment?.source_id);
@@ -187,7 +190,7 @@ export default function Engine(props: PanelProps) {
         round: targetRound,
         run_id: experiment.run_id ?? null,
         status: experiment.status,
-        runs_per_case: Number(draft.runs ?? '2') || 2,
+        runs_per_case: Number(draft.runs) || defaultRuns,
         completed: 0,
       });
       return () => ac.abort();
@@ -208,7 +211,7 @@ export default function Engine(props: PanelProps) {
             target_id: detail.target_id, source_id: detail.source_id,
             scope: detail.scope ?? 'default', binding_id: detail.binding_id,
           }, benchmark: overview.benchmarks.find(b => b.benchmark_id === detail.benchmark_id),
-            algorithm: detail.algorithm, runs: String(detail.runs_per_case ?? 2),
+            algorithm: detail.algorithm, runs: String(detail.runs_per_case ?? defaultRunsPerCase(session, detail.verification_mode)),
           });
         }
       }
@@ -249,12 +252,13 @@ export default function Engine(props: PanelProps) {
   const loadError = readError && readError.expId === experiment?.exp_id && readError.round === activeRound
     ? readError : null;
   const operation = loadError?.field === 'report' ? `读取第 ${activeRound} 轮报告` : '读取实验详情';
-  const showDashboard = shouldShowDashboard({
+  const skipped = skippedTest(report?.external_report) || skippedTest(live?.handoff?.external_report);
+  const showDashboard = !skipped && (shouldShowDashboard({
     experiment,
     experimentDetail,
     report,
     round: activeRound,
-  }) || Boolean(loadError && experiment && !isPlanningRound(experiment, activeRound));
+  }) || Boolean(loadError && experiment && !isPlanningRound(experiment, activeRound)));
 
   const roundNumbers = useMemo(() => {
     if (!experiment) return [];
@@ -273,13 +277,13 @@ export default function Engine(props: PanelProps) {
           round: activeRound,
           run_id: outcome.runId,
           status: 'queued',
-          runs_per_case: Number(draft.runs ?? '2') || 2,
+          runs_per_case: Number(draft.runs) || defaultRuns,
           completed: 0,
         });
       }
       refresh();
     },
-    [experiment, activeRound, draft.runs, refresh],
+    [experiment, activeRound, draft.runs, defaultRuns, refresh],
   );
 
   return (
@@ -329,7 +333,7 @@ export default function Engine(props: PanelProps) {
       )}
 
       {showDashboard && <TrialMeter/>}
-      {report?.gate_policy === 'holdout_mean_gt_3pp_v1' && <section className="rsi-engine-card">
+      {!skipped && report?.gate_policy === 'holdout_mean_gt_3pp_v1' && <section className="rsi-engine-card">
         <strong>独立测试门禁 · holdout_mean_gt_3pp_v1</strong>
         <p>均分绝对提升 &gt; 3 个百分点，且验证凭证有效。计分完成不代表可以写回。</p>
         {(['holdout','diagnostic'] as const).map(key => {
@@ -340,10 +344,10 @@ export default function Engine(props: PanelProps) {
             : '暂无冻结候选的配对成绩'}</p>;
         })}
       </section>}
-      {mayReview && report?.gate === 'approved' && report.proof_valid === true && report.proof_issued && <button className="rsi-engine-btn" onClick={() => open('delivery')}>审阅应用结果</button>}
+      {!skipped && mayReview && report?.gate === 'approved' && report.proof_valid === true && report.proof_issued && <button className="rsi-engine-btn" onClick={() => open('delivery')}>审阅应用结果</button>}
       {receivedReport && !report ? (
         <div className="rsi-engine-card danger-box" role="alert">报告与所选实验或轮次不匹配，请刷新后重新核对。</div>
-      ) : showDashboard && experiment ? (
+      ) : skipped ? <SkippedTest/> : showDashboard && experiment ? (
         <EngineDashboard
           key={activeRound}
           api={api}

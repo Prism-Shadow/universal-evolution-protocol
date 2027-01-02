@@ -6,6 +6,7 @@ import {
   isValidBenchmarkId,
   serializeBenchmarkManifestToml,
   type BenchmarkManifest,
+  type BenchmarkOrigin,
 } from "./format.js";
 import type { DecodedBenchmarkFile } from "./converter.js";
 
@@ -24,6 +25,7 @@ export interface HarborRefTaskInput {
   skill?: string;
   split?: HarborSplitHint;
   instruction: string;
+  rubric?: string;
   task_toml: string;
   digest?: string;
 }
@@ -250,6 +252,12 @@ function caseDirName(index: number, rawCaseId: string | undefined, taskId: strin
 }
 
 function formatHarborRubric(task: HarborRefTaskInput, parsedToml: ReturnType<typeof parseHarborTaskToml>): string {
+  if (task.rubric !== undefined) {
+    if (typeof task.rubric !== "string" || !task.rubric.trim() || task.rubric.includes("\0")) {
+      throw new BenchmarkError(400, "invalid_request", "Harbor rubric must be non-empty text.");
+    }
+    return task.rubric.replace(/^\uFEFF/, "");
+  }
   const lines = [`# Harbor Task Verification: ${task.task_id}`, ""];
   lines.push("Evaluated by Harbor deterministic verifier (`tests/test.sh` -> `/logs/verifier/reward.txt`, scaled 0..100).");
   const category = task.category ?? parsedToml.category;
@@ -274,6 +282,7 @@ export function convertHarborRefToOfficial(
   payload: HarborRefBenchmarkPayload,
   _nowIso: string,
   allowComparisonSplits = false,
+  origin?: BenchmarkOrigin,
 ): ConvertedHarborBenchmark {
   const benchmarkId = typeof payload.benchmark_id === "string" ? payload.benchmark_id.trim() : "";
   if (!isValidBenchmarkId(benchmarkId)) {
@@ -326,7 +335,7 @@ export function convertHarborRefToOfficial(
     version,
     status: "published",
     runs,
-    origin: {
+    origin: origin ?? {
       kind: "manual",
       path: sourceDir,
     },

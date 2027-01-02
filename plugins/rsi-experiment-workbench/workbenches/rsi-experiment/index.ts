@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
@@ -328,6 +328,66 @@ async function writeAtomicJsonFile(filePath: string, value: unknown, mode = 0o60
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode });
   await rename(tmp, filePath);
+}
+
+// A saved connection may differ from the local server the Skill would otherwise
+// discover. Store only a locator, never a second copy of the console token.
+async function bindSavedHandoff(
+  configPath: string, cfg: L3Config, expId: string, round: number, authorize: boolean,
+  input: unknown, receipt: Record<string, unknown>,
+): Promise<"ready" | "failed"> {
+  const id = receipt.handoff_id;
+  if (receipt.execution !== "external" || receipt.exp_id !== expId || receipt.round !== round ||
+      typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || !isPlainObject(input) ||
+      typeof input.plan_id !== "string" || !input.plan_id || receipt.plan_id !== input.plan_id ||
+      (authorize ? input.handoff_id !== id : !input.canvas_id || input.canvas_id !== receipt.canvas_id) ||
+      !(receipt.status === "authorized" || receipt.status === "claimed" || (!authorize && receipt.status === "pending"))) {
+    return "failed";
+  }
+  const privatePath = async (file: string, directory = false) => {
+    const st = await lstat(file);
+    return (directory ? st.isDirectory() : st.isFile() && st.nlink === 1) &&
+      (process.platform === "win32" || (st.uid === process.getuid?.() &&
+        (directory ? (st.mode & 0o777) === 0o700 : (st.mode & 0o077) === 0))) &&
+      path.relative(file, await realpath(file)) === "";
+  };
+  // Resolve the host-provided roots first (e.g. Windows 8.3 TEMP aliases).
+  // Keep the leaf names unexpanded so privatePath still rejects symlinks.
+  const config_file = path.join(await realpath(path.dirname(configPath)), path.basename(configPath));
+  if (!await privatePath(config_file)) return "failed";
+  const saved = await readSafeJsonFile(config_file);
+  if (!isPlainObject(saved) || saved.disconnected || saved.l3_url !== cfg.l3_url ||
+      saved.console_token !== cfg.console_token) return "failed";
+
+  const parent = path.resolve(path.dirname(resolveLocalHandoffPath()));
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  const dir = path.join(await realpath(parent), "handoff-bindings");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!await privatePath(dir, true)) return "failed";
+  const now = Date.now();
+  const target = path.join(dir, id + ".json");
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!/^[a-f0-9]{32}\.json$/.test(entry.name)) continue;
+    const file = path.join(dir, entry.name);
+    if (file === target) {
+      if (!await privatePath(file)) return "failed";
+      const previous = await readSafeJsonFile(file);
+      if (!isPlainObject(previous) || previous.version !== 1 ||
+          previous.config_file !== config_file || previous.l3_url !== cfg.l3_url) return "failed";
+    } else if (entry.isFile()) {
+      const stale = await readSafeJsonFile(file);
+      if (isPlainObject(stale) && stale.version === 1 && typeof stale.expires_at === "string" &&
+          Date.parse(stale.expires_at) <= now) await rm(file, { force: true });
+    }
+  }
+  // Keep the pointer through revocation so the original server remains authoritative.
+  const expires_at = new Date(now + 25 * 60 * 60_000).toISOString();
+  const tmp = path.join(dir, randomUUID() + ".tmp");
+  await writeFile(tmp, JSON.stringify({ version: 1, config_file, l3_url: cfg.l3_url, expires_at }),
+    { mode: 0o600, flag: "wx" });
+  try { await rename(tmp, target); }
+  finally { await rm(tmp, { force: true }); }
+  return "ready";
 }
 
 async function probeLocalHandoff(): Promise<{
@@ -776,12 +836,28 @@ async function forwardL3(
   consolePath: string,
   opts: { query?: Record<string, string>; body?: unknown; timeoutMs?: number } = {},
 ): Promise<WorkbenchResponse> {
-  try {
-    const res = await callL3Json(cfg, method, consolePath, opts);
-    return { status: res.status, body: res.payload };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return errorResponse(502, "l3_unreachable", `L3 RSI Server request failed: ${msg}`);
+  const poll = method === "GET" && /^\/experiments\/[^/]+\/rounds\/\d+\/handoff$/.test(consolePath);
+  for (let attempt = 1; ; attempt++) {
+    const started = Date.now();
+    try {
+      const res = await callL3Json(cfg, method, consolePath, attempt === 1 ? opts : { ...opts, timeoutMs: 5_000 });
+      if (poll && res.status === 502) {
+        console.warn("UEP handoff GET upstream_502", attempt, Date.now() - started, "ms");
+      }
+      if (!poll || res.status !== 502 || attempt === 2) return { status: res.status, body: res.payload };
+    } catch (err) {
+      if (!poll) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return errorResponse(502, "l3_unreachable", `L3 RSI Server request failed: ${msg}`);
+      }
+      const cause = err instanceof Error ? err.cause : undefined;
+      const code = isPlainObject(cause) && typeof cause.code === "string" ? cause.code : "";
+      const transient = ["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"].includes(code);
+      console.warn("UEP handoff GET", transient ? code : "transport_error", attempt, Date.now() - started, "ms");
+      if (!transient || attempt === 2) return errorResponse(502, "l3_unreachable", "UEP handoff status unavailable.");
+    }
+    // Replay only a transient read failure. Never repeat authorization or a report.
+    await new Promise(resolve => setTimeout(resolve, 150));
   }
 }
 
@@ -2109,8 +2185,15 @@ export default {
                   const id = decodeAndEncodeSeg(match[1]!);
                   const method = match[3] === "report" || (match[3] === "handoff" && request.method === "GET") ? "GET" : "POST";
                   if (!id || request.method !== method) return errorResponse(400, "invalid_request", "Invalid verification request.");
-                  return forwardL3(cfg, method, "/experiments/" + id + "/rounds/" + match[2] + "/" + match[3],
+                  const response = await forwardL3(cfg, method, "/experiments/" + id + "/rounds/" + match[2] + "/" + match[3],
                     method === "POST" ? { body: request.body } : {});
+                  if (method !== "POST" || (match[3] !== "handoff" && match[3] !== "handoff/authorize") ||
+                      resolved.source === "local_handoff" || response.status !== 200 || !isPlainObject(response.body)) return response;
+                  const service_binding = resolved.source === "saved" && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(cfg.l3_url)
+                    ? await bindSavedHandoff(configFile, cfg, decodeURIComponent(id), Number(match[2]),
+                      match[3] === "handoff/authorize", request.body, response.body).catch(() => "failed")
+                    : "unknown";
+                  return { ...response, body: { ...response.body, service_binding } };
                 }
 
                 if (

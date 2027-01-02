@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -124,7 +124,10 @@ describe("UEP Workbench L3 bridge", () => {
     for (const action of ["create", "plan", "verify", "pause", "resume", "cancel", "report"]) {
       const route = action === "create" ? "/verifications" : roundPath + action;
       const method = action === "report" ? "GET" : "POST";
-      const body = method === "POST" ? { plan_id: "approved" } : null;
+      const body = action === "create"
+        ? { runtime: { provider: "custom", model_id: "deepseek-flash", thinking: "medium" },
+            reproduction: { schema_version: 1, selection: "strict_train_improvement" }, concurrency: 24 }
+        : method === "POST" ? { plan_id: "approved" } : null;
       const result = await main.handle(req({ method, path: "/workbench" + route, headers: { "x-uep-page": "private" }, body }));
       expect(result.status).toBe(200);
       const [url, init] = requests.mock.calls.at(-1)!;
@@ -137,6 +140,109 @@ describe("UEP Workbench L3 bridge", () => {
       expect((await main.handle(req({ path: "/workbench" + roundPath + suffix }))).status).toBe(400);
     }
     expect(requests).toHaveBeenCalledTimes(7);
+  });
+
+  function savedHandoff() {
+    const { dir, main } = makeHandler();
+    const config = path.join(realpathSync.native(dir), "l3-config.json");
+    const local = path.join(realpathSync(dir), "server", "workbench-handoff.json");
+    mkdirSync(path.dirname(local));
+    const saved = { l3_url: "http://127.0.0.1:48391", console_token: "test-saved" };
+    const fallback = { l3_url: "http://127.0.0.1:48392", console_token: "test-local" };
+    writeFileSync(config, JSON.stringify(saved), { mode: 0o600 });
+    writeFileSync(local, JSON.stringify(fallback), { mode: 0o600 });
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", local);
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+    const receipt = { execution: "external", exp_id: "exp_1", round: 2, plan_id: "a".repeat(64),
+      handoff_id: "b".repeat(32), canvas_id: "canvas", status: "pending" };
+    const bindings = path.join(path.dirname(local), "handoff-bindings");
+    const pointer = path.join(bindings, receipt.handoff_id + ".json");
+    const route = "/workbench/experiments/exp_1/rounds/2/handoff";
+    const post = (suffix = "") => main.handle(req({ method: "POST", path: route + suffix,
+      body: { plan_id: receipt.plan_id, ...(suffix ? { handoff_id: receipt.handoff_id } : { canvas_id: receipt.canvas_id }) } }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(receipt)));
+    return { config, local, saved, fallback, bindings, pointer, receipt, route, main, post };
+  }
+
+  it("retries a transient handoff GET once, without replaying mutations or authorization errors", async () => {
+    const { main, route, post, receipt } = savedHandoff();
+    const poll = () => main.handle(req({path:route}));
+    const reset = new TypeError("private endpoint", {cause:Object.assign(new Error(),{code:"ECONNRESET"})});
+    const fetch = vi.fn().mockRejectedValueOnce(reset).mockResolvedValueOnce(Response.json(receipt))
+      .mockResolvedValueOnce(Response.json({}, {status:502})).mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce(Response.json({}, {status:403})).mockRejectedValueOnce(reset);
+    vi.stubGlobal("fetch",fetch);
+    expect(await poll()).toMatchObject({status:200,body:receipt});
+    const failure = await poll();
+    expect(failure.status).toBe(502);
+    expect(JSON.stringify(failure.body)).not.toContain("private");
+    expect((await poll()).status).toBe(403);
+    expect((await post()).status).toBe(502);
+    expect(fetch.mock.calls.map(([,options]) => options.method)).toEqual(["GET","GET","GET","GET","GET","POST"]);
+  });
+
+  it("binds a saved loopback handoff to its private config through authorization and revocation", async () => {
+    const { config, local, saved, fallback, bindings, pointer, receipt, post } = savedHandoff();
+    const start = Date.now();
+    expect((await post()).body).toEqual({ ...receipt, service_binding: "ready" });
+    const binding = JSON.parse(readFileSync(pointer, "utf8"));
+    expect(binding).toEqual({ version: 1, config_file: config, l3_url: saved.l3_url, expires_at: expect.any(String) });
+    expect(Date.parse(binding.expires_at) - start).toBeGreaterThanOrEqual(25 * 3600_000);
+    expect(Date.parse(binding.expires_at) - Date.now()).toBeLessThanOrEqual(25 * 3600_000);
+    if (process.platform !== "win32") {
+      expect(lstatSync(bindings).mode & 0o777).toBe(0o700);
+      expect(lstatSync(pointer).mode & 0o777).toBe(0o600);
+    }
+    const stale = path.join(bindings, "c".repeat(32) + ".json");
+    writeFileSync(stale, JSON.stringify({ ...binding, expires_at: new Date(0).toISOString() }), { mode: 0o600 });
+    receipt.status = "authorized";
+    expect((await post("/authorize")).body).toEqual({ ...receipt, service_binding: "ready" });
+    expect(existsSync(stale)).toBe(false);
+    receipt.status = "revoked";
+    expect((await post("/revoke")).body).toEqual(receipt);
+    expect(existsSync(pointer)).toBe(true);
+    expect(readFileSync(config, "utf8")).toBe(JSON.stringify(saved));
+    expect(readFileSync(local, "utf8")).toBe(JSON.stringify(fallback));
+  });
+
+  it("never writes a binding for unrelated, unsuccessful or mismatched handoff receipts", async () => {
+    const { bindings, receipt, main, route, post } = savedHandoff();
+    expect((await main.handle(req({ path: route }))).body).toEqual(receipt);
+    for (const mismatch of [{ handoff_id: "../invalid" }, { exp_id: "elsewhere" }, { round: 1 }, { plan_id: "other" }]) {
+      vi.stubGlobal("fetch", async () => Response.json({ ...receipt, ...mismatch }));
+      expect((await post()).body).toMatchObject({ service_binding: "failed" });
+    }
+    vi.stubGlobal("fetch", async () => Response.json({ ...receipt, handoff_id: "f".repeat(32), status: "authorized" }));
+    expect((await post("/authorize")).body).toMatchObject({ service_binding: "failed" });
+    vi.stubGlobal("fetch", async () => Response.json(receipt, { status: 409 }));
+    expect(await post()).toMatchObject({ status: 409, body: receipt });
+    expect(existsSync(bindings)).toBe(false);
+  });
+
+  it("does not bind remote, environment or normal local handoffs", async () => {
+    const { bindings, config, post, receipt } = savedHandoff();
+    writeFileSync(config, JSON.stringify({ l3_url: "https://console.invalid", console_token: "test-remote" }));
+    expect((await post()).body).toEqual({ ...receipt, service_binding: "unknown" });
+    rmSync(config);
+    expect((await post()).body).toEqual(receipt);
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:48393");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "test-env");
+    expect((await post()).body).toEqual({ ...receipt, service_binding: "unknown" });
+    expect(existsSync(bindings)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("rejects symlinked binding directories and files", async () => {
+    const { bindings, pointer, post, config, saved } = savedHandoff();
+    symlinkSync(path.dirname(config), bindings, "dir");
+    expect((await post()).body).toMatchObject({ service_binding: "failed" });
+    expect(existsSync(pointer)).toBe(false);
+    rmSync(bindings);
+    mkdirSync(bindings, { mode: 0o700 });
+    symlinkSync(config, pointer);
+    expect((await post()).body).toMatchObject({ service_binding: "failed" });
+    expect(lstatSync(pointer).isSymbolicLink()).toBe(true);
+    expect(readFileSync(config, "utf8")).toBe(JSON.stringify(saved));
   });
 
   it("verifies and persists L3 config without ever exposing console_token", async () => {
@@ -575,6 +681,7 @@ describe("UEP Workbench L3 bridge", () => {
     vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
     vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");
 
+    const student_runtime = { model_id: "deepseek-flash", provider: "custom", thinking: "medium" };
     const fetchMock = vi.fn(async (url: URL) => {
       const target = String(url);
       if (target.endsWith("/console/v1/session")) {
@@ -606,7 +713,7 @@ describe("UEP Workbench L3 bridge", () => {
         return Response.json({ experiments: [] });
       }
       if (target.includes("/console/v1/sources/src-a/health")) {
-        return Response.json({ ok: true, active_skills: [] });
+        return Response.json({ ok: true, active_skills: [], info: { extensions: { student_runtime } } });
       }
       return Response.json({});
     });
@@ -616,9 +723,12 @@ describe("UEP Workbench L3 bridge", () => {
     expect(stateRes.status).toBe(200);
     expect(stateRes.body).toMatchObject({
       configured: true,
+      active_source_health: { info: { extensions: { student_runtime } } },
       recent_sessions: [{ source_id: "src-a", session_id: "sess-1" }],
       recent_sessions_error: null,
     });
+    const health = await main.handle(req({ path: "/workbench/sources/src-a/health" }));
+    expect(health.body).toMatchObject({ info: { extensions: { student_runtime } } });
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/console/v1/sessions"))).toBe(
       true,
     );
@@ -1493,6 +1603,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
             ok: true,
             service: "rsi-server",
             protocol_version: "v1",
+            codex_model: "gpt-5",
             diagnostic_policy: "auto",
             workbench_instance: projectServiceProof("adm_tok", "rsi-server", new Headers(init?.headers).get("x-uep-nonce") ?? undefined),
           });
@@ -1940,7 +2051,10 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
             features: {
               experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
               experiment_algorithms: [{ name: "skillopt", display_name: "SkillOpt", version: "1.0.0", recommended: true }],
-              experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+              execution: "external",
+              reproduction: { version: 1, selection: ["strict_train_improvement"], control_token: "private_external" },
+              external_algorithms: [{ name: "gepa", version: "1", control_token: "private_external" }],
+              experiment_runtime: { runner: "external", provider: "custom", student_model: "browser-student" },
               verification: { version: 1, diagnostic_policy: "auto" },
             },
           });
@@ -2129,12 +2243,16 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       degraded: false,
       features: {
         experiment_stages: { diagnose_eval: true, diagnose: true, propose: true, holdout_eval: true, auto: true },
-        experiment_runtime: { runner: "codex-cell", provider: "openai", model_id: "gpt-5" },
+        experiment_runtime: { runner: "external", provider: "custom", student_model: "browser-student" },
+        execution: "external",
+        reproduction: { version: 1, selection: ["strict_train_improvement"] },
+        external_algorithms: [{ name: "gepa", version: "1" }],
         verification: { version: 1, diagnostic_policy: "auto" },
       },
     });
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain("rsi_con_secret_overview");
+    expect(serialized).not.toContain("private_external");
     expect(serialized).not.toContain("/private/users/demo");
     expect(serialized).not.toContain("http://127.0.0.1:7374");
 
@@ -2416,12 +2534,12 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
   });
 });
 
-describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4-case split, draft fallback & comparison", () => {
-  it("walks through selection, materialize, session read, 4-case synthetic split, 1-case draft fallback, and comparison plan in both plugin and browser hosts", async () => {
+describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4-case split, draft fallback & external plan", () => {
+  it("walks through selection, materialize, session read, 4-case synthetic split, 1-case draft fallback, and external plan in both plugin and browser hosts", async () => {
     const {
       AdapterClient,
       BenchmarkStore,
-      ExperimentEngine,
+      ExperimentService,
       ProofKeyStore,
       RsiBlobStore,
       RsiIngestService,
@@ -2445,36 +2563,13 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
     const eventBus = new RunEventBus();
     const ssrfPolicy = { allowLoopback: true, allowPrivateRanges: false, allowedCidrs: parseCidrList([]) };
     const adapterClient = new AdapterClient({ masterKey: Buffer.alloc(32, 7), ssrfPolicy });
-    const experiments = new ExperimentEngine({
+    const experiments = new ExperimentService({
       repo,
       benchmarks,
       ingest,
       adapterClient,
       proofKeys,
       eventBus,
-      drivers: {
-        evaluateSide: async () => ({
-          agent_state_version: "v0",
-          case_scores: [],
-          metrics: { score: 80, tokens: { input: 10, output: 10 } },
-          data_coverage: {
-            sessions: 1,
-            excluded_sessions: 0,
-            domains: {
-              messages: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              tool_calls: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              skill_usage: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              subagents: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-              raw_log: { available: 1, partial: 0, unavailable: 0, unknown: 0 },
-            },
-          },
-        }),
-        diagnoseDefects: async () => ({ clusters: [], summary: "ok" }),
-        proposeCandidate: async () => ({
-          target_change: { operation: "replace_text", value: "next" },
-          rationale: "ok",
-        }),
-      },
       now,
     });
     const l3App = createRsiApp({
@@ -2777,7 +2872,7 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
         holdout: 2,
       });
 
-      const createComp = await callWb({
+      const created = await callWb({
         method: "POST",
         path: "/workbench/verifications",
         body: {
@@ -2786,12 +2881,19 @@ describe("Phase 1 E2E: Penguin & Browser selection, materialize, session read, 4
           target_id: "skill:config-helper",
           scope: "default",
           binding_id: "config-helper",
-          verification_mode: "comparison",
+          verification_mode: "evolve",
+          algorithm: "skillopt",
+          canvas_id: "cli-canvas",
+          runtime: { model_id: "mock-student" },
           runs_per_case: 2,
         },
       });
-      expect(createComp.status).toBe(201);
-      expect((createComp.body as { experiment: { benchmark_id: string } }).experiment.benchmark_id).toBe(presetId);
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      expect(created.body).toMatchObject({ experiment: { benchmark_id: presetId, canvas_id: "cli-canvas" } });
+      const synced = await callWb({ method: "GET", path: "/workbench/canvas/overview" });
+      expect(synced.body).toMatchObject({
+        experiments: expect.arrayContaining([expect.objectContaining({ benchmark_id: presetId, canvas_id: "cli-canvas" })]),
+      });
     }
 
     const draftId = "bench-config-helper-20261225-d001";

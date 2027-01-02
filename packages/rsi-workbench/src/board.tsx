@@ -41,7 +41,7 @@ import {
   type CameraState,
   type CanvasItem,
 } from './canvasState.js';
-import { Art, Glyph, SvgIcon } from './boardIcons.js';
+import { Glyph, SvgIcon } from './boardIcons.js';
 import { Engine } from './boardMotor.js';
 import { DiscoveryContext, scanText, type ScanFrame } from './discovery.js';
 import { ScanField } from './ScanField.js';
@@ -342,7 +342,7 @@ function CanvasNode({
   if (id === 'delivery' && locked && experiment && canvas.draft.planRef) content.detail = '等待通过门禁并核验证明';
   const primary = mode === 'current';
   const failed = mode === 'fault';
-  const artId = NODE_ART_ID[id];
+  const stepNumber = <span className="step-number" aria-hidden="true">{NODE_ORDER.indexOf(id) + 1}</span>;
 
   const spring = (el: HTMLElement, cfg: Parameters<typeof animateNode>[2]): void => {
     if (!quiet && !locked) {
@@ -396,18 +396,11 @@ function CanvasNode({
 
     const engineHead = (
       <div className="engine-head">
-        <Engine compact stage={stage} moving={running && !quiet} quiet={quiet} />
+        {working ? <Engine compact stage={stage} moving={running && !quiet} quiet={quiet} /> : stepNumber}
         <div className="engine-label">
-          <strong>{content.title}</strong>
+          <strong>{content.title.replace(/^[①-⑦]\s*/, "")}</strong>
           <span>{content.detail}</span>
         </div>
-        {locked ? (
-          <SvgIcon id="lock" className="engine-lock" size={14} />
-        ) : failed ? (
-          <SvgIcon id="alert" className="engine-lock" size={15} />
-        ) : !primary ? (
-          <SvgIcon id="check" size={15} />
-        ) : null}
       </div>
     );
 
@@ -470,11 +463,8 @@ function CanvasNode({
     return (
       <div {...commonHandlers} ref={el => { nodeRef.current = el; }} title={undefined}>
         <div className="n-head">
-          <Art id={artId} />
+          {stepNumber}
           <div className="n-titles"><div className="n-name">{title}</div></div>
-          {mode === 'seeking' ? (
-            <span aria-hidden="true" className="scan-symbol"><SvgIcon id="scan" size={15} /></span>
-          ) : <SvgIcon id="check" size={17} />}
         </div>
         <div className="detail-text scan-readout"><ScanReadout key={scan.node} scan={scan} quiet={quiet} /></div>
       </div>
@@ -484,19 +474,10 @@ function CanvasNode({
   const detail = content.detail;
   const head = (
     <div className="n-head">
-      <Art id={artId} />
+      {stepNumber}
       <div className="n-titles">
-        <div className="n-name">{content.title}</div>
+        <div className="n-name">{content.title.replace(/^[①-⑦]\s*/, "")}</div>
       </div>
-      {locked ? (
-        <SvgIcon id="lock" size={16} />
-      ) : failed ? (
-        <SvgIcon id="alert" size={17} />
-      ) : mode === 'complete' && id !== 'agent' ? (
-        <SvgIcon id="check" size={17} />
-      ) : !primary ? (
-        <SvgIcon id="chevronRight" size={16} />
-      ) : null}
     </div>
   );
 

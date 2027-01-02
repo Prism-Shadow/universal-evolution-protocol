@@ -1,3 +1,4 @@
+import type { BudgetReceipt } from './algorithmConfig';
 import type { Benchmark, Draft, Experiment, Overview, PanelProps, Source, Target } from './contract';
 
 export type VerificationMode = 'evolve' | 'observe' | 'comparison';
@@ -22,9 +23,12 @@ export interface SessionAlgorithm {
 }
 
 export interface SessionFeatures {
+  algorithm_config?: {version: number};
+  execution?: string;
   experiment_stages?: Record<string, unknown>;
   experiment_algorithms?: SessionAlgorithm[];
   experiment_runtime?: {
+    student_model?: string;
     optimizer_model_id?: string;
     runner?: string;
     endpoint?: string;
@@ -107,6 +111,7 @@ export interface RunSummaryRef {
 }
 
 export interface ExperimentDetail {
+  algorithm_config?: import('./algorithmConfig').AlgorithmConfig;
   optimizer_model_id?: string;
   target_id?: string;
   scope?: string;
@@ -121,6 +126,7 @@ export interface ExperimentDetail {
   algorithm?: string;
   algorithm_version?: string;
   runs_per_case?: number;
+  train_runs_per_case?: number;
   concurrency?: number;
   eval_environment?: string;
   runtime?: {
@@ -145,7 +151,8 @@ export interface ExperimentDetail {
   updated_at?: string;
 }
 
-export interface PlanPreview {
+export interface PlanPreview extends BudgetReceipt {
+  train_runs_per_case?: number;
   plan_id: string;
   mode: VerificationMode;
   algorithm?: string;
@@ -314,6 +321,12 @@ export interface TrialProgress {
 }
 
 export interface VerificationReport {
+  external_report?: {
+    status: string;
+    test_skipped_reason?: string;
+    budget_status?: 'exceeded' | 'incompatible';
+    trial_progress?: {scored:number; planned:number; recorded?:number; max_trials?:number};
+  };
   plan_id?: string;
   can_apply?: boolean;
   seq?: number;

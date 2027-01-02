@@ -9,6 +9,7 @@ import type {
   EvalJobAccepted,
   EvalRunResult,
   HarnessCapabilities,
+  HarnessInfo,
   HarnessType,
   HookInstallResponse,
   HookStatusResponse,
@@ -60,6 +61,7 @@ export interface HarnessDriver {
   readonly adapterInfo?: AdapterExtensionInfo;
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
+  studentRuntime?(): Promise<NonNullable<HarnessInfo["extensions"]>["student_runtime"]>;
   readonly codexCell?: { version: string; model: string };
   readonly supportsPreviewPull?: boolean;
   /**

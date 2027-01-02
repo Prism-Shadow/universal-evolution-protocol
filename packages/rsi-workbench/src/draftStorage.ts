@@ -1,3 +1,4 @@
+import { isConfig, readConfig, toForm } from './algorithmConfig';
 import type { Draft, SessionItem, SessionRef } from './contract';
 import { isStored, MAX_SELECTED_SESSIONS, sessionKey } from './sessionTasks';
 
@@ -24,7 +25,7 @@ export function draftReferences(draft: Draft) {
     write: draft.write && {expId:draft.write.expId, round:draft.write.round, candidateHash:draft.write.candidateHash,
       requestId:draft.write.requestId, verifiedVersion:draft.write.verifiedVersion},
     connector: draft.connector, history: draft.history, planRef: draft.planRef, retainedRound: draft.retainedRound,
-    backup: target?.backup_ref, path: target?.path,
+    backup: target?.backup_ref, backupPath: target?.backup_path, path: target?.path,
     content: draft.benchmark?.content_sha256, split: draft.benchmark?.split_digest,
     target: target && { id: target.target_id, scope: target.scope, version: target.version, binding: target.binding_id },
     bank: draft.benchmark?.benchmark_id, draftOnly:draft.benchmark?.draft_only || undefined,
@@ -32,7 +33,8 @@ export function draftReferences(draft: Draft) {
     allocation: draft.evidence?.length ? undefined : draft.reservedExpId,
     independent: draft.useExistingBank,
     notice: draft.pendingNoticeBenchmark?.benchmark_id ?? draft.pendingBenchmarkId ?? draft.restoredBenchmarkId,
-    runs: draft.runs, algorithm: draft.algorithm, mode: draft.mode, concurrency: draft.concurrency,
+    ...(readConfig(draft.algorithmForm) && {algorithmConfig:readConfig(draft.algorithmForm)}),
+    trainRuns: draft.trainRuns, runs: draft.runs, algorithm: draft.algorithm, mode: draft.mode, concurrency: draft.concurrency,
     sessions: imports?.filter(isStored).map(row => pointer(row, row.turn ?? 0)),
     selected: draft.selectedSessions?.map(row => pointer(row, draft.selectedTurns?.[sessionKey(row)])),
   };
@@ -86,7 +88,7 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
     const target = refs.target;
     if (record(target) && typeof target.id === 'string' && typeof target.scope === 'string') {
       draft.target = { source_id: source, target_id: target.id, scope: target.scope,
-        backup_ref: text(refs.backup), path: text(refs.path), version: text(target.version), binding_id: text(target.binding) };
+        backup_ref: text(refs.backup), backup_path: text(refs.backupPath), path: text(refs.path), version: text(target.version), binding_id: text(target.binding) };
     }
     const read = (rows: unknown) => {
       const seen = new Set<string>();
@@ -131,7 +133,9 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
     draft.reservedExpId = refs.allocation;
   }
   if (typeof refs.notice === 'string' && refs.notice) draft.restoredBenchmarkId = refs.notice;
+  if (typeof refs.trainRuns === 'string') draft.trainRuns = refs.trainRuns;
   if (typeof refs.runs === 'string') draft.runs = refs.runs;
+  if (isConfig(refs.algorithmConfig)) draft.algorithmForm = toForm(refs.algorithmConfig);
   if (typeof refs.algorithm === 'string') draft.algorithm = refs.algorithm;
   if (typeof refs.concurrency === 'string') draft.concurrency = refs.concurrency;
   if (refs.mode === 'observe' || refs.mode === 'comparison' || refs.mode === 'evolve') draft.mode = refs.mode;

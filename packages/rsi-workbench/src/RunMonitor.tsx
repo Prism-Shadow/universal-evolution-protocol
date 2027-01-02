@@ -1,12 +1,16 @@
+import { BudgetReview, SkippedTest } from './AlgorithmSettings';
+import { matchesConfig, readConfig, reviewable, skippedTest, type BudgetReceipt, type StrictPolicy } from './algorithmConfig';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Api, Draft, Experiment, Overview, PanelProps } from './contract';
 import { sendPenguinTask, usePenguinTarget } from './usePenguinTarget';
 import { boundTarget } from './benchmarkAgent';
 import type { ExperimentDetail, RunEventItem, StreamConnectionState, TrialProgress, VerificationReport } from './engine-types';
-import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
+import { canReadReport, defaultRunsPerCase, isObserveOnlySession, parseSession } from './engine-metrics';
 import { mergeRunEvents, startRunStream, TERMINAL_RUN_STATUSES } from './run-stream';
 
-export interface Handoff {
+export interface Handoff extends BudgetReceipt {
+  reproduction?: StrictPolicy;
+  external_report?: VerificationReport['external_report'];
   exp_id: string; round: number; plan_id: string; canvas_id: string; handoff_id: string;
   read_only?: boolean; prompt: string; status: string; expires_at: string; run_id?: string;
 }
@@ -89,6 +93,8 @@ export function RunMonitor({api, canvasId, experiment, round, draft, overview, r
       if (ac.signal.aborted) return;
       if (result.exp_id !== expId || result.round !== round || result.canvas_id !== canvasId || result.plan_id !== planId ||
           (handoff && result.handoff_id !== handoff.handoff_id)) throw new Error('原任务与当前画布或计划不一致');
+      const expected = readConfig(draft.algorithmForm);
+      if (expected && ['pending','authorized'].includes(result.status) && !matchesConfig(expected,result)) throw new Error('交接与算法配置或计分预算不一致');
       receive(result); fail('');
       if (action==='authorize' && result.status==='authorized' && !result.read_only) confirmed?.();
       if (result.run_id && !runId) refresh();
@@ -122,7 +128,7 @@ export function RunMonitor({api, canvasId, experiment, round, draft, overview, r
 
   useEffect(() => {
     if (!expId || !runId || ended || (!readable && !observeOnly)) return;
-    const seed: VerificationReport = {exp_id:expId, round, run_id:runId, status:handoff?.run_id === runId ? handoff.status : experiment?.status === 'running' ? 'running' : 'queued', runs_per_case:Number(draft.runs ?? 2), completed:0};
+    const seed: VerificationReport = {exp_id:expId, round, run_id:runId, status:handoff?.run_id === runId ? handoff.status : experiment?.status === 'running' ? 'running' : 'queued', runs_per_case:Number(draft.runs ?? defaultRunsPerCase(session, draft.mode)), completed:0};
     return startRunStream({api, expId, round, runId, observeOnly,
       initialLastSeq:snapshot.report?.run_id === runId ? String(snapshot.report.seq ?? '') : '',
       onEvent(event) {
@@ -156,10 +162,25 @@ export function useApplicationAccess(draft:Draft, experiment:Experiment | undefi
     report.gate_policy === 'holdout_mean_gt_3pp_v1' && report.can_apply !== false && report.proof_valid === true && report.proof_issued === true);
 }
 
+function budgetNotice(report?: VerificationReport['external_report']) {
+  if (!report?.budget_status) return null;
+  const {recorded,max_trials:limit} = report.trial_progress ?? {};
+  const counts = Number.isSafeInteger(recorded) && Number.isSafeInteger(limit)
+    ? `已记录 ${recorded} 次作答，批准上限 ${limit} 次。` : '';
+  return <p role="alert" className="rsi-engine-alert">
+    {report.budget_status === 'exceeded' ? '已超出评测预算。' : '历史记录与批准的评测计划不一致。'}
+    {counts}保留历史记录，停止追加评测和新写回。
+  </p>;
+}
+
 export function TrialMeter({compact=false}: {compact?:boolean}) {
   const live = useContext(RunContext);
   if (!live) return null;
   const {report, handoff, state, updated} = live;
+  const warning = budgetNotice(report?.external_report) ?? budgetNotice(handoff?.external_report);
+  if (warning) return warning;
+  const skipped = skippedTest(report?.external_report) || skippedTest(handoff?.external_report);
+  if (skipped) return <div className="trial-meter" role="status">保留原版 V0 · 已跳过独立测试</div>;
   const progress = report?.trial_progress;
   const status = report?.status ?? handoff?.status;
   const started = report?.run_id && ['running','pausing','paused','failed','completed','cancelled'].includes(report.status);
@@ -242,18 +263,26 @@ export function HandoffReview({reset,confirmed,destination}: {reset:()=>void;con
   const [copy, note] = useState('');
   if (!live) return null;
   const {handoff:h, query, busy, error} = live;
+  const warning = budgetNotice(h?.external_report) ?? budgetNotice(live.report?.external_report);
+  if (warning) return <section className="rsi-engine-card">{warning}
+    {error && <p role="alert">{error}</p>}
+    <button className="rsi-engine-btn" disabled={busy} onClick={() => query()}>查询原任务</button>
+  </section>;
+  if (skippedTest(h?.external_report)) return <SkippedTest/>;
+  const invalid = !!h && !reviewable(h, h.reproduction);
   return <section className="rsi-engine-card"><h3>任务交接 · UEP Skill</h3>
     {error && <p role="alert">{error}</p>}
     {h && <><p role="status">{labels[h.status] ?? h.status} · {h.exp_id} · 第 {h.round} 轮 · 有效期至 {h.expires_at}</p>
       {h.read_only || h.run_id ? <p>仅跟踪原任务 {h.run_id ?? '（交接已失效）'}，无法使用旧指令重新启动。</p> : <>
+      <BudgetReview receipt={h} recipe={h.reproduction}/>
       <pre className="rsi-engine-pre">{h.prompt}</pre>
       <details><summary>查看接入方法</summary>将指令交给已绑定的 Agent，通过可信的 UEP Skill 领取。复制不等于授权。本计划只允许启动一次，写回需另行确认。</details>
       <button className="rsi-engine-btn" onClick={async () => {
         try { await navigator.clipboard.writeText(h.prompt); note('已复制，尚未确认送达'); } catch { note('请手动复制上方指令'); }
       }}>复制 Prompt</button><span role="status">{copy}</span>
-      {destination?.host === 'penguin' && h.status === 'authorized' && !error && !busy &&
+      {destination?.host === 'penguin' && h.status === 'authorized' && !error && !busy && !invalid &&
         <PenguinHandoff key={h.handoff_id} item={h} destination={destination}/>}
-      {h.status === 'pending' && <button className="rsi-engine-btn primary" disabled={busy || !!error} onClick={()=>query('authorize',()=>{ if (visible.current) confirmed?.(); })}>{busy?'正在核对授权…':'授权本次启动'}</button>}
+      {h.status === 'pending' && <button className="rsi-engine-btn primary" disabled={busy || !!error || invalid} onClick={()=>query('authorize',()=>{ if (visible.current) confirmed?.(); })}>{busy?'正在核对授权…':'授权本次启动'}</button>}
       {['pending','authorized'].includes(h.status) && <button className="rsi-engine-btn" disabled={busy || !!error} onClick={() => query('revoke')}>撤销交接</button>}
       </>}
       {['expired','revoked'].includes(h.status) && <button className="rsi-engine-btn" onClick={reset}>返回配置</button>}</>}

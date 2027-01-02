@@ -7,17 +7,20 @@ import { parseSession } from './engine-metrics';
 import { draftReferences } from './draftStorage';
 import { targetKey } from './selection';
 import { sourceLabel, targetLabel } from './skillCatalog';
-import { sessionPage } from './sessionTasks';
+import { MAX_SELECTED_SESSIONS, previewSessionFile, sessionPage } from './sessionTasks';
 import Engine from './Engine';
 import Delivery from './Delivery';
 import SessionLibrary from './SessionLibrary';
 import BenchmarkPicker from './BenchmarkPicker';
+import BackupPath from './BackupPath';
 import './steps.css';
 
 const drivers = [['penguin', 'Penguin'], ['codex', 'Codex CLI'], ['claude_code', 'Claude Code'], ['opencode', 'OpenCode']] as const;
 
 export default function Panel(p: PanelProps) {
-  if (p.localConnection && (p.node === 'agent' || p.node === 'adapter')) return p.localConnection;
+  if (p.localConnection && (p.node === 'agent' || p.node === 'adapter')) return <section className="step-form">
+    {p.localConnection}<footer><button type="button" onClick={()=>p.open(null)}>取消</button></footer>
+  </section>;
   const key = JSON.stringify([p.canvasId, p.node, p.draft.source?.source_id, p.draft.target?.version, p.round]);
   if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
   if (p.node === 'engine' && !p.experiment && (!p.draft.source || !p.draft.target || !p.draft.benchmark)) {
@@ -50,7 +53,7 @@ function Steps(p: PanelProps) {
   const {draft, overview, open, node, api, experiment} = p;
   const {source, target, connector, benchmark, history} = draft;
   const discovery=useContext(DiscoveryContext);
-  const [editing, edit] = useState(node==='sessions' && !!draft.sessionIndex);
+  const [editing, edit] = useState(false);
   const [choice, choose] = useState('');
   const [driver, chooseDriver]=useState('');
   const sources=overview.sources.filter(s=>s.driver===driver);
@@ -59,9 +62,8 @@ function Steps(p: PanelProps) {
   const [filter, search] = useState('');
   const [list, show] = useState<Target[] | undefined>(draft.catalog?.scannedScope!==undefined ? draft.catalog.skills.filter(t=>t.source_id===source?.source_id) : undefined);
   const [preview, select] = useState<Target & {markdown: string; files: string[]}>();
-  const [local, update] = useState<Draft | undefined>(()=>draft.sessionIndex ? {
-    source,connector,target,sessionIndex:draft.sessionIndex,imported:draft.imported,selectedSessions:draft.imported??[],
-  } : undefined);
+  const [local, update] = useState<Draft>();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [busy, pending] = useState('');
   const [error, fail] = useState('');
   const request = useRef<AbortController | null>(null);
@@ -79,7 +81,10 @@ function Steps(p: PanelProps) {
         ? [refs.history,refs.sessions,!!d.materialAllowed,d.evidence] : node==='bench'
         ? [refs.bank,refs.content,refs.split] : node==='skill' ? refs.backup : refs.source);
     };
-    if (saved && identity(next)===identity(draft)) return open(null);
+    if (saved && identity(next)===identity(draft)) {
+      if (node === 'skill' && next.target?.backup_path) p.setDraft({...draft, target: next.target});
+      return open(null);
+    }
     p.setDraft({...next, planRef: undefined, reservedExpId: undefined});
     p.finishStep?.();
   }
@@ -99,7 +104,7 @@ function Steps(p: PanelProps) {
     <p>{source && sourceLabel(source)}</p>
     {node === 'agent' && <p>已选择来源，{connector ? '已确认连接器' : '下一步请确认连接器'}。</p>}
     {node === 'adapter' && <p>已连接 · {connector?.name ?? 'Adapter'} · 版本 {connector?.version ?? '未提供'}</p>}
-    {node === 'skill' && <><p>{target?.path ?? target?.target_id} · {target?.scope}</p><details><summary>查看备份</summary>
+    {node === 'skill' && <><p>{target?.path ?? target?.target_id} · {target?.scope}</p>{target?.backup_path ? <BackupPath path={target.backup_path}/> : <small>本次备份未返回文件路径。</small>}<details><summary>查看备份</summary>
       <p>{target?.version}</p><p>{target?.backup_ref ?? '历史记录未提供引用'}</p></details><p>下一步确认历史会话。</p></>}
     {node === 'sessions' && <><p>{history === 'skipped' ? '本轮未使用历史会话' : `已选 ${rows.length} 条会话，下一步选择测试题库。`}</p>
       {rows.map(row => <details key={row.session_id}><summary>{row.session_id} · revision {row.stored_revision}</summary>
@@ -114,7 +119,8 @@ function Steps(p: PanelProps) {
       <button className="primary" onClick={() => open(null)}>返回画布</button></footer>
   </section>;
   if (node === 'agent') return <section className="desktop-tools step-form">
-    <small>请选择专用项目。本步只保存来源，不安装或扫描。</small>
+    <button className="primary step-action" onClick={p.refresh}>扫描 Harness</button>
+    <small>选择专用项目。连接后才能扫描 Skill 和对话。</small>
     <div className="harness-grid">{drivers.map(([kind,name])=>{
       const available=overview.sources.filter(s=>s.driver===kind);
       return <button key={kind} data-driver={kind} aria-pressed={kind===driver} onClick={()=>{chooseDriver(kind);choose('');}}>
@@ -127,10 +133,11 @@ function Steps(p: PanelProps) {
     {selected && <div><strong>{sourceLabel(selected)}</strong><p>项目 {selected.project_id ?? session.project_id ?? '未提供'} · Agent {selected.agent_id ?? session.agent_id ?? '未提供'}</p>
       {selected.codex_home && <details><summary>专用 CODEX_HOME</summary><code>{selected.codex_home}</code></details>}</div>}
     {source && selected && selected.source_id !== source.source_id && <p>原来源 {source.name} 将替换。连接器、备份、会话、题库和计划需重新确认。</p>}
-    <footer>{cancel}<button className="primary" disabled={!selected} onClick={() => {
+    <button className="primary" disabled={!selected} onClick={() => {
       if (!selected || selected.source_id === source?.source_id) return open(null);
       void discovery?.run('agent',async () => ({count:1,reveal:()=>save({source:selected})}));
-    }}>确认使用</button></footer>
+    }}>确认使用</button>
+    <footer>{cancel}</footer>
   </section>;
   if (!source) return <p role="alert">请先选择 Harness。</p>;
   if (node === 'adapter') {
@@ -171,81 +178,89 @@ function Steps(p: PanelProps) {
     }).catch(e=>fail(e instanceof Error?e.message:'连接失败，请重试。'));
     return <section className="desktop-tools step-form">
       <strong>{sourceLabel(source)}</strong>
+      <button className="primary step-action" disabled={!!busy} onClick={connect}>
+        {error?'重试':source.driver==='codex'?'连接 Codex CLI':'连接'}
+      </button>
       <p>{source.pending_connection?'使用内置 Adapter 连接专用项目。':'检查现有连接与读取权限。'}不安装 Hook，不扫描资产。</p>
       <details><summary>连接范围与权限</summary><p>{[source.project_id,source.agent_id].filter(Boolean).join(' · ')}</p>
         {source.codex_home && <code>{source.codex_home}</code>}<p>仅限当前来源的 Skill 和会话。</p></details>
       {status}
       {error && <details><summary>本机接入帮助</summary><SourceSetup driver={source.driver} refresh={p.refresh}/></details>}
-      <footer>{cancel}<button className="primary" disabled={!!busy} onClick={connect}>
-        {error?'重试':source.driver==='codex'?'连接 Codex CLI':'连接'}
-      </button></footer>
+      <footer>{cancel}</footer>
     </section>;
   }
   if (node === 'skill') {
     const identity = (row: Target) => ({target_id: row.target_id, scope: row.scope, version: row.version});
     return <section className="desktop-tools step-form"><strong>{sourceLabel(source)}</strong>
-      {preview ? <><button disabled={!!busy} onClick={() => select(undefined)}>返回列表</button>
-        <h3>确认目标与备份</h3><p>{preview.path} · {preview.scope} · {preview.version}</p>
-        <pre>{preview.markdown}</pre><p>完整包：{preview.files.join('、')}。保存到 UEP 受控备份，写回后可单独确认回滚。</p>
-        {target && <p>{target.target_id} → {preview.target_id}。更换目标后需重新确认会话、题库和计划。</p>}
-        <footer>{cancel}<button className="primary" disabled={!!busy} onClick={() => void run('备份中…', async signal => {
-          if (target?.backup_ref && targetKey(target) === targetKey(preview) && target.version === preview.version) return open(null);
+      <div className="step-actions">
+        <button className="primary" disabled={!!busy} onClick={()=>void run('正在扫描…',async signal=>{
+          select(undefined); show(undefined); search('');
+          const result=await api<{targets:Target[]}>(`${path}/targets/preview`,{kind:'skill',include_sections:true,scope:scope.trim() || undefined},signal);
+          signal.throwIfAborted();
+          show(result.targets.filter(t=>t.source_id===source.source_id && (!scope.trim() || t.scope===scope.trim())));
+        })}>开始扫描</button>
+        <label>范围<input value={scope} disabled={!!busy} placeholder="此来源的授权范围" onChange={e=>{setScope(e.target.value);select(undefined);show(undefined);}}/></label>
+      </div>
+      {status}
+      {!list?.length ? <small>{list ? '当前范围没有 Skill' : '尚未扫描'}</small> : <input type="search" placeholder="搜索名称或路径" value={filter} disabled={!!busy} onChange={e=>{search(e.target.value);select(undefined);}}/>}
+      <div className="step-choices">
+        {list?.filter(t => `${t.target_id} ${t.path}`.includes(filter)).map(row => <button className="skill-choice" key={targetKey(row)}
+          aria-pressed={!!preview && targetKey(preview)===targetKey(row)} disabled={!!busy || !row.version} onClick={() => void run('预览中…', async signal => {
+            select(undefined);
+            const result = await api<{target: Target & {markdown:string; files:string[]}}>(`${path}/targets/preview`, identity(row), signal);
+            signal.throwIfAborted();
+            const item = result.target;
+            if (!item?.markdown || !Array.isArray(item.files) || item.version !== row.version || targetKey(row) !== targetKey(item)) throw new Error('版本或正文无法核实，请重新扫描。');
+            select(item);
+          })}>{targetLabel(row.target_id)} · {row.scope}<small>{row.path}</small></button>)}
+      </div>
+      {preview && <>
+        <strong>已选 {targetLabel(preview.target_id)} · {preview.files.length} 个文件</strong>
+        <details><summary>查看内容与版本</summary><p>{preview.version}</p><pre>{preview.markdown}</pre><p>{preview.files.join('、')}</p></details>
+        {target && targetKey(target)!==targetKey(preview) && <p>更换目标后需重新确认会话、题库和计划。</p>}
+      </>}
+      <footer>{cancel}{preview && <button className="primary" disabled={!!busy} onClick={() => void run('备份中…', async signal => {
           const {target: saved} = await api<{target: Target}>(`${path}/targets/import`, {...identity(preview), backup:true}, signal);
           signal.throwIfAborted();
           if (!saved?.backup_ref || !saved.version || saved.version !== preview.version || targetKey(saved) !== targetKey(preview)) throw new Error('备份未核实，请重新扫描。');
-          save({source, connector, target: {...identity(saved), source_id: source.source_id, binding_id:saved.binding_id, backup_ref:saved.backup_ref, path:preview.path}});
+          save({source, connector, target: {...identity(saved), source_id: source.source_id, binding_id:saved.binding_id, backup_ref:saved.backup_ref, backup_path:saved.backup_path, path:preview.path}});
           p.refresh();
-        })}>确认目标并备份</button></footer></> : <>
-        <label>范围<input value={scope} disabled={!!busy} placeholder="此来源的授权范围" onChange={e => { setScope(e.target.value); show(undefined); }}/></label>
-        <button disabled={!!busy} onClick={()=>{
-          fail('');
-          void discovery?.run('skill',async signal=>{
-            const result=await api<{targets:Target[]}>(`${path}/targets/preview`,{kind:'skill',include_sections:true,scope:scope.trim() || undefined},signal);
-            signal.throwIfAborted();
-            const skills=result.targets.filter(t=>t.source_id===source.source_id && (!scope.trim() || t.scope===scope.trim()));
-            return {count:skills.length,reveal:()=>{
-              p.setDraft(current=>({...current,catalog:{sources:[source],skills,issues:[],scannedScope:scope.trim()}}));
-              p.finishStep?.();
-            }};
-          }).catch(e=>fail(e instanceof Error?e.message:'扫描失败，请重试。'));
-        }}>开始扫描</button>
-        {!list?.length ? <small>{list ? '当前范围没有 Skill' : '尚未扫描'}</small> : <input type="search" placeholder="搜索名称或路径" value={filter} onChange={e => search(e.target.value)}/>}
-        {list?.filter(t => `${t.target_id} ${t.path}`.includes(filter)).map(row => <button key={targetKey(row)} disabled={!!busy || !row.version} onClick={() => void run('预览中…', async signal => {
-          const result = await api<{target: Target & {markdown:string; files:string[]}}>(`${path}/targets/preview`, identity(row), signal);
-          signal.throwIfAborted();
-          const item = result.target;
-          if (!item?.markdown || !Array.isArray(item.files) || item.version !== row.version || targetKey(row) !== targetKey(item)) throw new Error('版本或正文无法核实，请重新扫描。');
-          select(item);
-        })}>{targetLabel(row.target_id)} · {row.scope} · {row.path} · {row.version}</button>)}
-        <footer>{cancel}</footer></>}{status}</section>;
+        })}>确认目标并备份</button>}</footer>
+    </section>;
   }
   if (node === 'bench') return <BenchmarkPicker {...p} onSave={save}/>;
-  if (local) return <SessionLibrary {...p} open={next=>{
-    if (next===null) p.setDraft(current=>({...current,sessionIndex:undefined}));
-    open(next);
-  }} draft={local} setDraft={change => {
+  const importBlocked = Array.isArray(overview.session.scopes) &&
+    (!session.scopes.includes('experiment:run') || !session.scopes.includes('experiment:read'));
+  if (local) return <SessionLibrary {...p} onChangeOrigin={()=>update(undefined)} draft={local} setDraft={change => {
     const next = typeof change === 'function' ? change(local) : change;
     if (next.imported?.length && !next.selectedSessions) save({...next, history:'confirmed', sessionIndex:undefined});
     else update(next);
   }}/>;
   return <section className="desktop-tools step-form"><strong>{sourceLabel(source)}</strong>
-    <p>只读取所选来源的索引，预览后再决定用途。更改会话需重新确认题库与计划。</p>
-    <button disabled={!!busy} onClick={()=>{
-      fail('');
-      void discovery?.run('sessions',async signal=>{
+    <div className="step-actions">
+      <button className="primary" disabled={!!busy} onClick={()=>void run('扫描中…',async signal=>{
         const sessionIndex=await sessionPage(api,source.source_id,0,signal,false);
         signal.throwIfAborted();
-        return {count:sessionIndex.items.length,reveal:()=>{
-          p.setDraft(current=>({...current,sessionIndex}));
-          p.finishStep?.();
-        }};
-      }).catch(e=>fail(e instanceof Error?e.message:'读取失败，请重试。'));
-    }}>扫描历史会话</button>
-    <button disabled={!!busy} onClick={()=>void run('读取索引中…',async signal=>{
-      const sessionIndex=await sessionPage(api,source.source_id,0,signal,true);
-      signal.throwIfAborted();
-      update({source,connector,target,sessionIndex,imported:draft.imported,selectedSessions:draft.imported??[]});
-    })}>复用已授权快照</button>{status}
+        update({source,connector,target,imported:draft.imported,sessionIndex,selectedSessions:[]});
+      })}>扫描历史会话</button>
+      <button disabled={!!busy || importBlocked} onClick={()=>fileInput.current?.click()}>导入对话</button>
+      <input ref={fileInput} disabled={importBlocked} type="file" hidden multiple accept=".json,.jsonl" aria-label="选择对话文件" onChange={e=>{
+        const files = Array.from(e.currentTarget.files ?? []);
+        e.currentTarget.value = '';
+        if (!files.length) return;
+        void run('读取文件中…',async signal=>{
+          if (files.length > MAX_SELECTED_SESSIONS || files.reduce((n,file)=>n+file.size,0) > 8*1024*1024) {
+            throw new Error(`最多选择 ${MAX_SELECTED_SESSIONS} 个文件，合计不超过 8 MiB。`);
+          }
+          const items = await Promise.all(files.map(async file=>previewSessionFile(source.source_id,await file.text(),file.name)));
+          signal.throwIfAborted();
+          update({source,connector,target,imported:draft.imported,sessionIndex:{items,next:null,files:true},selectedSessions:items});
+        });
+      }}/>
+    </div>
+    <small>{importBlocked ? '当前连接不允许导入并回读对话文件，请使用扫描。' :
+      '可导入 JSON 或 Codex JSONL 文件，每个文件一条对话。只读取用户请求，确认前不会上传。'}</small>
+    {status}
     <footer>{cancel}</footer>
   </section>;
 }

@@ -2,7 +2,7 @@ import { StepNotice, type StepSignal } from './stepMotion';
 import { useApplicationAccess } from './RunMonitor';
 import { useContext, useEffectEvent, useLayoutEffect, useRef, type ComponentType, type ReactElement } from 'react';
 import type { PanelProps } from './contract.js';
-import { NODE_ART_ID, NODE_LABELS } from './canvasGeometry.js';
+import { NODE_ORDER, NODE_LABELS } from './canvasGeometry.js';
 import { SvgIcon } from './boardIcons.js';
 import { DiscoveryContext, scanText } from './discovery.js';
 import { isPlanningRound } from './canvasState.js';
@@ -220,9 +220,9 @@ function NodeDialog({
       >
         <header className="panel-head between">
           <div className="row panel-head-left">
-            <SvgIcon id={NODE_ART_ID[node]} size={18} />
+            <span className="step-number" aria-hidden="true">{NODE_ORDER.indexOf(node) + 1}</span>
             <div className="panel-titles">
-              <strong>{node==='engine'?'⑥ 自进化引擎':node==='delivery'?'⑦ 应用结果':node === 'agent' ? '① 选择 Harness' : node === 'bench' ? '⑤ 导入 Benchmark' : node === 'skill' ? '③ 选择优化目标' : node === 'sessions' ? '④ 选择历史会话' : '② 安装连接器'}</strong>
+              <strong>{node==='engine'?'自进化引擎':node==='delivery'?'应用结果':node === 'agent' ? '选择 Harness' : node === 'bench' ? '选择题库' : node === 'skill' ? '选择优化目标' : node === 'sessions' ? '选择历史会话' : '安装连接器'}</strong>
               <span>
                 {canvasName === '未命名实验' && !experiment ? '' : canvasName}
                 {experiment ? ` · 第 ${round} 轮` : ''}

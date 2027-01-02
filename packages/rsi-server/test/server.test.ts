@@ -111,7 +111,7 @@ describe("startRsiServer", () => {
 });
 
 describe("experiment run recovery on start", () => {
-  it("fails stale queued/running experiment runs at boot and clears active_run", async () => {
+  it("fails stale queued, running and legacy paused runs at boot and clears active_run", async () => {
     const dataDir = await tempDir();
     const at = "2026-11-30T00:00:00.000Z";
     const seeded = openRsiDatabase(path.join(dataDir, "rsi.db"));
@@ -169,6 +169,7 @@ describe("experiment run recovery on start", () => {
       });
       repo.upsertExperimentRun(run("run-stale-queued", "queued"));
       repo.upsertExperimentRun(run("run-stale-running", "running"));
+      repo.upsertExperimentRun(run("run-stale-paused", "paused"));
       repo.upsertExperimentRun(run("run-stale-stage", "running", "diagnose_eval"));
       repo.upsertExperimentRun(run("run-stale-completed", "completed"));
     } finally {
@@ -185,7 +186,7 @@ describe("experiment run recovery on start", () => {
       const check = openRsiDatabase(path.join(dataDir, "rsi.db"));
       try {
         const repo = new RsiRepo(check);
-        for (const runId of ["run-stale-queued", "run-stale-running", "run-stale-stage"]) {
+        for (const runId of ["run-stale-queued", "run-stale-running", "run-stale-paused", "run-stale-stage"]) {
           const recovered = repo.getExperimentRun(runId);
           expect(recovered?.status).toBe("failed");
           expect(recovered?.error).toMatchObject({ code: "server_restarted" });
@@ -267,6 +268,12 @@ describe("experiment run recovery on start", () => {
 });
 
 describe("cli", () => {
+  it("refuses the removed in-process driver option before listening", async () => {
+    const { io, err } = capture();
+    expect(await runCli(["serve", "--experiment-drivers", "fixture.mjs"], io)).toBe(1);
+    expect(err.join("\n")).toContain("--experiment-drivers is no longer supported");
+  });
+
   it("prints a stable admin token and reports status from the lock", async () => {
     const dataDir = await tempDir();
     const previous = process.env.RSI_ADMIN_TOKEN;

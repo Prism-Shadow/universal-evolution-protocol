@@ -1,49 +1,17 @@
+import { createHash } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { taskDigests } from "../src/project/checks.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { crc32, deflateRawSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { BenchmarkStore } from "../src/benchmarks/store.js";
 import { sourceFiles } from "../src/benchmarks/source-files.js";
 import { admin, openStack } from "./helpers.js";
+import { file, zip } from "./zip-fixture.js";
 
-const file = (rel_path: string, text: string) => ({ rel_path, content_base64: Buffer.from(text).toString("base64") });
 const official = [file("benchmark_config.toml", 'id = "sample"\ntitle = "Sample"\n'),
   file("CASE-001-a/statement/README.md", "first"), file("CASE-002-b/statement/README.md", "second")];
 const preview = {format:"workbench_source",preview:true};
-
-// Tiny, deterministic deflated ZIPs. Keep control of names and attributes for invalid inputs.
-function zip(entries: ReturnType<typeof file>[], mode = 0x81a4) {
-  const local: Buffer[] = [], central: Buffer[] = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const name = Buffer.from(entry.rel_path), content = Buffer.from(entry.content_base64,"base64");
-    const compressed = deflateRawSync(content);
-    const header = Buffer.alloc(30);
-    header.writeUInt32LE(0x04034b50);
-    header.writeUInt16LE(20,4);
-    header.writeUInt16LE(8,8);
-    header.writeUInt32LE(crc32(content),14);
-    header.writeUInt32LE(compressed.length,18);
-    header.writeUInt32LE(content.length,22);
-    header.writeUInt16LE(name.length,26);
-    const dir = Buffer.alloc(46);
-    dir.writeUInt32LE(0x02014b50);
-    dir.writeUInt16LE(0x314,4);
-    header.copy(dir,6,4,30);
-    dir.writeUInt16LE(mode,40);
-    dir.writeUInt32LE(offset,42);
-    central.push(dir,name);
-    local.push(header,name,compressed);
-    offset += header.length + name.length + compressed.length;
-  }
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50);
-  end.writeUInt16LE(entries.length,8);
-  end.writeUInt16LE(entries.length,10);
-  end.writeUInt32LE(Buffer.concat(central).length,12);
-  end.writeUInt32LE(offset,16);
-  return Buffer.concat([...local,...central,end]);
-}
 
 const stacks: Awaited<ReturnType<typeof openStack>>[] = [];
 afterEach(async () => {
@@ -224,4 +192,124 @@ it("rejects duplicate paths, traversal, links, CRC damage, forged lengths and ex
     [file("../escape","x")],[{...file("a","x"),symlink:true}],[file("large","x".repeat(2*1024*1024+1))]]) {
     await expect(sourceFiles({...preview,files})).rejects.toMatchObject({name:"BenchmarkError"});
   }
+});
+
+const release = {...preview,github_url:"https://github.com/example/office/releases/tag/v1"};
+function releaseFixture(multiple = false, broken = false, verifier = "SECRET_VERIFIER") {
+  const files = [file("demo/skills/office-v0/SKILL.md","DO_NOT_INSTALL"),
+    ...Array.from({length:5}, (_,i) => {
+      const dir = "demo/benchmark/"+(i ? "test" : "train")+"/task-"+i;
+      return [file(dir+"/task.toml",'[metadata]\nrsi_task_id = "task-'+i+'"'),
+        file(dir+"/instruction.md","Question "+i),file(dir+"/environment/Dockerfile","FROM scratch"),
+        file(dir+(i ? "/rubric/README.md" : "/rubric.md"),"Custom rule "+i),
+        file(dir+"/tests/test.sh",verifier)];
+    }).flat()];
+  if (broken) files.pop();
+  const bytes = zip(files);
+  const asset = {state:"uploaded",id:1,name:"office.zip",size:bytes.length,
+    digest:"sha256:"+createHash("sha256").update(bytes).digest("hex")};
+  const fetch = vi.fn(async (url:string) => {
+    if (url.endsWith("/releases/tags/v1")) return Response.json({tag_name:"v1",
+      assets:multiple ? [asset,{...asset,id:2,name:"other.zip"}] : [asset]});
+    if (url.endsWith("/releases/assets/1")) return new Response(bytes);
+    throw new Error("unexpected request");
+  });
+  vi.stubGlobal("fetch",fetch);
+  return fetch;
+}
+
+type Post = Awaited<ReturnType<typeof consoleFixture>>["post"];
+async function waitForRelease(post:Post, request:object) {
+  return vi.waitFor(async () => {
+    const response = await post(request);
+    expect(response.status).not.toBe(202);
+    return response;
+  },{timeout:5000,interval:20});
+}
+
+it("pins the chosen Release ZIP until confirmation and saves only the executable Harbor benchmark", async () => {
+  const {post,stack} = await consoleFixture();
+  const network = releaseFixture(true);
+  expect(await (await post(release)).json()).toMatchObject({status:"select_asset",release_assets:[{id:1},{id:2}]});
+  expect(network).toHaveBeenCalledTimes(1);
+  expect((await post({...release,asset_id:3})).status).toBe(400);
+  const start = await post({...release,asset_id:1});
+  expect(start.status).toBe(202);
+  const {release_job} = await start.json() as {release_job:string};
+  const poll = {...release,release_job};
+  expect((await post({...poll,github_url:release.github_url+"2"})).status).toBe(409);
+  expect((await post({...poll,asset_id:2})).status).toBe(409);
+  const other = await admin(stack.app,"/admin/v1/console-tokens",{
+    method:"POST", body:JSON.stringify({project_id:"p1",name:"other"}),
+  });
+  const {secret} = await other.json() as {secret:string};
+  expect((await stack.app.request("/console/v1/benchmarks/import",{method:"POST",body:JSON.stringify(poll),
+    headers:{authorization:"Bearer "+secret,"content-type":"application/json"}})).status).toBe(409);
+  const ready = await waitForRelease(post,poll);
+  expect(ready.status).toBe(200);
+  const p = await ready.json() as Preview & {release_asset:{sha256:string}};
+  expect(p).toMatchObject({benchmark_id:"office",status:"published",grading:"harbor_ref",runtime_verified:false,
+    release_asset:{name:"office.zip",id:1},diagnostic:1,holdout:4,allow_uneven_split:true});
+  expect(JSON.stringify(p)).not.toMatch(/SECRET|Question|DO_NOT_INSTALL|task_dir|snapshot_sha/);
+  const store = new BenchmarkStore(stack.dir);
+  expect(await store.listBenchmarks("p1")).toEqual([]);
+  const request = confirm(poll,p);
+  expect((await post({...request,expected_content_sha256:"changed"})).status).toBe(409);
+  expect((await post({...request,expected_split_digest:"changed"})).status).toBe(409);
+  const saved = await post(request);
+  expect(saved.status,await saved.clone().text()).toBe(201);
+  expect(await saved.json()).toMatchObject({benchmark:{content_sha256:p.content_sha256,split_digest:p.split_digest,
+    manifest:{origin:{kind:"zip",ref:p.release_asset.sha256}},allow_uneven_split:true,split:p.split}});
+  expect((await post(request)).status).toBe(409);
+  expect(network).toHaveBeenCalledTimes(4); // three metadata lookups, one asset download
+  const detail = await store.getBenchmarkDetail("p1","office");
+  const harbor = (await store.readHarborConfig("p1","office"))!;
+  for (const item of detail.cases) {
+    expect(item.rubric).toBe("Custom rule "+harbor.tasks[item.case_id]!.task_id.slice(-1));
+  }
+  expect(Object.keys(await taskDigests(harbor,detail.case_ids,detail.cases))).toEqual(detail.case_ids);
+  expect(await readFile(join(harbor.tasks[detail.case_ids[0]!]!.task_dir,"tests/test.sh"),"utf8")).toBe("SECRET_VERIFIER");
+  expect(JSON.stringify(detail)).not.toMatch(/SECRET|DO_NOT_INSTALL|task_dir/);
+  expect((await readdir(join(stack.dir,"benchmarks","p1"),{recursive:true})).join("\n")).not.toMatch(/SKILL.md|\.tmp-release|asset.zip/);
+});
+
+it("rejects mixed sources and incomplete Release tasks, and supports discarding a preview", async () => {
+  const {post,stack} = await consoleFixture();
+  const network = releaseFixture(false,true);
+  for (const extra of [{preview:false},{zip_base64:"abc"},{files:[]},{snapshot_sha:"x"},{split:{}}]) {
+    expect((await post({...release,...extra})).status).toBe(400);
+  }
+  expect(network).not.toHaveBeenCalled();
+  const start = async () => {
+    const r = await post(release);
+    expect(r.status).toBe(202);
+    return {...release,release_job:((await r.json()) as {release_job:string}).release_job};
+  };
+  const response = await waitForRelease(post,await start());
+  expect(response.status).toBe(400);
+  expect(await response.text()).toMatch(/test\.sh/);
+  releaseFixture();
+  const request = await start();
+  expect((await waitForRelease(post,request)).status).toBe(200);
+  expect(await (await post({...request,cancel:true})).json()).toEqual({status:"cancelled"});
+  expect((await post(request)).status).toBe(409);
+  await vi.waitFor(async () => expect(await readdir(join(stack.dir,"benchmarks","p1"))).toEqual([]));
+});
+
+it("reuses an identical Release and refuses to overwrite it when only the verifier changes", async () => {
+  const {post,stack} = await consoleFixture();
+  async function save(verifier:string) {
+    releaseFixture(false,false,verifier);
+    const start = await (await post(release)).json() as {release_job:string};
+    const request = {...release,release_job:start.release_job};
+    const p = await (await waitForRelease(post,request)).json() as Preview;
+    return post(confirm(request,p));
+  }
+  expect((await save("original")).status).toBe(201);
+  expect((await save("original")).status).toBe(201);
+  expect((await save("changed")).status).toBe(409);
+  const store = new BenchmarkStore(stack.dir);
+  const config = (await store.readHarborConfig("p1","office"))!;
+  expect(await readFile(join(config.source_dir,"train","task-0","tests","test.sh"),"utf8")).toBe("original");
+  expect(await readdir(join(stack.dir,"benchmarks","p1"))).toEqual(["office"]);
 });

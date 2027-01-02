@@ -104,9 +104,6 @@ importers:
       '@prismshadow/amsp':
         specifier: ^0.2.21
         version: 0.2.21
-      '@prismshadow/rsi-eval-cell':
-        specifier: workspace:^
-        version: link:../rsi-eval-cell
       '@prismshadow/rsi-protocol':
         specifier: workspace:^
         version: link:../rsi-protocol

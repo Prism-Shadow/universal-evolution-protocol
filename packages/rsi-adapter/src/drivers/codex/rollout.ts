@@ -10,6 +10,7 @@ import { lstat, open, readdir, readFile, stat as fsStat } from "node:fs/promises
 import path from "node:path";
 import { createZstdDecompress } from "node:zlib";
 import type { AmspRecord } from "@prismshadow/amsp/records";
+import { RsiError } from "@prismshadow/rsi-protocol";
 import { cleanSessionTitle } from "../title.js";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
@@ -296,16 +297,19 @@ function parseSessionMetaHeader(line: string | null): {
   return { sessionId, workspace, startedAt, cliVersion };
 }
 
-async function collectJsonlFiles(dir: string, out: string[]): Promise<void> {
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+async function collectJsonlFiles(
+  dir: string, out: string[], onError: (error: NodeJS.ErrnoException) => null,
+): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(onError);
+  if (!entries) return;
   for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const abs = path.join(dir, entry.name);
-    const stat = await lstat(abs).catch(() => null);
+    const stat = await lstat(abs).catch(onError);
     if (stat === null || stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) {
-      await collectJsonlFiles(abs, out);
+      await collectJsonlFiles(abs, out, onError);
     } else if (
-      stat.isFile() &&
+      stat.isFile() && stat.nlink === 1 &&
       (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst"))
     ) {
       out.push(abs);
@@ -320,8 +324,22 @@ export async function discoverRolloutFiles(
   const resolvedHome = path.resolve(codexHome);
   const roots = [path.join(resolvedHome, "sessions"), ...extraRoots.map((r) => path.resolve(r))];
   const rawFiles: string[] = [];
+  // A new home may have no sessions yet. A rollover can also remove an
+  // entry between readdir and open. Neither case is a failed scan.
+  let unreadable = false;
+  const onError = (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") unreadable = true;
+    return null;
+  };
   for (const root of roots) {
-    await collectJsonlFiles(root, rawFiles);
+    // Apply the same no-link rule to the sessions root as to its descendants.
+    const stat = await lstat(root).catch(onError);
+    if (!stat || stat.isSymbolicLink()) continue;
+    if (!stat.isDirectory()) {
+      unreadable = true;
+      continue;
+    }
+    await collectJsonlFiles(root, rawFiles, onError);
   }
 
   const seenPaths = new Set<string>();
@@ -331,10 +349,14 @@ export async function discoverRolloutFiles(
     if (seenPaths.has(key)) continue;
     seenPaths.add(key);
 
-    const head = await readHeadLine(filePath).catch(() => null);
+    const head = await readHeadLine(filePath).catch(onError);
     if (head === null) continue;
     const meta = parseSessionMetaHeader(head.firstLine);
-    if (meta === null) continue;
+    if (meta === null) {
+      // Ignore unrelated JSONL and files which Codex has just created.
+      if (head.sizeBytes && path.basename(filePath).startsWith("rollout-")) unreadable = true;
+      continue;
+    }
     const startedMs = Date.parse(meta.startedAt);
     const updatedAt =
       Number.isFinite(startedMs) && head.mtimeMs <= startedMs ? meta.startedAt : head.mtimeIso;
@@ -360,6 +382,11 @@ export async function discoverRolloutFiles(
     }
   }
   const rollouts = [...bySession.values()];
+  if (unreadable && !rollouts.length) {
+    throw new RsiError("source_unavailable", "无法读取 Codex 对话。请检查当前来源的 sessions 目录权限和会话文件格式。", {
+      phase: "pull_traces",
+    });
+  }
   if (rollouts.length > 0) {
     const titles = await resolveCodexTitles(
       resolvedHome,
