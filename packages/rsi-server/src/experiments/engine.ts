@@ -57,7 +57,7 @@ import type {
 import type { ModelCallMetrics } from "../project/recovery.js";
 import { ALGORITHM_CATALOG, DEFAULT_EXPERIMENT_ALGORITHM, SKILLOPT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import {
-  conflict, projectComplete,
+  conflict, projectComplete, projectTrialBudget,
   evaluationPlan, projectLosses, projectPlan, runtimeEvidenceIssue, type EvaluationPlan, type ProjectPlan,
 } from "../project/evaluation.js";
 import {
@@ -67,13 +67,13 @@ import {
   verificationPolicy,
   type VerificationMode,
 } from "./verification.js";
-import { verificationProgress, verificationReport } from "../project/report.js";
+import { externalProjectScores, verificationProgress, verificationReport } from "../project/report.js";
 import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
 import type { DiagnosticPolicy } from "../config.js";
 import type { TrialEvidence } from "./diagnostic-feedback.js";
 import { configured, parseAlgorithmConfig, type AlgorithmConfig, parseReproduction, studentDefaults, type Reproduction } from "./reproduction.js";
-import { externalReport, externalSettings, recordExternal } from "./external.js";
+import { externalReport, externalSettings, recordExternal, withinProjectBudget } from "./external.js";
 import { handoffFor, handoffReport, isExpired, makeHandoff, requireActive, type Handoff } from "./handoff.js";
 import { applyManualSkill, manualReview, type ManualBase } from "./manual-apply.js";
 import { evaluatorGuard } from "./evaluator-profile.js";
@@ -757,7 +757,7 @@ export class ExperimentService {
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     const { preview } = await prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input, source.harnessType,
-      state.execution === "external" && !state.reproduction ? resolveEvalConcurrency(undefined, this.deps.evalConcurrency) : undefined);
+      state.execution === "external" && !state.reproduction ? this.defaultEvalConcurrency() : undefined);
     // The plan request may choose a different concurrency from the creation request.
     const limits = preview.execution === "external" ? this.checkEvaluator?.(exp,preview) : undefined;
     const schedule = limits?.default_schedule;
@@ -871,7 +871,7 @@ export class ExperimentService {
     const archived = run && plan ? state.superseded?.[run.runId] : undefined;
     const task = handoffFor(row, round);
     const now = this.deps.now();
-    const status = run?.status ?? (isExpired(task, now) ? "expired" : "pending");
+    const status = run?.status ?? (isExpired(task, now, row) ? "expired" : "pending");
     const owner = !task || task.owner === auth.token.tokenId;
     const review = owner && auth.scopes.includes("experiment:run") && (!state.project || auth.scopes.includes("project:preview"));
     const external = task && handoffReport(row, task, now, review);
@@ -906,7 +906,8 @@ export class ExperimentService {
         manual && !current.deployed ? { manual_apply: manual.offer } : {}),
       ...(external ? {external_report:external, plan_id:task?.plan_id, status:external.status, result:external.status, stage:external.stage,
         completed:external.trial_progress.scored, trial_progress:external.trial_progress,
-        max_trials:external.trial_progress.planned, can_apply:false, proof_valid:false,
+        ...(state.project && externalProjectScores(external, state.project.split)),
+        max_trials:plan?.limit ?? task?.max_trials ?? external.trial_progress.planned, can_apply:false, proof_valid:false,
         ...(current.write_receipt ? { write_receipt: current.write_receipt, result: rolledBack ? "rolled_back" : "deployed" } : {})} : {}),
     };
   }
@@ -977,7 +978,7 @@ export class ExperimentService {
       }, {
         algorithm:body.algorithm, algorithm_config:algorithmConfig, reproduction,
         train_runs_per_case: trainRuns, runs_per_case: runsPerCase,
-        concurrency: concurrency ?? resolveEvalConcurrency(undefined, this.deps.evalConcurrency),
+        concurrency: concurrency ?? this.defaultEvalConcurrency(),
       });
     }
     if (benchmark.split.diagnostic.length === 0 || benchmark.split.holdout.length === 0) {
@@ -1212,6 +1213,10 @@ export class ExperimentService {
 
   diagnosticPolicy(): DiagnosticPolicy {
     return this.deps.diagnosticPolicy ?? "auto";
+  }
+
+  defaultEvalConcurrency() {
+    return resolveEvalConcurrency(undefined, this.deps.evalConcurrency);
   }
 
   listAlgorithms() {
@@ -1572,14 +1577,16 @@ export class ExperimentService {
       const now = this.deps.now();
       if (action === "create") {
         const project = state.project;
+        const projectConcurrency = project ? project.concurrency ?? prior?.concurrency ?? this.defaultEvalConcurrency() : undefined;
         if (project) {
           // Recheck the saved directory, evidence, algorithm and budget inside the
           // experiment lock. Never convert an old internal run or fixed comparison.
           if (!verifyProject || project.comparison || !project.algorithm || project.rolledBack ||
               project.recovery || project.completed || this.deps.repo.listRoundRuns(expId, round).length ||
-              input.plan_id !== project.id || (input.concurrency !== undefined && input.concurrency !== project.concurrency)) conflict();
+              input.plan_id !== project.id || (input.concurrency !== undefined && input.concurrency !== projectConcurrency)) conflict();
           const checked = await verifyProject();
-          if (checked.plan_id !== project.id || checked.mode !== "evolve") conflict();
+          if (checked.plan_id !== project.id || checked.mode !== "evolve" || checked.max_trials !== project.limit ||
+              checked.concurrency !== projectConcurrency || checked.train_runs_per_case !== row.runsPerCase) conflict();
           state.execution = "external";
           state.verification_mode = "evolve";
           state.train_runs_per_case = row.runsPerCase;
@@ -1590,13 +1597,21 @@ export class ExperimentService {
             Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency", "execution"].includes(k))) conflict();
         if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
         const { preview, manual, evidence } = project
-          ? await this.consolePlan(row, this.experimentSource(auth, row), {concurrency: project.concurrency})
+          ? await this.consolePlan(row, this.experimentSource(auth, row), {concurrency: projectConcurrency})
           : await this.checkedPlan(auth, expId, round, { concurrency: input.concurrency });
-        if (project) preview.plan_id = project.id;
+        if (project) {
+          // The ordinary Console estimate must not replace a saved project's
+          // fixed ceiling. A dedicated evaluator cannot expand the plan either.
+          const budget = projectTrialBudget(project.split, row.runsPerCase);
+          if (budget.max_trials !== project.limit || preview.max_trials !== project.limit) {
+            throw new ConsoleError(409, "plan_mismatch", "评测流程超出已确认的项目预算，请重新核对计划。");
+          }
+          Object.assign(preview, budget, {plan_id:project.id});
+        }
         const { digest, generation } = preview.target.version;
         if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
-        if (prior && prior.status !== "revoked" && !isExpired(prior, now)) {
+        if (prior && prior.status !== "revoked" && !isExpired(prior, now, row)) {
           if (prior.plan_id !== preview.plan_id || prior.canvas_id !== input.canvas_id) conflict();
           return prior;
         }
@@ -1604,11 +1619,14 @@ export class ExperimentService {
           this.experimentSource(auth, row).harnessType, evidence);
         if (prior?.executor || prior?.resumed) {
           // Renew only the capability. Never reset scores, candidates or a frozen test split.
-          if (!prior.external || !isExpired(prior, now) || prior.plan_id !== preview.plan_id ||
+          if (!prior.external || !isExpired(prior, now, row) || prior.plan_id !== preview.plan_id ||
               prior.canvas_id !== input.canvas_id || prior.external.before !== preview.before) conflict();
           next.external = { ...prior.external, inputs: next.external!.inputs };
           next.resumed = true;
           row.status = "created";
+        }
+        if (!withinProjectBudget(row, next.external!)) {
+          throw new ConsoleError(409, "plan_mismatch", "已有作答与项目上限不一致，请重新核对计划。");
         }
         row.splitLocked = true;
         // Preserve the checked bundle privately. The Teacher only supplies replacement text.
@@ -1622,7 +1640,7 @@ export class ExperimentService {
           prior.status = "revoked";
           if (prior.external && (prior.executor || prior.resumed)) row.status = "cancelled";
         } else {
-          requireActive(prior, now);
+          requireActive(prior, now, row);
           if (action === "authorize" && prior.status === "pending") {
             // Pending prompts can predate the evaluator configuration. Never interrupt a claimed run.
             if (prior.external) {
@@ -1662,7 +1680,7 @@ export class ExperimentService {
           h.owner !== auth.token.tokenId || h.handoff_id !== task.handoff_id || h.plan_id !== task.plan_id ||
           h.status !== "claimed" || h.executor !== auth.actor) conflict();
       const now = this.deps.now();
-      requireActive(h, now);
+      requireActive(h, now, row);
       const complete = h.external.completed;
       recordExternal(row, h.external, payload, now);
       const report = externalReport(row, h.external);
@@ -2639,7 +2657,7 @@ export class ExperimentService {
 
   private displayStatus(row: RsiExperimentRow, round: number, fallback: string) {
     if (this.wasRolledBack(row, round)) return "rolled_back";
-    return isExpired(handoffFor(row, round), this.deps.now()) ? "expired" : fallback;
+    return isExpired(handoffFor(row, round), this.deps.now(), row) ? "expired" : fallback;
   }
 
   // Keep the original deployment and its receipt intact as historical evidence.

@@ -65,6 +65,8 @@ Pass a JSON object via `--stdin` for structured input. The CLI supplies the actu
 | `apply`, `rollback` | Supply `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only an eligible, verified project result may change the selected project's `SKILL.md`. |
 | `stop` | Request shutdown of idle local services. The external Agent manages its own process. |
 
+Dedicated project handoffs have a fixed budget (`dynamic_trials=false`). The baseline and one candidate share the training allocation. Independent tests reserve two sides. The approved maximum is `2 × (training cases + test cases) × runs_per_case`. A missing grade consumes one answer. Regrade the original artifact with the same trial ID. A second answer requires a new plan. Preserve the original machine's checkpoints when upgrading, then review and authorize a fresh handoff. Check `trial_progress.recorded`, `scored` and `max_trials` independently. A historical `budget_status` of `exceeded` or `incompatible` stops further evaluation and new writes.
+
 The project service exposes selection, preview and review. Project `start`, `pause`, `resume` and `cancel` no longer dispatch work. An authorized call returns HTTP 410 (`external_execution_required`). Use the [external handoff](external-handoff.zh.md) for a new experiment.
 
 ### Reading historical project results

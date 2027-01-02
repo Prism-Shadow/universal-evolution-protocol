@@ -113,7 +113,10 @@ test("status never writes or prints credentials and deploy requires an approved 
   const task = {...ref,status:"pending",prompt:token,
     execution:"external",handoff_skill:{source:"skills/uep",version:"1",files,digest:hash.digest("hex")}};
   const root = "/experiments/exp_1/rounds/1/handoff";
-  const plan = { plan_id, estimated_trials: 20, dynamic_trials: true, train_runs_per_case: 1, before: token, target: { target_id: "skill:one", version: { digest: "base" } } };
+  const plan = { plan_id, estimated_trials: 20, dynamic_trials: true, train_runs_per_case: 1, before: token,
+    max_trials:24, executor_concurrency:2, trial_budget:{estimated_train:8, estimated_test:12, max_train:12, max_test:12},
+    algorithm_config:{implementation:"demo",implementation_version:"1",max_updates:2},
+    target: { target_id: "skill:one", version: { digest: "base" } } };
   const server = createServer(async (req, res) => {
     const route = req.url.replace(/^\/console\/v1/, "");
     const data = {
@@ -129,7 +132,7 @@ test("status never writes or prints credentials and deploy requires an approved 
       [root+"/skill/inputs"]:{...task,inputs:{before:"baseline",training_case_ids:["t1"],algorithm:"skillopt",
         provider:"custom",student:"alias",skill_name:"office",binding_id:"office",generation:7,seed_evidence:[{session_id:"chosen",record_count:2}],
         train_runs_per_case:1,runs_per_case:3,test_case_ids:[token],...extraInputs}},
-      [root+"/skill/report"]:task,
+      [root+"/skill/report"]:{...ref,status:task.status,external_report:task.external_report},
       [root+"/skill/recheck"]:task,
       "/sources": { sources: [{ ...binding, harness_type: "codex" }] },
       "/verifications": { experiment: exp },
@@ -196,6 +199,11 @@ test("status never writes or prints credentials and deploy requires an approved 
   assert.equal(preview.plan_id, plan_id);
   assert.equal(preview.estimated_trials, 20);
   assert.equal(preview.dynamic_trials, true);
+  assert.equal(preview.executor_concurrency, 2);
+  assert.equal(preview.max_trials, 24);
+  assert.deepEqual(preview.trial_budget, plan.trial_budget);
+  assert.deepEqual(preview.algorithm_config, plan.algorithm_config);
+  assert.equal("before" in preview, false);
   assert.equal((await run("report", ...args)).execution, "external");
   assert.equal(writes.length, 3);
   const link = "https://github.com/owner/repo/tree/main/office";
@@ -263,7 +271,9 @@ test("status never writes or prints credentials and deploy requires an approved 
     assert.equal(writes.length,previous);
     const report = {kind:"trials",split:"train",side:"baseline",trials:[{case_id:"t1",repeat:1,score:83}]};
     writeFileSync(file,JSON.stringify(report));
-    task.external_report = {stage:"train",status:"running",trial_progress:{scored:1,planned:8,invalid:2},
+    Object.assign(task,{max_trials:8,dynamic_trials:false,
+      trial_budget:{estimated_train:4,max_train:4,estimated_test:4,max_test:4,private:token}});
+    task.external_report = {stage:"train",status:"running",trial_progress:{scored:1,recorded:3,planned:8,max_trials:8,invalid:2},
       train:{baseline:{score_mean:83,score_std:null,n_attempt:1,raw:token,
         usage_by_attempt:[{n_input_tokens:32,n_output_tokens:10,cost:token,private:token,duration_ms:123}]}},
       teacher:{model_id:"teacher",thinking:"xhigh",raw:token,cost:0},summary:"note",
@@ -271,7 +281,10 @@ test("status never writes or prints credentials and deploy requires an approved 
     const receipt = await submit();
     assert.equal(writes.at(-1)[1],root+"/skill/report");
     assert.deepEqual(JSON.parse(writes.at(-1)[2]),{plan_id,handoff_id,report});
-    assert.deepEqual(receipt.external_report.trial_progress,{scored:1,planned:8,invalid:2});
+    assert.deepEqual(receipt.external_report.trial_progress,{scored:1,recorded:3,planned:8,max_trials:8,invalid:2});
+    assert.equal(receipt.max_trials,8);
+    assert.equal(receipt.dynamic_trials,false);
+    assert.deepEqual(receipt.trial_budget,{estimated_train:4,max_train:4,estimated_test:4,max_test:4});
     assert.equal(receipt.external_report.train.baseline.score_mean,83);
     assert.deepEqual(receipt.external_report.train.baseline.usage_by_attempt,
       [{duration_ms:123,n_input_tokens:32,n_output_tokens:10,n_cache_tokens:null,cost:null}]);
@@ -279,6 +292,15 @@ test("status never writes or prints credentials and deploy requires an approved 
     assert.equal(receipt.external_report.teacher,undefined);
     assert.equal(receipt.external_report.summary,undefined);
     assert.deepEqual(await call("recheck"),receipt);
+    Object.assign(task.external_report,{budget_status:"exceeded",budget_warning:token,
+      trial_progress:{scored:10,recorded:10,planned:8,max_trials:8,invalid:0}});
+    const historical = (await call("status")).external_report;
+    assert.equal(historical.budget_status,"exceeded");
+    assert.match(historical.budget_warning,/exceed the approved budget/);
+    assert.equal(historical.trial_progress.recorded,10);
+    assert.equal(JSON.stringify(historical).includes(token),false);
+    delete task.external_report.budget_status;
+    delete task.external_report.budget_warning;
     Object.assign(task.external_report, {
       status: "completed", final_side: "candidate", final_candidate_id: "V1",
       candidates: [

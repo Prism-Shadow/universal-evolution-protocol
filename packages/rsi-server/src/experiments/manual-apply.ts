@@ -10,6 +10,7 @@ import { conflict, markdown, projectBundle } from "../project/evaluation.js";
 import { sendTargetWrite } from "../service/target-write.js";
 import type { RsiExperimentRow, RsiSourceRow } from "../store/types.js";
 import type { ExperimentRoundState, ExperimentServiceDeps } from "./engine.js";
+import { projectLedgerFits } from "./external.js";
 import { handoffFor } from "./handoff.js";
 
 export type ManualBase = { target: TargetDescriptor; asset: TargetAsset; reviewGeneration?: number };
@@ -66,7 +67,9 @@ export function manualReview(deps: ExperimentServiceDeps, auth: ConsoleAuthConte
       agentId: row.agentId ?? "default_agent", scope, bindingId: binding_id }, offer);
     // A replacement token or a historically revoked handoff may retrieve an existing receipt
     // only. An expired signed request cannot initiate a new write on the adapter.
-    const reconcileOnly = !owner || h.status !== "claimed";
+    // Historical over-budget work remains readable, including existing receipts,
+    // but must never initiate a new write.
+    const reconcileOnly = !owner || h.status !== "claimed" || !projectLedgerFits(row, data);
     if (reconcileOnly && !(pending && Date.parse(pending.expiresAt) <= deps.now().getTime())) return;
     return { offer, pending: pending && { ...offer, request_id: pending.requestId }, reconcileOnly,
       candidate, next, target, asset };

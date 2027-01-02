@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ProjectExcerpt, ProjectQuery, SkillBundle } from "@prismshadow/rsi-protocol";
 import { getBoundAdapterInfo } from "../client/adapter-client.js";
 import type { ExperimentState } from "../experiments/engine.js";
@@ -6,12 +7,12 @@ import { handoffFor, handoffReport } from "../experiments/handoff.js";
 import type { RunEventRecord } from "../experiments/events.js";
 import { studentDefaults } from "../experiments/reproduction.js";
 import { parseEvalConcurrency } from "../experiments/verification.js";
-import { verificationReport } from "./report.js";
+import { externalProjectScores, verificationReport } from "./report.js";
 import { ConsoleError, type ConsoleAuthContext } from "../http/console-auth.js";
 import type { ConsoleDeps } from "../http/console-routes.js";
 import { rollbackTarget } from "../http/rollback.js";
 import type { RsiSourceRow } from "../store/types.js";
-import { conflict, markdown, projectBundle, projectComplete, projectPlan, trialBudget, type ProjectPlan } from "./evaluation.js";
+import { conflict, markdown, projectBundle, projectComplete, projectPlan, projectTrialBudget, type ProjectPlan } from "./evaluation.js";
 import type { ProjectLifetime } from "./lifecycle.js";
 import { overlapsHoldout, taskDigests } from "./checks.js";
 
@@ -137,7 +138,7 @@ async function prepare(ctx: Context, action: string, body: Body) {
   const excerpts = await selected(ctx, body.excerpts ?? []);
   const runs = body.runs_per_case ?? 3;
   if (typeof runs !== "number" || !Number.isInteger(runs) || runs < 2 || runs > 50) invalid();
-  const concurrency = parseEvalConcurrency(body.concurrency ?? body.eval_concurrency);
+  const requestedConcurrency = parseEvalConcurrency(body.concurrency ?? body.eval_concurrency);
   const name = body.benchmark_id;
   if (name !== undefined && (typeof name !== "string" || !/^[\w.-]{1,128}$/.test(name) || name.startsWith("."))) invalid();
   const bench = name ? await deps.benchmarks.getBenchmarkDetail(auth.projectId, name) : undefined;
@@ -159,11 +160,19 @@ async function prepare(ctx: Context, action: string, body: Body) {
     conflict();
   }
   const split = { diagnostic, holdout };
-  const { max_trials: limit, retry_trials } = trialBudget(split, runs, false);
+  const budget = projectTrialBudget(split, runs);
+  const limit = budget.max_trials;
   const harbor = bench && await deps.benchmarks.readHarborConfig(auth.projectId, bench.benchmark_id);
   const reason = action === "draft" ? "draft_only" : !diagnostic.length || !holdout.length ? "missing_checks"
     : !candidate && bench && overlapsHoldout(bench, excerpts.map(e => e.text)) ? "overlapping_checks"
     : !candidate && !bench?.allow_uneven_split && Math.abs(diagnostic.length - holdout.length) > 1 ? "comparison_only" : null;
+  // Include the effective concurrency in new plan identities. Previously saved
+  // IDs that omitted it must remain addressable, including after a restart.
+  const effectiveConcurrency = !reason && !candidate ? savedPlan?.concurrency ??
+    (savedExp && handoffFor(savedExp, 1)?.concurrency) ?? requestedConcurrency ??
+    deps.experiments.defaultEvalConcurrency() : requestedConcurrency;
+  if (requestedConcurrency !== undefined && requestedConcurrency !== effectiveConcurrency) conflict();
+  const concurrency = savedPlan ? savedPlan.concurrency : effectiveConcurrency;
   const tasks = !reason && harbor && bench ? await taskDigests(harbor, bench.case_ids, bench.cases) : undefined;
   const id = digest([auth.projectId, source.sourceId, query.cwd, query.range, target, excerpts.map(e => e.digest),
     name, bench?.content_sha256, tasks, diagnostic, holdout, runs, runtime, candidate,
@@ -190,11 +199,15 @@ async function prepare(ctx: Context, action: string, body: Body) {
     target, before, candidate, excerpts, runtime, can_start: false, reason, execution: "external",
     benchmark_id: name, diagnostic: diagnostic.length, holdout: holdout.length,
     runs_per_case: runs, ...(concurrency !== undefined ? { concurrency } : {}),
-    max_trials: reason ? 0 : limit, retry_trials: reason ? 0 : retry_trials,
+    ...(!reason && !candidate && { ...budget, train_runs_per_case:runs, concurrency:effectiveConcurrency }),
+    max_trials: reason ? 0 : limit, retry_trials: 0,
   };
   if (action === "plan" || action === "draft") return preview;
   if (reason || !bench ||
       (body.plan_id !== undefined && body.plan_id !== id) ||
+      (!candidate && ((body.train_runs_per_case !== undefined && body.train_runs_per_case !== runs) ||
+        (body.dynamic_trials !== undefined && body.dynamic_trials !== false) ||
+        (body.trial_budget !== undefined && !isDeepStrictEqual(body.trial_budget, budget.trial_budget)))) ||
       (body.max_trials !== undefined && body.max_trials !== limit)) {
     conflict();
   }
@@ -257,12 +270,13 @@ function view(ctx: Context, id: string, review = false) {
     status: run?.status ?? external?.status ?? exp.status,
     stage: external?.stage ?? stage?.stage ?? null, attempt: stage?.attempt ?? null,
     pause_reason: run?.status === "paused" ? events.at(-1)?.data.reason : null,
-    result: exp.status, error: run?.error?.code ?? null, max_trials: external?.trial_progress.planned ?? plan.limit, completed,
+    result: rolledBack ? "rolled_back" : exp.status, error: run?.error?.code ?? null, max_trials: plan.limit, completed,
     ...(external && { trial_progress: external.trial_progress }),
     runs_per_case: exp.runsPerCase, ...(plan.concurrency !== undefined ? { concurrency: plan.concurrency } : {}),
     gate, reasons: round.gate_reasons ?? [],
     ...(!run ? { can_start: false } : {}),
     ...verificationReport(plan, round, archived, exp.runsPerCase, review ? "review" : "scores"),
+    ...(external && externalProjectScores(external, plan.split)),
     blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
     applied, rolled_back: rolledBack, can_apply: canApply, can_rollback: canRollback,
     ...(review ? {

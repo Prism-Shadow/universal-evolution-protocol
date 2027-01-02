@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ConsoleError } from "../http/console-auth.js";
+import { projectTrialBudget, type ProjectPlan } from "../project/evaluation.js";
 import { evaluationStatistics } from "../project/statistics.js";
 import { diagnosticText } from "./diagnostic-feedback.js";
 import type { RsiExperimentRow } from "../store/types.js";
@@ -270,10 +271,72 @@ function failedAttempt(t: Trial) {
   return t.score === null && (t.error_reason === "verifier_download_failed" || t.error_reason === "execution_failed");
 }
 
+// A missing grade may be supplied for the original artifact. A new answer, even
+// for a slot with no score, would spend a second attempt outside the project plan.
+function sameAnswer(previous: Trial, next?: Trial) {
+  return !failedAttempt(previous) && !!previous.trial_id && previous.trial_id === next?.trial_id &&
+    previous.trace_filepath === next.trace_filepath;
+}
+
+// A freeze releases the test split and closes training. A project may omit a
+// training arm, but must finish any arm it started while regrading is possible.
+function projectTrainingGap(row: ReportRow, data: ExternalRecord) {
+  const {ids,count} = cases(row,"train");
+  for (const [group, entries] of Object.entries(data.trials)) {
+    if (!group.startsWith("train_")) continue;
+    const trials = Object.values(entries ?? {});
+    if (trials.some(t => t.score === null && (!t.trial_id || failedAttempt(t)))) {
+      return "缺分的训练作答没有可核对的原件或试次编号。请停止当前项目，重新确认新计划。";
+    }
+    if (trials.some(t => t.score === null)) {
+      return "请先用原试次编号复评缺分的训练作答。若原件已丢失，请重新确认新计划。";
+    }
+    if (trials.length < ids.length * count) return "请先核对已派发训练组的回执，补齐计划内的成绩再冻结。";
+  }
+}
+
+/** Check the original ledger even for historical results that predate fixed handoff metadata. */
+export function projectLedgerFits(row: ReportRow, data: ExternalRecord): boolean {
+  const project = row.state.project as ProjectPlan | undefined;
+  if (!project) return true;
+  const { inputs, candidates = [] } = data;
+  const { split, limit } = project;
+  const current = row.state.split as ProjectPlan["split"] | undefined;
+  if (!current || !split || !Number.isSafeInteger(limit) || limit <= 0 ||
+      !isDeepStrictEqual(current.diagnostic, split.diagnostic) || !isDeepStrictEqual(current.holdout, split.holdout) ||
+      row.state.train_runs_per_case !== row.runsPerCase || inputs.plan_id !== project.id ||
+      inputs.train_runs_per_case !== row.runsPerCase || inputs.runs_per_case !== row.runsPerCase) return false;
+  const budget = projectTrialBudget(split, row.runsPerCase);
+  if (limit !== budget.max_trials) return false;
+
+  // Reserving whole arms keeps all test slots available, including when a
+  // candidate is registered before V0 scores arrive. Reject incompatible old
+  // ledgers rather than discarding their out-of-budget attempts on renewal.
+  if (candidates.length > 1 || data.intermediate_test_ids?.length || (data.final_side && projectTrainingGap(row, data))) return false;
+  const allowed = new Set(["train_baseline", "test_baseline", "test_candidate"]);
+  if (candidates.length) allowed.add("train_candidate:" + candidates[0]!.candidate_id);
+  for (const [group, entries] of Object.entries(data.trials)) {
+    const cap = group.startsWith("train_") ? budget.trial_budget.max_train : budget.trial_budget.max_test;
+    if (!allowed.has(group) || !entries || Object.keys(entries).length > cap / 2) return false;
+  }
+  return !data.failures?.some(({ group, trial }) =>
+    !sameAnswer(trial, data.trials[group]?.[key(trial.case_id,trial.repeat)]));
+}
+
+/** A legacy project capability without the approved ceiling must be renewed. */
+export function withinProjectBudget(row: ReportRow, data: ExternalRecord): boolean {
+  const plan = row.state.project as ProjectPlan | undefined;
+  if (!plan) return true;
+  return projectLedgerFits(row, data) &&
+    data.inputs.dynamic_trials === false && data.inputs.max_trials === plan.limit &&
+    data.inputs.estimated_trials === plan.limit &&
+    isDeepStrictEqual(data.inputs.trial_budget, projectTrialBudget(plan.split,row.runsPerCase).trial_budget);
+}
+
 export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: unknown) {
   const body = object(value);
   fields(body, ["split", "side", "candidate_id"]);
-  if (data.completed) conflict();
+  if (data.completed || !withinProjectBudget(row, data)) conflict();
   if (data.preflight?.matched === false || (strictPlan(data) && !data.preflight?.matched)) conflict("请先完成执行环境预检。");
   const { split, side, group, candidate, text } = trialArm(data, body, true);
   const { ids, count } = cases(row, split);
@@ -289,6 +352,11 @@ export function evaluationInputs(row: ReportRow, data: ExternalRecord, value: un
 /** Validate a whole batch before the caller persists the experiment. Identical retries are harmless. */
 export function recordExternal(row: ReportRow, data: ExternalRecord, value: unknown, now = new Date()) {
   const body = object(value);
+  if (!withinProjectBudget(row, data)) conflict("交接与已确认的项目作答预算不一致。");
+  if (row.state.project && body.kind === "freeze") {
+    const gap = projectTrainingGap(row, data);
+    if (gap) conflict(gap);
+  }
   const strict = strictPlan(data);
   const policy = algorithmPolicy(data);
   if (row.status === "failed" && (body.kind !== "trials" || body.split !== "train")) conflict();
@@ -382,6 +450,7 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
       if (!isDeepStrictEqual(existing,candidate)) conflict();
       return;
     }
+    if (row.state.project && data.candidates?.length) conflict("已达到项目训练版本上限，请保留独立测试预算。");
     if (policy) {
       if (candidate.parent_id !== updateAllowed(row,data,policy)) conflict("候选必须基于当前已接纳的父版本。");
     }
@@ -438,10 +507,12 @@ export function recordExternal(row: ReportRow, data: ExternalRecord, value: unkn
     if (row.status === "failed" && (!previous || !failedAttempt(previous) || !next.trial_id)) conflict();
     if (previous) {
       if (previous.score !== null || next.score === null) conflict();
+      if (row.state.project && !sameAnswer(previous, next)) conflict("项目预算仅允许复评原作答。如需重新作答，请重新确认新计划。");
       recovered.push({group,trial:previous});
     }
     entries[id] = next;
   }
+  if (row.state.project && Object.keys(entries).length > ids.length * count) conflict("本组作答已达项目上限。");
   // An identified attempt may not fill multiple repetitions or version slots.
   const seen = new Set<string>();
   for (const {trial} of [...data.failures ?? [], ...recovered]) {
@@ -533,6 +604,10 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
     return Math.abs(delta) < 1e-10 ? 0 : delta;
   }) : [];
   const elapsed = data.started_at && data.completed_at ? Date.parse(data.completed_at) - Date.parse(data.started_at) : null;
+  const project = row.state.project as ProjectPlan | undefined;
+  const previousAttempts = project ? data.failures?.filter(({group,trial}) =>
+    !sameAnswer(trial, data.trials[group]?.[key(trial.case_id,trial.repeat)])).length ?? 0 : 0;
+  const recorded = scored + invalid + previousAttempts;
   return {
     status: data.completed ? "completed" : row.status === "cancelled" ? "cancelled" : failed ? "failed" : "running",
     started_at: data.started_at,
@@ -546,7 +621,16 @@ export function externalReport(row: ReportRow, data: ReportData, review = false)
     }),
     ...(skipped && {test_skipped_reason:"no_training_improvement"}),
     stage: data.completed ? "completed" : skipped ? "train" : data.final_side ? "test" : visible ? "candidate" : "train",
-    trial_progress: {scored,planned,invalid}, skill_access, verified:false, final_side:data.final_side,
+    trial_progress: {scored,planned,invalid, ...(project ? {max_trials:project.limit, recorded} : {})},
+    ...(project && !projectLedgerFits(row, data) ? {
+      budget_status: recorded > project.limit ? "exceeded" : "incompatible",
+      budget_warning: recorded > project.limit
+        ? `已记录 ${recorded} 次作答，超过项目批准的 ${project.limit} 次。保留历史记录，停止追加评测和新写回。`
+        : data.final_side && projectTrainingGap(row, data)
+          ? "项目冻结时仍有训练成绩未补齐。保留历史记录，停止追加评测和新写回，请重新确认新计划。"
+          : "已有记录与原项目预算不一致。保留历史记录，停止追加评测和新写回。",
+    } : {}),
+    skill_access, verified:false, final_side:data.final_side,
     final_candidate_id: data.final_candidate_id, candidates,
     ...(data.final_side ? {test_candidate_ids: tested} : {}),
     preflight: readiness(data.inputs.student, true, data.preflight),

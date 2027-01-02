@@ -61,6 +61,17 @@ export function trialBudget(split: EvaluationPlan["split"], runs: number, canRet
   return { retry_trials, max_trials: 2 * (split.diagnostic.length + split.holdout.length) * runs + retry_trials };
 }
 
+/** A saved project authorizes V0, one candidate and two independent test arms. */
+export function projectTrialBudget(split: EvaluationPlan["split"], runs: number) {
+  const { max_trials } = trialBudget(split, runs, false);
+  const max_test = 2 * split.holdout.length * runs;
+  const max_train = max_trials - max_test;
+  return {
+    dynamic_trials: false, estimated_trials: max_trials, max_trials,
+    trial_budget: { estimated_train: max_train, estimated_test: max_test, max_train, max_test },
+  };
+}
+
 /** Every scored attempt counts. Unused retry capacity is not missing evidence. */
 export function projectComplete(plan: EvaluationPlan, runs: number) {
   const attempts = plan.recovery?.attempts.length ?? 1;
