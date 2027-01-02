@@ -78,7 +78,7 @@ export function createPenguinStack(
     penguinDataDir: config.penguinDataDir,
     sourceId: config.sourceId,
     projectId,
-    agentId: config.agentId ?? "default_agent",
+    ...(config.agentId !== undefined ? { agentId: config.agentId } : {}),
     harnessVersion: config.harnessVersion,
     visibility: config.visibility,
     serverUrl: config.penguinServerUrl,

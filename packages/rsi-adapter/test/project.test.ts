@@ -476,3 +476,22 @@ it('gives primary project-root adapters distinct source ids for different worktr
   const right = resolveConfig({ driver:'codex', projectRoot:second, codexHome:home, stateDir:path.join(base,'state-two') }, {});
   expect(left.sourceId).not.toBe(right.sourceId);
 });
+
+it("lists a project Skill only under the directory that actually contains it", async () => {
+  const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "uep-skill-root-")));
+  const root = path.join(base, "app");
+  mkdirSync(path.join(root, ".git"), { recursive: true });
+  mkdirSync(path.join(root, ".claude", "skills"), { recursive: true });
+  mkdirSync(path.join(root, ".agents", "skills", "demo"), { recursive: true });
+  writeFileSync(path.join(root, ".agents", "skills", "demo", "SKILL.md"), markdown("real"));
+  const config = resolveConfig({
+    driver: "claude_code", projectRoot: root, claudeConfigDir: path.join(base, "claude"),
+    stateDir: path.join(base, "state"),
+  }, {});
+  const db = openAdapterDatabase(config.stateDir);
+  clean.push(() => { db.close(); rmSync(base, { recursive: true, force: true }); });
+  const { ClaudeCodeDriver } = await import("../src/drivers/claude-code/driver.js");
+  const driver = new ClaudeCodeDriver({ config, db, evalAvailable: false });
+  const catalog = await driver.project!.catalog({ cwd: ".", range: "directory" });
+  expect(catalog.targets.map((item) => item.path)).toEqual([".agents/skills/demo/SKILL.md"]);
+});

@@ -41,6 +41,7 @@ import { rollbackTarget } from "./rollback.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import { parseShortStrings } from "../service/validate.js";
+import { sameAgentId, tokenAllowsAgent } from "../agent-id.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { RsiRevisionRow, RsiSourceRow } from "../store/types.js";
 import {
@@ -229,7 +230,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         if (existing.projectId !== auth.projectId) {
           fail(409, "source_id_taken", "That source_id belongs to another Project.");
         }
-        if (auth.agentId !== null && existing.agentId !== auth.agentId) {
+        if (!tokenAllowsAgent(auth.agentId, existing.agentId)) {
           fail(403, "permission_denied", "This console token is bound to another Agent.");
         }
       }
@@ -885,7 +886,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           sourceId: source.sourceId,
         });
         for (const exp of exps) {
-          if ((exp.scope ?? "default") !== scope || exp.agentId !== source.agentId ||
+          if ((exp.scope ?? "default") !== scope || !sameAgentId(exp.agentId, source.agentId) ||
               (exp.bindingId ?? exp.skillName) !== bindingId) continue;
           const st = exp.state as Partial<ExperimentState>;
           for (const r of Object.values(st.rounds ?? {})) {

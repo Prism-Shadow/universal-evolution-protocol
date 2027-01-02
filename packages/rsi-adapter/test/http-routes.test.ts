@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import { operations } from "@prismshadow/rsi-protocol/http-v1.json";
 import {
@@ -417,6 +417,46 @@ describe("adapter HTTP routes", () => {
     expect(body.protocol_version).toBe("v1");
     expect(body.capabilities.hooks).toEqual({ install: false, events: [] });
     expect(body.capabilities.eval.run).toBe(false);
+  });
+
+  it("returns /v1/info before a slow optional version probe finishes", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "rsi-http-slow-"));
+    cleanupDirs.push(dir);
+    const database = openAdapterDatabase(dir);
+    db = database;
+    let finish: ((value: string) => void) | undefined;
+    const driver = {
+      ...stubDriver(),
+      harnessVersion: undefined as string | undefined,
+      ensureHarnessVersion() {
+        return new Promise<string>((resolve) => {
+          finish = (value) => {
+            this.harnessVersion = value;
+            resolve(value);
+          };
+        });
+      },
+    };
+    const application = createAdapterApp({
+      driver,
+      engine: createSkillEngine({ db: database, stateDir: dir, sourceId: "src", harnessType: "penguin" }),
+      db: database,
+      sourceId: "src",
+      connectionModes: ["push", "pull"],
+      accessLevel: "white_box",
+      defaultVisibility: FULL_VISIBILITY,
+      tokens: [controlCredential(READ, ["control:read"])],
+    });
+    const started = Date.now();
+    const info = await call(application, "GET", "/v1/info", READ);
+    expect(info.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(2_800);
+    expect(await info.json()).not.toHaveProperty("harness_version");
+    finish?.("0.2.23");
+    await vi.waitFor(async () => {
+      const again = await call(application, "GET", "/v1/info", READ);
+      expect(await again.json()).toMatchObject({ harness_version: "0.2.23" });
+    });
   });
 
   it("checks auth on unsupported routes before returning 501, and 404s an unknown path", async () => {

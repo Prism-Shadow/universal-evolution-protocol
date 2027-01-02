@@ -36,6 +36,7 @@ import type {
 import { checkSkillSection, isSkillSection, pullScopedSkill } from "./scoped-skill.js";
 import { previewSession, supportsPreview, type PreviewRef } from "../client/live-sessions.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
+import { sameAgentId, tokenAllowsAgent } from "../agent-id.js";
 import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
 import { errorCodeOf, recordAudit, targetReplicaView } from "../http/shared.js";
@@ -628,7 +629,7 @@ export class ExperimentService {
         ext?.version !== "1" || !ext.kinds.includes("skill") ||
         (section ? (ext.strict_writes === true) !== row.state.strict_skill : !ext.strict_writes) ||
         !ext.scopes.includes(scope) || !ext.proof_formats.includes("target-proof/1") ||
-        (row.evalEnvironment === "target_harness" &&
+        (row.gatePolicy === "holdout_mean_gt_3pp_v1" && row.evalEnvironment === "target_harness" &&
           (!ext.eval_bindings.baseline || !ext.eval_bindings.candidate))) {
       throw new ConsoleError(409, "unsupported_capability", "The selected Skill binding is unavailable.");
     }
@@ -2462,7 +2463,7 @@ export class ExperimentService {
 
   private experimentSource(auth: ConsoleAuthContext, exp: RsiExperimentRow): RsiSourceRow {
     const source = this.assertSourceOwned(auth, exp.sourceId);
-    if (source.agentId !== exp.agentId) {
+    if (!sameAgentId(source.agentId, exp.agentId)) {
       throw new ConsoleError(409, "binding_conflict", "The experiment source changed agents.");
     }
     return source;
@@ -2473,7 +2474,7 @@ export class ExperimentService {
     if (source === null || source.projectId !== auth.projectId) {
       throw new ConsoleError(404, "source_not_found", "No source with that id.");
     }
-    if (auth.agentId !== null && source.agentId !== auth.agentId) {
+    if (!tokenAllowsAgent(auth.agentId, source.agentId)) {
       throw new ConsoleError(
         403,
         "permission_denied",
@@ -2488,7 +2489,7 @@ export class ExperimentService {
     if (row === null || row.projectId !== auth.projectId) {
       throw new ConsoleError(404, "experiment_not_found", "No experiment with that id.");
     }
-    if (auth.agentId !== null && row.agentId !== auth.agentId) {
+    if (!tokenAllowsAgent(auth.agentId, row.agentId)) {
       throw new ConsoleError(
         403,
         "permission_denied",

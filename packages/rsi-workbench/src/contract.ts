@@ -102,6 +102,7 @@ export interface Draft {
   selectedTurns?: Record<string, number>;
   useExistingBank?: boolean;
   mode?: 'evolve' | 'observe' | 'comparison';
+  gatePolicy?: 'holdout_mean_gt_3pp_v1' | 'score_strict';
   concurrency?: string;
   candidate?: string;
   bankEditor?: {

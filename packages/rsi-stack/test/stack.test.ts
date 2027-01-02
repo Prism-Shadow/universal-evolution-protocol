@@ -413,6 +413,59 @@ describe("rsiUp", () => {
     expect(JSON.stringify(result)).not.toContain("existing-console");
   });
 
+  it("mints a project-scoped Console session when reopening a panel with a worktree", async () => {
+    const l3DataDir = path.join(root, "l3");
+    const handoffFile = path.join(l3DataDir, "workbench-handoff.json");
+    const cwd = path.join(root, "project");
+    fs.mkdirSync(cwd);
+    const scopes = ["experiment:read", "experiment:run", "sources:manage", "skills:deploy_approved", "skills:override", "skills:rollback"];
+    const inner = baseEffects(root, {
+      isPidAlive: (pid) => pid === 42,
+      files: {
+        [path.join(l3DataDir, "server.lock")]: JSON.stringify({
+          pid: 42, port: 17373, host: "127.0.0.1", startedAt: "2026-01-01T00:00:00.000Z",
+        }),
+        [handoffFile]: JSON.stringify({
+          version: 1, l3_url: "http://127.0.0.1:17373", console_token: "plain-console",
+          project_id: "default_project", agent_id: "default_agent", source_id: "codex-local",
+          driver: "codex", updated_at: "2026-01-01T00:00:00.000Z",
+        }),
+      },
+    });
+    const minted: unknown[] = [];
+    const fetch: RsiStackEffects["fetch"] = async (input, init) => {
+      const url = String(input);
+      const nonce = new Headers(init?.headers).get("x-uep-nonce");
+      if (url.endsWith("/healthz") && nonce) {
+        return Response.json({
+          ok: true, service: "rsi-server",
+          workbench_instance: projectServiceProof("admin-secret", "rsi-server", nonce),
+        });
+      }
+      if (url.endsWith("/console/v1/session")) {
+        const token = new Headers(init?.headers).get("authorization") ?? "";
+        return Response.json({
+          project_id: "default_project", agent_id: "default_agent", proof_keys: [],
+          scopes: token.includes("project-console") ? [...scopes, "project:preview", "project:run"] : scopes,
+        });
+      }
+      if (url.endsWith("/admin/v1/console-tokens") && init?.method === "POST") {
+        minted.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ secret: "project-console" }), { status: 201 });
+      }
+      return inner.fetch(input, init);
+    };
+    const result = await rsiUp({
+      driver: "codex", panelOnly: true, cwd,
+      l3Port: 17373, l2Port: 17374, l3DataDir, l2StateDir: path.join(root, "l2"), handoffFile, installHooks: false,
+    }, { ...inner, fetch });
+    expect(result.ok, result.detail).toBe(true);
+    expect(minted).toEqual([expect.objectContaining({
+      scopes: expect.arrayContaining(["project:preview", "project:run"]),
+    })]);
+    expect(await inner.readTextFile(handoffFile)).toContain("project-console");
+  });
+
   it.each([
     ["network failure", () => { throw new Error("existing-console"); }],
     ["temporary HTTP failure", () => new Response(null, { status: 503 })],

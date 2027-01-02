@@ -834,4 +834,10 @@ describe("Codex rollout discovery, CaptureQueue, and quotas", () => {
     expect(() => resolveConfig({ profile: "../escape" }, {})).toThrow();
     expect(() => resolveConfig({}, { RSI_ADAPTER_PORT: "99999" })).toThrow();
   });
+
+  it("leaves a standalone Penguin adapter unbound when --agent is omitted", () => {
+    expect(resolveConfig({ driver: "penguin" }, {}).agentId).toBeUndefined();
+    expect(resolveConfig({ driver: "penguin", managed: true }, {}).agentId).toBe("default_agent");
+    expect(resolveConfig({ driver: "penguin", agentId: "special" }, {}).agentId).toBe("special");
+  });
 });

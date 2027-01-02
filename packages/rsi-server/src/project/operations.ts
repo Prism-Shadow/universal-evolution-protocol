@@ -5,6 +5,7 @@ import type { ExperimentState } from "../experiments/engine.js";
 import type { RunEventRecord } from "../experiments/events.js";
 import { parseEvalConcurrency } from "../experiments/verification.js";
 import { verificationReport } from "./report.js";
+import { tokenAllowsAgent } from "../agent-id.js";
 import { ConsoleError, type ConsoleAuthContext } from "../http/console-auth.js";
 import type { ConsoleDeps } from "../http/console-routes.js";
 import { rollbackTarget } from "../http/rollback.js";
@@ -74,7 +75,7 @@ async function prepare(ctx: Context, action: string, body: Body) {
   if (typeof body.exp_id === "string" || savedPlan) {
     if (!savedExp || !savedPlan || savedExp.projectId !== ctx.auth.projectId ||
         savedExp.sourceId !== ctx.source.sourceId ||
-        (ctx.auth.agentId !== null && savedExp.agentId !== ctx.auth.agentId) ||
+        !tokenAllowsAgent(ctx.auth.agentId, savedExp.agentId) ||
         savedPlan.cwd !== ctx.query.cwd) conflict();
     if (typeof body.exp_id === "string" && body.scope === undefined && body.target_id === undefined) {
       ctx = { ...ctx, query: { ...ctx.query, range: savedPlan.range ?? ctx.query.range } };
@@ -208,7 +209,7 @@ function current(ctx: Context, id: unknown, requireRun = true) {
   if (typeof id !== "string") invalid();
   const exp = ctx.deps.repo.getExperiment(id);
   if (!exp || exp.projectId !== ctx.auth.projectId || exp.sourceId !== ctx.source.sourceId ||
-      (ctx.auth.agentId !== null && exp.agentId !== ctx.auth.agentId)) conflict();
+      !tokenAllowsAgent(ctx.auth.agentId, exp.agentId)) conflict();
   const plan = projectPlan(exp);
   const round = (exp.state as unknown as ExperimentState).rounds["1"];
   const run = ctx.deps.repo.listRoundRuns(id, 1)[0];

@@ -71,10 +71,12 @@ export async function penguinHarnessVersion(input: {
   timeoutMs?: number;
 }): Promise<string | undefined> {
   const timeoutMs = input.timeoutMs ?? PENGUIN_HARNESS_VERSION_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const remaining = () => Math.max(1, deadline - Date.now());
   if (input.serverUrl !== undefined) {
     try {
       const response = await fetch(new URL("/api/health", input.serverUrl), {
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(remaining()),
       });
       if (response.ok) {
         const body = (await response.json()) as Record<string, unknown>;
@@ -91,8 +93,9 @@ export async function penguinHarnessVersion(input: {
       // Fall through to CLI probe.
     }
   }
+  if (Date.now() >= deadline) return undefined;
   return probeCliVersion({
     command: input.penguinBin ?? "penguin",
-    timeoutMs,
+    timeoutMs: remaining(),
   });
 }

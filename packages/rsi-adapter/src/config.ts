@@ -294,7 +294,8 @@ export function resolveConfig(
       options.projectId ??
       (resolvedProjectRoot && managed ? computeWorktreeId(resolvedProjectRoot) : "default_project"),
     agentId:
-      blankToUndefined(options.agentId) ?? (driver === "penguin" ? "default_agent" : undefined),
+      blankToUndefined(options.agentId) ??
+      (driver === "penguin" && managed ? "default_agent" : undefined),
     rsiServerUrl: blankToUndefined(options.rsiServerUrl ?? env.RSI_SERVER_URL),
     penguinServerUrl,
     controlTokens,

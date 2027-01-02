@@ -1,3 +1,4 @@
+import { tokenAllowsAgent } from '../agent-id.js';
 import { assertConsoleSourceAccess, ConsoleError, type ConsoleAuthContext } from '../http/console-auth.js';
 import type { ConsoleDeps } from '../http/console-routes.js';
 import { conflict, projectPlan } from './evaluation.js';
@@ -7,7 +8,7 @@ import { projectOperation } from './operations.js';
 export async function projectRound(deps: ConsoleDeps, auth: ConsoleAuthContext, id: string, round: number,
   input: Record<string, unknown> = {}) {
   const exp = deps.repo.getExperiment(id);
-  if (!exp || exp.projectId !== auth.projectId || (auth.agentId !== null && auth.agentId !== exp.agentId)) {
+  if (!exp || exp.projectId !== auth.projectId || !tokenAllowsAgent(auth.agentId, exp.agentId)) {
     throw new ConsoleError(404, 'not_found', 'No such experiment.');
   }
   const plan = projectPlan(exp);

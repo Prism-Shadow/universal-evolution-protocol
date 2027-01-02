@@ -51,6 +51,60 @@ describe("console tokens, multi-tenant isolation, and audit logs", () => {
     while (stacks.length > 0) await stacks.pop()!.close();
   });
 
+  it("treats a historical null Agent as default_agent without opening another Agent", async () => {
+    const stack = await openStack();
+    stacks.push(stack);
+    expect((await admin(stack.app, "/admin/v1/sources", {
+      method: "POST",
+      body: JSON.stringify({
+        source_id: "legacy-src", project_id: "p1", agent_id: null, harness_type: "codex",
+        connection_modes: ["push"],
+      }),
+    })).status).toBe(201);
+    stack.repo.upsertExperiment({
+      expId: "exp-legacy", projectId: "p1", sourceId: "legacy-src", agentId: null,
+      benchmarkId: "bench", benchmarkContentSha256: "a".repeat(64), skillName: "demo",
+      targetKind: "skill", targetId: "skill:demo", bindingId: "demo", scope: "default",
+      operation: "bind_artifact", evalEnvironment: "target_harness", runsPerCase: 2,
+      runtime: { provider: "custom", model_id: "m", thinking: "medium" },
+      gatePolicy: "score_strict", splitLocked: false, currentRound: 1, status: "draft",
+      state: {}, etag: "e", createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+    });
+    expect((await admin(stack.app, "/admin/v1/sources", {
+      method: "POST",
+      body: JSON.stringify({
+        source_id: "legacy-src", project_id: "p1", agent_id: "default_agent", harness_type: "codex",
+        connection_modes: ["push"],
+      }),
+    })).status).toBe(200);
+    expect(stack.repo.getSource("legacy-src")?.agentId).toBe("default_agent");
+    expect(stack.repo.getExperiment("exp-legacy")?.agentId).toBe("default_agent");
+
+    const tokenRes = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: "p1", agent_id: "default_agent", name: "local",
+        scopes: ["experiment:read", "sources:manage"],
+      }),
+    });
+    const token = ((await tokenRes.json()) as { secret: string }).secret;
+    const listed = await stack.app.request("/console/v1/experiments", { headers: bearerHeaders(token) });
+    expect(listed.status).toBe(200);
+    expect(JSON.stringify(await listed.json())).toContain("exp-legacy");
+    const detail = await stack.app.request("/console/v1/experiments/exp-legacy", { headers: bearerHeaders(token) });
+    expect(detail.status).not.toBe(409);
+    expect(detail.status).not.toBe(403);
+
+    const other = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({ project_id: "p1", agent_id: "special", name: "other", scopes: ["experiment:read"] }),
+    });
+    const otherToken = ((await other.json()) as { secret: string }).secret;
+    expect((await stack.app.request("/console/v1/experiments/exp-legacy", {
+      headers: bearerHeaders(otherToken),
+    })).status).toBe(403);
+  });
+
   it("isolates console vs ingest tokens, project/agent tenants, and sources:manage scopes", async () => {
     const stack = await openStack();
     stacks.push(stack);

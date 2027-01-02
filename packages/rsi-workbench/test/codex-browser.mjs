@@ -57,7 +57,7 @@ function fixture() {
       overview.local_discovery.sources = [];
       return json({ok:true,connected_sources:available.map(row=>row.source_id),unavailable_sources:[]});
     }
-    if (path === '/sources/demo/health') return json({ok:true,info:{harness_version:'0.1',capabilities:{skills:{pull:true}}}});
+    if (path === '/sources/demo/health') return json({ok:true,info:{harness_version:'0.1',capabilities:{skills:{pull:true},eval:{run:true}},extensions:{student_runtime:{model_id:'fixture'},targets:{strict_writes:true,eval_bindings:{baseline:true,candidate:true}}}}});
     if (history && path.endsWith('/deploy')) {
       const version={binding_id:'office',digest:'a1b2c3d4e5f6',generation:2};
       const write_receipt={binding_id:'office',restore_ref:'trst_fixture',applied_version:version,

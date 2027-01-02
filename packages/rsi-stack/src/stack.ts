@@ -719,8 +719,8 @@ async function ensureL2Running(
   if (opts.codexHome) {
     serveArgs.push("--codex-home", opts.codexHome);
   }
-  if (opts.driver === "claude_code" || opts.claudeConfigDir) {
-    if (opts.claudeConfigDir) serveArgs.push("--claude-config-dir", opts.claudeConfigDir);
+  if (opts.claudeConfigDir) {
+    serveArgs.push("--claude-config-dir", opts.claudeConfigDir);
   }
   if (opts.driver === "pi" && opts.piAgentDir) {
     serveArgs.push("--pi-agent-dir", opts.piAgentDir);
@@ -1560,8 +1560,18 @@ function resolveUpOptions(
     codexHome: driverUsesCodexHome(driver) ? path.resolve(
       primary?.codex_home || options.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
     ) : undefined,
-    claudeConfigDir: primary?.claude_config_dir ?? options.claudeConfigDir,
-    piAgentDir: primary?.pi_agent_dir ?? options.piAgentDir,
+    claudeConfigDir: driver === "claude_code"
+      ? path.resolve(
+        primary?.claude_config_dir || options.claudeConfigDir || fx.env.RSI_ADAPTER_CLAUDE_CONFIG_DIR ||
+          fx.env.CLAUDE_CONFIG_DIR || path.join(fx.homedir(), ".claude"),
+      )
+      : primary?.claude_config_dir ?? options.claudeConfigDir,
+    piAgentDir: driver === "pi"
+      ? path.resolve(
+        primary?.pi_agent_dir || options.piAgentDir || fx.env.RSI_ADAPTER_PI_AGENT_DIR ||
+          fx.env.PI_CODING_AGENT_DIR || fx.env.PI_AGENT_DIR || path.join(fx.homedir(), ".pi", "agent"),
+      )
+      : primary?.pi_agent_dir ?? options.piAgentDir,
     handoffFile,
     watchParentPid: managed ? undefined : options.watchParentPid,
   };
@@ -1581,8 +1591,8 @@ function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions, mode
     creds.l3_url === opts.l3Url &&
     (creds.l3_dir === undefined || creds.l3_dir === path.resolve(opts.l3DataDir)) &&
     (creds.codex_home === undefined || creds.codex_home === opts.codexHome) &&
-    (creds.claude_config_dir === undefined || creds.claude_config_dir === opts.claudeConfigDir) &&
-    (creds.pi_agent_dir === undefined || creds.pi_agent_dir === opts.piAgentDir) &&
+    (opts.driver !== "claude_code" || creds.claude_config_dir === undefined || creds.claude_config_dir === opts.claudeConfigDir) &&
+    (opts.driver !== "pi" || creds.pi_agent_dir === undefined || creds.pi_agent_dir === opts.piAgentDir) &&
     (creds.config_identity === undefined || creds.config_identity === opts.configIdentity) &&
     (creds.bindings_file === undefined || creds.bindings_file === path.resolve(opts.bindingsFile)) &&
     creds.worktree_id === opts.worktreeId;
@@ -1832,7 +1842,10 @@ async function startStack(
       throw new Error("Cannot upgrade a restricted Console connection. Select an authorized local workbench.");
     }
     if (!adapter) {
-      const panel = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+      const panel =
+        existing !== null && !needsProjectScopes
+          ? existing
+          : await mintConsoleSession(effects, resolved, adminToken);
       // Reopening a panel must not replace the identity used to reach an existing L2.
       const previous = existing && handoffText && resolved.managed ? JSON.parse(handoffText) as LocalRsiHandoff : undefined;
       const handoff: LocalRsiHandoff = {

@@ -17,6 +17,7 @@ import {
   parseVisibility,
   type Obj,
 } from "../service/validate.js";
+import { DEFAULT_AGENT_ID } from "../agent-id.js";
 import type { RsiRepo } from "../store/repo.js";
 import type {
   RsiAuditLogRow,
@@ -370,6 +371,9 @@ export function upsertValidatedSource(args: {
   });
   if (stored.projectId !== projectId) {
     fail(409, "source_id_taken", "That source_id belongs to another Project.");
+  }
+  if (existing?.agentId == null && agentId === DEFAULT_AGENT_ID) {
+    repo.rebindNullAgent(sourceId, DEFAULT_AGENT_ID);
   }
   return stored;
 }

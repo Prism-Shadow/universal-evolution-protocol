@@ -469,6 +469,41 @@ export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEng
   };
 }
 
+/** Optional version probes share this budget so /v1/info can still return identity. */
+export const INFO_HARNESS_VERSION_BUDGET_MS = 2_000;
+
+const versionProbes = new WeakMap<object, Promise<string | undefined>>();
+
+function probeHarnessVersion(driver: HarnessDriver): Promise<string | undefined> | undefined {
+  if (!("ensureHarnessVersion" in driver) ||
+      typeof (driver as { ensureHarnessVersion?: unknown }).ensureHarnessVersion !== "function") {
+    return undefined;
+  }
+  const current = versionProbes.get(driver);
+  if (current !== undefined) return current;
+  const pending = (driver as { ensureHarnessVersion: () => Promise<string | undefined> })
+    .ensureHarnessVersion()
+    .catch(() => undefined)
+    .finally(() => {
+      if (versionProbes.get(driver) === pending) versionProbes.delete(driver);
+    });
+  versionProbes.set(driver, pending);
+  return pending;
+}
+
+async function waitForHarnessVersion(driver: HarnessDriver): Promise<void> {
+  if (driver.harnessVersion !== undefined) return;
+  const pending = probeHarnessVersion(driver);
+  if (pending === undefined) return;
+  await Promise.race([
+    pending.then(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, INFO_HARNESS_VERSION_BUDGET_MS);
+      void pending.finally(() => clearTimeout(timer));
+    }),
+  ]);
+}
+
 async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
   const { driver } = options;
   let student: NonNullable<HarnessInfo["extensions"]>["student_runtime"];
@@ -477,12 +512,10 @@ async function infoOf(options: AdapterRouteBinding): Promise<HarnessInfo> {
   } catch {
     student = undefined;
   }
-  if ("ensureHarnessVersion" in driver && typeof (driver as { ensureHarnessVersion?: unknown }).ensureHarnessVersion === "function") {
-    try {
-      await (driver as { ensureHarnessVersion: () => Promise<string | undefined> }).ensureHarnessVersion();
-    } catch {
-      // Discovery must not fail because a CLI probe timed out.
-    }
+  try {
+    await waitForHarnessVersion(driver);
+  } catch {
+    // Discovery must not fail because a CLI probe timed out.
   }
   const capabilities = capabilitiesForSource(driver, options.targets);
   // Managed pull-only global bindings have no background capture. Permit

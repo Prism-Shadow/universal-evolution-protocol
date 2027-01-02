@@ -267,7 +267,7 @@ async function discoverSkillBindings(
   phase: RsiErrorPhase,
   project: boolean,
 ): Promise<DiscoveredBinding[]> {
-  const names = await listInstalledSkillNames(skillsDir);
+  const names = await listInstalledSkillNames(skillsDir, { includeCandidateRoots: !project });
 
   const bindings: DiscoveredBinding[] = [];
   for (const name of names) {

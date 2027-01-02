@@ -14,6 +14,7 @@ import type { RsiIngestService } from "../service/ingest.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { ProjectLifetime } from "../project/lifecycle.js";
 import { mountBrowser } from "./browser.js";
+import { sameAgentId } from "../agent-id.js";
 import { hashRsiToken } from "../service/keys.js";
 import { projectAssets } from "../project/assets.js";
 import { adminRoutes } from "./admin-routes.js";
@@ -79,7 +80,9 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     origin: deps.browserOrigin, lease: deps.browserLease, now,
     canConnect(secret, projectId, agentId) {
       const row = deps.repo.findTokenByHash(hashRsiToken(secret));
-      return !!row && row.projectId === projectId && (row.agentId ?? null) === agentId && row.scopes.includes("sources:manage");
+      return !!row && row.projectId === projectId &&
+        (row.agentId == null || sameAgentId(row.agentId, agentId)) &&
+        row.scopes.includes("sources:manage");
     },
     valid(secret) {
       const row = deps.repo.findTokenByHash(hashRsiToken(secret));

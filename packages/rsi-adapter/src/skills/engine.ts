@@ -173,9 +173,14 @@ export async function resolveSkillRoot(skillsDir: string, name: string): Promise
   return primary;
 }
 
-export async function listInstalledSkillNames(skillsDir: string): Promise<string[]> {
+export async function listInstalledSkillNames(
+  skillsDir: string,
+  options?: { includeCandidateRoots?: boolean },
+): Promise<string[]> {
   const seen = new Set<string>();
-  const roots = candidateSkillsRoots(skillsDir);
+  const roots = options?.includeCandidateRoots === false
+    ? [path.resolve(skillsDir)]
+    : candidateSkillsRoots(skillsDir);
   for (let i = 0; i < roots.length; i++) {
     const root = roots[i]!;
     const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {

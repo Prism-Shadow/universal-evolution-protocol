@@ -419,4 +419,24 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(errorHtml).toContain('最终报告同步失败');
     expect(errorHtml).toContain('重新同步');
   });
+
+  it('does not fill an unresolved Pi model from the Codex service default', () => {
+    const overview = makeOverview();
+    overview.sources = [{ source_id: 'pi_1', name: 'Pi', driver: 'pi' }];
+    const session = parseSession(overview.session);
+    session.features.experiment_runtime = { runner: 'external', student_model: 'codex-only', model_id: 'codex-only' };
+    const html = renderToStaticMarkup(<EnginePlan
+      api={vi.fn()} session={session} draft={{ mode: 'evolve' }} setDraft={vi.fn()}
+      source={overview.sources[0]} target={{ ...overview.targets[0]!, source_id: 'pi_1' }}
+      benchmark={overview.benchmarks[0]} benchmarkDetail={null}
+      health={{ ok: true, info: { capabilities: { eval: { run: false } }, extensions: { student_runtime_status: 'unresolved' } } }}
+      healthError={null} round={1} experimentDetail={null}
+      bind={vi.fn()} setRound={vi.fn()} onStarted={vi.fn()} refresh={vi.fn()} open={vi.fn()}
+    />);
+    expect(html).toContain('未配置');
+    expect(html).toContain('请先确认被测 Agent 的实际模型。');
+    expect(html).toContain('aria-label="学生模型"><option>未配置</option>');
+    expect(html).toContain('score_strict');
+    expect(html).toMatch(/disabled="">生成实验 Prompt<\/button>/);
+  });
 });

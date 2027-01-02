@@ -548,14 +548,20 @@ export class RsiRepo {
       args.push(opts.projectId);
     }
     if (opts.agentId !== undefined) {
-      clauses.push("agent_id = ?");
-      args.push(opts.agentId);
+      clauses.push(agentFilter("agent_id", opts.agentId, args));
     }
     const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`;
     return this.all(
       `SELECT * FROM rsi_sources ${where} ORDER BY created_at, source_id`,
       ...args,
     ).map(sourceOf);
+  }
+
+  /** Rewrite historical omitted-Agent rows after a source is rebound to `default_agent`. */
+  rebindNullAgent(sourceId: string, agentId: string): void {
+    this.run("UPDATE rsi_experiments SET agent_id = ? WHERE source_id = ? AND agent_id IS NULL", agentId, sourceId);
+    this.run("UPDATE rsi_targets SET agent_id = ? WHERE source_id = ? AND agent_id IS NULL", agentId, sourceId);
+    this.run("UPDATE rsi_tokens SET agent_id = ? WHERE source_id = ? AND agent_id IS NULL", agentId, sourceId);
   }
 
   deleteSource(sourceId: string): DeleteSourceResult {
@@ -1051,9 +1057,9 @@ export class RsiRepo {
     const r = this.get(
       `SELECT e.exp_id, CAST(h.key AS INTEGER) AS round, json_extract(h.value, '$.plan_id') AS plan_id
        FROM rsi_experiments e, json_each(e.state_json, '$.handoffs') h
-       WHERE e.project_id = ? AND (? IS NULL OR e.agent_id = ?)
+       WHERE e.project_id = ? AND (? IS NULL OR e.agent_id = ? OR (? = 'default_agent' AND e.agent_id IS NULL))
          AND json_extract(h.value, '$.owner') = ? AND json_extract(h.value, '$.handoff_id') = ?`,
-      token.projectId, token.agentId ?? null, token.agentId ?? null, token.tokenId, handoffId,
+      token.projectId, token.agentId ?? null, token.agentId ?? null, token.agentId ?? null, token.tokenId, handoffId,
     );
     return r ? { exp_id: r.exp_id as string, round: r.round as number, plan_id: r.plan_id as string, handoff_id: handoffId } : null;
   }
@@ -1096,8 +1102,7 @@ export class RsiRepo {
       args.push(opts.sourceId);
     }
     if (opts.agentId !== undefined) {
-      clauses.push("agent_id = ?");
-      args.push(opts.agentId);
+      clauses.push(agentFilter("agent_id", opts.agentId, args));
     }
     const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`;
     return this.all(
@@ -1229,8 +1234,7 @@ export class RsiRepo {
       args.push(opts.sourceId);
     }
     if (opts.agentId !== undefined) {
-      clauses.push("agent_id = ?");
-      args.push(opts.agentId);
+      clauses.push(agentFilter("agent_id", opts.agentId, args));
     }
     if (opts.scope !== undefined) {
       clauses.push("scope = ?");
@@ -1964,8 +1968,12 @@ function sessionFilter(opts: ListSessionsOptions): {
     args.push(opts.sourceId);
   }
   if (opts.agentId !== undefined) {
-    clauses.push("src.agent_id = ?");
-    args.push(opts.agentId);
+    clauses.push(agentFilter("src.agent_id", opts.agentId, args));
   }
   return { from, where: clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`, args };
+}
+
+function agentFilter(column: string, agentId: string, args: SQLInputValue[]): string {
+  args.push(agentId);
+  return agentId === "default_agent" ? `(${column} = ? OR ${column} IS NULL)` : `${column} = ?`;
 }

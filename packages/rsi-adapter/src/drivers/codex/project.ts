@@ -751,7 +751,7 @@ export class WorktreeProject {
           if (seenScopes.has(scope)) continue;
           seenScopes.add(scope);
           this.db.registerProjectScope(scope, relative(this.root, dir));
-          for (const name of await listInstalledSkillNames(dir)) {
+          for (const name of await listInstalledSkillNames(dir, { includeCandidateRoots: false })) {
             const slot = assetSlot("skill", dir, name);
             const version = await withAssetLocks(
               this.config.coordinatorDir ?? this.config.stateDir,

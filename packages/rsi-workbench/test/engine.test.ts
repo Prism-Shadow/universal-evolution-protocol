@@ -365,6 +365,16 @@ describe('A2 plan verification and timeout recovery', () => {
       round:1,mode:'evolve',runsPerCase:2,algorithm:'gepa',candidateText:'',signature:'sig',
     });
     expect(api.mock.calls[0]![1]).toMatchObject({target_id:'skill:review#rules',binding_id:'review',operation:'replace_text',algorithm:'gepa'});
+    const ordinary = await runPlanVerification({
+      api: api as never, draft: { source: { source_id: 's', name: 'Pi', driver: 'pi' },
+        target: { source_id: 's', target_id: 'skill:review', scope: 'default' },
+        benchmark: { benchmark_id: 'bank', name: 'Demo' } },
+      round: 1, mode: 'evolve', runsPerCase: 2, algorithm: 'gepa', candidateText: '', signature: 'sig',
+      gatePolicy: 'score_strict',
+    });
+    expect(api.mock.calls.filter(call => call[0] === '/verifications').at(-1)?.[1])
+      .toMatchObject({ gate_policy: 'score_strict', eval_environment: 'target_harness' });
+    expect(ordinary.confirmed?.plan.plan_id ?? ordinary.error).toBeTruthy();
     expect(outcome.confirmed).toBeUndefined();
     expect(outcome.error).toMatch(/优化范围/);
   });

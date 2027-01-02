@@ -105,6 +105,7 @@ export class PenguinDriver implements HarnessDriver {
   harnessVersion?: string;
   private web: DatabaseSync | null = null;
   private readonly overlay: boolean;
+  private versionProbe: Promise<string | undefined> | undefined;
 
   constructor(private readonly options: PenguinDriverOptions) {
     if (!AGENT_ID.test(options.projectId)) {
@@ -120,11 +121,16 @@ export class PenguinDriver implements HarnessDriver {
 
   async ensureHarnessVersion() {
     if (this.harnessVersion !== undefined) return this.harnessVersion;
-    this.harnessVersion = await penguinHarnessVersion({
+    this.versionProbe ??= penguinHarnessVersion({
       penguinDataDir: this.options.penguinDataDir,
       ...(this.options.serverUrl !== undefined ? { serverUrl: this.options.serverUrl } : {}),
+    }).then((version) => {
+      this.harnessVersion = version;
+      return version;
+    }).finally(() => {
+      this.versionProbe = undefined;
     });
-    return this.harnessVersion;
+    return this.versionProbe;
   }
 
   async studentRuntime() {
