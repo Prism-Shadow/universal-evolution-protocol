@@ -10,8 +10,11 @@ export function checkSourceConfirmation(bin, l3, l2) {
   const dir = path.join(home, ".penguin", "rsi-server");
   const registry = path.join(dir, "adapter-bindings.json");
   const env = {
-    HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, PATH: home,
-    ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+    HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
+    // The server needs icacls.exe to secure its tokens. Keep host harnesses off PATH.
+    ...(process.platform === "win32"
+      ? { SystemRoot: process.env.SystemRoot, PATH: path.join(process.env.SystemRoot, "System32") }
+      : { PATH: home }),
   };
   function call(action, args = [], status = 0) {
     const child = spawnSync(process.execPath,
