@@ -31,7 +31,9 @@ uep-rsi open --choose --concurrency 2
 uep-rsi open --cwd /path/to/project
 ```
 
-`open` starts or reuses the loopback stack and opens the default browser. Use `--choose` to ask the desktop for a directory. The standalone page omits the Penguin assistant. The launch link expires after 90 seconds and is single-use. Do not log or share it.
+`open` starts or reuses the local L3 workbench server and opens the default browser. Use `--choose` to ask the desktop for a directory. The standalone page omits the Penguin assistant. The launch link expires after 90 seconds and is single-use. Do not log or share it.
+
+With the default `--driver auto`, the panel lists every detected local source. Global sources may cover directories outside the selected project. A chosen workspace adds the supported project bindings. Review the list and select **确认连接全部** to connect the batch, or **暂不连接** to defer. Reopen it with **查看本机来源**. Selecting a directory, opening a page and refreshing it never confirm a connection. Skill scans, session previews, evaluation and publication require separate actions.
 
 Set `--concurrency` to an integer from 1 to 32. The default is 2. The external Agent must honor the requested concurrency and any lower limit imposed by the executor. The repeat count is independent. Server operators can set `RSI_EXPERIMENT_CONCURRENCY` before launch.
 
@@ -49,15 +51,15 @@ uep-rsi project import --dir ./suite
 uep-rsi project status
 ```
 
-The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, plan storage and reviewed publication of eligible historical results. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Use `--driver claude_code` or `--driver opencode` for an authorized non-Codex workspace. Existing dedicated Codex projects and `--legacy` retain the original project service. A project adapter has no background capture, legacy Skill push or automatic hook installation.
+In the shared workbench, the first command returns a one-use local link valid for 90 seconds. Review the detected sources before connecting. The link alone grants no permission to start a new adapter or publish a result. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Use `--driver claude_code`, `--driver opencode` or `--driver pi` for an authorized non-Codex workspace. Existing dedicated Codex projects, `--read-only` and `--legacy` use the separate Codex project service. Its database can differ from the shared one. A project adapter has no background capture, legacy Skill push or automatic hook installation.
 
-For Penguin, choose **选择本机项目** in UEP Workbench settings and load the source under **其他已授权来源**. The legacy `project open --penguin` command issues a single-use `connection_code` for clients that support dedicated Codex project pairing on the same computer and OS account. It expires in 90 seconds. The desktop canvas has no code entry field. Use `project open` for a browser link.
+For Penguin, choose **选择本机项目** in UEP Workbench settings. Confirm the reviewed list in the browser, then select a source for this experiment. The legacy `project open --penguin` command issues a single-use `connection_code` for clients that support dedicated Codex project pairing on the same computer and OS account. It expires in 90 seconds. The desktop canvas has no code entry field. Use `project open` for a browser link.
 
 Pass a JSON object via `--stdin` for structured input. The CLI supplies the actual working directory. Benchmark paths resolve against that directory.
 
 | Action | Input and effect |
 | --- | --- |
-| `open`, `catalog`, `status` | Start or reuse services for open and catalog. Status probes existing services only. Catalog defaults to exact directory, supports `range=tree` and one-based `page`. |
+| `open`, `catalog`, `status` | Shared `open` opens a source review. Only run `catalog`, `import`, `plan` or `save-plan` after approval of the specific project source. These commands can start the selected project adapter directly (default Codex). Status probes existing services only. Catalog defaults to exact directory, supports `range=tree` and one-based `page`. |
 | `preview` | Supply `session_id` and the same range. Inspect locally before selecting any text. |
 | `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version`, up to 12 `excerpts` references and optional `benchmark_id`, `algorithm`, `runs_per_case` (2–50) or `candidate` text. A fixed candidate requests a comparison preview. |
 | `save-plan` | Store reviewed references without copying excerpt text. A saved project plan has `can_start: false`. Use a Console handoff for external execution. |
@@ -125,16 +127,21 @@ The tool reads the approved version, split, repeats and concurrency through `--a
 
 ### `up`
 
-Start or attach to the local RSI stack (idempotent). Brings up L3, registers the L2 source, mints scoped tokens, writes the workbench **handoff** JSON, and starts L2 when needed.
+The standalone default starts or reuses the local L3 server and prints the discovered sources. Review the list before repeating the command with its revision. Only the confirmed batch registers sources and starts L2. A changed list requires a fresh review.
 
 ```bash
 penguin rsi up
 uep-rsi up
+# After reviewing the listed sources, paste the revision when prompted.
+read -r REVIEWED_REVISION
+uep-rsi up --confirm-sources "$REVIEWED_REVISION"
 ```
 
 The standalone stack checks the existing L2 through authenticated `GET /v1/info` before registration. Its v1 reply must match the requested `source_id`, `harness_type`, `extensions.binding.project_id` and `extensions.binding.agent_id`. The default local agent is `default_agent`. A conflicting or unverifiable live adapter blocks both startup and shutdown. For upgrades, stop older daemons with their matching CLI before replacing the packages. Parent watching applies only to newly started daemons.
 
-Human output includes L3/L2 URLs, `source_id`, `project_id`, resolved `driver`, `handoff_file`, optional Codex hook status, and optional `active_skills` count from the console API.
+For a noninteractive review, `up --json` returns `discovery.sources` and `discovery.revision`. A successful preview reports `l2.status = "not_started"` and does not confirm connections. Use the same flags and the reviewed revision to connect. Check `connected_sources` and `unavailable_sources` in the result. Keep human approval separate from the command that reads the list.
+
+After connection, human output includes L3/L2 URLs, `source_id`, `project_id`, resolved `driver`, `handoff_file`, optional Codex hook status, and optional `active_skills` count from the console API.
 
 Exit codes: `0` success, `1` stack did not come up, `2` invalid flags.
 
@@ -207,7 +214,7 @@ Include either `rubric.md` or `rubric/README.md` per task to preserve its UTF-8 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--driver <kind>` | `auto` | L2 harness driver: `auto`, `codex`, `penguin`, `claude_code`, or `opencode` |
+| `--driver <kind>` | `auto` | L2 harness driver, one of `auto`, `codex`, `penguin`, `claude_code`, `opencode`, or `pi` |
 | `--project <id>` | `default_project` | RSI project id registered on L3 |
 | `--agent <id>` | _(unset)_ | Bound agent id (optional opaque label) |
 | `--source-id <id>` | `<driver>-local` | Stable L2 source id |
@@ -223,7 +230,9 @@ Include either `rubric.md` or `rubric/README.md` per task to preserve its UTF-8 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--install-hooks` | on when driver is `codex` | Install Codex Stop hooks after L2 starts |
+| `--cwd <directory>` | unset | Include workspace bindings in the review |
+| `--confirm-sources <revision>` | unset | Connect exactly the batch approved by the user |
+| `--install-hooks` | on for explicit single-driver Codex startup | Install Codex Stop hooks after L2 starts |
 | `--no-install-hooks` | — | Skip Codex hook installation |
 
 ---
@@ -234,11 +243,12 @@ Include either `rubric.md` or `rubric/README.md` per task to preserve its UTF-8 
 | --- | --- |
 | `penguin` | L2 uses the Penguin disk reader (`web.db` + JSONL + Skill dirs under `~/.penguin/data` or `PENGUIN_HOME`). |
 | `codex` | L2 uses the Codex CLI driver (`codex` on `PATH`, `~/.codex` or `--codex-home`). |
-| `auto` | Probes `codex --version` (3s timeout). If the probe succeeds, selects `codex`; otherwise selects `penguin`. |
+| `claude_code`, `opencode`, `pi` | Use the matching installed harness and its configured data directory. |
+| `auto` | Discover available local drivers, show their scopes and wait for confirmation. |
 
-With `auto`, a machine without Codex CLI still gets a full Penguin-backed stack. Force `penguin` on mixed environments when you do not want Codex hooks or the Codex adapter profile.
+The workbench offers up to five global drivers. Project bindings are available for Codex, Claude Code, OpenCode and Pi. An empty list leaves the panel usable. Managed connections are pull-only and install no hooks. An explicit `uep-rsi up --driver NAME` without a workspace is a direct request for that single adapter. Use `open --driver NAME` for a browser review first.
 
-When the resolved driver is `codex`, `up` defaults to installing observation hooks unless you pass `--no-install-hooks`. Skipping hooks still allows discovery and synchronization of recent sessions from the configured Codex home to local L3.
+For an explicit single-driver `up --driver codex`, the CLI defaults to installing observation hooks unless you pass `--no-install-hooks`. Skipping hooks still allows discovery and synchronization of recent sessions from the configured Codex home to local L3.
 
 ---
 
@@ -257,11 +267,11 @@ Override L3 admin token for automation with `RSI_ADMIN_TOKEN` (still prefer owne
 
 ## Workbench handoff
 
-After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. UEP Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
+After a successful `up`, the CLI writes a versioned JSON handoff (default `~/.penguin/rsi-server/workbench-handoff.json`) containing `l3_url`, scoped `console_token`, `project_id`, `agent_id`, `source_id`, `driver`, and `updated_at`. The file can exist before any adapter starts. Use `connected_sources` to check which sources just connected. The primary driver may already be serving an earlier approved binding. UEP Workbench resolves this file after saved `l3-config.json` and `PENGUIN_RSI_L3_URL` / `PENGUIN_RSI_CONSOLE_TOKEN`.
 
 From an external harness, use [UEP Skill](../../skills/uep/SKILL.md) or run `node skills/uep/scripts/uep.mjs list` in the repository root. Set `PENGUIN_RSI_HANDOFF_FILE` in both clients for a custom handoff path. The helper reads the credential locally and reports only experiment summaries. If a running service or its credentials do not match, check service ports and the project, source, agent and driver settings before retrying.
 
-The CLI preserves scoped credentials. If the L3 URL, project, agent, source or driver changes, choose a separate `--handoff-file` for the new binding. An invalid or revoked credential will stop startup instead of being replaced with full permissions.
+The CLI preserves scoped credentials. Managed sources on the same project and agent can share a handoff. If the L3 URL, project, agent or a dedicated single-source binding changes, choose a separate `--handoff-file` for the new binding. An invalid or revoked credential will stop startup instead of being replaced with full permissions.
 
 In PenguinHarness, choose **启动本地 RSI 栈** (Start RSI Stack) in the plugin settings to run the same orchestration as `penguin rsi up`.
 
@@ -330,7 +340,7 @@ pnpm bench:check
 | 停止 | `penguin rsi down` | `uep-rsi down` |
 | 导入基准 | `penguin rsi benchmark import <目录>` | `uep-rsi benchmark import <目录>` |
 
-- **`--driver auto`**：执行 `codex --version`，成功用 `codex`，否则回退 **`penguin`**。
+- **`--driver auto`** 默认发现全部可用来源。核对清单后点 **确认连接全部**。独立 CLI 在同一条 `up` 命令后加 `--confirm-sources <清单版本>`。变更范围后需重新确认。
 - **默认端口**：L3 `7373`，L2 `7374`；数据目录 `~/.penguin/rsi-server` 与 `~/.penguin/rsi-adapter/<source_id>`。
 - **密钥文件**：POSIX `0600`；Windows 用 `icacls` 仅当前用户可读写。
 - **公开示例基准**：`benchmarks/public/demo-codex-skill`；仓库内校验 `pnpm bench:check`。

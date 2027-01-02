@@ -11,7 +11,7 @@ it("loads the installed workbench with only Penguin's injected plugin types and 
   const dir = mkdtempSync(path.join(os.tmpdir(), "rsi-workbench-load-"));
   try {
     const source = path.resolve(import.meta.dirname, "../workbenches/rsi-experiment");
-    for (const file of ["index.ts", "overview.ts", "projects.ts", "package.json"]) {
+    for (const file of ["index.ts", "overview.ts", "projects.ts", "local-sources.ts", "package.json"]) {
       copyFileSync(path.join(source, file), path.join(dir, file));
     }
     const types = path.join(dir, ".harness/plugin.d.ts");
@@ -51,4 +51,5 @@ it("loads the installed workbench with only Penguin's injected plugin types and 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+// This exercises an isolated TypeScript compile and import, including the host types.
+}, 30_000);

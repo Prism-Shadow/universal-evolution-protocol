@@ -59,6 +59,7 @@ it('requires one-time loopback authorization, excludes the host widget and isola
   await select('client-2', {selected_source_id: 'beta'});
   expect(await select('client-1', {})).toEqual({ok:true, selection:{selected_source_id:'alpha'}});
   expect((await post(root + api + 'stack/open-browser', { cookie })).status).toBe(403);
+  expect((await post(root + api + 'sources/connect', { cookie }, { confirmed: true, revision: 'a'.repeat(64) })).status).toBe(403);
   expect((await post(root + api + 'assistant/send', { cookie })).status).toBe(403);
   expect((await post(root + api + 'connection/save', { cookie })).status).toBe(403);
   expect((await post(root + api + 'stack/heartbeat', {cookie}, {clientId:'client-1'})).status).toBe(200);

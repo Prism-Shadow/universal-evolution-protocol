@@ -193,8 +193,8 @@ export function driverSettingOptions(): { value: string; title: string; titleZh:
   return [
     {
       value: "auto",
-      title: "Auto (Codex CLI if available, else Penguin)",
-      titleZh: "自动（优先 Codex CLI，否则 Penguin）",
+      title: "Auto (discover all local sources, connect after confirmation)",
+      titleZh: "自动（发现全部本机来源，确认后连接）",
     },
     ...order
       .filter((name) => SLOTS[name].implemented)

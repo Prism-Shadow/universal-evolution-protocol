@@ -47,6 +47,8 @@ function parseUpBody(
 ): { ok: true; opts: Partial<RsiUpOptions>; clientId?: string } | { ok: false } {
   if (raw !== undefined && raw !== null && !isPlainObject(raw)) return { ok: false };
   const body = (raw ?? {}) as StackUpBody & Record<string, unknown>;
+  // Only the page-bound Workbench handler can accept a reviewed inventory.
+  if ("confirmedDiscovery" in body || "confirmed" in body || "revision" in body) return { ok: false };
   const driver = parseDriver(body.driver);
   if (driver === "invalid") return { ok: false };
   const l3Port = parsePort(body.l3Port);
@@ -56,7 +58,7 @@ function parseUpBody(
   if (body.projectId !== undefined && typeof body.projectId !== "string") return { ok: false };
   if (body.agentId !== undefined && typeof body.agentId !== "string") return { ok: false };
   if (body.sourceId !== undefined && typeof body.sourceId !== "string") return { ok: false };
-  if (body.installHooks !== undefined && typeof body.installHooks !== "boolean") {
+  if (body.installHooks !== undefined && body.installHooks !== false) {
     return { ok: false };
   }
   if (body.clientId !== undefined && typeof body.clientId !== "string") return { ok: false };
@@ -83,7 +85,7 @@ export function sanitizeStackJson(value: unknown): unknown {
   if (!isPlainObject(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (key === "console_token" || key === "ingest_token" || key === "control_token") continue;
+    if (key === "discovery" || key === "console_token" || key === "ingest_token" || key === "control_token") continue;
     out[key] = sanitizeStackJson(entry);
   }
   return out;

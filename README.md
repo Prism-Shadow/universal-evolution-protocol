@@ -73,7 +73,7 @@ pnpm build
 
 ### Improve one project Skill
 
-In Penguin, open UEP Workbench settings and choose **选择本机项目** (Choose a local project). In the workbench, expand **其他已授权来源** and select the source to load its project Skills. For a browser link from a built checkout, run `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`. For read-only access to a dedicated Codex project, add `--read-only`. Opening and planning never start evaluation. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
+In Penguin, open UEP Workbench settings and choose **选择本机项目** (Choose a local project). Review the global and project sources, click **确认连接全部** (Connect all), then select the source for this experiment and check its connection before scanning Skills. For a browser link from a built checkout, run `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`. For read-only access to a dedicated Codex project, add `--read-only`. Opening and planning never start evaluation. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
 
 ### 1. PenguinHarness (UEP Workbench)
 
@@ -85,15 +85,15 @@ See the [Workbench guide](plugins/rsi-experiment-workbench/README.md) and [CLI r
 
 ### 2. Standalone (no Penguin server)
 
-From a built checkout, `node skills/uep/scripts/uep.mjs panel` opens the panel. To offer a dedicated authorized Codex source, add `--codex-home /absolute/path`. Connect and scan separately on the canvas.
+From a built checkout, `node skills/uep/scripts/uep.mjs panel` discovers available global Codex, Claude Code, OpenCode, Pi and Penguin sources. Review their scopes and choose **确认连接全部** to connect them. Choose **暂不连接** to defer and **查看本机来源** to reopen the list. Use `--codex-home /absolute/path` to limit the panel to a dedicated Codex installation. Scanning, backup, evaluation and publication remain separate actions.
 
 ```bash
 pnpm --filter '@prismshadow/rsi-stack...' build
-node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js open --choose
 node packages/rsi-stack/dist/bin.js status
 ```
 
-Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill` after the stack is up. Driver `--driver auto` probes `codex --version` and falls back to the Penguin driver when Codex is absent. From an external harness, run `node skills/uep/scripts/uep.mjs list` to inspect the local stack. The helper requires Node 24. `--no-install-hooks` still allows local session synchronization.
+Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo-codex-skill` after the stack is up. For terminal use, `uep-rsi up` displays the available sources. Review the list and repeat that command with `--confirm-sources <revision>` to connect them. From an external harness, run `node skills/uep/scripts/uep.mjs list` to inspect the local stack. The helper requires Node 24. With an explicit single-driver launch, `--no-install-hooks` still allows local session synchronization.
 
 ## Workspace packages
 
@@ -102,7 +102,7 @@ Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo
 | `packages/rsi-protocol` | `@prismshadow/rsi-protocol` | Protocol types, RFC 8785 JCS, domain-separated hashes, 8-step Proof verifier |
 | `packages/rsi-eval-cell` | `@prismshadow/rsi-eval-cell` | Shared Docker `codex exec` eval cell helpers |
 | `packages/rsi-server` | `@prismshadow/rsi-server` | L3 `rsi-server` (`penguin-rsi-server`), `/v1/traces/push`, `/admin/v1/*`, `/console/v1/*` |
-| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 adapter (`penguin-rsi-adapter`), Codex, Claude Code, OpenCode, and Penguin drivers, Skill writeback engine |
+| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 adapter (`penguin-rsi-adapter`), Codex, Claude Code, OpenCode, Pi, and Penguin drivers, Skill writeback engine |
 | `packages/rsi-stack` | `@prismshadow/rsi-stack` | `uep-rsi` CLI: `up` / `status` / `down` / `benchmark import` |
 | `plugins/rsi-experiment-workbench` | `@penguinharness/rsi-experiment-workbench` | PenguinHarness plugin: `penguin rsi`, workbench UI, agent skill |
 

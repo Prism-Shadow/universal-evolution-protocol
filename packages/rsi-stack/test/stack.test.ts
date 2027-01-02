@@ -11,7 +11,9 @@ import { assertOwnerOnly } from "@prismshadow/rsi-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import { registerRsiStackCommands } from "../src/cli.js";
+import { runProjectCommand } from "../src/project.js";
 import {
+  discoverLocalSources,
   realEffects,
   resolveRsiBinary,
   rsiDown,
@@ -216,7 +218,7 @@ function baseEffects(
 function handoffFixture(root: string, handoff: string | null = savedHandoff) {
   const l3DataDir = path.join(root, "l3");
   const handoffFile = path.join(l3DataDir, "workbench-handoff.json");
-  const opts = { l3DataDir, l2StateDir: path.join(root, "l2"), handoffFile, installHooks: false };
+  const opts = { driver: "codex" as const, l3DataDir, l2StateDir: path.join(root, "l2"), handoffFile, installHooks: false };
   const inner = baseEffects(root, { files: handoff === null ? {} : { [handoffFile]: handoff } });
   return { opts, inner };
 }
@@ -295,7 +297,7 @@ describe("rsiUp", () => {
       return inner.fetch(input, init);
     });
     const result = await rsiUp(
-      { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") },
+      { driver: "codex" as const, l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") },
       { ...inner, fetch, writeFileAtomic },
     );
     expect(result.ok).toBe(false);
@@ -324,14 +326,16 @@ describe("rsiUp", () => {
   it("keeps the demo Student available to the panel's Connect command without forwarding model secrets", async () => {
     const { opts, inner } = handoffFixture(root);
     const spawnDetached = vi.fn<RsiStackEffects["spawnDetached"]>(async () => ({ ok: false, error: "mock" }));
-    await rsiUp({ ...opts, driver: "codex", panelOnly: true, codexHome: path.join(root, "demo") }, {
+    await rsiUp({ ...opts, driver: "codex", managed: true, panelOnly: true, codexHome: path.join(root, "demo") }, {
       ...inner, spawnDetached, fetch: async () => new Response(null, { status: 503 }),
       env: { RSI_CODEX_DEMO: "1", RSI_EXPERIMENT_MODEL_DRIVER: "codex-cli", RSI_EXPERIMENT_MODEL: "deepseek-flash",
         RSI_ALLOW_HOST_CODEX_EVAL: "false", RSI_EXPERIMENT_MODEL_API_KEY: "mock" },
     });
     const env = spawnDetached.mock.calls[0]![0].env;
-    expect(env).toMatchObject({ RSI_PANEL_CODEX: expect.any(String), RSI_EXPERIMENT_MODEL_DRIVER: "codex-cli",
+    expect(env).toMatchObject({ RSI_PANEL_LAUNCH: expect.any(String), RSI_EXPERIMENT_MODEL_DRIVER: "codex-cli",
       RSI_EXPERIMENT_MODEL: "deepseek-flash", RSI_ALLOW_HOST_CODEX_EVAL: "false" });
+    expect(JSON.parse(env.RSI_PANEL_LAUNCH!)).toEqual({ cli: expect.stringMatching(/bin\.js$/), dir: opts.l3DataDir });
+    expect(env).not.toHaveProperty("RSI_PANEL_CODEX");
     expect(env).not.toHaveProperty("RSI_EXPERIMENT_MODEL_API_KEY");
   });
 
@@ -346,6 +350,25 @@ describe("rsiUp", () => {
     }, { ...inner, env: { PENGUIN_HOME: path.join(root, "penguin-home") }, readTextFile });
     expect(result.ok).toBe(true);
     expect(readTextFile.mock.calls.some(([file]) => file.endsWith(".project_config.toml"))).toBe(false);
+  });
+
+  it("passes the plugin's sibling uep-rsi.js to the server without consulting PATH or HOME", async () => {
+    const { opts, inner } = handoffFixture(root);
+    const dir = path.join(root, "Workbench bundle", "dist");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const bin of ["rsi-server-bin.js", "rsi-adapter-bin.js", "uep-rsi.js"]) {
+      fs.writeFileSync(path.join(dir, bin), "");
+    }
+    const spawnDetached = vi.fn<RsiStackEffects["spawnDetached"]>(async () => ({ ok: false, error: "mock" }));
+    await rsiUp({
+      ...opts, managed: true, serverBin: path.join(dir, "rsi-server-bin.js"),
+      adapterBin: path.join(dir, "rsi-adapter-bin.js"),
+    }, {
+      ...inner, spawnDetached, fetch: async () => new Response(null, { status: 503 }),
+      env: { PATH: root, HOME: root, RSI_PANEL_LAUNCH: "stale" },
+    });
+    const launch = JSON.parse(spawnDetached.mock.calls[0]![0].env.RSI_PANEL_LAUNCH!);
+    expect(launch).toEqual({ cli: path.join(dir, "uep-rsi.js"), dir: path.resolve(opts.l3DataDir) });
   });
 
   it("converges when L3 and L2 are already healthy", async () => {
@@ -462,7 +485,7 @@ describe("rsiUp", () => {
         ? new Response(null, { status: 404 })
         : inner.fetch(input, init),
     );
-    const opts = { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
+    const opts = { driver: "codex" as const, l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await rsiUp(opts, { ...inner, fetch });
       expect(result.ok).toBe(false);
@@ -473,7 +496,7 @@ describe("rsiUp", () => {
 
   it("mints new credentials after a fresh L3 creates a previously cached source", async () => {
     const inner = baseEffects(root, {});
-    const opts = { l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
+    const opts = { driver: "codex" as const, l2StateDir: path.join(root, "l2"), l3DataDir: path.join(root, "l3") };
     expect((await rsiUp(opts, inner)).ok).toBe(true);
     expect((await rsiUp({ ...opts, codexHome: path.join(root, "other") }, inner)).ok).toBe(false);
     const minted: string[] = [];
@@ -548,6 +571,7 @@ describe("rsiUp", () => {
     };
     const result = await rsiUp(
       {
+        driver: "codex",
         l3Port: 18373,
         l2Port: 18374,
         l3DataDir: l3Dir,
@@ -648,6 +672,7 @@ describe("rsiUp", () => {
     };
     const result = await rsiUp(
       {
+        driver: "codex",
         l3DataDir: l3Dir,
         l2StateDir: l2Dir,
         handoffFile: path.join(l3Dir, "workbench-handoff.json"),
@@ -673,6 +698,7 @@ describe("rsiUp", () => {
     delete fx.env.RSI_ADMIN_TOKEN;
     const result = await rsiUp(
       {
+        driver: "codex",
         l3DataDir: l3Dir,
         l2StateDir: l2Dir,
         handoffFile: path.join(l3Dir, "workbench-handoff.json"),
@@ -703,6 +729,7 @@ describe("rsiUp", () => {
     });
     const result = await rsiUp(
       {
+        driver: "codex",
         l3DataDir: l3Dir,
         l2StateDir: l2Dir,
         handoffFile: path.join(l3Dir, "handoff.json"),
@@ -736,6 +763,7 @@ describe("rsiUp", () => {
     });
     const result = await rsiUp(
       {
+        driver: "codex",
         l3Port: 19373,
         l2Port: 19374,
         l3DataDir: l3Dir,
@@ -751,6 +779,152 @@ describe("rsiUp", () => {
   });
 });
 
+describe("managed source confirmation", () => {
+  let root: string;
+  let fx: RsiStackEffects;
+  beforeEach(() => {
+    root = tempDir("rsi-local-confirm-");
+    fx = { ...realEffects, env: { HOME: root, PATH: "" }, homedir: () => root };
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it("checks installed executables without running them and never infers Penguin from stack state", () => {
+    fs.mkdirSync(path.join(root, ".penguin", "rsi-server"), { recursive: true });
+    expect(discoverLocalSources({}, fx).sources).toEqual([]);
+    fx.env.PATH = root;
+    for (const name of ["codex", "claude", "opencode", "pi", "penguin"]) {
+      fs.writeFileSync(path.join(root, name + (fx.platform === "win32" ? ".CMD" : "")),
+        '#!/bin/sh\ntouch "$HOME/probe-ran"\n', { mode: 0o700 });
+    }
+    expect(discoverLocalSources({}, fx).sources.map(item => item.driver))
+      .toEqual(["codex", "claude_code", "opencode", "pi", "penguin"]);
+    expect(fs.existsSync(path.join(root, "probe-ran"))).toBe(false);
+  });
+
+  it("discovers worktree-only drivers without turning their local folders into global grants", () => {
+    const cwd = path.join(root, "project");
+    for (const name of [".git", ".agents", ".penguin", "src"]) fs.mkdirSync(path.join(cwd, name), { recursive: true });
+    expect(discoverLocalSources({ cwd }, fx).sources).toEqual([]);
+    for (const name of [".claude", ".opencode", ".pi"]) fs.mkdirSync(path.join(cwd, name));
+    const local = discoverLocalSources({ cwd }, fx);
+    expect(local.sources.map(source => [source.driver, source.scope])).toEqual([
+      ["claude_code", "project"], ["opencode", "project"], ["pi", "project"],
+    ]);
+    expect(discoverLocalSources({}, fx).sources).toEqual([]);
+    expect(discoverLocalSources({ cwd: path.join(cwd, "src") }, fx)).toEqual(local);
+    fs.mkdirSync(path.join(cwd, "src", ".codex"));
+    expect(discoverLocalSources({ cwd: path.join(cwd, "src"), driver: "codex" }, fx).sources)
+      .toEqual([expect.objectContaining({ driver: "codex", scope: "project" })]);
+  });
+
+  it.each([undefined, ":memory:", "alternate.db"])("migrates only a default legacy OpenCode binding (%s)", async override => {
+    const l3DataDir = path.join(root, "l3");
+    const l2StateDir = path.join(root, "l2");
+    const file = path.join(l3DataDir, "adapter-bindings.json");
+    const data = path.join(root, "opencode-data");
+    const config = path.join(root, "opencode-config");
+    const opts: RsiUpOptions = {
+      managed: true, l3DataDir, l2StateDir, opencodeDataDir: data, opencodeConfigDir: config, opencodeDbPath: override,
+    };
+    const old = {
+      driver: "opencode", source_id: "opencode-local", config_identity: JSON.stringify([data, config]),
+      project_id: "default_project", agent_id: "default_agent", control_scopes: ["control:read"],
+      control_token: "control-secret-legacy", connection_modes: ["pull"],
+    };
+    const inner = baseEffects(root, {
+      isOpenCodeAvailable: () => true, env: {}, isPidAlive: pid => pid === 42,
+      files: {
+        [file]: JSON.stringify({ version: 1, bindings: [old] }),
+        [path.join(l3DataDir, "server.lock")]: JSON.stringify({ pid: 42, port: 7373, host: "127.0.0.1", startedAt: "2026-01-01" }),
+      },
+    });
+    const request = inner.fetch;
+    inner.fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url.endsWith(":7373/healthz")) return Response.json({
+        ok: true, service: "rsi-server", protocol_version: "v1",
+        workbench_instance: projectServiceProof("admin-secret", "rsi-server", headers.get("x-uep-nonce") ?? undefined),
+      });
+      if (url.endsWith("/v1/info") && headers.get("authorization") === "Bearer control-secret-legacy") return Response.json({
+        protocol_version: "v1", source_id: "opencode-local", harness_type: "opencode",
+        extensions: { binding: { project_id: "default_project", agent_id: "default_agent" } },
+      });
+      return request(input, init);
+    };
+    const result = await rsiUp({ ...opts, confirmedDiscovery: discoverLocalSources(opts, inner).revision }, inner);
+    const persisted = JSON.parse((await inner.readTextFile(file))!).bindings;
+    if (override) {
+      expect(result.ok).toBe(false);
+      expect(result.detail).toMatch(/binding collision/);
+      expect(persisted).toEqual([old]);
+    } else {
+      expect(result.ok, result.detail).toBe(true);
+      expect(persisted.find((item: typeof old) => item.driver === "opencode")).toMatchObject({
+        config_identity: JSON.stringify([data, config, path.join(data, "opencode.db")]),
+        control_scopes: old.control_scopes, control_token: old.control_token,
+      });
+    }
+  });
+
+  it("presents five globals and only four project bindings with canonical, private configuration identities", () => {
+    const project = path.join(root, "工作区");
+    const locations = {
+      CODEX_HOME: path.join(root, "codex-custom"),
+      CLAUDE_CONFIG_DIR: path.join(root, "claude-custom"),
+      OPENCODE_CONFIG_DIR: path.join(root, "open-custom"),
+      PI_CODING_AGENT_DIR: path.join(root, "pi-custom"),
+      PENGUIN_HOME: path.join(root, "penguin-custom"),
+    };
+    Object.assign(fx.env, locations);
+    for (const dir of [project, ...Object.values(locations)]) fs.mkdirSync(dir);
+    fs.mkdirSync(path.join(project, ".git"));
+    const list = discoverLocalSources({ cwd: project }, fx);
+    expect(list.revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(list.sources).toHaveLength(9);
+    expect(new Set(list.sources.map(source => source.source_id))).toHaveLength(9);
+    expect(list.sources.filter(source => source.scope === "project").map(source => source.workspace))
+      .toEqual(Array(4).fill("工作区"));
+    expect(JSON.stringify(list)).not.toContain(root);
+    expect(JSON.stringify(list)).not.toContain("custom");
+    expect(discoverLocalSources({ cwd: project, driver: "pi" }, fx).sources.map(source => source.driver)).toEqual(["pi", "pi"]);
+    expect(discoverLocalSources({ cwd: project, codexHome: locations.CODEX_HOME }, fx).sources.map(source => source.driver)).toEqual(["codex", "codex"]);
+    expect(discoverLocalSources({ cwd: project, driver: "penguin" }, fx).sources).toEqual([
+      { source_id: "penguin-local", driver: "penguin", name: "Penguin", scope: "global" },
+    ]);
+    expect(discoverLocalSources({ cwd: project, piAgentDir: locations.PI_CODING_AGENT_DIR + "/." }, fx)).toEqual(list);
+    expect(discoverLocalSources({ cwd: root }, fx).revision).not.toBe(list.revision);
+    expect(discoverLocalSources({ cwd: project, agentId: "another" }, fx).revision).not.toBe(list.revision);
+    expect(discoverLocalSources({ cwd: project, opencodeDbPath: ":memory:" }, fx).revision).not.toBe(list.revision);
+    fx.env.PI_CODING_AGENT_DIR = locations.CODEX_HOME;
+    expect(discoverLocalSources({ cwd: project }, fx).revision).not.toBe(list.revision);
+  });
+
+  it("checks empty, malformed and stale confirmations inside the launcher lock before starting services", async () => {
+    const opts = { managed: true, l3DataDir: path.join(root, "l3") };
+    fx.fetch = vi.fn();
+    fx.spawnDetached = vi.fn();
+    const empty = discoverLocalSources(opts, fx);
+    expect(await rsiUp({ ...opts, confirmedDiscovery: empty.revision }, fx)).toMatchObject({ ok: false, code: "no_sources" });
+    fs.mkdirSync(path.join(root, ".codex"));
+    for (const revision of [empty.revision, "", "invalid"]) {
+      expect(await rsiUp({ ...opts, confirmedDiscovery: revision }, fx)).toMatchObject({ ok: false, code: "discovery_changed" });
+    }
+    const current = discoverLocalSources(opts, fx);
+    const mkdir = fx.mkdir;
+    fx.mkdir = async dir => {
+      await mkdir(dir);
+      fs.mkdirSync(path.join(root, ".claude"));
+    };
+    const changed = await rsiUp({ ...opts, confirmedDiscovery: current.revision }, fx);
+    expect(changed).toMatchObject({ ok: false, code: "discovery_changed" });
+    expect(changed.discovery?.sources).toHaveLength(2);
+    expect(fx.fetch).not.toHaveBeenCalled();
+    expect(fx.spawnDetached).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(opts.l3DataDir, "adapter-bindings.json"))).toBe(false);
+  });
+});
+
 describe("driver auto resolution", () => {
   let root: string;
   beforeEach(() => {
@@ -760,88 +934,15 @@ describe("driver auto resolution", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("resolves auto to codex when Codex is available", async () => {
-    const fx = baseEffects(root, { isCodexAvailable: () => true });
-    const result = await rsiUp(
-      {
-        driver: "auto",
-        l3DataDir: path.join(root, "l3"),
-        l2StateDir: path.join(root, "l2"),
-        handoffFile: path.join(root, "l3", "handoff.json"),
-        installHooks: false,
-      },
-      fx,
-    );
-    expect(result.ok).toBe(true);
-    expect(result.driver).toBe("codex");
-    expect(result.source_id).toBe("codex-local");
-  });
-
-  it("resolves auto to penguin when Codex is unavailable", async () => {
-    const inner = baseEffects(root, { isCodexAvailable: () => false });
-    const fx: RsiStackEffects = {
-      ...inner,
-      fetch: async (input, init) => {
-        const url = String(input);
-        if (url.endsWith("/healthz") && (init?.method ?? "GET") === "GET") {
-          const body = healthzBodyForUrl(url, "penguin");
-          if (body === null) return new Response("bad url", { status: 500 });
-          return new Response(JSON.stringify(body), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return inner.fetch(input, init);
-      },
-    };
-    const result = await rsiUp(
-      {
-        driver: "auto",
-        l3DataDir: path.join(root, "l3"),
-        l2StateDir: path.join(root, "l2"),
-        handoffFile: path.join(root, "l3", "handoff.json"),
-        installHooks: false,
-      },
-      fx,
-    );
-    expect(result.ok).toBe(true);
-    expect(result.driver).toBe("penguin");
-    expect(result.source_id).toBe("penguin-local");
-  });
-
-  it("resolves auto to claude_code when Codex is unavailable and Claude Code is available", async () => {
-    const inner = baseEffects(root, {
-      isCodexAvailable: () => false,
-      isClaudeAvailable: () => true,
+  it.each([
+    [true, false, ["codex"]],
+    [false, false, []],
+    [false, true, ["claude_code"]],
+  ] as const)("discovers installed sources only (Codex %s, Claude %s)", (codex, claude, expected) => {
+    const fx = baseEffects(root, {
+      env: {}, isCodexAvailable: () => codex, isClaudeAvailable: () => claude,
     });
-    const fx: RsiStackEffects = {
-      ...inner,
-      fetch: async (input, init) => {
-        const url = String(input);
-        if (url.endsWith("/healthz") && (init?.method ?? "GET") === "GET") {
-          const body = healthzBodyForUrl(url, "claude_code");
-          if (body === null) return new Response("bad url", { status: 500 });
-          return new Response(JSON.stringify(body), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return inner.fetch(input, init);
-      },
-    };
-    const result = await rsiUp(
-      {
-        driver: "auto",
-        l3DataDir: path.join(root, "l3"),
-        l2StateDir: path.join(root, "l2"),
-        handoffFile: path.join(root, "l3", "handoff.json"),
-        installHooks: false,
-      },
-      fx,
-    );
-    expect(result.ok).toBe(true);
-    expect(result.driver).toBe("claude_code");
-    expect(result.source_id).toBe("claude_code-local");
+    expect(discoverLocalSources({ driver: "auto" }, fx).sources.map(source => source.driver)).toEqual(expected);
   });
 
   it.each([
@@ -867,15 +968,20 @@ describe("driver auto resolution", () => {
     if (!expected) expect(result.detail).toContain("Cannot verify the managed server");
   });
 
-  it("mounts both codex-local and claude_code-local in managed mode when both are available", async () => {
+  it.each([{}, { driver: "auto" }, { managed: true }] as const)(
+    "requires confirmation before connecting available drivers with API options %j", async (opts: RsiUpOptions) => {
     const l3Dir = path.join(root, "l3");
-    const l2Dir = path.join(root, "l2");
+    const l2Dir = path.join(root, ".penguin", "rsi-adapter", "codex-local");
     const upsertedSources: Record<string, unknown>[] = [];
     const inner = baseEffects(root, {
+      env: { RSI_SERVER_HOME: l3Dir },
       isCodexAvailable: () => true,
       isClaudeAvailable: () => true,
       isPidAlive: (pid) => pid === 42,
       files: {
+        [path.join(l2Dir, "local-credentials.json")]: JSON.stringify({
+          version: 1, source_id: "codex-local", ingest_token: "ingest-secret", control_token: "control-secret",
+        }),
         [path.join(l3Dir, "server.lock")]: JSON.stringify({
           pid: 42,
           port: 7373,
@@ -921,17 +1027,15 @@ describe("driver auto resolution", () => {
         return inner.fetch(input, init);
       },
     };
-    const result = await rsiUp(
-      {
-        driver: "auto",
-        managed: true,
-        l3DataDir: l3Dir,
-        l2StateDir: l2Dir,
-        handoffFile: path.join(l3Dir, "workbench-handoff.json"),
-        installHooks: false,
-      },
-      fx,
-    );
+    const panel = await rsiUp(opts, fx);
+    expect(panel.ok).toBe(true);
+    expect(panel.l2.status).toBe("not_started");
+    expect(panel.discovery?.sources.map(source => source.source_id)).toEqual(["codex-local", "claude_code-local"]);
+    expect(upsertedSources).toHaveLength(0);
+    expect(await fx.readTextFile(path.join(l3Dir, "adapter-bindings.json"))).toBeNull();
+    const result = await rsiUp({ ...opts, confirmedDiscovery: panel.discovery!.revision }, fx);
+    expect(result.connected_sources).toEqual(["codex-local", "claude_code-local"]);
+    expect(result.unavailable_sources).toEqual([]);
     expect(result.ok).toBe(true);
     expect(result.driver).toBe("codex");
     expect(result.source_id).toBe("codex-local");
@@ -939,18 +1043,25 @@ describe("driver auto resolution", () => {
     const bindingsRaw = await fx.readTextFile(path.join(l3Dir, "adapter-bindings.json"));
     expect(bindingsRaw).not.toBeNull();
     const bindings = JSON.parse(bindingsRaw!) as { bindings: Array<Record<string, unknown>> };
-    expect(bindings.bindings).toHaveLength(1);
-    expect(bindings.bindings[0]).toMatchObject({
+    expect(bindings.bindings).toHaveLength(2);
+    const claude = bindings.bindings.find(item => item.driver === "claude_code");
+    expect(claude).toMatchObject({
       source_id: "claude_code-local",
       driver: "claude_code",
       project_id: "default_project",
       connection_modes: ["pull"],
       control_token: "claude-control-secret",
     });
-    expect(bindings.bindings[0]?.project_root).toBeUndefined();
+    expect(claude?.project_root).toBeUndefined();
     expect(new Set(upsertedSources.map((s) => s.source_id))).toEqual(
       new Set(["codex-local", "claude_code-local"]),
     );
+    const original = fx.fetch;
+    fx.fetch = async (input, init) => new Headers(init?.headers).get("authorization") === "Bearer claude-control-secret"
+      ? Response.json({ protocol_version: "v1", source_id: "mismatched" }) : original(input, init);
+    const partial = await rsiUp({ ...opts, confirmedDiscovery: panel.discovery!.revision }, fx);
+    expect(partial.connected_sources).toEqual(["codex-local"]);
+    expect(partial.unavailable_sources).toEqual(["claude_code-local"]);
   });
 });
 
@@ -1066,6 +1177,14 @@ describe("rsiStatus", () => {
   });
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("does not fetch sessions or skill health for a panel status request", async () => {
+    const { opts, inner } = handoffFixture(root);
+    const request = vi.fn(inner.fetch);
+    const result = await rsiStatus({ ...opts, panelOnly: true }, { ...inner, fetch: request });
+    expect(result.handoff.valid).toBe(true);
+    expect(request.mock.calls.some(([url]) => /\/sessions|\/sources\//.test(String(url)))).toBe(false);
   });
 
   it.each(["missing", "dead", "replayed"])("withholds project credentials for %s ownership evidence", async kind => {
@@ -1342,6 +1461,110 @@ const hasBuiltBins =
   fs.existsSync(builtAdapter.prefixArgs[0]!);
 
 describe.skipIf(!hasBuiltBins)("rsiUp / rsiStatus / rsiDown real-process roundtrip", () => {
+  it("opens L3 without L2 and connects only the five globals and four project sources reviewed", async () => {
+    const home = tempDir("rsi-managed-confirm-");
+    const cwd = path.join(home, "demo");
+    const settings = {
+      CODEX_HOME: path.join(home, "codex"),
+      CLAUDE_CONFIG_DIR: path.join(home, "claude"),
+      OPENCODE_CONFIG_DIR: path.join(home, "oc"),
+      PI_CODING_AGENT_DIR: path.join(home, "pi"),
+      PENGUIN_HOME: path.join(home, "penguin"),
+    };
+    for (const dir of [...Object.values(settings), path.join(cwd, ".git")]) fs.mkdirSync(dir, { recursive: true });
+    const fx: RsiStackEffects = {
+      ...realEffects, homedir: () => home, fetch: vi.fn(realEffects.fetch),
+      env: { HOME: home, PATH: process.env.PATH, ...settings, OPENCODE_DB: ":memory:",
+        RSI_ADAPTER_BINDINGS: "must not be loaded", RSI_ADAPTER_BACKGROUND_CAPTURE: "true" },
+    };
+    const opts = { managed: true, cwd, installHooks: true, l3DataDir: path.join(home, "l3"),
+      l3Port: await freePort(), l2Port: await freePort() };
+    const registry = path.join(opts.l3DataDir, "adapter-bindings.json");
+    try {
+      const review = await rsiUp(opts, fx);
+      expect(review.ok, review.detail).toBe(true);
+      expect(review.discovery?.sources).toHaveLength(9);
+      expect(review.l2.status).toBe("not_started");
+      expect(fs.existsSync(registry)).toBe(false);
+      expect(fs.existsSync(path.join(home, ".penguin", "rsi-adapter"))).toBe(false);
+      const connected = await rsiUp({ ...opts, confirmedDiscovery: review.discovery!.revision }, fx);
+      expect(connected.ok, connected.detail).toBe(true);
+      expect(connected.connected_sources).toEqual(review.discovery!.sources.map(item => item.source_id));
+      expect(connected.unavailable_sources).toEqual([]);
+      expect(connected.bound_sources).toHaveLength(4);
+      expect(connected.hooks?.status).toBe("skipped");
+      expect(fs.existsSync(path.join(settings.CODEX_HOME, "hooks.json"))).toBe(false);
+      expect(vi.mocked(fx.fetch).mock.calls.some(([url]) => /\/(sessions|hooks|skills|traces|health)(?:\?|$)/.test(String(url)))).toBe(false);
+      const bindings = JSON.parse(fs.readFileSync(registry, "utf8")).bindings;
+      expect(bindings).toHaveLength(9);
+      for (const binding of bindings) {
+        if (binding.driver === "pi") expect(binding.pi_agent_dir).toBe(fs.realpathSync.native(settings.PI_CODING_AGENT_DIR));
+        if (binding.driver === "opencode") expect(binding.opencode_db_path).toBe(":memory:");
+      }
+    } finally {
+      const down = await rsiDown(opts, fx);
+      expect(down.ok, down.detail).toBe(true);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it("runs only a selected project, reuses its process across project drivers and shuts down the verified primary", async () => {
+    const dir = tempDir("rsi-managed-project-");
+    const cwd = path.join(dir, "demo");
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(path.join(cwd, ".git"));
+    const fx: RsiStackEffects = { ...realEffects, homedir: () => dir, env: { HOME: dir, PATH: process.env.PATH } };
+    const opts = { l3DataDir: path.join(dir, "l3"), l3Port: await freePort(), l2Port: await freePort() };
+    Object.assign(fx.env, {
+      RSI_SERVER_HOME: opts.l3DataDir, RSI_SERVER_PORT: String(opts.l3Port), RSI_ADAPTER_PORT: String(opts.l2Port),
+    });
+    const registry = () => JSON.parse(fs.readFileSync(path.join(opts.l3DataDir, "adapter-bindings.json"), "utf8")).bindings;
+    try {
+      const first = await rsiUp({ ...opts, cwd, projectDriver: "pi" }, fx);
+      expect(first.ok, first.detail).toBe(true);
+      expect(first.connected_sources).toEqual(first.bound_sources);
+      expect(first.bound_sources).toEqual([expect.stringMatching(/^pi:demo:/)]);
+      expect(registry()).toHaveLength(1);
+      const panel = await rsiUp({ ...opts, managed: true, driver: "codex", panelOnly: true }, fx);
+      expect(panel.ok, panel.detail).toBe(true);
+      expect(panel.source_id).toBe(first.source_id);
+      expect(panel.discovery?.sources.every(item => item.driver === "codex")).toBe(true);
+      expect(registry()).toHaveLength(1);
+      const second = await rsiUp({ ...opts, cwd, projectDriver: "pi" }, fx);
+      expect(second.ok, second.detail).toBe(true);
+      expect(second.bound_sources).toEqual(first.bound_sources);
+      expect(second.l2.status).toBe("already_running");
+      const catalog = (driver: "pi" | "opencode") => runProjectCommand({ action: "catalog", driver, cwd }, fx);
+      expect(await catalog("pi")).toMatchObject({ sessions: [] });
+      expect(await catalog("pi")).toMatchObject({ sessions: [] });
+      const switched = await rsiUp({ ...opts, cwd, projectDriver: "opencode" }, fx);
+      expect(switched.ok, switched.detail).toBe(true);
+      expect(switched.l2.status).toBe("already_running");
+      expect(switched.connected_sources).toEqual([expect.stringMatching(/^opencode:demo:/)]);
+      expect(await catalog("opencode")).toMatchObject({ sessions: [] });
+      expect(registry().map((item: { source_id: string }) => item.source_id))
+        .toEqual([...first.bound_sources!, ...switched.bound_sources!]);
+      expect((await rsiStatus(opts, fx)).l2.healthy).toBe(true);
+      const stopped = await rsiDown(opts, fx);
+      expect(stopped.ok, stopped.detail).toBe(true);
+      // A fresh process can use a different primary without remounting every
+      // historical entry, including project bindings of the same driver.
+      const opencodeConfigDir = path.join(dir, "opencode");
+      fs.mkdirSync(opencodeConfigDir);
+      const launch: RsiUpOptions = { ...opts, managed: true, driver: "opencode", opencodeConfigDir };
+      const cold = await rsiUp({ ...launch, confirmedDiscovery: discoverLocalSources(launch, fx).revision }, fx);
+      expect(cold.ok, cold.detail).toBe(true);
+      expect(cold.connected_sources).toEqual(["opencode-local"]);
+      expect(registry()).toHaveLength(3);
+      const active = path.join(dir, ".penguin", "rsi-adapter", "opencode-local", "managed-bindings.json");
+      expect(JSON.parse(fs.readFileSync(active, "utf8")).bindings).toEqual([expect.objectContaining({ source_id: "opencode-local" })]);
+    } finally {
+      const down = await rsiDown(opts, fx);
+      expect(down.ok, down.detail).toBe(true);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
+
   it("starts real L3 + L2 processes, writes valid handoff, reports installed Codex skills, is idempotent, and stops cleanly", async () => {
     const dir = tempDir("penguin-rsi-real-");
     const l3DataDir = path.join(dir, "l3");

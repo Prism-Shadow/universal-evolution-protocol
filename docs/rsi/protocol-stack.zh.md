@@ -14,11 +14,11 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 ## 用外部 Harness 运行实验
 
-前五步保持不变。用户先选 Harness，确认安装适配器，再选定并备份 Skill、会话，最后导入题库。第六步由工作台生成[外部 Agent 交接 Prompt](external-handoff.zh.md)。接收方在自己的 Harness 中执行所选算法、调度被测 Agent、选择并冻结版本、组织测试。L3 不调用模型，也不启动评测容器。关闭外部 Agent 后，L3 不会接手剩余工作。
+默认打开工作台会列出本机来源。用户核对全局与项目范围并确认后，工作台连接清单中的全部可用来源。用户再选择本次使用的 Harness、检查连接、选定并备份 Skill、选择会话和导入题库。第六步由工作台生成[外部 Agent 交接 Prompt](external-handoff.zh.md)。接收方在自己的 Harness 中执行所选算法、调度被测 Agent、选择并冻结版本、组织测试。L3 不调用模型，也不启动评测容器。关闭外部 Agent 后，L3 不会接手剩余工作。
 
 ### 项目模式
 
-[当前项目工作流](project-workbench.zh.md)由 UEP Skill 启动，独立的本机 Workbench 与 Skill 共享 L3。L2 的 `extensions.project.version = "1"` 表示可按工作树查询。只有本机 Codex 项目模式实现此能力。未声明能力的适配器继续使用原接口。
+[当前项目工作流](project-workbench.zh.md)由 UEP Skill 启动，独立的本机 Workbench 与 Skill 共享 L3。L2 的 `extensions.project.version = "1"` 表示可按工作树查询。共享工作台支持 Codex、Claude Code、OpenCode 和 Pi 项目来源。Penguin 仅提供全局来源。未声明能力的适配器继续使用原接口。
 
 | 操作 | 权限与用途 |
 | --- | --- |

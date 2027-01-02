@@ -80,7 +80,7 @@ export function projectBindingSourceId(input: {
 
 export interface ManagedAdapterBinding {
   source_id: string;
-  driver: ProjectDriverName;
+  driver: ResolvedDriver;
   project_id: string;
   agent_id: string | null;
   project_root?: string;
@@ -94,6 +94,7 @@ export interface ManagedAdapterBinding {
   opencode_config_dir?: string;
   opencode_db_path?: string;
   pi_agent_dir?: string;
+  penguin_data_dir?: string;
   control_token: string;
   control_scopes: string[];
   connection_modes: ["pull"];
@@ -122,6 +123,9 @@ interface LocalL2Credentials {
   codex_home?: string;
   claude_config_dir?: string;
   pi_agent_dir?: string;
+  bindings_file?: string;
+  config_identity?: string;
+  worktree_id?: string;
   project_id?: string;
   agent_id?: string | null;
   driver?: ResolvedDriver;
@@ -140,6 +144,10 @@ interface RsiServerLock {
 
 export interface RsiUpOptions {
   driver?: DriverPreference;
+  /** Only for an explicit, non-browser command targeting one worktree. */
+  projectDriver?: ProjectDriverName;
+  /** Revision shown to the caller before connecting a managed stack. */
+  confirmedDiscovery?: string;
   projectId?: string;
   agentId?: string;
   sourceId?: string;
@@ -182,6 +190,7 @@ export interface RsiStackEffects {
   isClaudeAvailable?: () => boolean;
   isOpenCodeAvailable?: () => boolean;
   isPiAvailable?: () => boolean;
+  isPenguinAvailable?: () => boolean;
   env: NodeJS.ProcessEnv;
   homedir: () => string;
   platform: NodeJS.Platform;
@@ -190,9 +199,23 @@ export interface RsiStackEffects {
   mkdir: (dir: string) => Promise<void>;
 }
 
+export interface LocalDiscovery {
+  revision: string;
+  sources: Array<{
+    source_id: string;
+    driver: ResolvedDriver;
+    name: string;
+    scope: "global" | "project";
+    workspace?: string;
+  }>;
+}
+
 export interface RsiUpResult {
   ok: boolean;
-  code?: "managed_server_required";
+  code?: "managed_server_required" | "discovery_changed" | "no_sources";
+  discovery?: LocalDiscovery;
+  connected_sources?: string[];
+  unavailable_sources?: string[];
   l3_url: string;
   l2_url: string;
   project_id: string;
@@ -264,6 +287,21 @@ const PROJECT_BINDING_CONTROL_SCOPES = [
 ] as const;
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+
+/** The npm package and the self-contained Workbench bundle use different bin names. */
+function panelCliPath({ serverBin, adapterBin }: RsiUpOptions): string {
+  if (serverBin && adapterBin && path.isAbsolute(serverBin) && path.isAbsolute(adapterBin)) {
+    const dir = path.dirname(serverBin);
+    if (path.basename(serverBin) === "rsi-server-bin.js" && adapterBin === path.join(dir, "rsi-adapter-bin.js")) {
+      const cli = path.join(dir, "uep-rsi.js");
+      if (fs.existsSync(cli)) return cli;
+    }
+  }
+  // A plugin can also embed the stack in dist/index.js without passing overrides.
+  const bundled = path.join(moduleDir, "uep-rsi.js");
+  return fs.existsSync(bundled) && fs.existsSync(path.join(moduleDir, "rsi-server-bin.js")) &&
+    fs.existsSync(path.join(moduleDir, "rsi-adapter-bin.js")) ? bundled : path.join(moduleDir, "bin.js");
+}
 
 /**
  * Resolves a standalone Node.js binary when running inside an Electron GUI host
@@ -422,7 +460,7 @@ function readAdapterLockPid(text: string): number | null {
 
 type ExpectedServiceHealth =
   | { service: "rsi-server"; codexModel?: string; diagnosticPolicy?: string }
-  | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
+  | { service: "rsi-adapter"; harnessType?: ResolvedDriver; managedProject?: boolean };
 
 function expectedServer(env: NodeJS.ProcessEnv): ExpectedServiceHealth {
   return {
@@ -443,8 +481,9 @@ async function readServiceHealth(
   fx: RsiStackEffects,
 ): Promise<{ state: "healthy" | "wrong_service" | "down"; version?: string }> {
   try {
-    const instance = fx.env.RSI_LOCAL_PROJECT_INSTANCE;
-    const nonce = instance && randomBytes(16).toString("hex");
+    const instance = fx.env.RSI_LOCAL_PROJECT_INSTANCE ??
+      (expected.service === "rsi-adapter" && expected.managedProject ? "" : undefined);
+    const nonce = instance === undefined ? undefined : randomBytes(16).toString("hex");
     const res = await fx.fetch(url, { redirect: "error", signal: AbortSignal.timeout(2_000),
       ...(nonce ? { headers: { "x-uep-nonce": nonce } } : {}) });
     if (!res.ok) return { state: "down" };
@@ -459,7 +498,7 @@ async function readServiceHealth(
     };
     if (body.ok !== true) return { state: "down" };
     const wrongService = { state: "wrong_service" } as const;
-    if (body.project_instance !== (instance && projectServiceProof(instance, expected.service, nonce))) return wrongService;
+    if (body.project_instance !== (instance === undefined ? undefined : projectServiceProof(instance, expected.service, nonce))) return wrongService;
     if (body.service !== expected.service || body.protocol_version !== "v1") return wrongService;
     if (expected.service === "rsi-server") {
       if (expected.codexModel && body.codex_model !== expected.codexModel) return wrongService;
@@ -615,6 +654,8 @@ async function ensureL2Running(
     codexHome?: string;
     claudeConfigDir?: string;
     piAgentDir?: string;
+    projectRoot?: string;
+    worktreeId?: string;
     bindingsFile?: string;
     managed: boolean;
     useBindingsFile?: boolean;
@@ -631,7 +672,7 @@ async function ensureL2Running(
   detail?: string;
 }> {
   const healthUrl = `${opts.l2Url}/healthz`;
-  const expected = { service: "rsi-adapter" as const, harnessType: opts.driver };
+  const expected = { service: "rsi-adapter" as const, harnessType: opts.driver, managedProject: !!opts.worktreeId };
   const lockPath = path.join(opts.l2StateDir, "adapter.lock");
   const lockText = await fx.readTextFile(lockPath);
   const adapterLock = lockText === null ? null : parseAdapterLock(lockText);
@@ -684,6 +725,7 @@ async function ensureL2Running(
   if (opts.driver === "pi" && opts.piAgentDir) {
     serveArgs.push("--pi-agent-dir", opts.piAgentDir);
   }
+  if (opts.projectRoot) serveArgs.push("--project-root", opts.projectRoot);
   if (opts.useBindingsFile && opts.bindingsFile) {
     serveArgs.push("--bindings-file", opts.bindingsFile);
   }
@@ -706,6 +748,12 @@ async function ensureL2Running(
     adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
   }
   if (opts.managed) {
+    // Managed bindings come solely from the verified launch plan and saved approvals.
+    delete adapterEnv.RSI_ADAPTER_BINDINGS;
+    delete adapterEnv.RSI_ADAPTER_PROJECT_ROOT;
+    delete adapterEnv.RSI_ADAPTER_WORKTREE;
+    adapterEnv.RSI_ADAPTER_BACKGROUND_CAPTURE = "false";
+    adapterEnv.RSI_ADAPTER_CONNECTION_MODES = "pull";
     adapterEnv.RSI_LOCAL_PROJECT_SERVER_LOCK = path.join(opts.l3DataDir, "server.lock");
   }
   const spawned = await fx.spawnDetached({
@@ -798,7 +846,7 @@ async function fetchAdapterInfo(
     if (!fx.env.RSI_LOCAL_PROJECT_ID && expected.driver === "codex" && fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" &&
         cell?.model !== fx.env.RSI_EXPERIMENT_MODEL && studentModel !== fx.env.RSI_EXPERIMENT_MODEL) return null;
     const project = (body.extensions as { project?: { worktree_id: string } })?.project;
-    if (project?.worktree_id !== fx.env.RSI_LOCAL_PROJECT_ID) return null;
+    if (project?.worktree_id !== (expected.worktreeId ?? fx.env.RSI_LOCAL_PROJECT_ID)) return null;
     const binding = (body.extensions as { binding?: { project_id?: unknown; agent_id?: unknown } })?.binding;
     if (
       body.protocol_version !== "v1" ||
@@ -1023,10 +1071,9 @@ async function ensureSourceTokens(
   return { ingestToken, controlToken };
 }
 
-function normalizeIdentityPath(targetPath: string, platform: NodeJS.Platform): string {
+function canonicalPath(targetPath: string): string {
   const resolved = path.resolve(targetPath);
-  const canonical = fs.existsSync(resolved) ? fs.realpathSync.native(resolved) : resolved;
-  return platform === "win32" ? canonical.toLowerCase() : canonical;
+  return fs.existsSync(resolved) ? fs.realpathSync.native(resolved) : resolved;
 }
 
 function readExistingBindingsFile(text: string | null): ManagedAdapterBinding[] {
@@ -1058,302 +1105,240 @@ function readExistingBindingsFile(text: string | null): ManagedAdapterBinding[] 
   }
 }
 
-function sameBindingTarget(a: ManagedAdapterBinding, b: Omit<ManagedAdapterBinding, "control_token" | "updated_at">): boolean {
+type PlannedBinding = Omit<ManagedAdapterBinding, "control_token" | "updated_at">;
+
+function sameBindingTarget(a: ManagedAdapterBinding, b: PlannedBinding, explicitDatabase: boolean): boolean {
+  // Older global OpenCode records named the data and configuration directories
+  // but omitted the DB. Only the unambiguous default can keep that identity.
+  const defaultDatabase = b.driver === "opencode" && !b.project_root && !explicitDatabase &&
+    b.opencode_data_dir && b.opencode_config_dir &&
+    b.opencode_db_path === path.join(b.opencode_data_dir, "opencode.db") &&
+    a.opencode_db_path === undefined &&
+    a.config_identity === JSON.stringify((JSON.parse(b.config_identity) as string[]).slice(0, 2));
   return (
     a.driver === b.driver &&
     (a.project_root ?? null) === (b.project_root ?? null) &&
     (a.worktree_id ?? null) === (b.worktree_id ?? null) &&
     a.project_id === b.project_id &&
     (a.agent_id ?? "default_agent") === (b.agent_id ?? "default_agent") &&
-    a.config_identity === b.config_identity
+    (a.config_identity === b.config_identity || !!defaultDatabase)
   );
 }
 
-const GLOBAL_DRIVER_NAMES: readonly ("codex" | "claude_code" | "opencode" | "pi")[] = ["codex", "claude_code", "opencode", "pi"] as const;
+const LOCAL_DRIVER_NAMES: readonly ResolvedDriver[] = [...PROJECT_DRIVER_NAMES, "penguin"];
+const LOCAL_NAMES: Record<ResolvedDriver, string> = {
+  codex: "Codex", claude_code: "Claude Code", opencode: "OpenCode", pi: "Pi", penguin: "Penguin",
+};
+const PROJECT_DIRS: Record<ProjectDriverName, string> = {
+  codex: ".codex", claude_code: ".claude", opencode: ".opencode", pi: ".pi",
+};
 
-async function registerGlobalBindings(
+function isDirectory(dir: string): boolean {
+  try { return fs.statSync(dir).isDirectory(); }
+  catch { return false; }
+}
+
+/** Probe only the selected driver's installation and configuration roots. */
+function localConfiguration(driver: ResolvedDriver, options: RsiUpOptions, fx: RsiStackEffects) {
+  const home = fx.homedir();
+  const env = fx.env;
+  const identity = (value: string) => fx.platform === "win32" ? value.toLowerCase() : value;
+  switch (driver) {
+    case "codex": {
+      const dir = canonicalPath(options.codexHome || env.RSI_ADAPTER_CODEX_HOME || env.CODEX_HOME || path.join(home, ".codex"));
+      return { paths: { codex_home: dir }, identity: identity(dir), available: isDirectory(dir) || fx.isCodexAvailable() };
+    }
+    case "claude_code": {
+      const dir = canonicalPath(options.claudeConfigDir || env.RSI_ADAPTER_CLAUDE_CONFIG_DIR || env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"));
+      return { paths: { claude_config_dir: dir }, identity: identity(dir), available: isDirectory(dir) || fx.isClaudeAvailable?.() };
+    }
+    case "pi": {
+      const dir = canonicalPath(options.piAgentDir || env.RSI_ADAPTER_PI_AGENT_DIR || env.PI_CODING_AGENT_DIR || env.PI_AGENT_DIR || path.join(home, ".pi", "agent"));
+      return { paths: { pi_agent_dir: dir }, identity: identity(dir), available: isDirectory(dir) || fx.isPiAvailable?.() };
+    }
+    case "penguin": {
+      // ~/.penguin also contains UEP's own stack state. Only Penguin's data directory counts.
+      const dir = canonicalPath(env.PENGUIN_HOME || path.join(home, ".penguin", "data"));
+      return { paths: { penguin_data_dir: dir }, identity: identity(dir), available: isDirectory(dir) || fx.isPenguinAvailable?.() };
+    }
+    case "opencode": {
+      const located = resolveOpenCodeLocations({
+        dataDir: options.opencodeDataDir,
+        configDir: options.opencodeConfigDir,
+        dbPath: options.opencodeDbPath,
+        env, home,
+      });
+      const data = canonicalPath(located.dataDir);
+      const config = canonicalPath(located.configDir);
+      const db = located.dbPath === null ? ":memory:" : canonicalPath(located.dbPath);
+      return {
+        paths: { opencode_data_dir: data, opencode_config_dir: config, opencode_db_path: db },
+        identity: JSON.stringify([data, config, db].map(identity)),
+        available: isDirectory(data) || isDirectory(config) || (db !== ":memory:" && fs.existsSync(db)) || fx.isOpenCodeAvailable?.(),
+      };
+    }
+  }
+}
+
+function planLocalSources(options: RsiUpOptions, fx: RsiStackEffects) {
+  const projectId = options.projectId ?? "default_project";
+  const agentId = options.agentId?.trim() || "default_agent";
+  const project = options.cwd?.trim() ? locateProject(path.resolve(options.cwd.trim())) : undefined;
+  if (options.projectDriver && (!project || !PROJECT_DRIVER_NAMES.includes(options.projectDriver))) {
+    throw new Error("A project command requires a supported driver and a workspace.");
+  }
+  const requested = options.projectDriver ?? (options.driver && options.driver !== "auto"
+    ? assertImplementedDriver(options.driver)
+    : options.codexHome || fx.env.RSI_CODEX_DEMO === "1" ? "codex" : undefined);
+  const globals: PlannedBinding[] = [];
+  const projects: PlannedBinding[] = [];
+  for (const driver of requested ? [requested] : LOCAL_DRIVER_NAMES) {
+    const config = localConfiguration(driver, options, fx);
+    // A driver-specific workspace directory is evidence only for that workspace.
+    // Shared directories such as .agents and .git do not identify a driver.
+    if (!config.available && !options.projectDriver) {
+      if (!project || driver === "penguin") continue;
+      const dir = PROJECT_DIRS[driver];
+      if (![project.root, path.join(project.root, project.cwd)].some(root => {
+        try { return fs.lstatSync(path.join(root, dir)).isDirectory(); } catch { return false; }
+      })) continue;
+    }
+    const common = {
+      driver, project_id: projectId, agent_id: agentId, config_identity: config.identity, ...config.paths,
+    };
+    if (config.available && !options.projectDriver) {
+      const sourceId = (globals.length === 0 && options.sourceId) || driver + "-local";
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceId) ||
+          globals.some(binding => binding.source_id === sourceId)) throw new Error("Invalid or duplicate local source id.");
+      globals.push({ ...common, source_id: sourceId, control_scopes: [...CONTROL_SCOPES], connection_modes: ["pull"] });
+    }
+    if (project && driver !== "penguin") {
+      const sourceId = projectBindingSourceId({
+        driver, projectRoot: project.root, worktreeId: project.worktreeId, configIdentity: config.identity, projectId,
+      });
+      projects.push({
+        ...common, source_id: sourceId, project_root: project.root, worktree: project.root, worktree_id: project.worktreeId,
+        control_scopes: [...PROJECT_BINDING_CONTROL_SCOPES], connection_modes: ["pull"],
+      });
+    }
+  }
+  const candidates = [...globals, ...projects];
+  if (new Set(candidates.map(item => item.source_id)).size !== candidates.length) {
+    throw new Error("Duplicate local source id.");
+  }
+  const discovery: LocalDiscovery = {
+    revision: createHash("sha256").update(JSON.stringify({
+      projectId, agentId, worktree: project?.worktreeId,
+      bindings: candidates.map(item => [item.source_id, item.driver, item.config_identity, item.worktree_id, item.control_scopes]),
+    })).digest("hex"),
+    sources: candidates.map(item => ({
+      source_id: item.source_id,
+      driver: item.driver,
+      name: LOCAL_NAMES[item.driver],
+      ...(item.project_root ? {
+        scope: "project" as const,
+        workspace: path.basename(item.project_root).normalize("NFKC")
+          .replace(/[^\p{L}\p{N}\p{M} ._-]/gu, "").trim().slice(0, 64) || "project",
+      } : { scope: "global" as const }),
+    })),
+  };
+  return { discovery, candidates };
+}
+
+/** Returns presentation metadata only. Configuration paths stay in the locked launch plan. */
+export function discoverLocalSources(options: RsiUpOptions, fx: RsiStackEffects = realEffects): LocalDiscovery {
+  return planLocalSources(options, fx).discovery;
+}
+
+/** Only the candidates whose revision was checked in the launcher lock may be added. */
+async function registerManagedBindings(
   fx: RsiStackEffects,
   opts: StackOptions,
   adminToken: string,
   keyPaths: { trustedKeysPath?: string; trustedPublisherKeysPath?: string },
-): Promise<{ registered: ManagedAdapterBinding[]; hasBindings: boolean }> {
-  const codexHome = path.resolve(
-    opts.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
-  );
-  const claudeConfigDir = path.resolve(
-    opts.claudeConfigDir ||
-      fx.env.RSI_ADAPTER_CLAUDE_CONFIG_DIR ||
-      fx.env.CLAUDE_CONFIG_DIR ||
-      path.join(fx.homedir(), ".claude"),
-  );
-
-  if (fs.existsSync(opts.bindingsFile)) loadAdapterBindingsFile(opts.bindingsFile);
-  const existingText = await fx.readTextFile(opts.bindingsFile);
-  const existing = readExistingBindingsFile(existingText);
-  const bySource = new Map<string, ManagedAdapterBinding>();
-  for (const item of existing) {
-    if (bySource.has(item.source_id)) throw new Error("Duplicate source in local registry.");
-    bySource.set(item.source_id, item);
+  candidates: readonly PlannedBinding[],
+  adapter: Awaited<ReturnType<typeof inspectAdapter>>,
+) {
+  async function readRegistry(file: string) {
+    if (fs.existsSync(file)) loadAdapterBindingsFile(file);
+    const entries = readExistingBindingsFile(await fx.readTextFile(file));
+    const records = new Map(entries.map(item => [item.source_id, item]));
+    if (records.size !== entries.length) throw new Error("Duplicate source in local registry.");
+    return records;
   }
-
-  const availableDrivers = GLOBAL_DRIVER_NAMES.filter((driver) => {
-    if (driver === "codex") return opts.driver === "codex" || fx.isCodexAvailable();
-    if (driver === "claude_code") return opts.driver === "claude_code" || Boolean(fx.isClaudeAvailable?.());
-    if (driver === "opencode") return opts.driver === "opencode" || Boolean(fx.isOpenCodeAvailable?.());
-    return opts.driver === "pi" || Boolean(fx.isPiAvailable?.());
-  });
-  const availableSet = new Set<string>(availableDrivers);
-
-  for (const [sourceId, item] of [...bySource.entries()]) {
-    if (!item.project_root) {
-      if (sourceId === opts.sourceId || !availableSet.has(item.driver)) {
-        bySource.delete(sourceId);
-      }
+  if (path.resolve(opts.bindingsFile) === opts.activeBindingsFile) throw new Error("Separate registry and active binding files are required.");
+  const bySource = await readRegistry(opts.bindingsFile);
+  // The adapter watches a per-process list. Never restore unrelated historical
+  // approvals on a cold start, even when they still have valid tokens.
+  const active = adapter.verified ? await readRegistry(opts.activeBindingsFile) : new Map<string, ManagedAdapterBinding>();
+  // Reject identity conflicts before issuing any credentials. Unselected bindings keep
+  // their existing token, scopes and target, including when a driver is no longer installed.
+  for (const item of candidates) {
+    const prev = bySource.get(item.source_id);
+    if (prev && !sameBindingTarget(prev, item, opts.explicitOpenCodeDb)) {
+      throw new Error("Source binding collision for " + item.source_id + ".");
     }
   }
-
   const registered: ManagedAdapterBinding[] = [];
-  for (const driver of availableDrivers) {
-    const sourceId = `${driver}-local`;
-    if (sourceId === opts.sourceId) continue;
-    const stateDir = path.join(fx.homedir(), ".penguin", "rsi-adapter", sourceId);
-    const configIdentity =
-      driver === "codex"
-        ? normalizeIdentityPath(codexHome, fx.platform)
-        : driver === "claude_code"
-          ? normalizeIdentityPath(claudeConfigDir, fx.platform)
-          : driver === "pi"
-            ? normalizeIdentityPath(opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent"), fx.platform)
-            : (() => {
-              const located = resolveOpenCodeLocations({
-                ...(opts.opencodeDataDir !== undefined ? { dataDir: opts.opencodeDataDir } : {}),
-                ...(opts.opencodeConfigDir !== undefined ? { configDir: opts.opencodeConfigDir } : {}),
-                ...(opts.opencodeDbPath !== undefined ? { dbPath: opts.opencodeDbPath } : {}),
-                env: fx.env,
-                home: fx.homedir(),
-              });
-              return JSON.stringify([
-                normalizeIdentityPath(located.dataDir, fx.platform),
-                normalizeIdentityPath(located.configDir, fx.platform),
-              ]);
-            })();
-    const candidateBase: Omit<ManagedAdapterBinding, "control_token" | "updated_at"> = {
-      source_id: sourceId,
-      driver,
-      project_id: opts.projectId,
-      agent_id: opts.agentId,
-      config_identity: configIdentity,
-      state_dir: stateDir,
-      ...(driver === "codex" ? { codex_home: codexHome } : {}),
-      ...(driver === "claude_code" ? { claude_config_dir: claudeConfigDir } : {}),
-      ...(driver === "pi" ? { pi_agent_dir: opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent") } : {}),
-      control_scopes: [...CONTROL_SCOPES],
-      connection_modes: ["pull"],
-      ...(keyPaths.trustedKeysPath ? { trusted_proof_keys_file: keyPaths.trustedKeysPath } : {}),
-      ...(keyPaths.trustedPublisherKeysPath
-        ? { trusted_publisher_keys_file: keyPaths.trustedPublisherKeysPath }
-        : {}),
-    };
-
+  for (const item of candidates) {
+    const sourceId = item.source_id;
+    const primary = sourceId === opts.sourceId;
     const prev = bySource.get(sourceId);
-    const savedCreds = await readLocalCredentials(stateDir, sourceId, fx);
-    const candidateToken =
-      (prev && sameBindingTarget(prev, candidateBase) ? prev.control_token : undefined) ||
-      savedCreds?.control_token;
-    const tokenReusable =
-      Boolean(candidateToken) &&
-      (await sourceControlTokenActive(fx, opts.l3Url, adminToken, sourceId, candidateToken!));
-
-    if (!tokenReusable) {
-      await upsertSource(fx, opts.l3Url, adminToken, {
-        sourceId,
-        projectId: opts.projectId,
-        agentId: opts.agentId,
-        driver,
-        l2Url: opts.l2Url,
-        accessLevel: "white_box",
-        connectionModes: ["pull"],
-        capabilities: staticCapabilities(driver),
-      });
+    const scopes = prev?.control_scopes
+      ? item.control_scopes.filter(scope => prev.control_scopes.includes(scope))
+      : item.control_scopes;
+    const token = prev?.control_token || (primary && adapter.verified ? adapter.creds?.control_token : undefined);
+    const reusable = token && await sourceControlTokenActive(fx, opts.l3Url, adminToken, sourceId, token);
+    if (!reusable && primary && (adapter.verified || adapter.pid !== null)) {
+      throw new Error("Stop the active L2 before issuing credentials for a new L3 source.");
     }
-    const controlToken = tokenReusable
-      ? candidateToken!
-      : await mintSourceToken(fx, opts.l3Url, adminToken, sourceId, "control", CONTROL_SCOPES);
-    await upsertSource(fx, opts.l3Url, adminToken, {
-      sourceId,
-      projectId: opts.projectId,
-      agentId: opts.agentId,
-      driver,
-      l2Url: opts.l2Url,
-      accessLevel: "white_box",
-      connectionModes: ["pull"],
-      capabilities: staticCapabilities(driver),
-      controlToken,
-    });
-
+    const fields = {
+      sourceId, projectId: item.project_id, agentId: item.agent_id, driver: item.driver,
+      l2Url: opts.l2Url, accessLevel: "white_box", connectionModes: ["pull"], capabilities: staticCapabilities(item.driver),
+    };
+    if (!reusable) await upsertSource(fx, opts.l3Url, adminToken, fields);
+    const controlToken = reusable ? token! :
+      await mintSourceToken(fx, opts.l3Url, adminToken, sourceId, "control", scopes);
+    await upsertSource(fx, opts.l3Url, adminToken, { ...fields, controlToken });
+    const stateDir = primary ? opts.l2StateDir : prev?.state_dir ??
+      (item.project_root ? undefined : path.join(fx.homedir(), ".penguin", "rsi-adapter", sourceId));
     const record: ManagedAdapterBinding = {
-      ...candidateBase,
+      ...item,
+      control_scopes: scopes,
+      ...(stateDir ? { state_dir: stateDir } : {}),
+      ...(keyPaths.trustedKeysPath ? { trusted_proof_keys_file: keyPaths.trustedKeysPath } : {}),
+      ...(keyPaths.trustedPublisherKeysPath ? { trusted_publisher_keys_file: keyPaths.trustedPublisherKeysPath } : {}),
       control_token: controlToken,
       updated_at: fx.now().toISOString(),
     };
     bySource.set(sourceId, record);
+    active.set(sourceId, record);
     registered.push(record);
   }
-
-  if (bySource.size > 0 || existingText !== null) {
-    await fx.mkdir(path.dirname(opts.bindingsFile));
-    await fx.writeFileAtomic(
-      opts.bindingsFile,
-      `${JSON.stringify({ version: 1, bindings: [...bySource.values()] }, null, 2)}\n`,
-    );
-  }
-  return { registered, hasBindings: bySource.size > 0 };
-}
-
-async function registerCwdProjectBindings(
-  fx: RsiStackEffects,
-  opts: StackOptions,
-  adminToken: string,
-  keyPaths: { trustedKeysPath?: string; trustedPublisherKeysPath?: string },
-): Promise<ManagedAdapterBinding[]> {
-  if (!opts.cwd) return [];
-  const located = locateProject(opts.cwd);
-  const codexHome = path.resolve(
-    opts.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
-  );
-  const claudeConfigDir = path.resolve(
-    opts.claudeConfigDir ||
-      fx.env.RSI_ADAPTER_CLAUDE_CONFIG_DIR ||
-      fx.env.CLAUDE_CONFIG_DIR ||
-      path.join(fx.homedir(), ".claude"),
-  );
-  const opencode = resolveOpenCodeLocations({
-    ...(opts.opencodeDataDir !== undefined ? { dataDir: opts.opencodeDataDir } : {}),
-    ...(opts.opencodeConfigDir !== undefined ? { configDir: opts.opencodeConfigDir } : {}),
-    ...(opts.opencodeDbPath !== undefined ? { dbPath: opts.opencodeDbPath } : {}),
-    env: fx.env,
-    home: fx.homedir(),
-  });
-  const opencodeDataDir = opencode.dataDir;
-  const opencodeConfigDir = opencode.configDir;
-  const opencodeDbPath = opencode.dbPath ?? path.join(opencodeDataDir, "opencode.db");
-
-  if (fs.existsSync(opts.bindingsFile)) loadAdapterBindingsFile(opts.bindingsFile);
-  const existingText = await fx.readTextFile(opts.bindingsFile);
-  const existing = readExistingBindingsFile(existingText);
-  const bySource = new Map<string, ManagedAdapterBinding>();
-  for (const item of existing) {
-    if (bySource.has(item.source_id)) throw new Error("Duplicate source in local registry.");
-    bySource.set(item.source_id, item);
-  }
-
-  const registered: ManagedAdapterBinding[] = [];
-  for (const driver of PROJECT_DRIVER_NAMES) {
-    const configIdentity =
-      driver === "codex"
-        ? normalizeIdentityPath(codexHome, fx.platform)
-        :       driver === "claude_code"
-          ? normalizeIdentityPath(claudeConfigDir, fx.platform)
-          : driver === "pi"
-            ? normalizeIdentityPath(opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent"), fx.platform)
-            : JSON.stringify([
-              normalizeIdentityPath(opencodeDataDir, fx.platform),
-              normalizeIdentityPath(opencodeConfigDir, fx.platform),
-              normalizeIdentityPath(opencodeDbPath, fx.platform),
-            ]);
-    const sourceId = projectBindingSourceId({
-      driver,
-      projectRoot: located.root,
-      worktreeId: located.worktreeId,
-      configIdentity,
-      projectId: opts.projectId,
-    });
-    const candidateBase: Omit<ManagedAdapterBinding, "control_token" | "updated_at"> = {
-      source_id: sourceId,
-      driver,
-      project_id: opts.projectId,
-      agent_id: opts.agentId,
-      project_root: located.root,
-      worktree: located.root,
-      worktree_id: located.worktreeId,
-      config_identity: configIdentity,
-      ...(driver === "codex" ? { codex_home: codexHome } : {}),
-      ...(driver === "claude_code" ? { claude_config_dir: claudeConfigDir } : {}),
-      ...(driver === "opencode"
-        ? {
-            opencode_data_dir: opencodeDataDir,
-            opencode_config_dir: opencodeConfigDir,
-            opencode_db_path: opencodeDbPath,
-          }
-        : {}),
-      ...(driver === "pi" ? { pi_agent_dir: opts.piAgentDir || path.join(fx.homedir(), ".pi", "agent") } : {}),
-      control_scopes: [...PROJECT_BINDING_CONTROL_SCOPES],
-      connection_modes: ["pull"],
-      ...(keyPaths.trustedKeysPath ? { trusted_proof_keys_file: keyPaths.trustedKeysPath } : {}),
-      ...(keyPaths.trustedPublisherKeysPath
-        ? { trusted_publisher_keys_file: keyPaths.trustedPublisherKeysPath }
-        : {}),
-    };
-
-    const prev = bySource.get(sourceId);
-    if (prev && !sameBindingTarget(prev, candidateBase)) {
-      throw new Error(`Source binding collision for ${sourceId}.`);
-    }
-
-    const tokenReusable =
-      prev !== undefined &&
-      Boolean(prev.control_token) &&
-      (await sourceControlTokenActive(fx, opts.l3Url, adminToken, sourceId, prev.control_token));
-
-    if (!tokenReusable) {
-      await upsertSource(fx, opts.l3Url, adminToken, {
-        sourceId,
-        projectId: opts.projectId,
-        agentId: opts.agentId,
-        driver,
-        l2Url: opts.l2Url,
-        accessLevel: "white_box",
-        connectionModes: ["pull"],
-        capabilities: staticCapabilities(driver),
-      });
-    }
-    const controlToken = tokenReusable
-      ? prev!.control_token
-      : await mintSourceToken(
-          fx,
-          opts.l3Url,
-          adminToken,
-          sourceId,
-          "control",
-          PROJECT_BINDING_CONTROL_SCOPES,
-        );
-    await upsertSource(fx, opts.l3Url, adminToken, {
-      sourceId,
-      projectId: opts.projectId,
-      agentId: opts.agentId,
-      driver,
-      l2Url: opts.l2Url,
-      accessLevel: "white_box",
-      connectionModes: ["pull"],
-      capabilities: staticCapabilities(driver),
-      controlToken,
-    });
-
-    const record: ManagedAdapterBinding = {
-      ...candidateBase,
-      control_token: controlToken,
-      updated_at: fx.now().toISOString(),
-    };
-    bySource.set(sourceId, record);
-    registered.push(record);
-  }
-
+  const primary = active.get(opts.sourceId);
+  if (!primary) throw new Error("No approved primary binding.");
   await fx.mkdir(path.dirname(opts.bindingsFile));
   await fx.writeFileAtomic(
     opts.bindingsFile,
-    `${JSON.stringify({ version: 1, bindings: [...bySource.values()] }, null, 2)}\n`,
+    JSON.stringify({ version: 1, bindings: [...bySource.values()] }, null, 2) + "\n",
   );
-  return registered;
+  await fx.mkdir(opts.l2StateDir);
+  await fx.writeFileAtomic(
+    opts.activeBindingsFile,
+    JSON.stringify({ version: 1, bindings: [...active.values()] }, null, 2) + "\n",
+  );
+  if (!adapter.verified || registered.some(item => item.source_id === opts.sourceId)) {
+    await saveLocalCredentials(opts.l2StateDir, {
+      version: 1, source_id: primary.source_id, project_id: primary.project_id,
+      agent_id: primary.agent_id, driver: primary.driver, config_identity: primary.config_identity,
+      l2_url: opts.l2Url, l3_url: opts.l3Url, l3_dir: path.resolve(opts.l3DataDir),
+      codex_home: primary.codex_home, claude_config_dir: primary.claude_config_dir,
+      pi_agent_dir: primary.pi_agent_dir, worktree_id: primary.worktree_id,
+      bindings_file: path.resolve(opts.bindingsFile),
+      ingest_token: "", control_token: primary.control_token, updated_at: fx.now().toISOString(),
+    }, fx);
+  }
+  return { registered, tokens: { ingestToken: "", controlToken: primary.control_token } };
 }
 
 async function verifyConsoleSession(
@@ -1384,6 +1369,11 @@ async function verifyConsoleSession(
   throw new Error("Unable to verify the Console handoff. Check the project, agent and experiment:read scope.");
 }
 
+function managedSourceId(driver: ResolvedDriver, sourceId: string) {
+  return sourceId === driver + "-local" ||
+    (sourceId.startsWith(driver + ":") && /^[a-z_]+:[a-z0-9._-]{1,32}:[a-f0-9]{24}$/.test(sourceId));
+}
+
 async function existingConsoleSession(fx: RsiStackEffects, opts: StackOptions, text: string | null) {
   if (text === null) return null;
   let handoff: LocalRsiHandoff;
@@ -1397,8 +1387,8 @@ async function existingConsoleSession(fx: RsiStackEffects, opts: StackOptions, t
     (opts.managed &&
       typeof handoff.driver === "string" &&
       isImplementedDriverName(handoff.driver) &&
-      handoff.source_id === `${handoff.driver}-local` &&
-      opts.sourceId === `${opts.driver}-local`);
+      typeof handoff.source_id === "string" && managedSourceId(handoff.driver, handoff.source_id) &&
+      managedSourceId(opts.driver, opts.sourceId));
   // Only a missing file allows minting a new default token. Never replace a scoped
   // credential when changing ports, sources or projects.
   if (
@@ -1515,20 +1505,33 @@ function withBinaryOverrides(fx: RsiStackEffects, options: RsiUpOptions): RsiSta
   };
 }
 
+function managedRequest(options: RsiUpOptions, fx: RsiStackEffects) {
+  return !fx.env.RSI_LOCAL_PROJECT_ID && Boolean(
+    !options.driver || options.driver === "auto" || options.managed || options.cwd || options.bindingsFile ||
+    options.projectDriver || options.panelOnly || options.confirmedDiscovery !== undefined,
+  );
+}
+
+function defaultAdapterStateDir(fx: RsiStackEffects, sourceId: string, project: boolean) {
+  // Project IDs include colons, which cannot be used as file names on Windows.
+  const name = project ? "project-" + createHash("sha256").update(sourceId).digest("hex").slice(0, 24) : sourceId;
+  return path.join(fx.homedir(), ".penguin", "rsi-adapter", name);
+}
+
 function resolveUpOptions(
   options: RsiUpOptions,
   fx: RsiStackEffects,
+  primary?: Partial<PlannedBinding>,
 ) {
-  const driver = resolveDriverPreference(options.driver, fx);
+  const driver = primary?.driver ?? resolveDriverPreference(options.driver, fx);
   const projectId = options.projectId ?? "default_project";
-  const sourceId = options.sourceId ?? `${driver}-local`;
+  const sourceId = primary?.source_id ?? options.sourceId ?? `${driver}-local`;
   const l3Port = options.l3Port ?? 7373;
   const l2Port = options.l2Port ?? 7374;
   const l3DataDir = options.l3DataDir ?? defaultL3DataDir(fx);
-  const l2StateDir =
-    options.l2StateDir ?? path.join(fx.homedir(), ".penguin", "rsi-adapter", sourceId);
-  const managed = !fx.env.RSI_LOCAL_PROJECT_ID && Boolean(options.managed || options.cwd || options.bindingsFile);
-  const installHooks = options.installHooks ?? (!managed && driverSupportsHooks(driver));
+  const l2StateDir = options.l2StateDir ?? defaultAdapterStateDir(fx, sourceId, !!primary?.worktree_id);
+  const managed = managedRequest(options, fx);
+  const installHooks = !managed && (options.installHooks ?? driverSupportsHooks(driver));
   const agentId = options.agentId?.trim() ? options.agentId.trim() : "default_agent";
   const handoffFile = resolveHandoffFile(l3DataDir, options.handoffFile, fx.env);
   const cwd = options.cwd?.trim() ? path.resolve(options.cwd.trim()) : undefined;
@@ -1536,13 +1539,16 @@ function resolveUpOptions(
     options.bindingsFile?.trim() || path.join(l3DataDir, "adapter-bindings.json");
   return {
     managed,
-    driverPreference: options.driver,
+    worktreeId: primary?.worktree_id,
+    projectRoot: primary?.project_root,
+    configIdentity: primary?.config_identity,
+    explicitOpenCodeDb: Boolean(options.opencodeDbPath || fx.env.RSI_ADAPTER_OPENCODE_DB || fx.env.OPENCODE_DB),
     driver,
     projectId,
     sourceId,
     cwd,
     bindingsFile,
-    explicitBindingsFile: Boolean(options.bindingsFile?.trim() || cwd),
+    activeBindingsFile: path.resolve(l2StateDir, "managed-bindings.json"),
     l3Port,
     l2Port,
     l3Url: loopbackUrl(l3Port),
@@ -1552,13 +1558,10 @@ function resolveUpOptions(
     installHooks,
     agentId,
     codexHome: driverUsesCodexHome(driver) ? path.resolve(
-      options.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
+      primary?.codex_home || options.codexHome || fx.env.RSI_ADAPTER_CODEX_HOME || fx.env.CODEX_HOME || path.join(fx.homedir(), ".codex"),
     ) : undefined,
-    claudeConfigDir: options.claudeConfigDir,
-    piAgentDir: options.piAgentDir,
-    opencodeDataDir: options.opencodeDataDir,
-    opencodeConfigDir: options.opencodeConfigDir,
-    opencodeDbPath: options.opencodeDbPath,
+    claudeConfigDir: primary?.claude_config_dir ?? options.claudeConfigDir,
+    piAgentDir: primary?.pi_agent_dir ?? options.piAgentDir,
     handoffFile,
     watchParentPid: managed ? undefined : options.watchParentPid,
   };
@@ -1578,7 +1581,11 @@ function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions, mode
     creds.l3_url === opts.l3Url &&
     (creds.l3_dir === undefined || creds.l3_dir === path.resolve(opts.l3DataDir)) &&
     (creds.codex_home === undefined || creds.codex_home === opts.codexHome) &&
-    (creds.claude_config_dir === undefined || creds.claude_config_dir === opts.claudeConfigDir);
+    (creds.claude_config_dir === undefined || creds.claude_config_dir === opts.claudeConfigDir) &&
+    (creds.pi_agent_dir === undefined || creds.pi_agent_dir === opts.piAgentDir) &&
+    (creds.config_identity === undefined || creds.config_identity === opts.configIdentity) &&
+    (creds.bindings_file === undefined || creds.bindings_file === path.resolve(opts.bindingsFile)) &&
+    creds.worktree_id === opts.worktreeId;
 }
 
 async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions, mode: "control" | "status" = "control") {
@@ -1586,7 +1593,7 @@ async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions, mode: "co
     fx.readTextFile(path.join(opts.l3DataDir, "server.lock")),
     fx.readTextFile(path.join(opts.l2StateDir, "adapter.lock")),
     readLocalCredentials(opts.l2StateDir, opts.sourceId, fx),
-    readServiceHealth(`${opts.l2Url}/healthz`, { service: "rsi-adapter", harnessType: opts.driver }, fx),
+    readServiceHealth(`${opts.l2Url}/healthz`, { service: "rsi-adapter", harnessType: opts.driver, managedProject: !!opts.worktreeId }, fx),
   ]);
   const server = parseServerLock(serverText ?? "");
   const pid = readAdapterLockPid(adapterText ?? "");
@@ -1627,18 +1634,79 @@ export async function locked<T>(dir: string, fx: RsiStackEffects, work: () => Pr
   }
 }
 
+/**
+ * A shared adapter can already be serving a different approved driver or worktree.
+ * Follow only a live, saved primary on this stack. inspectAdapter still authenticates
+ * the endpoint before any registration or stop operation.
+ */
+async function runningPrimary(
+  options: RsiUpOptions, fx: RsiStackEffects, resolved: StackOptions, candidates?: readonly PlannedBinding[],
+) {
+  if (fx.env.RSI_LOCAL_PROJECT_ID || (candidates && !candidates.length)) return resolved;
+  const text = await fx.readTextFile(resolved.handoffFile);
+  if (!text) return resolved;
+  let handoff: LocalRsiHandoff;
+  try { handoff = JSON.parse(text); } catch { return resolved; }
+  if (handoff?.version !== 1 || handoff.l3_url !== resolved.l3Url ||
+      handoff.project_id !== resolved.projectId || (handoff.agent_id ?? "default_agent") !== resolved.agentId ||
+      !isImplementedDriverName(handoff.driver) || typeof handoff.source_id !== "string" ||
+      (!managedSourceId(handoff.driver, handoff.source_id) && options.sourceId !== handoff.source_id) ||
+      (options.sourceId && options.sourceId !== handoff.source_id) ||
+      (!candidates && options.driver && options.driver !== "auto" && options.driver !== handoff.driver)) return resolved;
+  const project = handoff.source_id.startsWith(handoff.driver + ":") && managedSourceId(handoff.driver, handoff.source_id);
+  const stateDir = options.l2StateDir ?? defaultAdapterStateDir(fx, handoff.source_id, project);
+  const lock = parseAdapterLock(await fx.readTextFile(path.join(stateDir, "adapter.lock")) ?? "");
+  if (!lock || !fx.isPidAlive(lock.pid)) return resolved;
+  const creds = await readLocalCredentials(stateDir, handoff.source_id, fx);
+  if (!creds?.bindings_file || creds.bindings_file !== path.resolve(resolved.bindingsFile) ||
+      creds.driver !== handoff.driver || !creds.config_identity) return resolved;
+  const planned = candidates?.find(candidate => candidate.source_id === handoff.source_id);
+  if (!candidates && (options.codexHome || options.claudeConfigDir || options.piAgentDir ||
+      options.opencodeDataDir || options.opencodeConfigDir || options.opencodeDbPath) &&
+      localConfiguration(handoff.driver, options, fx).identity !== creds.config_identity) return resolved;
+  const prior = resolveUpOptions({ ...options, managed: true }, fx, planned ?? {
+    driver: handoff.driver, source_id: handoff.source_id, config_identity: creds.config_identity,
+    worktree_id: creds.worktree_id, codex_home: creds.codex_home,
+    claude_config_dir: creds.claude_config_dir, pi_agent_dir: creds.pi_agent_dir,
+  });
+  if (!matchesSavedBinding(creds, prior)) return resolved;
+  return prior;
+}
+
 export async function rsiUp(
   options: RsiUpOptions = {},
   fx: RsiStackEffects = realEffects,
 ): Promise<RsiUpResult> {
   const effects = withBinaryOverrides(fx, options);
-  const resolved = resolveUpOptions(options, effects);
-  if (!resolved.managed) return startStack(options, effects, resolved);
-  await effects.mkdir(resolved.l3DataDir);
-  return locked(resolved.l3DataDir, effects, () => startStack(options, effects, resolved));
+  if (!managedRequest(options, effects)) return startStack(options, effects, resolveUpOptions(options, effects));
+  const dir = options.l3DataDir ?? defaultL3DataDir(effects);
+  await effects.mkdir(dir);
+  return locked(dir, effects, async () => {
+    const { discovery, candidates } = planLocalSources(options, effects);
+    const selected = candidates[0] ?? { driver: options.driver && options.driver !== "auto"
+      ? assertImplementedDriver(options.driver) : "codex" as const };
+    const resolved = resolveUpOptions(options, effects, selected);
+    const panelOnly = options.panelOnly || (!options.projectDriver && options.confirmedDiscovery === undefined);
+    if (!panelOnly && ((!options.projectDriver && options.confirmedDiscovery !== discovery.revision) || !candidates.length)) {
+      const changed = options.confirmedDiscovery !== discovery.revision;
+      return {
+        ok: false, discovery, code: changed ? "discovery_changed" : "no_sources",
+        detail: changed ? "Local sources changed. Review the current list before connecting." : "No local sources are available.",
+        l3_url: resolved.l3Url, l2_url: resolved.l2Url, project_id: resolved.projectId, agent_id: resolved.agentId,
+        source_id: resolved.sourceId, driver: resolved.driver, handoff_file: resolved.handoffFile,
+        l3: { status: "not_started", healthy: false }, l2: { status: "not_started", healthy: false },
+      };
+    }
+    const primary = panelOnly ? resolved : await runningPrimary(options, effects, resolved, candidates);
+    const result = await startStack({ ...options, panelOnly }, effects, primary, candidates);
+    return { ...result, discovery };
+  });
 }
 
-async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resolved: StackOptions): Promise<RsiUpResult> {
+async function startStack(
+  options: RsiUpOptions, effects: RsiStackEffects, resolved: StackOptions,
+  candidates: readonly PlannedBinding[] = [],
+): Promise<RsiUpResult> {
   const { l3Url, l2Url } = resolved;
   const base: Omit<RsiUpResult, "ok" | "l3" | "l2"> = {
     l3_url: l3Url,
@@ -1651,12 +1719,6 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
   };
 
   // Reject a conflicting listener before registering a source or replacing credentials.
-  if (!options.panelOnly && resolved.managed && resolved.codexHome) {
-    const primary = await readLocalCredentials(resolved.l2StateDir, resolved.sourceId, effects);
-    if (primary?.codex_home && resolved.cwd) {
-      resolved = { ...resolved, codexHome: primary.codex_home };
-    }
-  }
   const adapter = options.panelOnly ? undefined : await inspectAdapter(effects, resolved);
   if (adapter?.conflict) {
     return {
@@ -1681,14 +1743,12 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
       serverEnv.RSI_EXPERIMENT_MODEL_DRIVER = "codex-cli";
       serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "false";
     }
-    serverEnv.RSI_PANEL_CODEX = JSON.stringify({
-      cli: fileURLToPath(new URL("./bin.js", import.meta.url)),
-      source_id: resolved.sourceId, project_id: resolved.projectId, agent_id: resolved.agentId,
-      codex_home: resolved.codexHome, l2Port: resolved.l2Port, l3Port: resolved.l3Port,
-      l3DataDir: resolved.l3DataDir, l2StateDir: resolved.l2StateDir, handoff: resolved.handoffFile,
-    });
   }
   if (resolved.managed) {
+    delete serverEnv.RSI_PANEL_CODEX;
+    serverEnv.RSI_PANEL_LAUNCH = JSON.stringify({
+      cli: panelCliPath(options), dir: path.resolve(resolved.l3DataDir),
+    });
     serverEnv.RSI_MANAGED_STACK = "1";
   }
   const serverEffects = { ...effects, env: serverEnv };
@@ -1741,8 +1801,8 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     };
   }
 
-  let tokens, prepared, globalBindings: ManagedAdapterBinding[] = [], cwdBindings: ManagedAdapterBinding[] = [];
-  let hasBindingsFile = resolved.explicitBindingsFile;
+  let tokens, prepared;
+  let registered: ManagedAdapterBinding[] = [];
   try {
     if (resolved.managed) {
       const nonce = randomBytes(16).toString("hex");
@@ -1773,42 +1833,28 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     }
     if (!adapter) {
       const panel = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+      // Reopening a panel must not replace the identity used to reach an existing L2.
+      const previous = existing && handoffText && resolved.managed ? JSON.parse(handoffText) as LocalRsiHandoff : undefined;
       const handoff: LocalRsiHandoff = {
         version: 1, l3_url: l3Url, console_token: panel.consoleToken, project_id: resolved.projectId,
-        agent_id: resolved.agentId, source_id: resolved.sourceId, driver: resolved.driver, updated_at: effects.now().toISOString(),
+        agent_id: resolved.agentId, source_id: previous?.source_id ?? resolved.sourceId,
+        driver: previous?.driver ?? resolved.driver, updated_at: effects.now().toISOString(),
       };
       await effects.mkdir(path.dirname(resolved.handoffFile));
       await effects.writeFileAtomic(resolved.handoffFile, JSON.stringify(handoff) + "\n");
-      return { ...base, ok: true, l3: { status: l3.status, healthy: true }, l2: { status: "not_started", healthy: false } };
+      return { ...base, source_id: handoff.source_id, driver: handoff.driver, ok: true,
+        l3: { status: l3.status, healthy: true }, l2: { status: "not_started", healthy: false } };
     }
-    tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
+    if (!resolved.managed) tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
     const session =
       existing !== null && !needsProjectScopes
         ? existing
         : await mintConsoleSession(effects, resolved, adminToken);
     prepared = await prepareHandoff(effects, resolved, session);
-    if (resolved.managed && !effects.env.RSI_LOCAL_PROJECT_ID && !effects.env.RSI_PANEL_CODEX && effects.env.RSI_CODEX_DEMO !== "1") {
-      const globalResult = await registerGlobalBindings(
-        effects,
-        { ...resolved, codexHome: options.codexHome },
-        adminToken,
-        {
-          trustedKeysPath: prepared.trustedKeysPath,
-          trustedPublisherKeysPath: prepared.trustedPublisherKeysPath,
-        },
-      );
-      globalBindings = globalResult.registered;
-      if (globalResult.hasBindings) hasBindingsFile = true;
+    if (resolved.managed) {
+      ({ registered, tokens } = await registerManagedBindings(effects, resolved, adminToken, prepared, candidates, adapter));
     }
-    if (!effects.env.RSI_LOCAL_PROJECT_ID && resolved.cwd) {
-      cwdBindings = await registerCwdProjectBindings(effects, { ...resolved, codexHome: options.codexHome }, adminToken, {
-        trustedKeysPath: prepared.trustedKeysPath,
-        trustedPublisherKeysPath: prepared.trustedPublisherKeysPath,
-      });
-      hasBindingsFile = true;
-    } else if (resolved.managed && !hasBindingsFile) {
-      hasBindingsFile = (await effects.readTextFile(resolved.bindingsFile)) !== null;
-    }
+    if (!tokens) throw new Error("Missing local adapter credentials.");
   } catch (err) {
     return {
       ...base,
@@ -1826,7 +1872,8 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
       ...resolved,
       ...tokens,
       ...keyPaths,
-      useBindingsFile: !effects.env.RSI_LOCAL_PROJECT_ID && hasBindingsFile,
+      bindingsFile: resolved.activeBindingsFile,
+      useBindingsFile: resolved.managed,
     },
     effects,
   );
@@ -1843,12 +1890,26 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
   // Sync the running adapter's exact runtime capabilities (e.g. Docker eval availability) into L3
   // so L3 ingest accepts the adapter's push connection summary without permission_denied.
   const adapterInfo = await fetchAdapterInfo(effects, resolved, controlToken);
+  const connected: string[] = [];
+  const unavailable: string[] = [];
+  const verifiedProjects: string[] = [];
+  if (resolved.managed) {
+    base.connected_sources = connected;
+    base.unavailable_sources = unavailable;
+  }
   try {
-    if (!adapterInfo) throw new Error("Unable to verify the running L2 binding.");
-    await upsertSource(effects, l3Url, adminToken, { ...resolved, ...adapterInfo, controlToken });
-    for (const binding of globalBindings) {
-      const boundInfo = await fetchBoundAdapterInfo(effects, l2Url, binding);
-      if (!boundInfo) continue;
+    if (!adapterInfo) {
+      if (registered.some(binding => binding.source_id === resolved.sourceId)) unavailable.push(resolved.sourceId);
+      throw new Error("Unable to verify the running L2 binding.");
+    }
+    if (!resolved.managed) await upsertSource(effects, l3Url, adminToken, { ...resolved, ...adapterInfo, controlToken });
+    for (const binding of registered) {
+      const boundInfo = binding.source_id === resolved.sourceId
+        ? adapterInfo : await fetchBoundAdapterInfo(effects, l2Url, binding);
+      if (!boundInfo) {
+        unavailable.push(binding.source_id);
+        continue;
+      }
       await upsertSource(effects, l3Url, adminToken, {
         sourceId: binding.source_id,
         projectId: binding.project_id,
@@ -1858,23 +1919,10 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
         ...boundInfo,
         controlToken: binding.control_token,
       });
+      connected.push(binding.source_id);
+      if (binding.project_root) verifiedProjects.push(binding.source_id);
     }
-    let verifiedBindings = 0;
-    for (const binding of cwdBindings) {
-      const boundInfo = await fetchBoundAdapterInfo(effects, l2Url, binding);
-      if (!boundInfo) continue;
-      verifiedBindings++;
-      await upsertSource(effects, l3Url, adminToken, {
-        sourceId: binding.source_id,
-        projectId: binding.project_id,
-        agentId: binding.agent_id,
-        driver: binding.driver,
-        l2Url,
-        ...boundInfo,
-        controlToken: binding.control_token,
-      });
-    }
-    if (cwdBindings.length && !verifiedBindings) throw new Error("No project binding could be verified.");
+    if (registered.length && !connected.length) throw new Error("No selected source binding could be verified.");
     await effects.mkdir(path.dirname(resolved.handoffFile));
     await effects.writeFileAtomic(resolved.handoffFile, `${JSON.stringify(handoff)}\n`);
   } catch (err) {
@@ -1894,12 +1942,12 @@ async function startStack(options: RsiUpOptions, effects: RsiStackEffects, resol
     hooks = { status: "skipped", detail: "installHooks disabled" };
   }
 
-  const activeSkills = effects.env.RSI_LOCAL_PROJECT_ID ? undefined :
+  const activeSkills = effects.env.RSI_LOCAL_PROJECT_ID || resolved.managed ? undefined :
     await fetchActiveSkills(effects, l3Url, handoff.console_token, resolved.sourceId, !resolved.managed && resolved.installHooks);
 
   return {
     ...base,
-    ...(cwdBindings.length > 0 ? { bound_sources: cwdBindings.map((b) => b.source_id) } : {}),
+    ...(verifiedProjects.length > 0 ? { bound_sources: verifiedProjects } : {}),
     ok: true,
     l3: { status: l3.status, healthy: true },
     l2: { status: l2.status, healthy: true },
@@ -1912,7 +1960,7 @@ export async function rsiStatus(
   options: RsiUpOptions = {},
   fx: RsiStackEffects = realEffects,
 ): Promise<RsiStatusResult> {
-  const resolved = resolveUpOptions(options, fx);
+  const resolved = await runningPrimary(options, fx, resolveUpOptions(options, fx));
   const { l3Url, l2Url } = resolved;
   const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid, version: l2Version } = await inspectAdapter(fx, resolved, "status");
   const expected = expectedServer(fx.env);
@@ -1927,7 +1975,7 @@ export async function rsiStatus(
 
   let activeSkills: number | undefined;
   let sessionCount: number | undefined;
-  if (session !== null) {
+  if (session !== null && !options.panelOnly && (!resolved.managed || l2Healthy)) {
     const { consoleToken } = session;
     // Source health makes L3 send its control token to the registered L2 endpoint.
     if (l2Healthy && !fx.env.RSI_LOCAL_PROJECT_ID) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId, !resolved.managed && resolved.installHooks);
@@ -2018,7 +2066,7 @@ export async function rsiDown(
   options: RsiUpOptions = {},
   fx: RsiStackEffects = realEffects,
 ): Promise<RsiDownResult> {
-  const resolved = resolveUpOptions(options, fx);
+  const resolved = await runningPrimary(options, fx, resolveUpOptions(options, fx));
   const { l3Url, l2Url } = resolved;
   if ((await inspectAdapter(fx, resolved)).conflict) {
     return {
@@ -2035,7 +2083,7 @@ export async function rsiDown(
   if (
     (await probeServiceHealth(
       `${l2Url}/healthz`,
-      { service: "rsi-adapter", harnessType: resolved.driver },
+      { service: "rsi-adapter", harnessType: resolved.driver, managedProject: !!resolved.worktreeId },
       fx,
     )) === "healthy"
   ) {
@@ -2074,67 +2122,21 @@ export function writeOwnerOnlyAtomic(filePath: string, content: string): void {
   restrictOwnerOnly(filePath);
 }
 
-function probeCodexAvailable(): boolean {
-  try {
-    execFileSync("codex", ["--version"], {
-      timeout: 3000,
-      windowsHide: true,
-      shell: process.platform === "win32",
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    const customDir = process.env.RSI_ADAPTER_CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim();
-    const codexDir = customDir || path.join(os.homedir(), ".codex");
-    return fs.existsSync(path.join(codexDir, "skills"));
+/** Do not start third-party programs just to render the consent screen. */
+function executableOnPath(name: string, fx: RsiStackEffects): boolean {
+  const win = fx.platform === "win32";
+  const extensions = win ? (fx.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";") : [""];
+  for (const dir of (fx.env.PATH || fx.env.Path || "").split(win ? ";" : ":")) {
+    if (!dir) continue;
+    for (const extension of extensions) {
+      try {
+        const candidate = path.join(dir.replace(/^"|"$/g, ""), name + extension);
+        fs.accessSync(candidate, win ? fs.constants.F_OK : fs.constants.X_OK);
+        if (fs.statSync(candidate).isFile()) return true;
+      } catch { /* No executable at this location. */ }
+    }
   }
-}
-
-function probeClaudeAvailable(): boolean {
-  try {
-    execFileSync("claude", ["--version"], {
-      timeout: 3000,
-      windowsHide: true,
-      shell: process.platform === "win32",
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    const customDir = process.env.RSI_ADAPTER_CLAUDE_CONFIG_DIR?.trim() || process.env.CLAUDE_CONFIG_DIR?.trim();
-    const claudeDir = customDir || path.join(os.homedir(), ".claude");
-    return fs.existsSync(path.join(claudeDir, "skills"));
-  }
-}
-
-function probeOpenCodeAvailable(): boolean {
-  try {
-    execFileSync("opencode", ["--version"], {
-      timeout: 3000,
-      windowsHide: true,
-      shell: process.platform === "win32",
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    const dataDir = process.env.RSI_ADAPTER_OPENCODE_DATA_DIR?.trim() || path.join(os.homedir(), ".local", "share", "opencode");
-    const configDir = process.env.RSI_ADAPTER_OPENCODE_CONFIG_DIR?.trim() || process.env.OPENCODE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "opencode");
-    return fs.existsSync(dataDir) || fs.existsSync(configDir);
-  }
-}
-
-function probePiAvailable(): boolean {
-  try {
-    execFileSync("pi", ["--version"], {
-      timeout: 3000,
-      windowsHide: true,
-      shell: process.platform === "win32",
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    const agentDir = process.env.RSI_ADAPTER_PI_AGENT_DIR?.trim() || process.env.PI_CODING_AGENT_DIR?.trim() || process.env.PI_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
-    return fs.existsSync(path.join(agentDir, "skills"));
-  }
+  return false;
 }
 
 export const realEffects: RsiStackEffects = {
@@ -2194,10 +2196,17 @@ export const realEffects: RsiStackEffects = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => new Date(),
   resolveBinary: (kind) => resolveRsiBinary(kind),
-  isCodexAvailable: probeCodexAvailable,
-  isClaudeAvailable: probeClaudeAvailable,
-  isOpenCodeAvailable: probeOpenCodeAvailable,
-  isPiAvailable: probePiAvailable,
+  isCodexAvailable() {
+    const dir = this.env.RSI_ADAPTER_CODEX_HOME || this.env.CODEX_HOME || path.join(this.homedir(), ".codex");
+    return executableOnPath("codex", this) || isDirectory(path.join(dir, "skills"));
+  },
+  isClaudeAvailable() {
+    const dir = this.env.RSI_ADAPTER_CLAUDE_CONFIG_DIR || this.env.CLAUDE_CONFIG_DIR || path.join(this.homedir(), ".claude");
+    return executableOnPath("claude", this) || isDirectory(path.join(dir, "skills"));
+  },
+  isOpenCodeAvailable() { return executableOnPath("opencode", this); },
+  isPiAvailable() { return executableOnPath("pi", this); },
+  isPenguinAvailable() { return executableOnPath("penguin", this); },
   env: process.env,
   homedir: () => os.homedir(),
   platform: process.platform,

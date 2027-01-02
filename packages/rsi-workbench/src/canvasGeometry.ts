@@ -74,7 +74,7 @@ export const NODE_ART_ID: Record<NodeId, ArtId> = {
 
 export const NODE_LABELS: Record<NodeId, string> = {
   agent: '连接 Agent',
-  adapter: '安装连接器',
+  adapter: '检查连接器',
   skill: '优化目标',
   sessions: '历史会话',
   bench: '测试题库',
@@ -117,7 +117,7 @@ const EDGE_ENDPOINTS: Record<EdgeId, readonly [NodeId, NodeId]> = {
 };
 
 const EDGE_DESCRIPTIONS: Record<EdgeId, string> = {
-  source: '连接 Adapter',
+  source: '检查连接',
   collect: '获取会话',
   samples: '从会话创建题库',
   benchmark: '绑定题库',

@@ -203,12 +203,13 @@ async function sharedProject(
   const { action, input = {}, driver = 'codex' } = options;
   const port = Number(fx.env.RSI_SERVER_PORT || 7373);
   const adapterPort = Number(fx.env.RSI_ADAPTER_PORT || 7374);
-  const opts = { cwd: project.root, installHooks: false, serverBin: options.serverBin, adapterBin: options.adapterBin,
-    l3DataDir: dir, l3Port: port, l2Port: adapterPort, handoffFile, codexHome, managed: true };
+  const opts: RsiUpOptions = { cwd: project.root, installHooks: false, serverBin: options.serverBin, adapterBin: options.adapterBin,
+    l3DataDir: dir, l3Port: port, l2Port: adapterPort, handoffFile, managed: true,
+    ...(action === 'open' ? {driver:options.driver ?? 'auto',panelOnly:true} : {projectDriver:driver,codexHome}) };
   if (wake) {
     const result = await rsiUp(opts, fx);
     if (!result.ok) throw new Error(result.detail || 'Cannot connect the local stack.');
-    if (action === 'open') return {workbench:await browserUrl(result), expires_in_seconds:90, cwd:project.cwd};
+    if (action === 'open') return {workbench:await browserUrl(result, undefined, opts), expires_in_seconds:90, cwd:project.cwd};
   }
   const lock = readServerLock(dir);
   if (!lock || lock.port !== port || lock.host !== '127.0.0.1' || !fx.isPidAlive(lock.pid) ||
@@ -228,10 +229,12 @@ async function sharedProject(
   if (!response.ok || health.workbench_instance !== projectServiceProof(key,'rsi-server',nonce)) return unavailable();
   const session: LocalRsiHandoff = JSON.parse(await fx.readTextFile(handoffFile) ?? 'null');
   if (!session || session.l3_url !== url || !session.console_token) return unavailable();
+  const identity = (value: string) => fx.platform === 'win32' ? value.toLowerCase() : value;
   const matches = loadAdapterBindingsFile(registry).bindings.filter(binding => {
-    if (binding.driver !== driver || (binding.projectRoot ?? binding.worktree) !== project.root ||
+    const root = binding.projectRoot ?? binding.worktree;
+    if (binding.driver !== driver || !root || identity(root) !== identity(project.root) ||
         binding.projectId !== session.project_id || !binding.sourceId) return false;
-    if (driver === 'codex' && binding.codexHome && binding.codexHome !== codexHome) return false;
+    if (driver === 'codex' && binding.codexHome && identity(binding.codexHome) !== identity(codexHome)) return false;
     if (input.source_id !== undefined && input.source_id !== binding.sourceId) return false;
     return true;
   });
