@@ -11,7 +11,6 @@
  * when an isolated backend was probed.
  */
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import {
   filterSnapshotByVisibility,
   RsiError,
@@ -33,7 +32,6 @@ import type { EvalRunner } from "../codex/eval-runner.js";
 import {
   matchesWorkspaceFilter,
   opencodeMessageMoved,
-  safeTranscriptFile,
   WorktreeProject,
 } from "../codex/project.js";
 import type {
@@ -45,20 +43,13 @@ import type {
 } from "../types.js";
 import { cleanSessionTitle } from "../title.js";
 import { iso, normalizeOpenCodeSession } from "./normalize.js";
-import { listLegacyJsonSessions, readLegacyJsonSession } from "./json-store.js";
+import { OPEN_CODE_ID } from "./json-store.js";
+import { openCodeHeads, openCodeTranscript } from "./store.js";
+import { filterNativeEvents, visibleTraceItem } from "../trace-visibility.js";
 import { opencodeStudentRuntime } from "./student-runtime.js";
 import { probeOpenCodeVersion } from "./version.js";
-import {
-  findOpenCodeSession,
-  listChildSessionIds,
-  listOpenCodeMessages,
-  listOpenCodeParts,
-  listOpenCodeSessions,
-  openOpenCodeDb,
-  type OpenCodeSessionRow,
-} from "./reader.js";
+import type { OpenCodeSessionRow } from "./reader.js";
 
-const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_SESSION_RECORDS = 50_000;
 const MAX_SESSION_BYTES = 64 * 1024 * 1024;
 const DEFAULT_PAGE_SIZE = 50;
@@ -89,7 +80,6 @@ export class OpenCodeDriver implements HarnessDriver {
   readonly backgroundDiscovery: boolean;
   harnessVersion?: string;
   readonly project?: WorktreeProject;
-  private db: DatabaseSync | null = null;
 
   get targetScopes() {
     return this.project?.scopes();
@@ -154,24 +144,7 @@ export class OpenCodeDriver implements HarnessDriver {
     if (body.workspace !== undefined && typeof body.workspace !== "string") {
       throw invalid("workspace must be a string.");
     }
-    if (
-      this.project &&
-      this.options.dbPath !== null &&
-      !safeTranscriptFile(this.options.dbPath) &&
-      (this.options.dataDir ?? this.options.config?.opencodeDataDir) === undefined
-    ) {
-      return { sessions: [], page, page_size: pageSize, has_more: false };
-    }
-    const db = this.database();
-    let rows = db === null ? [] : listOpenCodeSessions(db);
-    const dataDir = this.options.dataDir ?? this.options.config?.opencodeDataDir;
-    if (dataDir !== undefined) {
-      const seen = new Set(rows.map((row) => row.id));
-      rows = [...rows, ...listLegacyJsonSessions(dataDir).filter((row) => !seen.has(row.id))];
-    }
-    if (this.project) {
-      rows = rows.filter((row) => row.directory !== "" && this.project!.containsWorkspace(row.directory));
-    }
+    let rows = openCodeHeads(this.source());
     if (body.workspace !== undefined) {
       const targetWorkspace =
         this.project && !path.isAbsolute(body.workspace)
@@ -205,7 +178,7 @@ export class OpenCodeDriver implements HarnessDriver {
       );
     const from = (page - 1) * pageSize;
     return {
-      sessions: items.slice(from, from + pageSize),
+      sessions: items.slice(from, from + pageSize).map((item) => visibleTraceItem(item, this.options.visibility)),
       page,
       page_size: pageSize,
       has_more: from + pageSize < items.length,
@@ -221,7 +194,7 @@ export class OpenCodeDriver implements HarnessDriver {
       throw new RsiError("unsupported_capability", "Use project excerpts.", { phase: PHASE });
     }
     const body = req as unknown as Obj;
-    if (typeof body.session_id !== "string" || !SESSION_ID.test(body.session_id)) {
+    if (typeof body.session_id !== "string" || !OPEN_CODE_ID.test(body.session_id)) {
       throw invalid("session_id must be a non-empty session id.");
     }
     if (body.include_raw_path !== undefined && typeof body.include_raw_path !== "boolean") {
@@ -230,35 +203,9 @@ export class OpenCodeDriver implements HarnessDriver {
     const sessionId = body.session_id;
     const notFound = () =>
       new RsiError("session_not_found", "This source has no such Session.", { phase: PHASE });
-    const db = this.database();
-    const dataDir = this.options.dataDir ?? this.options.config?.opencodeDataDir;
-    const sqliteRow = db === null ? null : findOpenCodeSession(db, sessionId);
-    const legacy = sqliteRow === null && dataDir !== undefined ? readLegacyJsonSession(dataDir, sessionId) : null;
-    const row = sqliteRow ?? legacy?.session ?? null;
-    if (row === null) throw notFound();
-    if (this.project && (!row.directory || !this.project.containsWorkspace(row.directory))) {
-      throw notFound();
-    }
-
-    let messages;
-    let parts;
-    let childIds: string[];
-    try {
-      if (legacy !== null) {
-        messages = legacy.messages;
-        parts = legacy.parts;
-        childIds = [];
-      } else {
-        messages = listOpenCodeMessages(db!, sessionId);
-        parts = listOpenCodeParts(db!, sessionId);
-        childIds = listChildSessionIds(db!, sessionId);
-      }
-    } catch (error) {
-      throw new RsiError("source_unavailable", "The OpenCode database could not be read.", {
-        phase: PHASE,
-        details: { message: error instanceof Error ? error.message : String(error) },
-      });
-    }
+    const found = openCodeTranscript(this.source(), sessionId);
+    if (!found) throw notFound();
+    const { row, messages, parts, childIds, legacy } = found;
 
     if (this.project || isPreview) {
       if (
@@ -272,8 +219,12 @@ export class OpenCodeDriver implements HarnessDriver {
       }
     }
 
-    const normalized = normalizeOpenCodeSession({ session: row, messages, parts, childIds });
-    if (legacy !== null) {
+    const normalized = filterNativeEvents(
+      normalizeOpenCodeSession({ session: row, messages, parts, childIds, policy: this.options.visibility }),
+      this.options.visibility,
+    );
+    if (legacy) {
+      normalized.visibility.raw_log = "partial";
       normalized.gaps.push({
         domain: "raw_log",
         reason: "unreported",
@@ -296,7 +247,7 @@ export class OpenCodeDriver implements HarnessDriver {
 
     const visibility = mergeVisibility(this.options.visibility, normalized.visibility);
     const raw =
-      !isPreview &&
+      !isPreview && !legacy &&
       body.include_raw_path === true &&
       this.options.dbPath !== null &&
       (visibility.raw_log === "available" || visibility.raw_log === "partial");
@@ -314,7 +265,7 @@ export class OpenCodeDriver implements HarnessDriver {
       ...(row.forkSessionId !== null ? { forked_from_id: row.forkSessionId } : {}),
       child_sessions: normalized.childSessions,
       started_at: iso(row.timeCreated),
-      started_at_source: "opencode.db",
+      started_at_source: legacy ? "opencode.json" : "opencode.db",
       updated_at: iso(row.timeUpdated),
       status: statusOf(row),
       revision: 1,
@@ -359,8 +310,7 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   close(): void {
-    this.db?.close();
-    this.db = null;
+    // A store handle only lives as long as its read transaction.
   }
 
   evalRun(body: unknown): Promise<EvalRunResult | EvalJobAccepted> {
@@ -383,11 +333,13 @@ export class OpenCodeDriver implements HarnessDriver {
     return runner.job(jobId);
   }
 
-  private database(): DatabaseSync | null {
-    if (this.db !== null) return this.db;
-    const opened = openOpenCodeDb(this.options.dbPath);
-    if (opened !== null) this.db = opened;
-    return opened;
+  private source() {
+    const project = this.project;
+    return {
+      dbPath: this.options.dbPath,
+      dataDir: this.options.dataDir ?? this.options.config?.opencodeDataDir,
+      ...(project && { accepts: (row: OpenCodeSessionRow) => project.containsWorkspace(row.directory) }),
+    };
   }
 }
 

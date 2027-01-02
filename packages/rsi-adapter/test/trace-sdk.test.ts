@@ -36,6 +36,22 @@ function trace(text: string): TraceData {
   };
 }
 
+it("withholds a message-derived title on both the session page and the SDK snapshot", async () => {
+  const title = "first private request";
+  const driver = createTraceDriver({
+    id: "test", version: "1", visibility: { ...visibility, messages: "unavailable" },
+    list: async () => ({ sessions: [{ session_id: "s1", status: "completed", started_at: timestamp,
+      source_updated_at: timestamp, title }], hasMore: false }),
+    read: async () => ({ ...trace(title), title }),
+  }, "test-local");
+  const page = await driver.listTraces({});
+  expect(page.sessions[0]).not.toHaveProperty("title");
+  const { snapshot } = await driver.pullTrace({ session_id: "s1" }, () => 1);
+  expect(snapshot).not.toHaveProperty("title");
+  expect(snapshot.records).toEqual([]);
+  expect(JSON.stringify(snapshot)).not.toContain(title);
+});
+
 it("keeps a stable snapshot and rejects mislabelled records and gaps before assigning revisions", async () => {
   const data = trace("first");
   const record = Object.assign(data.records[0]!, { raw_path: "/private" });

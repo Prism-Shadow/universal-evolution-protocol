@@ -2,7 +2,7 @@
  * Pi driver: read session JSONL files under the agent sessions directory and resolve skills.
  * Hooks and eval stay off. Preview pull does not allocate a revision.
  */
-import { existsSync } from "node:fs";
+import path from "node:path";
 import type {
   HarnessCapabilities,
   RsiErrorPhase,
@@ -25,12 +25,12 @@ import type {
   TargetRoots,
 } from "../types.js";
 import { matchesWorkspaceFilter, WorktreeProject } from "../codex/project.js";
+import { filterNativeEvents, restrictTraceVisibility, visibleTraceItem } from "../trace-visibility.js";
 import { normalizePiTranscript } from "./normalize.js";
 import { piStudentRuntime } from "./settings.js";
-import { discoverPiSessions, readPiTranscript } from "./transcript.js";
+import { discoverPiSessions, isPiSessionId, readPiSession } from "./transcript.js";
 import { probePiVersion } from "./version.js";
 
-const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
 
@@ -72,7 +72,9 @@ export class PiDriver implements HarnessDriver {
   }
 
   async studentRuntime() {
-    return piStudentRuntime(this.options.config.piAgentDir);
+    const root = this.project?.root;
+    const selected = root && this.project?.containsWorkspace(path.join(root, ".pi")) ? root : undefined;
+    return piStudentRuntime(this.options.config.piAgentDir, selected);
   }
 
   capabilities(): HarnessCapabilities {
@@ -106,16 +108,15 @@ export class PiDriver implements HarnessDriver {
     }
     const page = pageOf(req.page, 1);
     const pageSize = pageOf(req.page_size, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
-    let sessions = await discoverPiSessions(this.options.config.piAgentDir);
-    if (this.project) {
-      sessions = sessions.filter(
-        (item) => item.cwd !== null && this.project!.containsWorkspace(item.cwd),
-      );
-    }
+    let sessions = await discoverPiSessions(this.options.config.piAgentDir, this.project?.containsWorkspace.bind(this.project));
     if (req.workspace !== undefined) {
-      sessions = sessions.filter(
-        (item) => item.cwd !== null && matchesWorkspaceFilter(req.workspace!, item.cwd),
-      );
+      if (typeof req.workspace !== "string") {
+        throw new RsiError("invalid_request", "workspace must be a string.", { phase: "pull_traces" });
+      }
+      const workspace = this.project ? path.resolve(this.project.root, req.workspace) : req.workspace;
+      sessions = this.project && !this.project.containsWorkspace(workspace)
+        ? []
+        : sessions.filter((item) => matchesWorkspaceFilter(workspace, item.cwd));
     }
     const from = (page - 1) * pageSize;
     const slice = sessions.slice(from, from + pageSize);
@@ -129,7 +130,7 @@ export class PiDriver implements HarnessDriver {
       ...(item.cwd !== null ? { workspace: item.cwd } : {}),
     }));
     return {
-      sessions: listed,
+      sessions: listed.map((item) => visibleTraceItem(item, this.options.config.visibility)),
       page,
       page_size: pageSize,
       has_more: from + pageSize < sessions.length,
@@ -145,24 +146,19 @@ export class PiDriver implements HarnessDriver {
     if (this.project && !config.managed && req.preview !== true) {
       throw new RsiError("unsupported_capability", "Use project excerpts.", { phase: "pull_traces" });
     }
-    if (typeof req.session_id !== "string" || !SESSION_ID.test(req.session_id)) {
+    if (!isPiSessionId(req.session_id)) {
       throw new RsiError("invalid_request", "session_id is required.", { phase: "pull_traces" });
     }
-    const sessions = await discoverPiSessions(config.piAgentDir);
+    const sessions = await discoverPiSessions(config.piAgentDir, this.project?.containsWorkspace.bind(this.project));
     const session = sessions.find((item) => item.sessionId === req.session_id);
-    if (session === undefined) {
-      throw new RsiError("session_not_found", `No Pi transcript for session ${req.session_id}.`, {
-        phase: "pull_traces",
-      });
-    }
-    if (this.project && (session.cwd === null || !this.project.containsWorkspace(session.cwd))) {
+    if (!session) {
       throw new RsiError("session_not_found", `No Pi transcript for session ${req.session_id}.`, {
         phase: "pull_traces",
       });
     }
     let read;
     try {
-      read = await readPiTranscript(session.filePath);
+      read = await readPiSession(session, Boolean(this.project));
     } catch (error) {
       if ((error as { code?: string }).code === "payload_too_large") {
         throw new RsiError("payload_too_large", "This Session is beyond what one pull may carry.", {
@@ -173,19 +169,16 @@ export class PiDriver implements HarnessDriver {
         phase: "pull_traces",
       });
     }
-    if (this.project && (read.droppedLines > 0 || read.tornTail)) {
+    if (!read || (this.project && !this.project.containsWorkspace(session.cwd))) {
       throw new RsiError("session_not_found", `No Pi transcript for session ${req.session_id}.`, {
         phase: "pull_traces",
       });
     }
-    const normalized = normalizePiTranscript(read.entries, session.sessionId, {
-      droppedLines: read.droppedLines,
-      tornTail: read.tornTail,
-    });
-    const visibility = { ...normalized.visibility };
-    for (const domain of Object.keys(visibility) as (keyof typeof visibility)[]) {
-      if (config.visibility[domain] !== "available") visibility[domain] = config.visibility[domain];
-    }
+    const normalized = filterNativeEvents(
+      normalizePiTranscript(read.entries, session.sessionId, read, read.tree, config.visibility),
+      config.visibility,
+    );
+    const visibility = restrictTraceVisibility(normalized.visibility, config.visibility);
     const startedAt = normalized.startedAt ?? new Date(session.mtimeMs).toISOString();
     const updatedAt = normalized.updatedAt ?? new Date(session.mtimeMs).toISOString();
     const payload = {
@@ -207,7 +200,7 @@ export class PiDriver implements HarnessDriver {
       integrity: { dropped_lines: normalized.droppedLines, torn_tail: normalized.tornTail },
       homeRef: config.piAgentDir,
       rolloutPath: session.filePath,
-      fileIdentity: session.identity,
+      fileIdentity: read.identity,
       byteOffset: read.byteOffset,
       records: normalized.records,
     };
@@ -261,5 +254,3 @@ function snapshotOf(queue: QueueStore, sourceId: string, sessionId: string): Ses
   const payload = reconstructPushPayload(queue, { ...latest, mode: "snapshot", baseRevision: null });
   return payload.mode === "snapshot" ? payload.snapshot : null;
 }
-
-void existsSync;

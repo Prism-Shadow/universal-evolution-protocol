@@ -62,10 +62,10 @@ function statIdentity(stat: { dev: number | bigint; ino: number | bigint }): str
 /** The identity and size a repeat pull compares against the stored cursor, without reading bytes. */
 export async function rolloutFileState(
   filePath: string,
-): Promise<{ identity: string; size: number } | null> {
+): Promise<{ identity: string; size: number; modified: string } | null> {
   try {
     const info = await fsStat(filePath, { bigint: true });
-    return { identity: statIdentity(info), size: Number(info.size) };
+    return { identity: statIdentity(info), size: Number(info.size), modified: `${info.mtimeNs}:${info.ctimeNs}` };
   } catch {
     return null;
   }
@@ -305,7 +305,7 @@ async function collectJsonlFiles(dir: string, out: string[]): Promise<void> {
     if (stat.isDirectory()) {
       await collectJsonlFiles(abs, out);
     } else if (
-      stat.isFile() &&
+      stat.isFile() && stat.nlink === 1 &&
       (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst"))
     ) {
       out.push(abs);
@@ -321,6 +321,8 @@ export async function discoverRolloutFiles(
   const roots = [path.join(resolvedHome, "sessions"), ...extraRoots.map((r) => path.resolve(r))];
   const rawFiles: string[] = [];
   for (const root of roots) {
+    // Apply the same no-link rule to the sessions root as to its descendants.
+    if (!(await lstat(root).catch(() => null))?.isDirectory()) continue;
     await collectJsonlFiles(root, rawFiles);
   }
 

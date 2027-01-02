@@ -7,6 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { RsiError } from "@prismshadow/rsi-protocol";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
 
@@ -49,6 +50,15 @@ export interface OpenCodePartRow {
   timeCreated: number;
   data: unknown;
   dropped: boolean;
+}
+
+/** Apply the preview limit to one session, not an entire multi-project database. */
+export function checkOpenCodeSize(rows: number, bytes: number): void {
+  if (rows > 50_000 || bytes > 64 * 1024 * 1024) {
+    throw new RsiError("payload_too_large", "This Session is beyond what one pull may carry.", {
+      phase: "pull_traces",
+    });
+  }
 }
 
 export function openOpenCodeDb(dbPath: string | null): DatabaseSync | null {
@@ -163,8 +173,25 @@ function sessionUsesV2(db: DatabaseSync, sessionId: string): boolean {
   return row !== undefined;
 }
 
+/** Use the same schema for every row, including partially migrated databases. */
+export function checkSqliteSessionSize(db: DatabaseSync, sessionId: string): void {
+  const tables = sessionUsesV2(db, sessionId) ? ["session_message", "session_part"] : ["message", "part"];
+  let rows = 0;
+  let bytes = 0;
+  for (const table of tables) {
+    if (!hasTable(db, table)) continue;
+    const size = db.prepare(
+      `SELECT count(*) AS rows, sum(length(CAST(data AS BLOB))) AS bytes FROM ${table} WHERE session_id = ?`,
+    ).get(sessionId) as { rows: number; bytes: number | null };
+    rows += size.rows;
+    bytes += size.bytes ?? 0;
+    checkOpenCodeSize(rows, bytes);
+  }
+}
+
 export function listOpenCodeMessages(db: DatabaseSync, sessionId: string): OpenCodeMessageRow[] {
-  if (sessionUsesV2(db, sessionId) && hasTable(db, "session_message")) {
+  if (sessionUsesV2(db, sessionId)) {
+    if (!hasTable(db, "session_message")) return [];
     const rows = db
       .prepare(
         `SELECT id, type, seq, time_created, data FROM session_message
@@ -209,7 +236,8 @@ export function listOpenCodeMessages(db: DatabaseSync, sessionId: string): OpenC
 }
 
 export function listOpenCodeParts(db: DatabaseSync, sessionId: string): OpenCodePartRow[] {
-  if (sessionUsesV2(db, sessionId) && hasTable(db, "session_part")) {
+  if (sessionUsesV2(db, sessionId)) {
+    if (!hasTable(db, "session_part")) return [];
     const rows = db
       .prepare(
         `SELECT message_id, ordinal, type, call_id, time_created, data FROM session_part
@@ -243,12 +271,8 @@ export function listOpenCodeParts(db: DatabaseSync, sessionId: string): OpenCode
     const messageId = String(row.message_id);
     const ordinal = ordinalByMessage.get(messageId) ?? 0;
     ordinalByMessage.set(messageId, ordinal + 1);
-    const callId =
-      (typeof data.callID === "string" && data.callID) ||
-      (typeof data.id === "string" && data.id) ||
-      (typeof row.id === "string" ? row.id : null);
-    if (typeof data.tool === "string" && data.name === undefined) data.name = data.tool;
-    if (typeof callId === "string" && data.id === undefined) data.id = callId;
+    // 1.x part IDs identify the row, not the native tool call.
+    const callId = data.callID;
     return {
       messageId,
       ordinal,

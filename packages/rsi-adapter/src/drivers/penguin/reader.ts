@@ -3,10 +3,11 @@
  * the records. `trace_files.file_index` is the shard number. A shard path is
  * `projects/<p>/agents/<a>/traces/<date>/<sessionId>_<NNN>.jsonl`.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { AmspRecord } from "@prismshadow/rsi-protocol";
+import { RsiError, type AmspRecord } from "@prismshadow/rsi-protocol";
+import { safeTranscriptFile } from "../codex/project.js";
 import { cleanSessionTitle } from "../title.js";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
@@ -39,7 +40,7 @@ export interface ShardRead {
 
 export function openWebDb(penguinDataDir: string): DatabaseSync | null {
   const file = path.join(penguinDataDir, "web.db");
-  if (!existsSync(file)) return null;
+  if (!safeTranscriptFile(file, penguinDataDir)) return null;
   const db = new sqlite.DatabaseSync(file, { readOnly: true });
   db.exec("PRAGMA busy_timeout = 5000;");
   return db;
@@ -124,15 +125,32 @@ export function listPenguinShards(
  * reported as a torn tail, even when that fragment happens to be valid JSON. Any other line that
  * is not a JSON object counts as dropped.
  */
-export function readJsonlShard(filePath: string): ShardRead {
+export function readJsonlShard(filePath: string, dataDir: string): ShardRead {
+  const missing = { records: [], droppedLines: 0, tornTail: false, missing: true };
+  if (!safeTranscriptFile(filePath, dataDir)) return missing;
   let text: string;
+  let fd: number | undefined;
   try {
-    text = readFileSync(filePath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { records: [], droppedLines: 0, tornTail: false, missing: true };
+    const found = lstatSync(filePath, { bigint: true });
+    fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const info = fstatSync(fd, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || info.ino !== found.ino || info.dev !== found.dev) return missing;
+    if (info.size > 64n * 1024n * 1024n) {
+      throw new RsiError("payload_too_large", "Penguin shard exceeds the session limit.", { phase: "pull_traces" });
     }
-    throw error;
+    // Bound the read to the observed length of this append-only shard.
+    const bytes = Buffer.alloc(Number(info.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (!count) return missing;
+      offset += count;
+    }
+    text = bytes.toString("utf8");
+  } catch (error) {
+    if (error instanceof RsiError) throw error;
+    return missing;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
   const tornTail = text.length > 0 && !text.endsWith("\n");
   const complete = tornTail ? text.slice(0, Math.max(0, text.lastIndexOf("\n") + 1)) : text;
@@ -179,5 +197,6 @@ function asRecord(value: unknown): AmspRecord | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (typeof record.type !== "string" || typeof record.timestamp !== "string") return null;
+  if (!record.payload || typeof record.payload !== "object" || Array.isArray(record.payload)) return null;
   return value as AmspRecord;
 }

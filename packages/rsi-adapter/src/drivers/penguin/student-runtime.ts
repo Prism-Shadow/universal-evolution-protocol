@@ -1,6 +1,8 @@
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { isSafeIdentity, isThinkingLevel, safeReadTextFile } from "../../util/safe-read.js";
 import { probeCliVersion } from "../../util/probe-version.js";
+import { safeTranscriptFile } from "../codex/project.js";
 
 export type PenguinStudentRuntime = {
   model_id: string;
@@ -9,21 +11,23 @@ export type PenguinStudentRuntime = {
 };
 
 function parseTomlDefaultModel(text: string): { provider: string; model_id: string } | undefined {
-  const block = /default_model\s*=\s*\{([^}]*)\}/.exec(text);
-  if (block === null) return undefined;
-  const body = block[1]!;
-  const provider = /provider\s*=\s*["']([^"']+)["']/.exec(body)?.[1];
-  const model = /model_id\s*=\s*["']([^"']+)["']/.exec(body)?.[1];
-  if (!isSafeIdentity(provider) || !isSafeIdentity(model)) return undefined;
-  const models = [...text.matchAll(/\[\[models\]\]([\s\S]*?)(?=\n\[|\n\[\[|$)/g)];
-  const found = models.some((entry) => {
-    const chunk = entry[1] ?? "";
-    const p = /provider\s*=\s*["']([^"']+)["']/.exec(chunk)?.[1];
-    const m = /model_id\s*=\s*["']([^"']+)["']/.exec(chunk)?.[1];
-    return p === provider && m === model;
-  });
-  if (models.length > 0 && !found) return undefined;
-  return { provider, model_id: model };
+  const isTable = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  let config;
+  try {
+    config = parseToml(text, { unsafeKeyBehaviour: "throw", maxDepth: 64 });
+  } catch {
+    // TOML error messages can contain configuration values. Never surface them.
+    return undefined;
+  }
+  if (!isTable(config.default_model)) return undefined;
+  const { provider, model_id } = config.default_model;
+  if (!isSafeIdentity(provider) || !isSafeIdentity(model_id)) return undefined;
+  if (config.models !== undefined && (!Array.isArray(config.models) ||
+      !config.models.some((entry) => isTable(entry) && entry.provider === provider && entry.model_id === model_id))) {
+    return undefined;
+  }
+  return { provider, model_id };
 }
 
 function yamlThinking(text: string): string | undefined {
@@ -37,16 +41,17 @@ export async function penguinStudentRuntime(input: {
   agentId: string;
 }): Promise<PenguinStudentRuntime | undefined> {
   const projectDir = path.join(input.penguinDataDir, "projects", input.projectId);
-  const configText = await safeReadTextFile(path.join(projectDir, ".project_config.toml"), {
-    root: path.resolve(input.penguinDataDir),
-  });
+  const readConfig = (file: string) => safeTranscriptFile(file, input.penguinDataDir)
+    ? safeReadTextFile(file, { root: input.penguinDataDir })
+    : undefined;
+  const configText = await readConfig(path.join(projectDir, ".project_config.toml"));
   if (configText === undefined) return undefined;
   const model = parseTomlDefaultModel(configText);
   if (model === undefined) return undefined;
-  const agentYaml = await safeReadTextFile(
+  const agentYaml = await readConfig(
     path.join(projectDir, "agents", input.agentId, "agent_state", "system_config.yaml"),
   );
-  const projectYaml = await safeReadTextFile(path.join(projectDir, "system_config.yaml"));
+  const projectYaml = await readConfig(path.join(projectDir, "system_config.yaml"));
   const thinking = (agentYaml !== undefined ? yamlThinking(agentYaml) : undefined) ??
     (projectYaml !== undefined ? yamlThinking(projectYaml) : undefined);
   return {

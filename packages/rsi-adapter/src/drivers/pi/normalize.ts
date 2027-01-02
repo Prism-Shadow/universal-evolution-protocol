@@ -1,5 +1,7 @@
 import {
+  addTokenCounts,
   assistantText,
+  emptyTokenCounts,
   sessionMeta,
   thinkingMessage,
   tokenUsage,
@@ -10,7 +12,9 @@ import {
   type TokenCounts,
 } from "@prismshadow/amsp/records";
 import type { SkillEvidenceEntry, VisibilityGap, VisibilityMap } from "@prismshadow/rsi-protocol";
+import { isSafeIdentity } from "../../util/safe-read.js";
 import { combineSkillEvidence } from "../codex/skill-evidence.js";
+import { markIncompleteTranscript, visibleSkillRecords } from "../trace-visibility.js";
 import { cleanSessionTitle } from "../title.js";
 import { resolvePiTree } from "./tree.js";
 
@@ -45,6 +49,7 @@ function textOf(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
     .map((part) => {
+      if (typeof part === "string") return part;
       const rec = asRecord(part);
       return rec !== null && typeof rec.text === "string" ? rec.text : "";
     })
@@ -52,13 +57,17 @@ function textOf(content: unknown): string {
     .join("\n");
 }
 
+export function piMessageText(message: Record<string, unknown>): string {
+  return textOf(message.content) || (typeof message.text === "string" ? message.text : "");
+}
+
 function usageOf(usage: Record<string, unknown>): TokenCounts | null {
   const output = usage.output ?? usage.outputTokens;
-  if (typeof output !== "number" || !Number.isFinite(output)) return null;
-  const input = typeof usage.input === "number" ? usage.input : typeof usage.inputTokens === "number" ? usage.inputTokens : undefined;
-  if (input === undefined) return null;
-  const cacheRead = typeof usage.cacheRead === "number" ? usage.cacheRead : 0;
-  const cacheWrite = typeof usage.cacheWrite === "number" ? usage.cacheWrite : 0;
+  const input = usage.input ?? usage.inputTokens;
+  const cacheRead = usage.cacheRead ?? 0;
+  const cacheWrite = usage.cacheWrite ?? 0;
+  const valid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  if (!valid(input) || !valid(output) || !valid(cacheRead) || !valid(cacheWrite)) return null;
   return {
     cache_read: cacheRead,
     cache_write: cacheWrite,
@@ -71,11 +80,11 @@ export function normalizePiTranscript(
   entries: readonly unknown[],
   sessionId: string,
   integrity: { droppedLines: number; tornTail: boolean },
+  tree = resolvePiTree(entries),
+  policy?: VisibilityMap,
 ): NormalizedPiSession {
-  const tree = resolvePiTree(entries);
   const records: AmspRecord[] = [];
   const gaps: VisibilityGap[] = [];
-  const skills = new Set<string>();
   const emittedCalls = new Set<string>();
   const emittedOutputs = new Set<string>();
   let provider = "unknown";
@@ -85,30 +94,32 @@ export function normalizePiTranscript(
   let updatedAt: string | undefined;
   let title: string | undefined;
   let sawUsage = false;
+  let missingUsage = false;
+  let totals = emptyTokenCounts();
+  function addUsage(raw: unknown, ts: string) {
+    const usage = asRecord(raw);
+    const counts = usage && usageOf(usage);
+    if (!counts || !Number.isSafeInteger(totals.total + counts.total)) {
+      missingUsage = true;
+      return;
+    }
+    sawUsage = true;
+    totals = addTokenCounts(totals, counts);
+    records.push(stamp(tokenUsage(totals, counts), ts));
+  }
+  function updateModel(record: Record<string, unknown>) {
+    const model = record.modelId ?? record.model;
+    if (isSafeIdentity(record.provider)) provider = record.provider;
+    if (isSafeIdentity(model)) modelId = model;
+  }
   let unpaired = false;
   let sawTool = false;
 
-  const header = entries.map(asRecord).find((rec) => rec?.type === "session");
-  if (header !== null && header !== undefined) {
+  const header = asRecord(entries[0]);
+  if (header?.type === "session") {
     if (typeof header.cwd === "string") workspace = header.cwd;
     if (typeof header.timestamp === "string") startedAt = header.timestamp;
-    if (typeof header.provider === "string") provider = header.provider;
-    if (typeof header.model === "string") modelId = header.model;
-    records.push(
-      stamp(
-        sessionMeta({
-          session_id: sessionId,
-          provider,
-          model_id: modelId,
-          model_context_window: "unknown",
-          system_prompt: "",
-          agent_state: "",
-          workspace: workspace ?? "",
-          source: "cli",
-        }),
-        startedAt ?? EPOCH,
-      ),
-    );
+    updateModel(header);
   }
 
   for (const node of tree.active) {
@@ -116,8 +127,7 @@ export function normalizePiTranscript(
     const ts = node.timestamp || EPOCH;
     if (updatedAt === undefined || ts > updatedAt) updatedAt = ts;
     if (rec.type === "model_change") {
-      if (typeof rec.provider === "string") provider = rec.provider;
-      if (typeof rec.model === "string") modelId = rec.model;
+      updateModel(rec);
       records.push(preserve(rec, ts));
       continue;
     }
@@ -125,16 +135,19 @@ export function normalizePiTranscript(
       records.push(preserve(rec, ts));
       continue;
     }
+    if (rec.type === "usage" || ((rec.type === "branch_summary" || rec.type === "compaction") && rec.usage)) {
+      addUsage(rec.usage, ts);
+    }
     if (rec.type === "message") {
       const message = asRecord(rec.message) ?? rec;
       const role = message.role;
       if (role === "system") {
-        const text = textOf(message.content) || (typeof message.text === "string" ? message.text : "");
+        const text = piMessageText(message);
         if (text !== "") records.push(stamp(userText(text, "harness"), ts));
         continue;
       }
       if (role === "user") {
-        const text = textOf(message.content) || (typeof message.text === "string" ? message.text : "");
+        const text = piMessageText(message);
         if (text !== "") {
           records.push(stamp(userText(text), ts));
           title ??= cleanSessionTitle(text);
@@ -142,7 +155,9 @@ export function normalizePiTranscript(
         continue;
       }
       if (role === "assistant") {
+        updateModel(message);
         const content = Array.isArray(message.content) ? message.content : [];
+        if (!content.length && piMessageText(message)) records.push(stamp(assistantText(piMessageText(message)), ts));
         for (const part of content) {
           const block = asRecord(part);
           if (block === null) continue;
@@ -171,18 +186,12 @@ export function normalizePiTranscript(
             );
           }
         }
-        const usage = asRecord(message.usage);
-        if (usage !== null) {
-          const counts = usageOf(usage);
-          if (counts !== null) {
-            sawUsage = true;
-            records.push(stamp(tokenUsage(counts, counts), ts));
-          }
-        }
+        addUsage(message.usage, ts);
         continue;
       }
       if (role === "toolResult") {
         sawTool = true;
+        if (message.usage) addUsage(message.usage, ts);
         const id =
           (typeof message.toolCallId === "string" && message.toolCallId) ||
           (typeof message.toolUseId === "string" && message.toolUseId) ||
@@ -210,6 +219,15 @@ export function normalizePiTranscript(
     records.push(preserve(rec, ts));
   }
 
+  // The header often predates model selection. Pi takes the last model change
+  // or assistant message on the active path as the session's current model.
+  if (header?.type === "session") {
+    records.unshift(stamp(sessionMeta({
+      session_id: sessionId, provider, model_id: modelId, model_context_window: "unknown",
+      system_prompt: "", agent_state: "", workspace: workspace ?? "", source: "cli",
+    }), startedAt ?? EPOCH));
+  }
+
   for (const node of tree.inactive) {
     records.push(
       stamp(
@@ -228,15 +246,18 @@ export function normalizePiTranscript(
   }
 
   for (const id of emittedCalls) if (!emittedOutputs.has(id)) unpaired = true;
+  for (const id of emittedOutputs) if (!emittedCalls.has(id)) unpaired = true;
 
+  const evidence = combineSkillEvidence([], visibleSkillRecords(records, policy));
+  const hasEvidence = evidence.skillEvidence.length > 0;
   const visibility: VisibilityMap = {
     messages: "available",
     tool_calls: sawTool ? (unpaired ? "partial" : "available") : "unknown",
-    skill_usage: "unknown",
+    skill_usage: hasEvidence ? "partial" : "unknown",
     subagents: "unknown",
     raw_log: "available",
   };
-  if (!sawUsage) {
+  if (!sawUsage || missingUsage) {
     visibility.messages = "partial";
     gaps.push({ domain: "messages", reason: "unreported" });
   }
@@ -250,14 +271,10 @@ export function normalizePiTranscript(
   }
   if (!sawTool) gaps.push({ domain: "tool_calls", reason: "unreported" });
   else if (unpaired) gaps.push({ domain: "tool_calls", reason: "unreported", detail: { note: "missing_tool_output" } });
-  gaps.push({ domain: "skill_usage", reason: "unreported" });
+  gaps.push({ domain: "skill_usage", reason: hasEvidence ? "heuristic_only" : "unreported" });
   gaps.push({ domain: "subagents", reason: "unreported" });
-  if (integrity.droppedLines > 0 || integrity.tornTail) {
-    visibility.raw_log = "partial";
-    gaps.push({ domain: "raw_log", reason: integrity.tornTail ? "truncated" : "unreported" });
-  }
+  markIncompleteTranscript(visibility, gaps, integrity, policy);
 
-  const evidence = combineSkillEvidence(skills, records);
   return {
     records,
     visibility,
@@ -269,8 +286,7 @@ export function normalizePiTranscript(
     status: integrity.tornTail || unpaired ? "running" : "unknown",
     droppedLines: integrity.droppedLines,
     tornTail: integrity.tornTail,
-    ...(evidence.activeSkills !== undefined ? { activeSkills: evidence.activeSkills } : {}),
-    ...(evidence.skillEvidence.length > 0 ? { skillEvidence: evidence.skillEvidence } : {}),
+    ...(hasEvidence ? { activeSkills: evidence.activeSkills, skillEvidence: evidence.skillEvidence } : {}),
   };
 }
 

@@ -83,6 +83,8 @@ export function createPenguinStack(
     visibility: config.visibility,
     serverUrl: config.penguinServerUrl,
     statusOverlay: config.statusOverlay,
+    managed: config.managed,
+    connectionModes: config.connectionModes,
     backgroundCapture: config.backgroundCapture,
     evalRunner,
     evalAvailable: backend !== null,

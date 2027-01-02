@@ -14,7 +14,7 @@
  * - OpenCode: `session_v2.title` on list & pull, missing `title` column hardening, native
  *   `skill`/`user.skills` (`available`) + `tool_read`/`shell_read`, `partial` vs `unknown`.
  * - Penguin: `sessions.title` on list & pull, missing `title` column hardening, `[use_skills]` /
- *   `tool_read` / `shell_read` upgrading `unknown` -> `partial` (`heuristic_only`), checked-empty
+ *   `tool_read` / `shell_read` under `partial`, suppressed under `unknown`, checked-empty
  *   `active_skills: []` when `visibility.skill_usage === "available"`.
  */
 import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -840,7 +840,7 @@ describe("session titles and skill evidence", () => {
   });
 
   describe("Penguin titles and skill evidence", () => {
-    it("reads sessions.title, handles legacy web.db without title column, upgrades unknown->partial with skill evidence, and keeps checked-empty available", async () => {
+    it("reads legacy and current titles, respects unknown skill policy, and keeps checked-empty available", async () => {
       const root = await makeTmp("rsi-penguin-ts-");
       const legacyDir = path.join(root, "legacy");
       await mkdir(legacyDir, { recursive: true });
@@ -1023,7 +1023,16 @@ describe("session titles and skill evidence", () => {
       );
       expect(listed.sessions.find((s) => s.session_id === "s-empty")).not.toHaveProperty("title");
 
-      const withSkills = await drvUnknown.pullTrace({ session_id: "s-with-skills" }, () => 1);
+      const restricted = await drvUnknown.pullTrace({ session_id: "s-with-skills" }, () => 1);
+      expect(restricted.snapshot.visibility.skill_usage).toBe("unknown");
+      expect(restricted.snapshot.active_skills).toBeUndefined();
+      expect(restricted.snapshot.skill_evidence).toBeUndefined();
+      const drvPartial = new PenguinDriver({
+        penguinDataDir: dataDir, sourceId: "src-p", projectId: "proj", agentId: "ag",
+        visibility: { ...FULL_VISIBILITY, skill_usage: "partial" }, statusOverlay: false,
+      });
+      closables.push(drvPartial);
+      const withSkills = await drvPartial.pullTrace({ session_id: "s-with-skills" }, () => 1);
       expect(withSkills.snapshot.title).toBe("Penguin Title");
       expect(withSkills.snapshot.visibility.skill_usage).toBe("partial");
       expect(withSkills.snapshot.gaps).toContainEqual({

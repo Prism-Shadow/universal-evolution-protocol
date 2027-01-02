@@ -25,6 +25,7 @@ import type {
   VisibilityMap,
 } from "@prismshadow/rsi-protocol";
 import { combineSkillEvidence } from "../codex/skill-evidence.js";
+import { domainVisible, markIncompleteTranscript, visibleSkillRecords } from "../trace-visibility.js";
 import { ClaudeTitleTracker } from "../title.js";
 
 const EPOCH = new Date(0).toISOString();
@@ -51,6 +52,7 @@ export function normalizeClaudeTranscript(
   entries: readonly unknown[],
   sessionId: string,
   integrity: { droppedLines: number; tornTail: boolean } = { droppedLines: 0, tornTail: false },
+  policy?: VisibilityMap,
 ): NormalizedClaudeTranscript {
   const usageWinner = usageWinners(entries);
   const records: AmspRecord[] = [];
@@ -129,7 +131,11 @@ export function normalizeClaudeTranscript(
     );
   }
 
-  const { activeSkills, skillEvidence, hasMetadataSkill } = combineSkillEvidence(skills, records);
+  children.delete(sessionId);
+  const { activeSkills, skillEvidence, hasMetadataSkill } = combineSkillEvidence(
+    policy && !domainVisible(policy, "skill_usage") ? [] : skills,
+    visibleSkillRecords(records, policy),
+  );
   const title = titleTracker.resolve();
   const unpaired = [...emittedToolCalls].some((id) => !emittedToolOutputs.has(id));
   const gaps: VisibilityGap[] = [];
@@ -159,11 +165,7 @@ export function normalizeClaudeTranscript(
   if (children.size === 0) {
     gaps.push({ domain: "subagents", reason: "unreported" });
   }
-  if (integrity.droppedLines > 0 || integrity.tornTail) {
-    visibility.raw_log = "partial";
-    visibility.messages = "partial";
-    gaps.push({ domain: "raw_log", reason: integrity.tornTail ? "truncated" : "unreported" });
-  }
+  markIncompleteTranscript(visibility, gaps, integrity, policy);
 
   return {
     records,
@@ -186,6 +188,7 @@ export function normalizeClaudeTranscript(
 export function applyClaudeSubagentScan(
   normalized: NormalizedClaudeTranscript,
   scan: { files: readonly { sessionId: string }[]; scanned: boolean; truncated: boolean },
+  policy?: VisibilityMap,
 ): NormalizedClaudeTranscript {
   const gaps = normalized.gaps.filter((gap) => gap.domain !== "subagents");
   const visibility = { ...normalized.visibility };
@@ -217,6 +220,8 @@ export function applyClaudeSubagentScan(
   } else {
     visibility.subagents = "available";
   }
+  // A complete directory scan cannot rule out references in missing lines.
+  markIncompleteTranscript(visibility, gaps, normalized, policy);
   return { ...normalized, childSessions, visibility, gaps };
 }
 
@@ -358,10 +363,11 @@ function childSessionId(agentId: string): string {
 }
 
 function noteAgentChild(entry: Record<string, unknown>, children: Map<string, ChildRef>): void {
+  // The top-level agentId identifies the actor writing a sidechain. Only an
+  // Agent tool result refers to a child, supplemented by on-disk discovery.
   const result = entry.toolUseResult;
-  const fromResult = isRecord(result) ? nonEmpty(result.agentId) : undefined;
-  const agentId = fromResult ?? nonEmpty(entry.agentId);
-  if (agentId === undefined) return;
+  const agentId = isRecord(result) ? nonEmpty(result.agentId) : undefined;
+  if (!agentId || !/^[A-Za-z0-9._-]{1,200}$/.test(agentId)) return;
   const sessionId = childSessionId(agentId);
   if (children.has(sessionId)) return;
   children.set(sessionId, { session_id: sessionId, relation: "subagent", readable: false, reason: "unreported" });

@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FULL_VISIBILITY } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { rolloutEntriesToAmsp } from "../src/drivers/codex/rollout.js";
+import { staticCapabilities } from "../src/drivers/registry.js";
 import { CaptureQueue } from "../src/queue/capture.js";
 import { deliverPendingRevisions, reconstructPushPayload } from "../src/queue/deliver.js";
 import { startRsiAdapter } from "../src/server.js";
@@ -45,7 +46,7 @@ describe("Queue outbound delivery and recovery", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function seedRev1(sessionId = "sess-1", updatedAt = "2026-12-01T00:00:00.000Z") {
+  async function seedRev1(sessionId = "sess-1", updatedAt = "2026-12-01T00:00:00.000Z", visibility = FULL_VISIBILITY) {
     const queue = new CaptureQueue(db.queue, { now: () => new Date("2026-12-01T00:00:00.000Z") });
     const records = rolloutEntriesToAmsp(
       [
@@ -65,7 +66,7 @@ describe("Queue outbound delivery and recovery", () => {
       startedAtSource: "transcript",
       updatedAt,
       status: "idle",
-      visibility: FULL_VISIBILITY,
+      visibility,
       homeRef: "/tmp/codex",
       rolloutPath: `/tmp/codex/${sessionId}.jsonl`,
       fileIdentity: `1:${sessionId}`,
@@ -74,6 +75,24 @@ describe("Queue outbound delivery and recovery", () => {
     });
     return records;
   }
+
+  it("keeps held-back data private without starving other sessions under a narrower policy", async () => {
+    const restricted = {...FULL_VISIBILITY, messages:"unavailable" as const};
+    await seedRev1("a-held");
+    await seedRev1("b-ok", undefined, restricted);
+    const fake = createScriptedFetch([{kind:"json",body:{accepted:"stored",stored_revision:1}}]);
+    const delivered = await deliverPendingRevisions({
+      queue:db.queue, sourceId:SOURCE, serverUrl:SERVER_URL, ingestToken:INGEST_TOKEN, fetch:fake.fetch,
+      now:()=>new Date("2026-12-01T00:00:01.000Z"), limit:1,
+      connection:{harness_type:"codex",connection_modes:["push"],access_level:"white_box",
+        capabilities:staticCapabilities("codex"),default_visibility:restricted},
+    });
+    expect(delivered.paused).toEqual([{sessionId:"a-held", revision:1, reason:"policy_changed"}]);
+    expect(delivered.acked).toMatchObject([{sessionId:"b-ok"}]);
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]?.bodyText).not.toContain("hello");
+    expect(db.queue.getSession(SOURCE,"a-held")?.lastAckedRevision).toBe(0);
+  });
 
   it("replays byte-identical payloads across state.db reopens and preserves session updatedAt on ACK", async () => {
     await seedRev1("sess-older", "2026-12-01T00:00:00.000Z");
@@ -371,6 +390,47 @@ describe("Queue outbound delivery and recovery", () => {
     });
     expect(resLead.sourcePausedReason).toBe("unknown_remote_revision");
   });
+
+  it.each([200, 409])("recognizes newer direct revisions after a restart on HTTP %i", async status => {
+    const id = "manual";
+    await seedRev1(id);
+    expect(db.assignRevision(SOURCE, id, "new-content", "new-metadata")).toBe(2);
+    db.close();
+    db = openAdapterDatabase(stateDir);
+    const fake = createScriptedFetch([status === 409
+      ? rsiErrorStep(409, "snapshot_stale", { details: { stored_revision: 2 } })
+      : { kind: "json", body: { accepted: "stale_ignored", stored_revision: 2 } }]);
+    const result = await deliverPendingRevisions({
+      queue:db.queue, sourceId:SOURCE, serverUrl:SERVER_URL, ingestToken:INGEST_TOKEN,
+      now:()=>new Date("2026-12-01T00:02:00.000Z"), fetch:fake.fetch,
+    });
+    expect(result.sourcePausedReason).toBeNull();
+    expect(result.acked).toEqual([{ sessionId:id, revision:1, accepted:"stale_ignored" }]);
+    expect(db.queue.getSession(SOURCE, id)?.lastAckedRevision).toBe(1);
+    expect(db.queue.getRevision(SOURCE, id, 2)).toBeNull();
+    expect(db.queue.lastLocalRevision(SOURCE, id)).toBe(2);
+  });
+
+  it.each(["stale_ignored", "snapshot_stale", "stored", "duplicate"])(
+    "does not ACK a mismatched %s response based on another source or session", async accepted => {
+      const id = "offline";
+      await seedRev1(id);
+      for (const [src, session] of [[SOURCE, "other"], ["other", id]] as const) {
+        db.assignRevision(src, session, "first", "metadata");
+        db.assignRevision(src, session, "second", "metadata");
+      }
+      const fake = createScriptedFetch([accepted === "snapshot_stale"
+        ? rsiErrorStep(409, "snapshot_stale", { details: { stored_revision: 2 } })
+        : { kind:"json", body:{accepted, stored_revision:2} }]);
+      const result = await deliverPendingRevisions({
+        queue:db.queue, sourceId:SOURCE, serverUrl:SERVER_URL, ingestToken:INGEST_TOKEN,
+        now:()=>new Date("2026-12-01T00:02:00.000Z"), fetch:fake.fetch,
+      });
+      expect(result.sourcePausedReason).toBe("unknown_remote_revision");
+      expect(result.acked).toEqual([]);
+      expect(db.queue.getSession(SOURCE, id)?.lastAckedRevision).toBe(0);
+    },
+  );
 
   it("serializes concurrent deliverPendingRevisions calls per sourceId", async () => {
     await seedRev1("sess-lock");

@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { RsiError, type TracesPullResponse } from "@prismshadow/rsi-protocol";
+import { filterSnapshotByVisibility, RsiError, type ConnectionSummary, type TracesPullResponse } from "@prismshadow/rsi-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FULL_VISIBILITY } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
@@ -193,6 +193,83 @@ describe("capture→delivery daemon loop", () => {
     expect(pulled).toEqual(["sess-active-1"]);
   });
 
+  function pagedSource() {
+    const now = Date.parse("2026-12-03T02:00:00.000Z");
+    const pulled: string[] = [];
+    const pages: number[] = [];
+    const sizes: number[] = [];
+    const ids = Array.from({ length: 12 }, (_, i) => "active-" + i);
+    const driver: HarnessDriver = {
+      ...fakeDriver(async (id) => {
+        pulled.push(id);
+        return { snapshot: {} as TracesPullResponse["snapshot"] };
+      }),
+      backgroundDiscovery: true,
+      async listTraces({ page = 1, page_size = 5 }) {
+        pages.push(page);
+        sizes.push(page_size);
+        const start = (page - 1) * page_size;
+        return {
+          page, page_size, has_more: start + page_size < ids.length,
+          sessions: ids.slice(start, start + page_size).map((id) => {
+            const age = id.startsWith("old") ? 3_600_001 : id === "boundary" ? 3_600_000 : 0;
+            const time = new Date(now - age).toISOString();
+            return {
+              session_id: id, source_id: SOURCE, harness_type: "codex" as const,
+              status: "idle" as const, started_at: time, source_updated_at: time,
+            };
+          }),
+        };
+      },
+    };
+    const opts = options(driver, { now: () => new Date(now), discoveryIntervalMs: 0 });
+    return { ids, pages, sizes, pulled, opts };
+  }
+
+  it("rotates through tied active sessions five at a time and stops at the one-hour boundary", async () => {
+    const { ids, pages, sizes, pulled, opts } = pagedSource();
+    const active = [...ids, "boundary"];
+    ids.push("boundary", ...Array.from({ length: 12 }, (_, i) => "old-" + i));
+    const loop = startCaptureDeliveryLoop({ ...opts, discoveryPageSize: 200 });
+    try {
+      for (const count of [5, 10, 13]) {
+        await loop.tick();
+        expect(pulled).toHaveLength(count);
+      }
+      expect(pulled).toEqual(active);
+      await loop.tick();
+      expect(pages).toEqual([1, 2, 3, 1]);
+      expect(sizes).toEqual([5, 5, 5, 5]);
+      expect(pulled.some((id) => id.startsWith("old"))).toBe(false);
+    } finally {
+      await loop.close();
+    }
+  });
+
+  it("revisits shifted rows and returns to the newest sessions after an empty page", async () => {
+    const { ids, pages, pulled, opts } = pagedSource();
+    const loop = startCaptureDeliveryLoop(opts);
+    try {
+      await loop.tick();
+      ids.shift(); // active-5 moved to a page already visited by this sweep.
+      await loop.tick();
+      await loop.tick();
+      expect(pulled).not.toContain("active-5");
+      ids.unshift("new");
+      await loop.tick();
+      await loop.tick();
+      expect(pulled).toContain("new");
+      expect(pulled).toContain("active-5");
+      ids.splice(0, ids.length, "latest");
+      await loop.tick();
+      await loop.tick();
+      expect(pulled.at(-1)).toBe("latest");
+      expect(pages).toEqual([1, 2, 3, 1, 2, 3, 1]);
+    } finally {
+      await loop.close();
+    }
+  });
+
   it("coalesces overlapping ticks into one capture", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -224,6 +301,156 @@ describe("capture→delivery daemon loop", () => {
     await Promise.all([first, second]);
     await loop.close();
     expect(calls).toEqual(["sess-coalesce"]);
+  });
+
+  function nativeSource(revisions = [3,5]) {
+    const now = "2026-12-03T00:05:00.000Z";
+    let version = 1;
+    const id = "native-session";
+    const driver: HarnessDriver = {
+      ...fakeDriver(async () => { throw new Error("unexpected fallback"); }),
+      backgroundDiscovery: true,
+      harnessType: "opencode",
+      listTraces: async () => ({
+        sessions: [{ session_id:id, source_id:SOURCE, harness_type:"opencode", status:"idle",
+          started_at:now, source_updated_at:now }], page:1, page_size:5, has_more:false,
+      }),
+      async pullTrace(_, assign) {
+        const snapshot = filterSnapshotByVisibility({
+          session_id:id, source_id:SOURCE, harness_type:"opencode", status:"idle", started_at:now,
+          started_at_source:"native", updated_at:now, visibility:FULL_VISIBILITY,
+          raw_path:["/private/never-send"], revision:1, content_sha256:"", metadata_sha256:"",
+          records:[{timestamp:now,type:"model_msg",payload:{type:"text",role:"user",text:"request "+version}}],
+        });
+        snapshot.revision = assign(id, snapshot.content_sha256, snapshot.metadata_sha256);
+        return {snapshot};
+      },
+    };
+    const connection: ConnectionSummary = {
+      harness_type:driver.harnessType, connection_modes:["push"], access_level:"white_box",
+      capabilities:driver.capabilities(), default_visibility:FULL_VISIBILITY,
+    };
+    const fake = createScriptedFetch(revisions.map(stored_revision => ({
+      kind:"json",body:{accepted:"stored",stored_revision},
+    })));
+    const opts = options(driver, {
+      now:()=>new Date(now), connection, serverUrl:"http://127.0.0.1:7373", ingestToken:"push-test",
+      fetch:fake.fetch, assignRevision:(session,content,metadata)=>db.assignRevision(SOURCE,session,content,metadata),
+      onError:error=>{throw error;},
+    });
+    const manual = () => driver.pullTrace({session_id:id},opts.assignRevision);
+    const next = () => { version++; };
+    return {id,opts,connection,fake,manual,next};
+  }
+
+  it("queues a native snapshot once, preserves prior revisions and never forwards local file names", async () => {
+    const {id,opts,fake,manual,next} = nativeSource();
+    await manual();
+    next();
+    expect((await manual()).snapshot.revision).toBe(2);
+    expect(db.queue.getSession(SOURCE,id)).toBeNull();
+    next();
+    await runCaptureDeliveryTick(opts);
+    await runCaptureDeliveryTick(opts);
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]?.body).toMatchObject({mode:"snapshot",snapshot:{revision:3,session_id:id}});
+    expect(fake.requests[0]?.bodyText).toContain("request 3");
+    expect(fake.requests[0]?.bodyText).not.toContain("/private");
+    expect((await manual()).snapshot.revision).toBe(3);
+    next();
+    await manual();
+    next();
+    db.queue.insertSpoolEvent({eventId:"native-5",hookId:"hook-1",sourceId:SOURCE,sessionId:id,
+      observedAt:opts.now!().toISOString(),transcriptPath:null,payloadJson:"{}"});
+    await runCaptureDeliveryTick(opts);
+    expect(fake.requests[1]?.body).toMatchObject({mode:"snapshot",snapshot:{revision:5}});
+    expect(db.queue.getSession(SOURCE,id)?.lastAckedRevision).toBe(5);
+  });
+
+  it("does not queue native pulls on a pull-only binding, missing delivery grant or mismatched source", async () => {
+    const {opts,id,fake,connection} = nativeSource();
+    await runCaptureDeliveryTick({...opts,connection:{...connection,connection_modes:["pull"]}});
+    await runCaptureDeliveryTick({...opts,ingestToken:undefined});
+    const errors:unknown[] = [];
+    await runCaptureDeliveryTick({...opts,sourceId:"wrong-source",onError:e=>errors.push(e)});
+    expect(errors).toHaveLength(1);
+    expect(fake.requests).toHaveLength(0);
+    expect(db.queue.getSession(SOURCE,id)).toBeNull();
+    expect(db.queue.getSession("wrong-source",id)).toBeNull();
+  });
+
+  it("recovers changed native parts without a time bump or hook, only during active sweeps", async () => {
+    const {opts, id, fake, next} = nativeSource([1, 2]);
+    const start = opts.now!().getTime();
+    let elapsed = 0;
+    let pulls = 0;
+    const original = opts.driver.pullTrace;
+    const loop = startCaptureDeliveryLoop({
+      ...opts,
+      driver: {...opts.driver, async pullTrace(req, assign) {
+        pulls++;
+        return original(req, assign);
+      }},
+      discoveryIntervalMs: 0,
+      now: () => new Date(start + elapsed),
+    });
+    try {
+      await loop.tick();
+      next();
+      elapsed = 3_000;
+      await loop.tick();
+      expect(pulls).toBe(1);
+      elapsed = 30_000;
+      await loop.tick();
+      expect(fake.requests[1]?.bodyText).toContain("request 2");
+      expect(db.queue.getSession(SOURCE, id)?.lastAckedRevision).toBe(2);
+      elapsed = 60_000;
+      await loop.tick();
+      expect(pulls).toBe(3);
+      expect(fake.requests).toHaveLength(2);
+      next();
+      elapsed = 3_600_001;
+      await loop.tick();
+      expect(pulls).toBe(3);
+      expect(fake.requests).toHaveLength(2);
+    } finally {
+      await loop.close();
+    }
+  });
+
+  it("keeps pending bytes private on restart if the active policy hides their messages", async () => {
+    const {opts,id,fake,connection} = nativeSource([1]);
+    await runCaptureDeliveryTick({...opts,fetch:async()=>{throw new Error("offline");}});
+    expect(db.queue.getSession(SOURCE,id)?.lastAckedRevision).toBe(0);
+    db.close();
+    db = openAdapterDatabase(stateDir);
+    const later = {...opts,queue:db.queue,now:()=>new Date("2026-12-03T01:06:00.000Z")};
+    await runCaptureDeliveryTick({...later,connection:{...connection,
+      default_visibility:{...FULL_VISIBILITY,messages:"unavailable"}}},false);
+    await runCaptureDeliveryTick({...later,connection:{...connection,connection_modes:["pull"]}},false);
+    expect(fake.requests).toHaveLength(0);
+    expect(db.queue.getSession(SOURCE,id)?.lastAckedRevision).toBe(0);
+    await runCaptureDeliveryTick(later,false);
+    expect(fake.requests).toHaveLength(1);
+    expect(db.queue.getSession(SOURCE,id)?.lastAckedRevision).toBe(1);
+  });
+
+  it("reserves the original native revision when adding a loss interval, without repeated sends", async () => {
+    const {opts,id,fake,manual} = nativeSource([2]);
+    const first = (await manual()).snapshot;
+    db.queue.recordQuotaHalt(SOURCE,"2026-12-03T00:06:00.000Z");
+    const later = {...opts,now:()=>new Date("2026-12-03T00:08:00.000Z")};
+    for (const eventId of ["ev-1","ev-2","ev-3"]) {
+      db.queue.insertSpoolEvent({eventId,hookId:"hook-1",sourceId:SOURCE,sessionId:id,
+        observedAt:later.now().toISOString(),transcriptPath:null,payloadJson:"{}"});
+      await runCaptureDeliveryTick(later,false);
+    }
+    const saved = db.queue.getLatestRevision(SOURCE,id)!;
+    expect(saved.revision).toBe(first.revision+1);
+    expect(saved.metadataSha256).not.toBe(first.metadata_sha256);
+    expect(saved.header.gaps).toContainEqual(expect.objectContaining({reason:"not_captured"}));
+    expect(fake.requests).toHaveLength(1);
+    expect((await manual()).snapshot.revision).toBeGreaterThan(saved.revision);
   });
 
   it("leaves spool events pending when the driver cannot pull", async () => {

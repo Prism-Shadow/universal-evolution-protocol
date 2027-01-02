@@ -16,6 +16,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import { MAX_SESSION_BYTES, MAX_SESSION_RECORDS } from "../queue/capture.js";
 import { cleanSessionTitle } from "./title.js";
+import { visibleTraceItem } from "./trace-visibility.js";
 import type { HarnessDriver, RevisionAssigner } from "./types.js";
 
 export type TraceSummary = Pick<
@@ -178,14 +179,14 @@ export function createTraceDriver(
             throw traceError("source_unavailable", "Invalid session summary.");
           }
           const cleanTitle = cleanSessionTitle(title);
-          return {
+          return visibleTraceItem({
             ...identity,
             session_id,
             status,
             started_at,
             source_updated_at,
             ...(cleanTitle !== undefined ? { title: cleanTitle } : {}),
-          };
+          }, visibility);
         }),
       };
     },
